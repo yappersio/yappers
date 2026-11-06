@@ -719,16 +719,13 @@ mod tests {
         assert_eq!(state.pairs.len(), SERVING_KEYS_CAP);
         assert_eq!(state.deadlines.len(), SERVING_KEYS_CAP);
     }
-    /// Review G3-04: a long BUSY counts once per catch-up cooldown, so a newcomer refused once
-    /// and then turned away by the cooldown twice is never held off past it; a device that
-    /// answers every dial with a long BUSY -- one that wiped the Space, say -- is held off longer
-    /// and longer, up to the `UNAUTHORIZED` floor. A short BUSY neither counts nor breaks the
-    /// run; any other end, or a healthy session, does.
+    /// Review G3-04, 0.0.1 test #63: every long BUSY in a row doubles the pair's wait from 5 s
+    /// up to `LONG_BUSY_CAP`, so a device that refuses every dial -- one that does not hold the
+    /// Space yet -- is not redialed every few seconds for good. A short BUSY neither counts nor
+    /// breaks the run; any other end, or a healthy session, does.
     #[test]
-    fn long_busy_runs_count_once_per_cooldown_and_grow_toward_unauthorized() {
-        use super::super::{
-            LONG_BUSY, SHORT_BUSY, SessionEnd, UNAUTHORIZED_RETRY, retry_after_end,
-        };
+    fn long_busy_runs_back_off_exponentially_up_to_the_cap() {
+        use super::super::{LONG_BUSY, LONG_BUSY_CAP, SHORT_BUSY, SessionEnd, retry_after_end};
         let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
         let (long, short) = (SessionEnd::Busy(LONG_BUSY), SessionEnd::Busy(SHORT_BUSY));
         let start = Instant::now();
@@ -741,30 +738,27 @@ mod tests {
             retry_after_end(book, key, end, healthy, floor, now);
             book.get(&key).unwrap().next_attempt_at - now
         };
-        // The newcomer: refused, then the 30 s cooldown twice, then a progress BUSY.
         let mut book = RetryBook::default();
-        for at in [0, 5, 10, 15] {
-            assert!(
-                end(&mut book, long, false, at) <= Duration::from_secs(30),
-                "{at}"
+        let mut at = 0;
+        for n in 0..10_u32 {
+            let wait = end(&mut book, long, false, at);
+            let floor = (Duration::from_secs(5) * 2_u32.pow(n)).min(LONG_BUSY_CAP);
+            assert!(wait >= floor && wait <= floor + floor / 10, "{n} {wait:?}");
+            assert_eq!(
+                book.get(&key).unwrap().attempts,
+                0,
+                "the general backoff never grows"
             );
+            at += wait.as_secs() + 1;
         }
-        assert!(end(&mut book, short, false, 31) <= Duration::from_secs(30));
-        // The wiped device: a long BUSY every 40 s.
-        let mut book = RetryBook::default();
-        let waits: Vec<_> = (0..10)
-            .map(|n| end(&mut book, long, false, 40 * n))
-            .collect();
-        assert!(waits[2] >= Duration::from_secs(10), "{waits:?}");
-        assert!(waits[5] >= Duration::from_secs(80), "{waits:?}");
-        assert!(waits[9] >= UNAUTHORIZED_RETRY && waits[9] < UNAUTHORIZED_RETRY * 2);
         // A short BUSY keeps its own floor and the run.
-        assert!(end(&mut book, short, false, 400) <= Duration::from_secs(60));
-        assert!(end(&mut book, long, false, 440) >= UNAUTHORIZED_RETRY);
+        assert!(end(&mut book, short, false, at) <= Duration::from_secs(1));
+        assert!(end(&mut book, long, false, at + 1) >= LONG_BUSY_CAP);
         // Any other end breaks the run, and so does a healthy session.
-        end(&mut book, SessionEnd::Transport, false, 480);
-        assert!(end(&mut book, long, false, 520) <= Duration::from_secs(60));
-        end(&mut book, long, true, 560);
+        end(&mut book, SessionEnd::Transport, false, at + 2);
+        let (wait, first) = (end(&mut book, long, false, at + 3), Duration::from_secs(5));
+        assert!(wait >= first && wait <= first + first / 10, "{wait:?}");
+        end(&mut book, long, true, at + 4);
         assert_eq!(book.get(&key).unwrap().long_busy, Default::default());
     }
 
@@ -800,8 +794,9 @@ mod tests {
         assert_eq!(book.get(&key).unwrap().attempts, 0);
     }
 
-    /// A catch-up's BUSY, short or long, has the pair redial at its hint, with a little jitter,
-    /// and never grows its general backoff; any other end still does.
+    /// A catch-up's BUSY, short or long, has the pair redial no sooner than its hint -- a short
+    /// one at it, with a little jitter -- and never grows its general backoff; any other end
+    /// still does.
     #[test]
     fn a_catch_up_busy_redials_at_its_hint_without_growing_the_backoff() {
         use super::super::{LONG_BUSY, SHORT_BUSY, SessionEnd, retry_after_end};
@@ -821,7 +816,10 @@ mod tests {
                 let retry = *book.get(&key).unwrap();
                 assert_eq!(retry.attempts, 0, "the backoff never grows");
                 let wait = retry.next_attempt_at - now;
-                assert!(wait >= hint && wait <= hint + hint / 10, "{wait:?}");
+                assert!(wait >= hint, "{wait:?}");
+                if hint == SHORT_BUSY {
+                    assert!(wait <= hint + hint / 10, "{wait:?}");
+                }
             }
         }
         // Other ends keep the general backoff: a protocol close, a transport failure.

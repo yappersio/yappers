@@ -561,8 +561,8 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         }),
         "every attempt of N's asks a redial in 500 ms: {ends:?}"
     );
-    // N's runtime reaps each catch-up's BUSY as its session's end: the cooldown's long ones
-    // count once toward its long BUSY run, the short ones not at all.
+    // N's runtime reaps each catch-up's BUSY as its session's end: each of the cooldown's long
+    // ones counts toward its long BUSY run, whose waits double, the short ones not at all.
     let runs: Vec<_> = crate::scoped_room::session_runtime::LONG_BUSY_RUNS
         .lock()
         .unwrap()
@@ -576,11 +576,7 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         .count();
     if cooled_down {
         assert!(refusals >= 1, "{ends:?}");
-        assert!(
-            runs.iter().any(|(_, streak)| *streak == 1)
-                && runs.iter().all(|(_, streak)| *streak <= 1),
-            "{runs:?}"
-        );
+        assert!(runs.iter().any(|(_, streak)| *streak >= 1), "{runs:?}");
     } else {
         assert!(runs.iter().all(|(_, streak)| *streak == 0), "{runs:?}");
     }
@@ -2318,4 +2314,27 @@ async fn catch_up_failures_are_bounded_per_room_by_eviction_and_success_has_no_c
     success.cool_down = false;
     drop(success);
     assert!(book.0.lock().unwrap().rooms.is_empty());
+}
+
+/// 0.0.1 test #63: a pair's BUSY refusal is logged once per change of its reason, not once per
+/// attempt: a cooldown's refusal repeats the one that started it, and any other end forgets it.
+#[test]
+fn a_pair_refusal_is_noted_once_per_change_of_reason() {
+    let book = CatchUps::default();
+    let (room, peer) = (RoomId::from_bytes([1; 32]), AccountId::from_bytes([2; 32]));
+    let note = |recovered| book.note_refusal(room, peer, recovered);
+    assert_eq!(
+        note(Recovered::Refused("holds_nothing")),
+        Some("holds_nothing")
+    );
+    assert_eq!(note(Recovered::Refused("pair_cooldown")), None);
+    assert_eq!(note(Recovered::Refused("holds_nothing")), None);
+    assert_eq!(note(Recovered::Refused("deadline")), Some("deadline"));
+    assert_eq!(note(Recovered::Progress), None);
+    assert_eq!(note(Recovered::Refused("deadline")), Some("deadline"));
+    let other = AccountId::from_bytes([3; 32]);
+    assert_eq!(
+        book.note_refusal(room, other, Recovered::Refused("deadline")),
+        Some("deadline")
+    );
 }

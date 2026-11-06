@@ -9,7 +9,6 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobilePublicProfile } from "../../mobile/MobilePersonCard";
-import { shortId } from "../../shared/format/shortId";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { recentPress } from "../../shared/ui/motion/morphOrigin";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -17,7 +16,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
-import { contactDisplayName, useKnownMemberNames } from "../people/personName";
+import { contactDisplayName, unnamedContactName, useKnownMemberNames } from "../people/personName";
 import { ProfileSummary } from "./ProfileSummary";
 
 /**
@@ -63,8 +62,9 @@ export function PersonProfileModal({
   const friend = contact?.state === "accepted" ? contact : null;
   const name =
     contact !== null
-      ? contactDisplayName(contact, memberNames)
-      : (memberNames.get(peerAccountId) ?? shortId(peerAccountId));
+      ? contactDisplayName(contact, memberNames, messages)
+      : (memberNames.get(peerAccountId) ??
+        unnamedContactName({ accountId: peerAccountId, state: "pending" }, messages));
   const shown = presenceOf(peerAccountId, friend?.profile?.status ?? null);
   // The card grows out of the name or row the reader pressed (a container transform).
   const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);

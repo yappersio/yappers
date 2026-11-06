@@ -189,6 +189,8 @@ pub(crate) enum PairingFailureSnapshot {
     /// refused, and the attempt was discarded once, in `hub_app`.
     DeviceLimit,
     Interrupted,
+    /// 0.0.1 test #80: a device refused part of the catch-up; resuming retries it.
+    SyncRefused,
     Failed,
 }
 

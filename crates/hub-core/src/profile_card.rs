@@ -15,6 +15,11 @@ use crate::{
 /// current [`ProfileCard`] to each accepted contact under.
 pub const PROFILE_CARD_CONTENT_TYPE: &str = "application/vnd.hub.profile-card.v1";
 
+/// Test round 0.0.1 #58: the friend-packet content type an accepted contact asks for this
+/// account's current [`ProfileCard`] under, when it holds none or a stale one. Its body is
+/// empty; the answer is the card, sent as any other under [`PROFILE_CARD_CONTENT_TYPE`].
+pub const PROFILE_CARD_REQUEST_CONTENT_TYPE: &str = "application/vnd.hub.profile-card-request.v1";
+
 extensions! {
     /// A profile card's extension region (P-FORWARD-COMPAT).
     pub struct ProfileCardExt {

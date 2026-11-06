@@ -10,7 +10,8 @@
 //! [`ProfilePublicationRuntime`] publishes as it starts and on every `AccountProjection`
 //! invalidation of the local account (a burst is one pass); when the profile revision moved,
 //! it also keeps the profile photo for Space members and announces the redacted card. A
-//! contact whose card did not queue backs off. Nothing polls.
+//! contact whose card did not queue backs off. Nothing polls. Beside it runs the worker that
+//! asks friends for their own missing cards (`crate::profile_card_asks`).
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -228,6 +229,7 @@ struct PublicationPayload {
 pub(crate) struct ProfilePublicationRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
+    asks: JoinHandle<()>,
 }
 
 impl ProfilePublicationRuntime {
@@ -241,14 +243,22 @@ impl ProfilePublicationRuntime {
         blobs: Option<FilesystemBlobStore>,
     ) -> Self {
         let cancel = CancellationToken::new();
+        let asks = crate::profile_card_asks::spawn(
+            Arc::clone(&app),
+            account_id,
+            Arc::clone(&device),
+            cancel.clone(),
+        );
         let join = tokio::spawn(run(app, account_id, device, blobs, cancel.clone()));
-        Self { cancel, join }
+        Self { cancel, join, asks }
     }
 
-    /// Stops the runtime and awaits its task.
+    /// Stops the runtime and awaits its tasks.
     pub(crate) async fn shutdown(self) -> Result<(), JoinError> {
         self.cancel.cancel();
-        self.join.await
+        let published = self.join.await;
+        let asked = self.asks.await;
+        published.and(asked)
     }
 }
 

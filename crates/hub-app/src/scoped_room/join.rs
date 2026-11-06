@@ -421,10 +421,11 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             peer_account_id,
             link.remote().endpoint_id(),
             opening,
-            // A Space this device just joined and holds nothing of yet is its own: the issuer it
-            // joined through, dialing it while its history is on the way, brings it with no
-            // proof to give first. Anyone else, or once the history came, proves first.
-            !brings_a_fresh_join(&app, room_id, peer_account_id)? || blind,
+            // A Space this device holds nothing of yet but is in -- just joined, or listed by
+            // the account's directory on a restored or new device -- takes its history from
+            // the peer with no proof to give first. Anyone else, or once the history came,
+            // proves first.
+            !brings_awaited_history(&app, room_id, peer_account_id)? || blind,
             blind,
         )
         .await?;
@@ -1668,14 +1669,24 @@ async fn run_link_issuer_join(
     Ok(LinkIssuerOutcome::Joined)
 }
 
-/// Whether `peer` dials this device for `room` as the issuer it just joined through, while it
-/// holds nothing of the Space yet ([`super::registry::ScopedRoomRuntime::note_joining`]).
-fn brings_a_fresh_join(
+/// Whether `peer` dials this device for `room` while this device holds nothing of the Space
+/// yet and awaits its history: as the issuer it just joined through
+/// ([`super::registry::ScopedRoomRuntime::note_joining`]), or as anyone while the account's
+/// Space directory lists the Space -- a device restored from the recovery words, or added to
+/// the account, whose sibling devices are gone or offline (0.0.1 test #63). The room id is
+/// derived from the genesis and every operation is verified, so a peer can bring only the
+/// Space's genuine history.
+fn brings_awaited_history(
     app: &Arc<HubApp>,
     room: RoomId,
     peer: AccountId,
 ) -> Result<bool, ScopedJoinError> {
-    if app.scoped_room_runtime.joining_issuer(room) != Some(peer) {
+    let awaited = app.scoped_room_runtime.joining_issuer(room) == Some(peer)
+        || app
+            .scoped_rooms()
+            .space_directory()
+            .is_ok_and(|directory| super::space_directory::directory_lists(&directory, room));
+    if !awaited {
         return Ok(false);
     }
     Ok(governance::state(app, room)?
@@ -1714,6 +1725,19 @@ async fn recover_member_opening(
         Recovered::Refused(_) => JOIN_WORK_BUSY_RETRY_AFTER_MS,
     };
     super::join_catch_up::note_ended(app, peer, recovered, retry_after_ms);
+    if let Some(reason) = app
+        .scoped_room_runtime
+        .join_catch_ups
+        .note_refusal(room, peer, recovered)
+    {
+        tracing::info!(
+            ?room,
+            ?peer,
+            reason,
+            retry_after_ms,
+            "scoped session: answering a peer's session busy for now"
+        );
+    }
     write_close_retry(send, RoomScopedCloseCode::BUSY, retry_after_ms).await?;
     linger(recv).await;
     Ok(retry_after_ms)

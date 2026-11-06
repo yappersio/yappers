@@ -12,13 +12,21 @@ import { buildSpaceChannelRoute, buildSpaceRoute, productLocationState } from ".
 import { NavSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { useSwitcherItems } from "../../app/shell/SwitcherHost";
 import { switcherSpaceOrder } from "../../app/shell/switcherModel";
+import {
+  openSyncingSpaceStatus,
+  SyncingSpaceActions,
+  SyncingSpaceSummary,
+  useSyncingSpaceActions,
+} from "../../app/shell/SyncingSpaceDialog";
+import { syncingSpaceName } from "../../app/shell/syncingSpaceModel";
 import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
 import { useSpaceTravel } from "../../app/shell/spaceTravel";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedDashboardChannel, ScopedDashboardParticipant } from "../../bridge/scopedSpacesDashboardBridge";
+import type { ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
-import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -39,7 +47,8 @@ import { filterScopedDashboardSpaces, recentScopedDashboardChannels, sortScopedD
 import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
 import { joinScopedVoiceChannel } from "./scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
-import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
+import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { ScopedPendingJoinsList } from "./ScopedPendingJoinsList";
 
 const SORTS: readonly ScopedDashboardSort[] = ["activity", "name", "unread", "dock"];
@@ -90,6 +99,15 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   const ordered = useMemo(() => sortScopedDashboardSpaces(eligible, sort, dockOrder, localeTag),
     [dockOrder, eligible, localeTag, sort]);
   const shown = useMemo(() => filterScopedDashboardSpaces(ordered, query, localeTag), [ordered, query, localeTag]);
+  // 0.0.1 test #75: the Spaces still being fetched follow, by their backup's name.
+  const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const standIn = messages.shell.switcher.syncingSpace;
+  const syncing = useMemo(() => {
+    const all = listEntry?.kind === "spaceList" ? listEntry.syncing : [];
+    const needle = query.trim().toLocaleLowerCase(localeTag);
+    return needle === "" ? all
+      : all.filter((entry) => syncingSpaceName(entry, standIn).toLocaleLowerCase(localeTag).includes(needle));
+  }, [listEntry, localeTag, query, standIn]);
   const travel = useSpaceTravel();
   const connected = useScopedVoiceStore((state) => state.accountId === accountId ? state.voice?.channel ?? null : null);
   const pending = useScopedVoiceStore((state) => state.accountId === accountId ? state.pending : null);
@@ -176,6 +194,9 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
         {shown.map((space) => mobile ? <MobileSpaceRow key={space.spaceId} accountId={accountId} space={space} /> :
           <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
             contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
+        {syncing.map((entry) => mobile
+          ? <MobileSyncingSpaceRow key={entry.spaceId} accountId={accountId} entry={entry} />
+          : <DashboardSyncingCard key={entry.spaceId} accountId={accountId} entry={entry} />)}
       </ul>
       <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-feedback">
         {voiceError !== null && <span data-type="caption">{text.errorMessage(voiceError)}</span>}
@@ -312,6 +333,60 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
       </section>}
       </div>
     </article>
+  </li>;
+}
+
+/** A Space still being fetched (0.0.1 test #75): its state and actions, never a dead card. */
+function DashboardSyncingCard({ accountId, entry }: { accountId: string; entry: ScopedSyncingSpace }) {
+  const { messages } = useI18n();
+  const actions = useSyncingSpaceActions();
+  const place = useSpaceArt(entry.spaceId);
+  const name = syncingSpaceName(entry, messages.shell.switcher.syncingSpace);
+  const label = messages.shell.switcher.spaceItem(name, [messages.shell.syncingSpace.state[entry.state]]);
+  return <li data-scope="spaces-dashboard" data-part="card" data-state="syncing" data-space-id={entry.spaceId}
+    className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-card">
+    <HubContextMenu label={label} items={actions.menuEntries(accountId, entry.spaceId, name)}
+      renderTarget={(targetProps) => <article {...targetProps}>
+        <button type="button" data-scope="spaces-dashboard" data-part="space-link" aria-label={label}
+          onClick={(event) => openSyncingSpaceStatus(accountId, entry.spaceId, event.currentTarget)}
+          className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-space-link">
+          <DashboardBanner id={place.id} />
+          <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
+            <ScopedSpaceAvatar spaceId={entry.spaceId} name={name} avatar={null} size="large" />
+            <HubTooltip kind="truncation" label={name}><h2 data-type="panel-title"
+              data-user-text={entry.name === null ? undefined : ""}>{name}</h2></HubTooltip>
+          </span>
+        </button>
+        <div data-scope="spaces-dashboard" data-part="body" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-body">
+          <SyncingSpaceSummary entry={entry} />
+          <div data-scope="spaces-dashboard" data-part="syncing-actions"
+            className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-syncing-actions">
+            <SyncingSpaceActions entry={entry} name={name} />
+          </div>
+        </div>
+      </article>} />
+  </li>;
+}
+
+/** The phone's row of a Space still being fetched: its name and state; it opens its status. */
+function MobileSyncingSpaceRow({ accountId, entry }: { accountId: string; entry: ScopedSyncingSpace }) {
+  const { messages } = useI18n();
+  const actions = useSyncingSpaceActions();
+  const name = syncingSpaceName(entry, messages.shell.switcher.syncingSpace);
+  const state = messages.shell.syncingSpace.state[entry.state];
+  return <li className="mobile-space-row" data-space-id={entry.spaceId} data-state="syncing">
+    <HubContextMenu label={messages.shell.switcher.spaceItem(name, [state])}
+      items={actions.menuEntries(accountId, entry.spaceId, name)} renderTarget={(targetProps) => (
+        <button type="button" {...targetProps} className="mobile-list-row"
+          onClick={(event) => openSyncingSpaceStatus(accountId, entry.spaceId, event.currentTarget)}>
+          <ScopedSpaceAvatar spaceId={entry.spaceId} name={name} avatar={null} size="large" />
+          <span className="mobile-space-row-copy mobile-list-copy">
+            <strong className="mobile-list-name" data-user-text={entry.name === null ? undefined : ""}>{name}</strong>
+            <small className="mobile-list-secondary">{state}</small>
+          </span>
+          <span className="mobile-list-tail"><ChevronRight size={18} aria-hidden="true" /></span>
+        </button>
+      )} />
   </li>;
 }
 

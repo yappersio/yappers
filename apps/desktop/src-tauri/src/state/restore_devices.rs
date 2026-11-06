@@ -5,7 +5,10 @@
 //! progress and, once it installed a copy, applies that copy's native settings and hands the
 //! webview its documents, as an import from a file does (`account_state_import.rs`). The
 //! webview then finishes the import with `finish_account_backup_import`.
-use hub_app::{OwnDeviceReview, RestoreBackupSearchStatus};
+use hub_app::{
+    OwnDeviceReview, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
+    RestoreBackupSearchStatus,
+};
 use serde::Serialize;
 
 use super::account_state_import::FrontendPreferencesResponse;
@@ -33,6 +36,13 @@ pub enum RestoreBackupSearchResponse {
         holder_name: Option<String>,
         version: String,
         found_at_ms: u64,
+        /// #64: when the copy was made and what it holds; `null` when unreadable here.
+        preview: Option<RestoreBackupPreviewResponse>,
+    },
+    /// #59: the person asked a friend directly; `phase` is connecting, found or restoring.
+    Asking {
+        holder_name: Option<String>,
+        phase: &'static str,
     },
     Installed {
         version: String,
@@ -51,6 +61,33 @@ pub enum RestoreBackupSearchResponse {
     Ended {
         installed: bool,
     },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupPreviewResponse {
+    created_at_ms: Option<u64>,
+    contacts: usize,
+    spaces: usize,
+}
+
+impl From<RestoreBackupPreview> for RestoreBackupPreviewResponse {
+    fn from(preview: RestoreBackupPreview) -> Self {
+        Self {
+            created_at_ms: preview.created_at_ms,
+            contacts: preview.contacts,
+            spaces: preview.spaces,
+        }
+    }
+}
+
+/// #59: what a direct ask of a friend for the backup ended with, and the search after it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupAskResponse {
+    /// installed, no_copy, unreachable, needs_unlock, not_restored or invalid_code.
+    outcome: &'static str,
+    status: RestoreBackupSearchResponse,
 }
 
 #[derive(Debug, Serialize)]
@@ -117,12 +154,24 @@ impl DesktopState {
                 holder_name,
                 version,
                 found_at_ms,
+                preview,
             }) => RestoreBackupSearchResponse::ConfirmInstall {
                 holder_account: holder_account.map(|account| encode_id(account.as_bytes())),
                 holder_name,
                 version: version.to_string(),
                 found_at_ms,
+                preview: preview.map(Into::into),
             },
+            Some(RestoreBackupSearchStatus::Asking { holder_name, phase }) => {
+                RestoreBackupSearchResponse::Asking {
+                    holder_name,
+                    phase: match phase {
+                        RestoreAskPhase::Connecting => "connecting",
+                        RestoreAskPhase::Found => "found",
+                        RestoreAskPhase::Restoring => "restoring",
+                    },
+                }
+            }
             Some(RestoreBackupSearchStatus::Installed {
                 version,
                 contacts,
@@ -224,6 +273,66 @@ impl DesktopState {
             self.app.decline_restore_backup();
         }
         self.restore_backup_search().await
+    }
+
+    /// #59 "Get your backup from a trusted friend": asks the friend named by `code` (a short or
+    /// permanent friend code) or the known friend `account_id` directly, and installs the copy.
+    pub async fn ask_friend_for_restore_backup(
+        &self,
+        code: Option<String>,
+        account_id: Option<String>,
+    ) -> Result<RestoreBackupAskResponse, DesktopStateError> {
+        self.require_app_unlocked()?;
+        let client = self.short_code_client().await?;
+        let outcome = match (code, account_id) {
+            (Some(code), _) => {
+                match client
+                    .ask_restore_backup_by_code(code.trim(), super::now_ms()?)
+                    .await
+                {
+                    Ok(outcome) => Some(outcome),
+                    Err(error) => {
+                        tracing::info!(
+                            ?error,
+                            "restore: the friend code for the backup ask did not resolve"
+                        );
+                        None
+                    }
+                }
+            }
+            (None, Some(account_id)) => {
+                let holder = super::scoped_spaces::decode_hex_32(&account_id)
+                    .map(hub_core::ids::AccountId::from_bytes)
+                    .ok_or(DesktopStateError::InvalidAccountId)?;
+                Some(client.ask_restore_backup_from(holder, None).await)
+            }
+            (None, None) => return Err(DesktopStateError::InvalidAccountId),
+        };
+        let outcome = match outcome {
+            None => "invalid_code",
+            Some(RestoreBackupAskOutcome::Installed) => "installed",
+            Some(RestoreBackupAskOutcome::NoCopy) => "no_copy",
+            Some(RestoreBackupAskOutcome::Unreachable) => "unreachable",
+            Some(RestoreBackupAskOutcome::NeedsUnlock) => "needs_unlock",
+            Some(RestoreBackupAskOutcome::NotRestored) => "not_restored",
+        };
+        Ok(RestoreBackupAskResponse {
+            outcome,
+            status: self.restore_backup_search().await?,
+        })
+    }
+
+    /// Whether this account was restored from its recovery words on this device: the Settings
+    /// entry "Get your backup from a trusted friend" shows only then.
+    pub fn restore_backup_available(&self) -> Result<bool, DesktopStateError> {
+        self.require_app_unlocked()?;
+        Ok(self
+            .app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Restored))
     }
 
     pub fn skip_restore_backup_search(&self) -> Result<(), DesktopStateError> {

@@ -170,17 +170,25 @@ export function spaceHandlers(context) {
         spaces: state.spaces
           .filter((space) => findMember(space, local) !== null)
           .map((space) => spaceSummary(space, local)),
-        // Plan slice S37f: the preview world holds every Space it lists, so
-        // it is fetching none.
-        syncing: [],
+        // Plan slice S37f, 0.0.1 test #75: the Spaces still being fetched,
+        // only in the `syncing-space` scenario.
+        syncing: state.syncing.map((entry) => ({ ...entry })),
       };
     },
-    // Not part of `scoped_list_spaces` itself: its frozen bridge parser
-    // (`parseScopedSpaceListResponse`) is strict about its keys. A caller
-    // that wants the `syncing-space` scenario's placeholder rows
-    // (`ScopedSpaceListResponse.syncing`, planned) calls this alongside it.
-    scoped_syncing_spaces() {
-      return { syncing: state.syncing.map((entry) => ({ ...entry })) };
+    // 0.0.1 test #75: a retry marks the Space tried now; a removal drops it.
+    scoped_retry_syncing_space(args) {
+      const entry = state.syncing.find((space) => space.spaceId === args.spaceId);
+      if (entry === undefined) refuse("scoped_not_found");
+      entry.lastAttemptMs = Date.now();
+      context.invalidate(scope.spaceList());
+      return null;
+    },
+    scoped_remove_syncing_space(args) {
+      const index = state.syncing.findIndex((space) => space.spaceId === args.spaceId);
+      if (index === -1) refuse("scoped_not_found");
+      state.syncing.splice(index, 1);
+      context.invalidate(scope.spaceList());
+      return null;
     },
     scoped_create_space(args) {
       assertName(args.name);

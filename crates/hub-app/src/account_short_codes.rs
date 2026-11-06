@@ -32,11 +32,14 @@ impl AccountNetworkSupervisor {
     /// first call starts the registry and its republisher.
     pub fn short_code_client(&mut self) -> Result<AccountShortCodeClient, AccountShortCodeError> {
         let registry = self.short_code_registry()?;
-        let sessions = self.active_runtime()?.scoped_room_session_client();
+        let runtime = self.active_runtime()?;
+        let sessions = runtime.scoped_room_session_client();
+        let endpoint = runtime.endpoint().clone();
         Ok(AccountShortCodeClient {
             app: self.shared_app(),
             registry,
             sessions,
+            endpoint,
         })
     }
 
@@ -102,9 +105,68 @@ pub struct AccountShortCodeClient {
     app: Arc<HubApp>,
     registry: Arc<dyn ShortCodeRegistry>,
     sessions: ScopedRoomSessionClient,
+    /// The running endpoint, for a direct ask of a friend (#59).
+    endpoint: hub_net::IrohEndpoint,
 }
 
 impl AccountShortCodeClient {
+    /// #59 "Get your backup from a trusted friend" by the friend's code: resolves the code,
+    /// imports the friend's current devices and asks them directly for this restored
+    /// account's backup (see [`HubApp::ask_friend_for_restore_backup`]).
+    pub async fn ask_restore_backup_by_code(
+        &self,
+        input: &str,
+        now_ms: u64,
+    ) -> Result<crate::RestoreBackupAskOutcome, AccountShortCodeError> {
+        let ResolvedShortCode::FriendInvite {
+            invite,
+            display_name,
+            ..
+        } = self.resolve(input, now_ms).await?
+        else {
+            return Err(ShortCodeUseError::TicketMalformed.into());
+        };
+        let local = self
+            .app
+            .store()
+            .local_identity()
+            .map_err(|_| ShortCodeUseError::Unreachable)?
+            .ok_or(ShortCodeUseError::Unreachable)?
+            .account_id();
+        let holder = match crate::friend_code_resolution::import_friend_invite_on_endpoint(
+            &self.app,
+            &self.endpoint,
+            local,
+            &invite,
+        )
+        .await
+        {
+            Ok(resolved) => resolved.imported().account_id(),
+            Err(error) => {
+                tracing::info!(
+                    ?error,
+                    "restore: the friend's code named no reachable account"
+                );
+                return Ok(crate::RestoreBackupAskOutcome::Unreachable);
+            }
+        };
+        Ok(self
+            .app
+            .ask_friend_for_restore_backup(&self.endpoint, holder, display_name)
+            .await)
+    }
+
+    /// #59: asks the known friend `holder` directly for this restored account's backup.
+    pub async fn ask_restore_backup_from(
+        &self,
+        holder: AccountId,
+        holder_name: Option<String>,
+    ) -> crate::RestoreBackupAskOutcome {
+        self.app
+            .ask_friend_for_restore_backup(&self.endpoint, holder, holder_name)
+            .await
+    }
+
     /// The short friend code as of `now_ms`, with `invite` (a fresh friend
     /// invite) published under it: the kept code while enough of it is
     /// left, else a new one. It returns once the registry holds the short

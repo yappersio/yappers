@@ -1614,6 +1614,25 @@ pub async fn confirm_restore_backup(
     result.map_err(Into::into)
 }
 
+/// #59: asks a trusted friend (by friend code or known account) directly for the backup.
+#[tauri::command]
+pub async fn ask_friend_for_restore_backup(
+    code: Option<String>,
+    account_id: Option<String>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::RestoreBackupAskResponse, CommandError> {
+    let result = state.ask_friend_for_restore_backup(code, account_id).await;
+    emit_revision(&app, state.revision());
+    result.map_err(Into::into)
+}
+
+/// #59: whether the Settings entry for the trusted friend's backup shows.
+#[tauri::command]
+pub fn restore_backup_available(state: State<'_, DesktopState>) -> Result<bool, CommandError> {
+    state.restore_backup_available().map_err(Into::into)
+}
+
 /// #32: "Continue without backup".
 #[tauri::command]
 pub fn skip_restore_backup_search(state: State<'_, DesktopState>) -> Result<(), CommandError> {

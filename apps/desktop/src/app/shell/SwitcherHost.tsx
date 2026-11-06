@@ -8,7 +8,8 @@ import { useDockActions } from "./useDockActions";
 // `join` go to the Spaces route with an intent.
 // Its context menu (and Shift+F10) pins, moves, groups, mutes and leaves,
 // through the Dock document's existing actions, the device's notification
-// preferences and the moderation confirmation; a pointer drag moves docked
+// preferences and the moderation confirmation; a Space still syncing opens its
+// status, and its menu tries it again or leaves it (SyncingSpaceDialog.tsx); a pointer drag moves docked
 // Spaces and folders (switcherDrag.ts: beside an item, into a folder, onto a
 // Space to make a folder, or to the end), marking the drop target as it goes. A skin with more Spaces
 // than it can show scrolls them, with `create` and `join` pinned after the
@@ -71,6 +72,7 @@ import { buildSwitcherItems, type SpaceFacts, type SwitcherItem } from "./switch
 import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { useSwitcherFit } from "./useSwitcherFit";
+import { openSyncingSpaceStatus, SyncingSpaceDialog, useSyncingSpaceActions } from "./SyncingSpaceDialog";
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
@@ -216,6 +218,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const travel = useSpaceTravel();
   const prepareSpace = usePrepareSpace();
   const confirm = useConfirm();
+  const syncingActions = useSyncingSpaceActions();
   const mirrors = useMirrorControls(accountId);
   const openModal = useUtilityStore((state) => state.openModal);
   const folders = useUiLayoutStore((state) => state.document?.dock.folders ?? null);
@@ -323,8 +326,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       }
       switch (item.kind) {
         case "space":
-          // A syncing Space has nothing to show until it arrives.
+          // A syncing Space has nothing to show until it arrives: it says how it is getting on.
           if (item.syncing === null) travel({ spaceId: item.spaceId, origin, keyboard: viaKeyboard });
+          else openSyncingSpaceStatus(accountId, item.spaceId, element ?? origin ?? null);
           return;
         case "group":
           setExpanded((previous) => {
@@ -366,7 +370,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         },
       ];
     }
-    if (item.kind !== "space" || item.syncing !== null) return [];
+    if (item.kind !== "space") return [];
+    if (item.syncing !== null) return syncingActions.menuEntries(accountId, item.spaceId, item.name);
     const store = uiLayoutStore.getState();
     const entries: HubMenuEntry[] = [
       item.pinned
@@ -614,7 +619,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     kind: "submenu", id: item.id, label: itemName(item), items: item.children.map(switcherMenuEntry),
   } : item.kind === "space" ? {
     kind: "radio-group", id: item.id, label: messages.shell.regions.switcher, labelHidden: true,
-    value: currentId ?? "", items: [{ value: item.id, label: itemName(item), disabled: item.syncing !== null }],
+    value: currentId ?? "", items: [{ value: item.id, label: itemName(item) }],
     onValueChange: () => activate(item, root.current?.getBoundingClientRect(), true, root.current),
   } : {
     id: item.id, label: labelFor(item),
@@ -764,6 +769,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
           onClose={() => setMenu(null)}
         />
       )}
+      <SyncingSpaceDialog accountId={accountId} />
       {artTarget !== null && artTarget.accountId === accountId && (
         <FolderArtDialog key={`${accountId}:${artTarget.folderId}`} accountId={accountId} folderId={artTarget.folderId}
           onClose={() => setArtTarget(null)} />

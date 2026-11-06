@@ -1360,18 +1360,22 @@ describe("preview scenarios", () => {
     );
   });
 
-  it("shows two placeholder Spaces still syncing only in the syncing-space scenario", async () => {
+  it("lists Spaces still being fetched only in the syncing-space scenario, and retries and removes them", async () => {
     const plain = installScenario("default");
-    expect(await plain.backend.invoke("scoped_syncing_spaces")).toEqual({ syncing: [] });
+    expect(((await plain.backend.invoke("scoped_list_spaces")) as { syncing: unknown[] }).syncing).toEqual([]);
 
     const { backend } = installScenario("syncing-space");
-    const { syncing } = (await backend.invoke("scoped_syncing_spaces")) as {
-      syncing: Array<{ spaceId: string; sinceMs: number; state: string }>;
-    };
-    expect(syncing.map((row) => row.state)).toEqual(["connecting", "noPeerReachable"]);
-    expect(syncing.every((row) => typeof row.sinceMs === "number" && row.spaceId.length === 64)).toBe(
-      true,
-    );
+    const list = async () => ((await backend.invoke("scoped_list_spaces")) as {
+      syncing: Array<{ spaceId: string; name: string | null; state: string; lastAttemptMs: number | null }>;
+    }).syncing;
+    const syncing = await list();
+    expect(syncing.map((row) => [row.name, row.state])).toEqual([
+      [null, "connecting"], ["Old Crew", "noPeerReachable"], ["Film Archive", "unreachable"],
+    ]);
+    await backend.invoke("scoped_retry_syncing_space", { spaceId: syncing[2].spaceId });
+    expect((await list())[2].lastAttemptMs).toBe(Date.now());
+    await backend.invoke("scoped_remove_syncing_space", { spaceId: syncing[1].spaceId });
+    expect((await list()).map((row) => row.name)).toEqual([null, "Film Archive"]);
     expect(buildPreviewWorld("syncing-space").defaultRoute).toBe("/spaces");
   });
 

@@ -35,7 +35,10 @@ import { BridgeValidationError } from "./commandErrors";
 //
 // ADR 0055 plan slice S37f: the Space list also names every Space the
 // account's directory lists that this device is still fetching from the
-// account's other devices or a member, with no name, since none is known yet.
+// account's other devices or a member. 0.0.1 test #75: it carries the name
+// the account's backup gave it, how long it has waited and how many members
+// can serve it; `scopedRetrySyncingSpace` tries it again now and
+// `scopedRemoveSyncingSpace` removes it from the account's Spaces.
 //
 // Plan slice T15: a new Space also gets a `general-chat` text channel and a
 // `general-voice` voice channel, made by the same command; when one of them
@@ -109,21 +112,31 @@ export interface ScopedSpaceSummary {
   updateRequired: boolean;
 }
 
-/** How this device is getting on with a Space it is still fetching. */
-export type ScopedSyncingState = "connecting" | "noPeerReachable";
+/**
+ * How this device is getting on with a Space it is still fetching: `connecting` while a device
+ * or member is being reached, `noPeerReachable` while none is, `unreachable` once none was for a
+ * day since this device first listed it.
+ */
+export type ScopedSyncingState = "connecting" | "noPeerReachable" | "unreachable";
 
 export const SCOPED_SYNCING_STATES: readonly ScopedSyncingState[] = [
   "connecting",
   "noPeerReachable",
+  "unreachable",
 ];
 
-/** A Space the account belongs to that this device holds nothing of yet; it shows no name. */
+/** A Space the account belongs to that this device holds nothing of yet. */
 export interface ScopedSyncingSpace {
   spaceId: string;
+  /** The name the account's backup gave it; `null` without one. */
+  name: string | null;
   /** When the account's directory recorded the membership, in Unix milliseconds. */
   sinceMs: number;
-  /** `connecting` while a device or member is being reached; `noPeerReachable` while none is. */
   state: ScopedSyncingState;
+  /** When this device last tried to reach a member there; `null` while it never did. */
+  lastAttemptMs: number | null;
+  /** How many other members the account's directory names to fetch it from. */
+  knownMembers: number;
 }
 
 export interface ScopedSpaceListResponse {
@@ -284,11 +297,24 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
 
 function parseScopedSyncingSpace(value: unknown): ScopedSyncingSpace {
   const space = record(value, "Scoped syncing space");
-  exactKeys(space, ["spaceId", "sinceMs", "state"], "Scoped syncing space");
+  exactKeys(space, ["spaceId", "name", "sinceMs", "state", "lastAttemptMs", "knownMembers"],
+    "Scoped syncing space");
   assertScopedId(space.spaceId, "Scoped syncing space spaceId");
+  if (space.name !== null) assertNonEmptyString(space.name, "Scoped syncing space name");
   assertSafeCount(space.sinceMs, "Scoped syncing space sinceMs");
   assertClosedValue(space.state, SCOPED_SYNCING_STATES, "Scoped syncing space state");
-  return { spaceId: space.spaceId, sinceMs: space.sinceMs, state: space.state };
+  if (space.lastAttemptMs !== null) {
+    assertSafeCount(space.lastAttemptMs, "Scoped syncing space lastAttemptMs");
+  }
+  assertSafeCount(space.knownMembers, "Scoped syncing space knownMembers");
+  return {
+    spaceId: space.spaceId,
+    name: space.name,
+    sinceMs: space.sinceMs,
+    state: space.state,
+    lastAttemptMs: space.lastAttemptMs,
+    knownMembers: space.knownMembers,
+  };
 }
 
 function parseScopedSpaceListResponse(value: unknown): ScopedSpaceListResponse {
@@ -644,6 +670,18 @@ export async function scopedSetOnScreen(
 
 export async function scopedListSpaces(): Promise<ScopedSpaceListResponse> {
   return invoke<unknown>("scoped_list_spaces").then(parseScopedSpaceListResponse);
+}
+
+/** Tries `spaceId`, a Space this device is still fetching, again now (0.0.1 test #75). */
+export async function scopedRetrySyncingSpace(spaceId: string): Promise<void> {
+  assertScopedId(spaceId, "spaceId");
+  await invoke<unknown>("scoped_retry_syncing_space", { spaceId });
+}
+
+/** Removes `spaceId`, a Space this device is still fetching, from the account's Spaces (#75). */
+export async function scopedRemoveSyncingSpace(spaceId: string): Promise<void> {
+  assertScopedId(spaceId, "spaceId");
+  await invoke<unknown>("scoped_remove_syncing_space", { spaceId });
 }
 
 export async function scopedCreateSpace(name: string): Promise<ScopedCreateSpaceResponse> {

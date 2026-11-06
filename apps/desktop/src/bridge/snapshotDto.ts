@@ -160,7 +160,7 @@ function parsePairing(value: unknown): void {
   }
   if (state === "recovery" || state === "discard_required" || state === "failed") {
     assertClosedValue(pairing.reason,
-      ["timed_out", "source_unavailable", "device_limit", "interrupted", "failed"],
+      ["timed_out", "source_unavailable", "device_limit", "interrupted", "sync_refused", "failed"],
       "Pairing failure");
   }
   if (state === "recovery") {

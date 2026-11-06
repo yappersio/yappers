@@ -137,7 +137,10 @@
 //! Every message read carries the message's reaction chips and pinned flag
 //! (`super::reactions`, `super::pins`).
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use hub_core::{
     channel_message_payload::{
@@ -249,12 +252,17 @@ pub enum ScopedSyncingState {
 /// 0055 plan slices S37c and S37f, owner decision 61): it is being fetched
 /// from the account's other devices or a member. It shows no name, which
 /// only the Space's own state carries. `since_ms` is when the account's
-/// directory first recorded the membership.
+/// directory first recorded the membership; `last_attempt_ms` when this
+/// device last tried to reach a member there (`None` while it never did since
+/// its session runtime started); `known_members` how many other accounts the
+/// directory names as members to fetch it from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedSyncingSpace {
     pub room_id: RoomId,
     pub since_ms: u64,
     pub state: ScopedSyncingState,
+    pub last_attempt_ms: Option<u64>,
+    pub known_members: usize,
 }
 
 /// The Space's current avatar, summarised for a Space list/detail view (ADR
@@ -1207,15 +1215,22 @@ impl ScopedRoomUseCases {
             if shown || !needs_sync {
                 continue;
             }
-            let state = self
-                .app
-                .scoped_room_runtime
-                .bootstrap_state(room_id)
-                .unwrap_or(ScopedSyncingState::NoPeerReachable);
+            let report = self.app.scoped_room_runtime.bootstrap_report(room_id);
+            let known_members = directory
+                .entries()
+                .iter()
+                .filter(|listed| listed.room_id == room_id)
+                .flat_map(|listed| listed.bootstrap.as_slice())
+                .map(|(account_id, _)| *account_id)
+                .filter(|account_id| *account_id != local_account_id)
+                .collect::<BTreeSet<AccountId>>()
+                .len();
             syncing.push(ScopedSyncingSpace {
                 room_id,
                 since_ms: entry.joined_at_ms,
-                state,
+                state: report.map_or(ScopedSyncingState::NoPeerReachable, |report| report.state),
+                last_attempt_ms: report.and_then(|report| report.last_attempt_ms),
+                known_members,
             });
         }
         Ok(syncing)

@@ -54,8 +54,8 @@ export function MessagesNav({
   const peerTravel = usePeerTravel();
   const pinned = useMemo(() => pinnedContactIds(document), [document]);
   const entries = useMemo(
-    () => directMessageEntries(contacts, pinned, query, localeTag),
-    [contacts, localeTag, pinned, query],
+    () => directMessageEntries(contacts, pinned, query, localeTag, messages),
+    [contacts, localeTag, messages, pinned, query],
   );
   const acceptedCount = contacts.filter((contact) => contact.state === "accepted").length;
   const activePeer = active.type === "classic" ? active.peerAccountId : null;

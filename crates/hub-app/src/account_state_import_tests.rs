@@ -867,13 +867,14 @@ fn v5_stored_rebuild_trusts_corruption_but_record_ingress_rejects_without_writes
         decode_canonical_body(&root.open_account_backup(backup.bytes()).unwrap()).unwrap();
     snapshot.account_carry = BoundedVec::new(vec![corrupted.clone()]).unwrap();
     let evidence = app.backup_adoption_evidence(owner).unwrap();
+    let merge = || {
+        let (merged, left) = app.merge_backup_account_records(identity, &snapshot, Some(&evidence));
+        (merged, left.values().sum::<usize>())
+    };
     let before = app.store().persisted_rows_fingerprint().unwrap();
     // This is exactly the record-admission method called by adopt_account_backup;
     // the outer encrypted-file journal is outside the record acceptance boundary.
-    assert_eq!(
-        app.merge_backup_account_records(identity, &snapshot, Some(&evidence)),
-        (0, 1)
-    );
+    assert_eq!(merge(), (0, 1));
     assert_eq!(app.store().persisted_rows_fingerprint().unwrap(), before);
     let descriptor = AccountDocumentDescriptor::account_core_generation(owner, 1).unwrap();
     let verified = crate::rebuild_account_from_store_with_evidence(
@@ -918,10 +919,7 @@ fn v5_stored_rebuild_trusts_corruption_but_record_ingress_rejects_without_writes
         before_rebuild
     );
     // Even the same now-held bytes must not turn a fresh external record into trusted input.
-    assert_eq!(
-        app.merge_backup_account_records(identity, &snapshot, Some(&evidence)),
-        (0, 1)
-    );
+    assert_eq!(merge(), (0, 1));
     assert_eq!(
         app.store().persisted_rows_fingerprint().unwrap(),
         before_rebuild

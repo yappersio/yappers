@@ -1,0 +1,63 @@
+/* A Space this device is still fetching (0.0.1 test #75): its status dialog's body
+   (app/shell/SyncingSpaceDialog.tsx), and its card on the Spaces page. Type comes from the
+   `--hub-type-*` roles on each part's `data-type`; only layout and tone live here. */
+.hub-scope-syncing-space.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-syncing-space.hub-part-state {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-syncing-space.hub-part-root[data-state="unreachable"] .hub-part-state {
+  color: var(--hub-warning-ink);
+}
+
+.hub-scope-syncing-space.hub-part-explain {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-syncing-space.hub-part-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1) var(--hub-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--hub-text-tertiary);
+}
+
+/* Home's row of a Space being fetched is a button that opens its status. */
+.hub-scope-home-nav.hub-part-item[data-state="syncing"] button.hub-scope-nav-item.hub-part-root {
+  inline-size: 100%;
+  text-align: start;
+}
+
+/* The Spaces page's card of a Space being fetched: its cover opens the status; its actions sit
+   under the state, at the card's end. */
+.hub-scope-spaces-dashboard.hub-part-card[data-state="syncing"] button.hub-part-space-link {
+  inline-size: 100%;
+  text-align: start;
+}
+
+.hub-scope-spaces-dashboard.hub-part-syncing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+}
+
+.mobile-space-row[data-state="syncing"] > button.mobile-list-row {
+  inline-size: 100%;
+  text-align: start;
+}
+
+.hub-scope-spaces-dashboard.hub-part-card[data-state="syncing"] .hub-scope-spaces-dashboard.hub-part-body {
+  grid-template-columns: minmax(0, 1fr);
+}

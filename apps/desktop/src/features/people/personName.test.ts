@@ -2,6 +2,8 @@ import { shallow } from "zustand/shallow";
 import { describe, expect, it } from "vitest";
 
 import type { ContactSnapshot } from "../../bridge/backend";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
 import type { ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 
 import { contactDisplayName, contactKnownName, knownMemberNames, selectMemberEntries } from "./personName";
@@ -48,18 +50,21 @@ describe("the name People shows", () => {
   const memberNames = knownMemberNames({ "members:a": members({ [YUKI]: "Yuki Sato", [MERT]: "  " }) });
 
   it("takes a Space member's own name first for a blocked person", () => {
-    expect(contactDisplayName(contact("blocked", "Old name"), memberNames)).toBe("Yuki Sato");
+    expect(contactDisplayName(contact("blocked", "Old name"), memberNames, enCatalog)).toBe("Yuki Sato");
   });
 
-  it("then the contact's cached name, then the short id", () => {
-    expect(contactDisplayName(contact("blocked", "Old name"), new Map())).toBe("Old name");
-    expect(contactDisplayName(contact("blocked", null), new Map())).toBe("bbbbbbb\u2026bbbbb");
-    expect(contactDisplayName(contact("blocked", "  "), new Map())).toBe("bbbbbbb\u2026bbbbb");
+  it("then the contact's cached name, then a placeholder, never the raw id", () => {
+    const none = new Map<string, string>();
+    expect(contactDisplayName(contact("blocked", "Old name"), none, enCatalog)).toBe("Old name");
+    expect(contactDisplayName(contact("blocked", null), none, enCatalog)).toBe("Person BBBB");
+    expect(contactDisplayName(contact("blocked", "  "), none, enCatalog)).toBe("Person BBBB");
+    expect(contactDisplayName(contact("accepted", null), none, enCatalog)).toBe("Friend BBBB");
+    expect(contactDisplayName(contact("accepted", null), none, trCatalog)).toBe("Arkada\u015f BBBB");
   });
 
   it("keeps a friend's own profile name, the one the reader knows them by", () => {
-    expect(contactDisplayName(contact("accepted", "Yuki"), memberNames)).toBe("Yuki");
-    expect(contactDisplayName(contact("accepted", null), memberNames)).toBe("Yuki Sato");
+    expect(contactDisplayName(contact("accepted", "Yuki"), memberNames, enCatalog)).toBe("Yuki");
+    expect(contactDisplayName(contact("accepted", null), memberNames, enCatalog)).toBe("Yuki Sato");
   });
 
   it("collects member and voice names, skipping blank ones", () => {

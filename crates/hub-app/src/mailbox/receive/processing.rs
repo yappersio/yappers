@@ -33,6 +33,8 @@ pub(super) enum Action {
         delete: bool,
         placeholder: bool,
         profile: Option<Box<hub_core::profile_card::ProfileCard>>,
+        /// The friend asked for this account's profile card (#58).
+        profile_request: bool,
     },
     Receipt {
         peer: AccountId,
@@ -159,6 +161,8 @@ pub(super) fn receive(
                                         packet.content_type.as_str(),
                                     ),
                                 profile: profile.map(Box::new),
+                                profile_request: packet.content_type.as_str()
+                                    == hub_core::profile_card::PROFILE_CARD_REQUEST_CONTENT_TYPE,
                             })
                         });
                     if !retryable(&result) {

@@ -33,6 +33,10 @@ pub enum BackupBuddyStoreError {
     Rollback,
     #[error("backup version conflicts with the held copy")]
     Conflict,
+    /// #58/#59 data-loss rule: a newer copy from another device of the friend's account that is
+    /// far smaller than the held one (a restored, still empty account) never replaces it.
+    #[error("backup is much emptier than the held copy from another device")]
+    Emptier,
 }
 
 store_error_from_redb!(BackupBuddyStoreError);
@@ -91,6 +95,16 @@ pub struct BackupHolderCheck {
     pub backup_version: AccountBackupVersion,
     pub ciphertext_hash: [u8; 32],
     pub verified_at_ms: u64,
+}
+
+/// #58/#59: whether `incoming` would replace `held` with a much emptier copy written by
+/// another device of the same account: a device restored from the recovery words without its
+/// backup. The friend's copy stays until the owner revokes and grants trust again (which
+/// drops it), or until that device's backup is as rich again (after it installed the copy).
+#[must_use]
+pub fn is_emptier_replacement(held: &HeldBackupMeta, incoming: &HeldBackupMeta) -> bool {
+    incoming.backup_version.author_device_id != held.backup_version.author_device_id
+        && u64::from(incoming.file_len).saturating_mul(2) < u64::from(held.file_len)
 }
 
 pub struct BackupBuddyRepository<'store> {
@@ -249,6 +263,9 @@ impl BackupBuddyRepository<'_> {
                         return Err(BackupBuddyStoreError::Conflict);
                     }
                     return Ok(HoldOutcome::AlreadyHeld);
+                }
+                Some(held) if owner != local && is_emptier_replacement(&held, &incoming) => {
+                    return Err(BackupBuddyStoreError::Emptier);
                 }
                 Some(_) | None => {}
             }

@@ -4527,11 +4527,23 @@ impl ScopedRoomUseCases {
             .invalidate_account(peer_account_id);
         persisted?;
         let stamp_after = store.peer_account_authority_stamp(local_account_id, peer_account_id)?;
-        if stamp_before.ok().as_ref() != Some(&stamp_after) {
+        let stamp_before = stamp_before.ok();
+        if stamp_before.as_ref() != Some(&stamp_after) {
             self.app
                 .scoped_room_runtime
                 .authority_changes()
                 .publish(peer_account_id);
+        }
+        // 0.0.1 test #66: the session moved governance this device already held -- a device
+        // the peer added, or restored its account on -- so a contact's stored card and routes
+        // are refreshed now, as a friend packet that moves it does, not at the next start.
+        if stamp_before.is_some_and(|before| before.has_governance() && before != stamp_after) {
+            tracing::info!(
+                peer = ?peer_account_id,
+                "scoped room: a member's account authority changed; refreshing its routes"
+            );
+            self.app
+                .notify_network_route_peer_changed(local_account_id, peer_account_id);
         }
         Ok(())
     }

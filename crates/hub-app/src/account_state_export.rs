@@ -7,7 +7,7 @@ use hub_core::{
         ExportPreferences, ExportRelationship,
     },
     bounded::BoundedVec,
-    codec::{OpaqueExtensions, encode_canonical_body},
+    codec::encode_canonical_body,
     wire::WireVersion,
 };
 use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
@@ -409,7 +409,10 @@ impl HubApp {
             omitted: Default::default(),
             origin_descriptors: BoundedVec::new(origin_descriptors)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
-            ext: OpaqueExtensions::default(),
+            ext: hub_core::account_state_export::AccountStateExportExt {
+                created_at_ms: Some(hub_core::time::unix_now_ms_saturating()),
+                ..Default::default()
+            },
         };
         let now = self
             .message_clock()
@@ -521,7 +524,7 @@ mod tests {
             nicknames: BoundedVec::new(Vec::new()).unwrap(),
             spaces: BoundedVec::new(Vec::new()).unwrap(),
             desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
-            ext: OpaqueExtensions::default(),
+            ext: hub_core::codec::OpaqueExtensions::default(),
         }
     }
     #[test]

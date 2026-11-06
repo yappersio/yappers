@@ -14,7 +14,7 @@ import {
 } from "../../bridge/backend";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
+import { friendName, unnamedContactName } from "../people/personName";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -259,7 +259,9 @@ function HomeContext({
 
   function peerName(peerAccountId: string): string {
     const contact = contacts.find((candidate) => candidate.accountId === peerAccountId);
-    return contact?.profile?.displayName ?? shortId(peerAccountId);
+    return contact === undefined
+      ? unnamedContactName({ accountId: peerAccountId, state: "pending" }, messages)
+      : friendName(contact, messages);
   }
 
   return (

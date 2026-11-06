@@ -47,12 +47,16 @@ const MAX_PER_ROOM: usize = 4;
 /// cannot hold a slot for good, nor a lasting local fault have every member redial twice a
 /// second.
 const MAX_SOON_IN_A_ROW: u8 = 3;
+/// The most pairs whose last refusal reason is kept for its log ([`CatchUps::note_refusal`]).
+const MAX_NOTED_REFUSALS: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct CatchUps(Mutex<Book>);
 #[derive(Default)]
 struct Book {
     rooms: BTreeMap<RoomId, RoomBook>,
+    /// The reason each pair was last refused for, until an attempt of its ends otherwise.
+    refusals: BTreeMap<(RoomId, AccountId), &'static str>,
 }
 #[derive(Default)]
 struct RoomBook {
@@ -167,6 +171,30 @@ impl CatchUps {
         }
         settled
     }
+
+    /// The reason to log for a pair's attempt that ended `recovered`, once per change: a
+    /// refusal for a reason other than the pair's last one. A cooldown's refusal only repeats
+    /// the one that started it, and any other end forgets the last.
+    pub(super) fn note_refusal(
+        &self,
+        room: RoomId,
+        peer: AccountId,
+        recovered: Recovered,
+    ) -> Option<&'static str> {
+        let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Recovered::Refused(reason) = recovered else {
+            book.refusals.remove(&(room, peer));
+            return None;
+        };
+        if reason == "pair_cooldown" || book.refusals.get(&(room, peer)) == Some(&reason) {
+            return None;
+        }
+        if book.refusals.len() >= MAX_NOTED_REFUSALS {
+            book.refusals.clear();
+        }
+        book.refusals.insert((room, peer), reason);
+        Some(reason)
+    }
 }
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
@@ -247,7 +275,7 @@ pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
 /// heads wait until the peer pushed a Space-governance operation that verifies under an
 /// author this device knows: before, it learns nothing of this device's frontier. Nothing a
 /// `prove_first` peer brings a Space this device holds nothing of is admitted: only the issuer
-/// of its fresh join brings it history.
+/// of its fresh join, or any peer of a Space the account's directory lists, brings it history.
 ///
 /// `blind` (owner decision 2026-10-25), for a Space the account's directory hides here: the
 /// attempt reads the Space as one this device holds nothing of -- no operation held, no

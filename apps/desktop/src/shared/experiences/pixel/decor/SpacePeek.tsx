@@ -5,6 +5,7 @@
 // when this device is in it, and ownership. The card steps open in 2 steps
 // (the hover card's own opening, quantised by the pack's motion profile).
 
+import { peekLeadFact } from "../../../../app/shell/syncingSpaceModel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
 import { useSpaceBuildingSprite } from "./barBuildings";
@@ -14,7 +15,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experiencePixel.peek;
   const sprite = useSpaceBuildingSprite(item);
-  const facts: string[] = [text.channels(item.channelCount)];
+  const facts: string[] = [peekLeadFact(item, text.channels, messages.shell.spaceHeader.syncing)];
   if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
   if (item.voiceLive === true) facts.push(text.voice);
   if (item.owner) facts.push(text.owner);

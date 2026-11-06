@@ -81,6 +81,7 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::NetworkRoutes => formatter.write_str("routes")?,
                 StateInvalidationScope::MessageClock => formatter.write_str("clock")?,
                 StateInvalidationScope::Mirror => formatter.write_str("mirror")?,
+                StateInvalidationScope::BackupBuddies => formatter.write_str("backup_buddies")?,
                 StateInvalidationScope::Conversation { peer_account_id } => {
                     write!(
                         formatter,

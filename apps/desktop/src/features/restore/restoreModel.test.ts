@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { DeviceSnapshot } from "../../bridge/backend";
+import type { DeviceSnapshot, RestoreBackupSearch } from "../../bridge/backend";
 
 import {
-  coalescedReads, preselectedDevices, RESTORE_STEP_POLL_MS, restorePollMs, restoreStepHolds, unusedDevices,
+  askCode, askOffersItself, askPhase, coalescedReads, preselectedDevices, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS, restorePollMs,
+  restoreStepHolds, searchSummary, unusedDevices,
 } from "./restoreModel";
 
 function device(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
@@ -20,8 +21,17 @@ describe("the restore step (#32/#34)", () => {
     expect(restoreStepHolds({ kind: "found", version: "3" })).toBe(true);
     expect(restoreStepHolds({ kind: "needs_unlock" })).toBe(true);
     expect(restoreStepHolds({ kind: "ended", installed: false })).toBe(false);
-    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: "a", holderName: null, version: "3", foundAtMs: 1 })).toBe(false);
-    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: null, holderName: null, version: "3", foundAtMs: 1 })).toBe(false);
+    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: "a", holderName: null, version: "3", foundAtMs: 1, preview: null })).toBe(false);
+    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: null, holderName: null, version: "3", foundAtMs: 1, preview: null })).toBe(false);
+    expect(restoreStepHolds({ kind: "asking", holderName: null, phase: "connecting" })).toBe(false);
+  });
+
+  it("holds for an installed copy only until the person went on from that version (#65)", () => {
+    const installed: RestoreBackupSearch = { kind: "installed", version: "3", contacts: 1, contactsWaiting: 0, contactsFailed: 0,
+      spaces: 0, recordsLeft: 0, ciphertextHash: null, preferences: null, settingsSkipped: [] };
+    expect(restoreStepHolds(installed)).toBe(true);
+    expect(restoreStepHolds(installed, "2")).toBe(true);
+    expect(restoreStepHolds(installed, "3")).toBe(false);
   });
 
   it("pre-selects the unused devices, and the strip names the unused ones still on the account", () => {
@@ -39,6 +49,7 @@ describe("the restore step (#32/#34)", () => {
     expect(restorePollMs("backup", searching)).toBe(RESTORE_STEP_POLL_MS);
     expect(restorePollMs("backup", { kind: "found", version: "3" })).toBe(RESTORE_STEP_POLL_MS);
     expect(restorePollMs("backup", { kind: "needs_unlock" })).toBe(RESTORE_STEP_POLL_MS);
+    expect(restorePollMs("backup", { kind: "asking", holderName: null, phase: "found" })).toBe(RESTORE_STEP_POLL_MS);
     expect(restorePollMs("idle", searching)).toBeNull();
     expect(restorePollMs("done", searching)).toBeNull();
     expect(restorePollMs("backup", null)).toBeNull();
@@ -46,6 +57,49 @@ describe("the restore step (#32/#34)", () => {
     expect(restorePollMs("backup", { kind: "ended", installed: true })).toBeNull();
     expect(restorePollMs("backup", { kind: "installed", version: "3", contacts: 1, contactsWaiting: 0, contactsFailed: 0, spaces: 0, recordsLeft: 0, ciphertextHash: null,
       preferences: null, settingsSkipped: [] })).toBeNull();
+  });
+
+  it("reads faster while a direct ask of a friend runs, on any step (#59)", () => {
+    expect(restorePollMs("done", { kind: "none" }, true)).toBe(RESTORE_ASK_POLL_MS);
+    expect(restorePollMs("idle", null, true)).toBe(RESTORE_ASK_POLL_MS);
+    expect(restorePollMs("done", { kind: "none" }, false)).toBeNull();
+  });
+
+  it("offers the ask by itself only on a restored device, until dismissed, while no copy is found (#59)", () => {
+    const searching = { kind: "searching", untilMs: 1, foreground: true } as const;
+    expect(askOffersItself(true, false, searching)).toBe(true);
+    expect(askOffersItself(true, false, { kind: "none" })).toBe(true);
+    expect(askOffersItself(true, false, { kind: "ended", installed: false })).toBe(true);
+    expect(askOffersItself(false, false, searching)).toBe(false);
+    expect(askOffersItself(true, true, searching)).toBe(false);
+    expect(askOffersItself(true, false, null)).toBe(false);
+    expect(askOffersItself(true, false, { kind: "ended", installed: true })).toBe(false);
+    expect(askOffersItself(true, false, { kind: "found", version: "3" })).toBe(false);
+    expect(askOffersItself(true, false, { kind: "asking", holderName: null, phase: "connecting" })).toBe(false);
+  });
+
+  it("shows the ask's phase from the search, else connecting (#59)", () => {
+    expect(askPhase(null)).toBe("connecting");
+    expect(askPhase({ kind: "searching", untilMs: 1, foreground: false })).toBe("connecting");
+    expect(askPhase({ kind: "asking", holderName: "Kenji", phase: "restoring" })).toBe("restoring");
+  });
+
+  it("asks with a short code in its displayed form or a permanent code, and nothing else (#59)", () => {
+    expect(askCode(" 4xh2k9mq7r ")).toBe("4XH2K-9MQ7R");
+    expect(askCode("4XH2K-9MQ")).toBeNull();
+    expect(askCode("")).toBeNull();
+    expect(askCode("https://example.com/invite")).toBeNull();
+    expect(askCode("yapcode1:abc")).toBe("yapcode1:abc");
+  });
+
+  it("sums the search up in one word for Settings (#59)", () => {
+    expect(searchSummary(null)).toBeNull();
+    expect(searchSummary({ kind: "searching", untilMs: 1, foreground: false })).toBe("searching");
+    expect(searchSummary({ kind: "asking", holderName: null, phase: "found" })).toBe("restoring");
+    expect(searchSummary({ kind: "needs_unlock" })).toBe("waiting");
+    expect(searchSummary({ kind: "ended", installed: true })).toBe("restored");
+    expect(searchSummary({ kind: "ended", installed: false })).toBe("not_found");
+    expect(searchSummary({ kind: "none" })).toBe("not_found");
   });
 
   it("never overlaps reads: calls during one run get exactly one more run after it (G1-01)", async () => {

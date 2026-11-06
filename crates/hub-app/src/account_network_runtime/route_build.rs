@@ -295,25 +295,10 @@ pub(super) fn build_routes_selected(
                                     Vec::new()
                                 }
                             };
-                        let candidate = candidates
-                            .iter()
-                            .find(|candidate| {
-                                candidate.device_id == entry.device_id
-                                    && candidate.generation == entry.device_generation
-                            })
-                            .or_else(|| candidates.first());
-                        if let Some(candidate) = candidate {
-                            contact_refresh.push((
-                                (peer_account, candidate.device_id, candidate.generation),
-                                ManifestRefreshRetryRoute::new_for_contact(
-                                    identity.account_id(),
-                                    peer_account,
-                                    candidate.device_id,
-                                    candidate.generation,
-                                    candidate.destination.clone(),
-                                ),
-                            ));
-                        } else {
+                        // 0.0.1 test #66: the card's signer may be the very device the
+                        // contact replaced -- wiped, restored on a new device -- so every current
+                        // device is asked, and whichever answers brings the new card.
+                        if candidates.is_empty() {
                             match device_destination(
                                 entry.iroh_endpoint_id,
                                 card.unsigned.route.as_ref(),
@@ -334,6 +319,24 @@ pub(super) fn build_routes_selected(
                                     "account network: historical contact refresh hints are invalid"
                                 ),
                             }
+                        } else {
+                            tracing::info!(
+                                peer = ?peer_account,
+                                devices = candidates.len(),
+                                "account network: refreshing a contact's authority from its current devices"
+                            );
+                        }
+                        for candidate in candidates {
+                            contact_refresh.push((
+                                (peer_account, candidate.device_id, candidate.generation),
+                                ManifestRefreshRetryRoute::new_for_contact(
+                                    identity.account_id(),
+                                    peer_account,
+                                    candidate.device_id,
+                                    candidate.generation,
+                                    candidate.destination,
+                                ),
+                            ));
                         }
                         // The independent current ticket repository supplies placement;
                         // the current root endpoint is only a refresh seed, never a data dial.

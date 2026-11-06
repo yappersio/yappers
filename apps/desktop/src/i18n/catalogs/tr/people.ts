@@ -7,6 +7,8 @@ import type { MessageCatalog } from "../../types";
 
 export const peopleMessages: MessageCatalog["people"] = {
   restoreWaiting: "Geri yüklenen kişinin doğrulanması bekleniyor.",
+  unnamedFriend: (tag: string) => `Arkadaş ${tag}`,
+  unnamedPerson: (tag: string) => `Kişi ${tag}`,
   title: "Kişiler",
   addFriend: "Arkadaş ekle",
   friendInvite: "Arkadaş daveti",

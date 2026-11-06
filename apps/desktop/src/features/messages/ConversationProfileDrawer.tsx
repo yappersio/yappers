@@ -13,7 +13,7 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
-import { shortId } from "../../shared/format/shortId";
+import { friendName } from "../people/personName";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -102,7 +102,7 @@ export function ConversationProfileDrawer({
 
   const current = contact;
   const profile = projectConversationProfile(current);
-  const name = profile.displayName ?? shortId(profile.accountId);
+  const name = friendName(current, messages);
   const shown = presenceOf(current.accountId, profile.status);
 
   async function block() {

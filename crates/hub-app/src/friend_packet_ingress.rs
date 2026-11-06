@@ -123,7 +123,7 @@ impl FriendPacketIngress {
         self.record_diagnostic(now_ms, byte_count, &result);
         if result.is_ok() {
             // An accepted friend's packet over a live link: its app runs now (#3).
-            self.app.direct_contacts.record(local, sender, now_ms);
+            self.app.note_direct_contact(local, sender, now_ms);
         }
         result
     }
@@ -391,6 +391,11 @@ impl FriendPacketIngress {
                     SupportedFriendPacketContent::ProfileCard => {
                         receive!(receive_profile_card_with_prepared_authority)
                     }
+                    // #58: a friend's ask for this account's card keeps nothing; it is
+                    // answered below once its receipt is committed.
+                    SupportedFriendPacketContent::ProfileCardRequest => {
+                        receive!(receive_dropped_with_prepared_authority)
+                    }
                     // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
                     // receipt's own commit.
                     SupportedFriendPacketContent::RestoreRendezvousGrant => receive!(
@@ -467,6 +472,10 @@ impl FriendPacketIngress {
             if content == SupportedFriendPacketContent::DirectMessageDelete {
                 // A deleted DM's files lose their pins unless another DM names them.
                 self.app.request_dm_pin_cleanup();
+            }
+            if content == SupportedFriendPacketContent::ProfileCardRequest {
+                self.app
+                    .answer_profile_card_request(envelope.to_account, envelope.from_account);
             }
             let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain

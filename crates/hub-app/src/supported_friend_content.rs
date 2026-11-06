@@ -18,7 +18,7 @@ use hub_core::{
         DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
     },
     friend::RETIRED_FRIEND_CONTENT_TYPES,
-    profile_card::PROFILE_CARD_CONTENT_TYPE,
+    profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE},
     push::PushWakeClass,
     restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
     stream::{
@@ -78,6 +78,9 @@ pub(crate) enum SupportedFriendPacketContent {
     DirectMessageDelete,
     DirectMessageReaction,
     ProfileCard,
+    /// A friend asking for this account's profile card (#58): receipted, kept nowhere, and
+    /// answered with the card.
+    ProfileCardRequest,
     /// A friend's restore rendezvous grant (P-ACCOUNT-BACKUP restore locators), kept as the
     /// packet is stored.
     RestoreRendezvousGrant,
@@ -142,6 +145,7 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
+            PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
             STREAM_OFFER_CONTENT_TYPE => Self::StreamOffer,
             STREAM_ACCEPT_CONTENT_TYPE => Self::StreamAccept,
@@ -167,6 +171,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::ProfileCard
+            | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
             | Self::StreamOffer
             | Self::StreamAccept
@@ -191,6 +196,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::ProfileCard
+            | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,
@@ -281,6 +287,11 @@ mod tests {
             (
                 SupportedFriendPacketContent::ProfileCard,
                 PROFILE_CARD_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::ProfileCardRequest,
+                PROFILE_CARD_REQUEST_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (
@@ -384,6 +395,7 @@ mod tests {
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
             PROFILE_CARD_CONTENT_TYPE,
+            PROFILE_CARD_REQUEST_CONTENT_TYPE,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
             STREAM_OFFER_CONTENT_TYPE,
             STREAM_STOP_CONTENT_TYPE,

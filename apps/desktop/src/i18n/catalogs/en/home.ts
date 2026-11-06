@@ -10,9 +10,6 @@ export const homeMessages = {
   showAllPeople: "Show all people",
   noSpacesYet: "No Spaces yet.",
   noPeopleYet: "No people yet.",
-  syncingSpaceName: "Syncing Space",
-  syncingSpaceConnecting: "Syncing…",
-  syncingSpaceNoPeer: "Waiting for a member",
   spaceUnreadCount: (count: number) => `${count} unread`,
   setUpProfileTitle: "Set up your profile",
   /** The greeting before the display name ("Good evening, Deniz"); the name follows it. */

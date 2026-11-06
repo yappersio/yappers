@@ -13,7 +13,7 @@ use hub_app::{
     ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageReview,
     ScopedMessageView, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
     ScopedReplyState, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
-    ScopedSyncingState, ScopedVoiceCallFull, UnlockedLocalDevice,
+    ScopedVoiceCallFull, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -174,27 +174,26 @@ impl ScopedErrorKind {
 pub struct ScopedSpaceListResponse {
     spaces: Vec<ScopedSpaceSummaryDto>,
     /// ADR 0055 plan slice S37f: every Space the account's directory lists
-    /// that this device is still fetching, with no name.
+    /// that this device is still fetching.
     syncing: Vec<ScopedSyncingSpaceDto>,
 }
 
 /// One Space this device is still fetching from the account's other
-/// devices or a member (ADR 0055 plan slice S37f): its id, when the
-/// account's directory recorded the membership, and whether a device or
-/// member is being reached.
+/// devices or a member (ADR 0055 plan slice S37f, 0.0.1 test #75): its id,
+/// the name the account's backup gave it (`None` without one), when the
+/// account's directory recorded the membership, how it is getting on
+/// (`super::syncing_spaces::syncing_state`), when this device last tried to
+/// reach a member there, and how many members the directory names to fetch
+/// it from.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSyncingSpaceDto {
     space_id: String,
+    name: Option<String>,
     since_ms: u64,
-    state: ScopedSyncingStateDto,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum ScopedSyncingStateDto {
-    Connecting,
-    NoPeerReachable,
+    state: super::syncing_spaces::SyncingStateDto,
+    last_attempt_ms: Option<u64>,
+    known_members: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -576,14 +575,18 @@ enum ScopedMessageDeliveryDto {
     Delivered,
 }
 
-fn scoped_syncing_space_dto(space: ScopedSyncingSpace) -> ScopedSyncingSpaceDto {
+fn scoped_syncing_space_dto(
+    space: ScopedSyncingSpace,
+    facts: super::syncing_spaces::SyncingSpaceFacts,
+    now_ms: u64,
+) -> ScopedSyncingSpaceDto {
     ScopedSyncingSpaceDto {
         space_id: encode_id(space.room_id.as_bytes()),
+        name: facts.name,
         since_ms: space.since_ms,
-        state: match space.state {
-            ScopedSyncingState::Connecting => ScopedSyncingStateDto::Connecting,
-            ScopedSyncingState::NoPeerReachable => ScopedSyncingStateDto::NoPeerReachable,
-        },
+        state: super::syncing_spaces::syncing_state(space.state, facts.first_listed_ms, now_ms),
+        last_attempt_ms: space.last_attempt_ms,
+        known_members: space.known_members,
     }
 }
 
@@ -1171,10 +1174,60 @@ impl DesktopState {
         // ADR 0055 plan slice S37f: a directory this device cannot read
         // shows no placeholder rather than failing the whole list.
         let syncing = rooms.syncing_spaces().unwrap_or_default();
+        let now = now_ms()?;
+        let fetching: Vec<RoomId> = syncing.iter().map(|space| space.room_id).collect();
+        let facts = self.syncing_spaces.observe(
+            &fetching,
+            spaces
+                .iter()
+                .filter(|space| space.is_member)
+                .map(|space| space.room_id),
+            now,
+        );
         Ok(ScopedSpaceListResponse {
             spaces: spaces.into_iter().map(scoped_space_summary_dto).collect(),
-            syncing: syncing.into_iter().map(scoped_syncing_space_dto).collect(),
+            syncing: syncing
+                .into_iter()
+                .zip(facts)
+                .map(|(space, facts)| scoped_syncing_space_dto(space, facts, now))
+                .collect(),
         })
+    }
+
+    /// 0.0.1 test #75: tries `space_id`, a Space this device is still
+    /// fetching, again now (`ScopedRoomUseCases::retry_syncing_space`).
+    pub async fn scoped_retry_syncing_space(
+        &self,
+        space_id: String,
+    ) -> Result<(), DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .retry_syncing_space(room_id)
+            .map_err(map_scoped_room_error)
+    }
+
+    /// 0.0.1 test #75: removes `space_id`, a Space this device is still
+    /// fetching, from the account's Spaces
+    /// (`ScopedRoomUseCases::forget_syncing_space`); a Space here is left
+    /// through `scoped_leave_space` instead.
+    pub async fn scoped_remove_syncing_space(
+        &self,
+        space_id: String,
+    ) -> Result<(), DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        self.app
+            .scoped_rooms()
+            .forget_syncing_space(device.signing_device(), room_id, now)
+            .map_err(map_scoped_room_error)?;
+        self.syncing_spaces.forget(room_id);
+        Ok(())
     }
 
     /// ADR 0055 plan slice S7b1a: the Space alone, with no channel in it. The

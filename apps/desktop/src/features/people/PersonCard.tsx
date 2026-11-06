@@ -41,7 +41,7 @@ export function PersonCard({
   const { messages } = useI18n();
   const text = messages.people;
   const navigate = useNavigate();
-  const name = contactDisplayName(contact, useKnownMemberNames());
+  const name = contactDisplayName(contact, useKnownMemberNames(), messages);
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
   const busy =

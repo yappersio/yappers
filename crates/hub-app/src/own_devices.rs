@@ -127,6 +127,15 @@ fn last_seen(declared: Option<u64>, observed: Option<u64>, now_ms: u64) -> Optio
     signed.max(observed)
 }
 
+/// Whether the review offers a device with `status` for removal: only what governance still
+/// lets act. A revoked, inactive or conflicting generation is already out of the account.
+fn removable(status: DeviceAuthorityStatus) -> bool {
+    matches!(
+        status,
+        DeviceAuthorityStatus::Active | DeviceAuthorityStatus::Pending
+    )
+}
+
 fn unseen_for(last_seen: Option<u64>, now_ms: u64, limit: u64) -> bool {
     last_seen.is_some_and(|seen| now_ms.saturating_sub(seen) >= limit)
 }
@@ -237,8 +246,10 @@ impl HubApp {
         })
     }
 
-    /// The account's other devices with their names, platforms and last-seen times, from a
-    /// freshly prepared account view: the restore step's list.
+    /// The account's other devices that can still be removed (active or pending in the signed
+    /// governance) with their names, platforms and last-seen times, from a freshly prepared
+    /// account view: the restore step's list. A removed device stays out even when older
+    /// account records (a backup's declarations, a sibling's sync) still name it (#65).
     pub fn own_device_review(
         &self,
         now_ms: u64,
@@ -250,10 +261,26 @@ impl HubApp {
                 prepared.base.device_features(),
             );
         }
+        let account = devices.account_id;
+        let removed_but_named = devices
+            .devices
+            .iter()
+            .filter(|device| !device.is_local && !removable(device.status))
+            .filter(|device| {
+                let key = (device.device_id, device.device_generation);
+                self.own_devices.declared(account, key).is_some()
+            })
+            .count();
+        if removed_but_named > 0 {
+            tracing::info!(
+                devices = removed_but_named,
+                "own devices: removed devices still named by account records stay out"
+            );
+        }
         Ok(devices
             .devices
             .into_iter()
-            .filter(|device| !device.is_local)
+            .filter(|device| !device.is_local && removable(device.status))
             .filter_map(|device| {
                 self.own_device_seen(
                     (device.device_id, device.device_generation),
@@ -284,6 +311,15 @@ mod tests {
         );
         assert!(unseen_for(Some(now - 30 * DAY_MS), now, INACTIVE_AFTER_MS));
         assert!(!unseen_for(Some(now - 29 * DAY_MS), now, INACTIVE_AFTER_MS));
+    }
+
+    #[test]
+    fn only_active_or_pending_devices_are_offered_for_removal() {
+        assert!(removable(DeviceAuthorityStatus::Active));
+        assert!(removable(DeviceAuthorityStatus::Pending));
+        assert!(!removable(DeviceAuthorityStatus::Revoked));
+        assert!(!removable(DeviceAuthorityStatus::Inactive));
+        assert!(!removable(DeviceAuthorityStatus::Conflict));
     }
 
     #[test]

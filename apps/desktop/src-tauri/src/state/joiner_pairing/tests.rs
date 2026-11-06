@@ -481,6 +481,37 @@ fn a_device_limit_refusal_fails_with_its_own_reason() {
     );
 }
 
+/// 0.0.1 test #80: a catch-up a device refused fails with its own reason, so
+/// the recovery card says why Resume did not finish; a lost connection does not.
+#[test]
+fn a_refused_catch_up_fails_with_its_own_reason() {
+    use hub_app::sync::{DeviceSyncErrorDetail, DeviceSyncNetworkError};
+    use hub_app::{DevicePairingError, PairingCatchUpError, PairingRecoveryError};
+    let catch_up = |error| PairingCatchUpError::DeviceSync(Box::new(error));
+    let refused = || {
+        catch_up(DeviceSyncNetworkError::RemoteError {
+            code: hub_core::wire::DeviceSyncErrorCode::PROTOCOL,
+            detail: DeviceSyncErrorDetail::Rejected,
+        })
+    };
+    for error in [
+        JoinerPairingAttemptError::Recovery(PairingRecoveryError::CatchUp(Box::new(refused()))),
+        JoinerPairingAttemptError::Fresh(DevicePairingError::CatchUp(refused())),
+    ] {
+        assert!(!error.is_cancelled());
+        assert_eq!(
+            serde_json::to_value(error.failure()).unwrap(),
+            serde_json::json!("sync_refused")
+        );
+    }
+    let lost = catch_up(DeviceSyncNetworkError::ConnectionTimeout);
+    let lost = JoinerPairingAttemptError::Recovery(PairingRecoveryError::CatchUp(Box::new(lost)));
+    assert_eq!(
+        serde_json::to_value(lost.failure()).unwrap(),
+        serde_json::json!("failed")
+    );
+}
+
 /// Swarm chaos run 2026-10-14: a start whose network had no route for the
 /// code yet fails with its own retryable code, which the app words as
 /// "waiting for the network", and every other start failure with the

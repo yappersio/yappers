@@ -230,6 +230,10 @@ impl DesktopState {
                         Ok(document) => self.restore_content_contribution(document).await.is_ok(),
                         Err(_) => false,
                     },
+                    "space-names" => match serde_json::from_str(value) {
+                        Ok(names) => self.syncing_spaces.restore_names(names),
+                        Err(_) => false,
+                    },
                     _ => false,
                 };
             if !applied {

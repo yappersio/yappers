@@ -112,7 +112,9 @@ export function PairingFlow({
               ? copy.pairingApprovalUnconfirmed
               : pairing.history_unavailable
                 ? copy.historyUnavailable
-                : copy.syncCanResume
+                : pairing.reason === "interrupted"
+                  ? copy.syncCanResume
+                  : copy.failureDetail(pairing.reason)
           }
           error={error}
           actions={

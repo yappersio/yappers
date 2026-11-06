@@ -70,6 +70,29 @@ pub(super) fn prepare(
             body.author_device_generation,
         ));
     }
+    let heads = heads
+        .iter()
+        .filter(|head| selected.contains(&key(head)))
+        .map(|head| RelationshipLaneHead {
+            version: WireVersion::new(),
+            account_id: head.event_account,
+            peer_account: head.peer_account,
+            device_id: head.device_id,
+            device_generation: head.device_generation,
+            lane_seq: head.lane_seq,
+            event_id: head.event_id,
+        })
+        .collect();
+    bind(checkpoint, heads)
+}
+
+/// Binds each of `heads` to the relationship document it is published in, at the revision
+/// `checkpoint` holds.
+pub(super) fn bind(
+    checkpoint: &AccountViewCheckpoint,
+    heads: Vec<RelationshipLaneHead>,
+) -> Result<Vec<PreparedRelationshipFreeze>, DeviceManagementError> {
+    let account = checkpoint.account_id;
     let documents = checkpoint
         .frontier
         .documents
@@ -81,27 +104,18 @@ pub(super) fn prepare(
         })
         .collect::<BTreeMap<_, _>>();
     heads
-        .iter()
-        .filter(|head| selected.contains(&key(head)))
-        .map(|head| {
-            let peer = if head.event_account == account {
-                head.peer_account
+        .into_iter()
+        .map(|lane_head| {
+            let peer = if lane_head.account_id == account {
+                lane_head.peer_account
             } else {
-                head.event_account
+                lane_head.account_id
             };
             let (descriptor, expected_revision) = documents
                 .get(&peer)
                 .ok_or(DeviceManagementError::StaleAccountView)?;
             Ok(PreparedRelationshipFreeze {
-                lane_head: RelationshipLaneHead {
-                    version: WireVersion::new(),
-                    account_id: head.event_account,
-                    peer_account: head.peer_account,
-                    device_id: head.device_id,
-                    device_generation: head.device_generation,
-                    lane_seq: head.lane_seq,
-                    event_id: head.event_id,
-                },
+                lane_head,
                 descriptor: RelationshipDocumentDescriptor::new((*descriptor).clone())?,
                 expected_revision: *expected_revision,
             })

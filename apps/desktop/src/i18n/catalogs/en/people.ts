@@ -5,6 +5,8 @@ import type { ContactSnapshot } from "../../../bridge/backend";
 
 export const peopleMessages = {
   restoreWaiting: "Waiting for the restored contact to be verified.",
+  unnamedFriend: (tag: string) => `Friend ${tag}`,
+  unnamedPerson: (tag: string) => `Person ${tag}`,
   title: "People",
   addFriend: "Add person",
   friendInvite: "Friend invite",

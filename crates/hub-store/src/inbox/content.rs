@@ -6,7 +6,7 @@ use hub_core::{
     codec::decode_canonical_body,
     ids::AccountId,
     packet::PacketEnvelope,
-    profile_card::{PROFILE_CARD_CONTENT_TYPE, ProfileCard},
+    profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE, ProfileCard},
     restore_locator::{RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, SignedRestoreRendezvousGrant},
     stream::*,
     wire::{PacketKind, PayloadClass},
@@ -54,6 +54,8 @@ pub(crate) enum PreparedFriendContent {
     StreamAccept(StreamAccept),
     StreamReject(StreamReject),
     StreamStop(StreamStop),
+    /// Content the store keeps nothing of: opaque bytes, or a friend's profile card request
+    /// (#58), which the app answers once the receipt is committed.
     Opaque,
 }
 impl PreparedFriendContent {
@@ -166,7 +168,9 @@ pub(crate) fn prepare(
         STREAM_STOP_CONTENT_TYPE => {
             PreparedFriendContent::StreamStop(decode_canonical_body(plaintext)?)
         }
-        "application/octet-stream" if envelope.payload_class == PayloadClass::INLINE => {
+        "application/octet-stream" | PROFILE_CARD_REQUEST_CONTENT_TYPE
+            if envelope.payload_class == PayloadClass::INLINE =>
+        {
             PreparedFriendContent::Opaque
         }
         _ => return Ok(None),

@@ -8,10 +8,11 @@
 // and ownership. Nothing is guessed (online counts and sync peers are not
 // known here, so they are not shown).
 
-import { Hash, MessageCircle, ShieldCheck, Volume2, type LucideIcon } from "lucide-react";
+import { Hash, MessageCircle, RefreshCw, ShieldCheck, Volume2, type LucideIcon } from "lucide-react";
 import { useLayoutEffect, useRef, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
+import { peekLeadFact } from "../../../../app/shell/syncingSpaceModel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
@@ -38,7 +39,8 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
     return () => iris.cancel();
   }, [nub, reduced]);
   const text = messages.shell.peek;
-  const rows: { icon: LucideIcon; label: string }[] = [{ icon: Hash, label: text.channels(item.channelCount) }];
+  const rows: { icon: LucideIcon; label: string }[] = [{ icon: item.syncing === null ? Hash : RefreshCw,
+    label: peekLeadFact(item, text.channels, messages.shell.spaceHeader.syncing) }];
   if (item.unread !== null && item.unread > 0) rows.push({ icon: MessageCircle, label: text.unread(item.unread) });
   if (item.voiceLive === true) rows.push({ icon: Volume2, label: text.voiceHere });
   if (item.owner) rows.push({ icon: ShieldCheck, label: text.owner });

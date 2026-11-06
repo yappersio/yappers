@@ -116,7 +116,8 @@ describe("fetchScopedSpaceList", () => {
 
   it("carries the syncing entries, and keeps them through a refresh and a failure", async () => {
     const store = createScopedSpaceQueryStore();
-    const syncing = [{ spaceId: "c".repeat(64), sinceMs: 5, state: "connecting" as const }];
+    const syncing = [{ spaceId: "c".repeat(64), name: null, sinceMs: 5, state: "connecting" as const,
+      lastAttemptMs: null, knownMembers: 1 }];
     vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing });
     await fetchScopedSpaceList(store);
     expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "ready", syncing });

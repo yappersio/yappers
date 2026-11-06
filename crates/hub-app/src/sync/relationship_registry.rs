@@ -1,11 +1,24 @@
-use hub_core::{device_sync::SyncBudget, device_sync::SyncOpen, document::SyncDocumentDescriptor};
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    codec::decode_canonical_body,
+    device_sync::SyncBudget,
+    device_sync::SyncOpen,
+    document::SyncDocumentDescriptor,
+    relationship::SignedRelationshipEvent,
+    relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
+    relationship_smt::RelationshipLaneFreezeOpening,
+};
 use hub_crypto::DeviceKeyBundle;
 use hub_store::{
     DocumentRepository, DocumentStoreError, PeerCommitAuthority, PeerSyncKey,
     PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor, Store,
     SyncedRelationshipCommit,
 };
-use hub_viewbase::{RelationshipDocument, RelationshipDocumentError};
+use hub_viewbase::{
+    RelationshipDocument, RelationshipDocumentError, RelationshipLaneReduction,
+    RelationshipLaneSelector,
+};
 
 use super::{AuthorizedPeerContext, NegotiatedSyncBudget};
 use crate::{HubApp, SyncAuthorityStateError};
@@ -160,7 +173,8 @@ impl<'store> RelationshipDocumentRegistry<'store> {
         if candidate.descriptor() != &persisted.descriptor.id_body {
             return Err(RelationshipDocumentRegistryError::DescriptorMismatch);
         }
-        let records = candidate.records()?;
+        let stored = persisted.document.records()?;
+        let verify = records_to_verify(&stored, candidate.records()?);
         let usage_guard = self
             .store
             .relationships()
@@ -172,12 +186,23 @@ impl<'store> RelationshipDocumentRegistry<'store> {
                 persisted.descriptor.account_id(),
                 persisted.descriptor.id_body.peer_account,
             )?;
-        let reductions = crate::account_view_publication::validate_synced_relationship_records(
-            persisted.descriptor.account_id(),
-            &persisted.descriptor.id_body,
-            &records,
-            &evidence,
-        )?;
+        let reductions = if verify.is_empty() {
+            Vec::new()
+        } else {
+            crate::account_view_publication::validate_synced_relationship_records(
+                persisted.descriptor.account_id(),
+                &persisted.descriptor.id_body,
+                &verify,
+                &evidence,
+            )
+            .inspect_err(|error| {
+                tracing::info!(
+                    peer = ?persisted.descriptor.id_body.peer_account,
+                    %error,
+                    "device sync: a synced relationship document was refused"
+                );
+            })?
+        };
         let peer_frontier = evidence
             .peer_governance()
             .iter()
@@ -212,7 +237,17 @@ impl<'store> RelationshipDocumentRegistry<'store> {
                 &reductions,
                 &peer_update,
                 Some(&growth),
-            )?;
+            )
+            .inspect_err(|error| {
+                if let hub_store::RelationshipStoreError::SyncedDocumentRejected(reason) = error {
+                    tracing::info!(
+                        peer = ?persisted.descriptor.id_body.peer_account,
+                        reason = *reason,
+                        lanes = ?unverified_lanes(&reductions),
+                        "device sync: a synced relationship document was refused"
+                    );
+                }
+            })?;
         if commit.document_changed {
             persisted.document = candidate;
         }
@@ -289,12 +324,13 @@ impl HubApp {
             Some(snapshot) => RelationshipDocument::load(body.clone(), &snapshot.bytes)?,
             None => RelationshipDocument::new(body.clone())?,
         };
-        let before = candidate.records()?.len();
+        let stored = candidate.records()?;
         candidate.apply_records(records)?;
         let records = candidate.records()?;
-        if records.len() == before {
+        if records.len() == stored.len() {
             return Ok(false);
         }
+        let verify = records_to_verify(&stored, records);
         let authority =
             PeerCommitAuthority::new(store.governance().persisted_frontier_token(local)?)?;
         let usage = store.relationships().prepare_sync_usage_guard(local)?;
@@ -302,8 +338,16 @@ impl HubApp {
             .account_views()
             .load_relationship_sync_candidate(local, peer)?;
         let reductions = crate::account_view_publication::validate_synced_relationship_records(
-            local, &body, &records, &evidence,
+            local, &body, &verify, &evidence,
         )?;
+        let unverified = unverified_lanes(&reductions);
+        if !unverified.is_empty() {
+            tracing::info!(
+                ?peer,
+                lanes = ?unverified,
+                "relationship history: adopted lanes left waiting or refused, by reason"
+            );
+        }
         let peer_frontier = evidence
             .peer_governance()
             .iter()
@@ -335,5 +379,192 @@ impl HubApp {
         self.account_view_after_write(local)?;
         self.notify_peer_account_state_changed(local, peer);
         Ok(true)
+    }
+}
+
+/// The records of `candidate` this device verifies before it commits them: each one `stored`
+/// does not hold byte for byte, and every record of a lane one of those adds to, as a lane
+/// reduces whole. The others passed this device's gate when they arrived and keep their
+/// verified rows, so evidence that moved since -- a frozen or quarantined author lane, a
+/// contact's changed authority -- never refuses a commit that leaves their lane alone
+/// (0.0.1 test #80).
+fn records_to_verify(
+    stored: &[RelationshipDocumentRecord],
+    candidate: Vec<RelationshipDocumentRecord>,
+) -> Vec<RelationshipDocumentRecord> {
+    let stored = stored
+        .iter()
+        .map(|record| (record_key(record), record))
+        .collect::<BTreeMap<_, _>>();
+    let (mut verify, kept): (Vec<_>, Vec<_>) = candidate
+        .into_iter()
+        .partition(|record| stored.get(&record_key(record)) != Some(&record));
+    let lanes = verify
+        .iter()
+        .filter_map(record_lane)
+        .collect::<BTreeSet<_>>();
+    verify.extend(
+        kept.into_iter()
+            .filter(|record| record_lane(record).is_some_and(|lane| lanes.contains(&lane))),
+    );
+    verify
+}
+
+type RecordKey = (
+    RelationshipDocumentRecordKind,
+    Option<hub_core::ids::RelationshipEventId>,
+    Option<hub_core::ids::RelationshipFreezeEvidenceId>,
+);
+
+fn record_key(record: &RelationshipDocumentRecord) -> RecordKey {
+    (
+        record.record_kind,
+        record.event_id,
+        record.freeze_evidence_id,
+    )
+}
+
+/// The lane of a relationship event or freeze opening. `None` for a mailbox request, which
+/// belongs to no lane, and for a record that does not decode, which fails its own check.
+fn record_lane(record: &RelationshipDocumentRecord) -> Option<RelationshipLaneSelector> {
+    if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        let event =
+            decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice()).ok()?;
+        let body = &event.unsigned.id_body;
+        Some(RelationshipLaneSelector {
+            event_account: body.account_id,
+            peer_account: body.peer_account,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+        })
+    } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
+        let opening =
+            decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice()).ok()?;
+        let head = &opening.lane_head;
+        Some(RelationshipLaneSelector {
+            event_account: head.account_id,
+            peer_account: head.peer_account,
+            device_id: head.device_id,
+            device_generation: head.device_generation,
+        })
+    } else {
+        None
+    }
+}
+
+/// Each lane that left an event unverified, with why, for the log of a refused document.
+fn unverified_lanes(reductions: &[RelationshipLaneReduction]) -> Vec<String> {
+    reductions
+        .iter()
+        .filter_map(|reduction| {
+            let verified = reduction
+                .verified_events()
+                .iter()
+                .map(|event| event.unsigned.event_id)
+                .collect::<BTreeSet<_>>();
+            let buffered = reduction
+                .buffered()
+                .iter()
+                .filter(|event| !verified.contains(&event.event_id))
+                .map(|event| format!("{:?}", event.reason));
+            let rejected = reduction
+                .rejected()
+                .iter()
+                .filter(|event| !verified.contains(&event.event_id))
+                .map(|event| format!("{:?}", event.reason));
+            let reasons = buffered.chain(rejected).collect::<BTreeSet<_>>();
+            let selector = reduction.selector();
+            (!reasons.is_empty()).then(|| {
+                format!(
+                    "{:?}/{}: {} verified, {} openings, unverified: {reasons:?}",
+                    selector.device_id,
+                    selector.device_generation,
+                    verified.len(),
+                    reduction.verified_freeze_openings().len(),
+                )
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::BoundedBytes,
+        codec::encode_canonical_body,
+        ids::{AccountId, FriendRequestId, ManifestId, RelationshipEventId},
+        relationship::{
+            RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
+            RelationshipEventUnsigned, derive_relationship_event_id,
+        },
+        wire::{RelationshipEventKind, WireVersion},
+    };
+    use hub_crypto::OsEntropy;
+
+    use super::*;
+
+    fn event(
+        device: &DeviceKeyBundle,
+        lane_seq: u16,
+        previous: Option<RelationshipEventId>,
+    ) -> RelationshipDocumentRecord {
+        let peer = AccountId::from_bytes([2; 32]);
+        let accepted = RelationshipEventId::from_bytes([4; 32]);
+        let removed = RelationshipContactRemoved {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            request_id: FriendRequestId::from_bytes([3; 16]),
+            peer_account: peer,
+            accepted_event_id: accepted,
+        };
+        let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            peer_account: peer,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: ManifestId::from_bytes([5; 32]),
+            lane_seq,
+            previous_event_id: previous,
+            causal_parents: RelationshipCausalParents::new(vec![accepted]).unwrap(),
+            created_at_ms: u64::from(lane_seq),
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
+            event_body: BoundedBytes::new(encode_canonical_body(&removed).unwrap()).unwrap(),
+        };
+        let signed = device
+            .sign_relationship_event(RelationshipEventUnsigned {
+                version: WireVersion::new(),
+                event_id: derive_relationship_event_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap();
+        RelationshipDocumentRecord::relationship_event(&signed).unwrap()
+    }
+
+    /// 0.0.1 test #80: a commit verifies what it adds and the lane it adds to, never a lane
+    /// it leaves alone, and a commit that adds nothing verifies nothing.
+    #[test]
+    fn only_added_records_and_their_lanes_are_verified() {
+        let first = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let second = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let first_one = event(&first, 1, None);
+        let first_two = event(&first, 2, first_one.event_id);
+        let second_one = event(&second, 1, None);
+        let stored = vec![first_one.clone(), second_one.clone()];
+
+        assert!(records_to_verify(&stored, stored.clone()).is_empty());
+
+        let verify = records_to_verify(
+            &stored,
+            vec![first_one.clone(), second_one.clone(), first_two.clone()],
+        );
+        assert_eq!(verify.len(), 2);
+        assert!(verify.contains(&first_two));
+        assert!(verify.contains(&first_one));
+        assert!(!verify.contains(&second_one));
+
+        let fresh = records_to_verify(&[], stored.clone());
+        assert_eq!(fresh, stored);
     }
 }

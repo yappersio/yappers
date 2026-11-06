@@ -1032,6 +1032,82 @@ async fn a_new_device_syncs_a_space_from_its_hinted_member_while_its_sibling_is_
     let _ = member_runtime.shutdown().await;
 }
 
+/// 0.0.1 test #63/#66: a device restored from the account's seed, whose directory lists a
+/// Space it holds nothing of while its old device is gone and no member is hinted, takes the
+/// Space from a member that dials it -- instead of answering that member BUSY for good.
+#[tokio::test(start_paused = true)]
+async fn a_restored_device_takes_a_listed_space_from_a_member_that_dials_it() {
+    let seed = fresh_seed();
+    let old = Device::import("t63-restore-old", &seed).await;
+    let restored = Device::import("t63-restore-new", &seed).await;
+    let member = Device::create("t63-restore-member").await;
+    pair(&old, &restored);
+    let base = test_now_ms();
+    let rooms = old.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&old.device, "Space", base)
+        .expect("create space")
+        .room_id;
+    // Recorded before the member joins: the restored device has nobody to dial for it.
+    record_directory(&old);
+    register(&old, &member, room_id);
+    register(&member, &old, room_id);
+    let channel_id = rooms
+        .create_channel(&old.device, room_id, "general", base + 10)
+        .expect("create channel");
+    let (acceptance, _ticket) = admit(&old, &member, room_id, base + 20);
+    rooms
+        .grant_channel_access(
+            &old.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: acceptance,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            base + 50,
+        )
+        .expect("grant channel access");
+    send(&old, room_id, channel_id, "from the owner", base + 100);
+    import_room(&old, &member, room_id, channel_id);
+    send(&member, room_id, channel_id, "from the member", base + 110);
+    sync_account_core(&old, &restored);
+    let directory = restored
+        .app
+        .scoped_rooms()
+        .space_directory()
+        .expect("read the directory");
+    let entry = directory
+        .entries()
+        .iter()
+        .find(|entry| entry.room_id == room_id)
+        .expect("the Space is listed");
+    assert!(
+        entry
+            .bootstrap
+            .as_slice()
+            .iter()
+            .all(|(account_id, _)| *account_id != member.account_id()),
+        "no member is hinted: {:?}",
+        entry.bootstrap
+    );
+
+    // The old device stays offline: nothing listens at its endpoint.
+    let network = MemoryNetwork::new();
+    let restored_runtime = spawn_runtime(&restored, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    wait_for(|| {
+        shows_text(&restored, room_id, channel_id, "from the owner")
+            && shows_text(&restored, room_id, channel_id, "from the member")
+    })
+    .await;
+    assert!(lists_space(&restored, room_id));
+
+    let _ = member_runtime.shutdown().await;
+    let _ = restored_runtime.shutdown().await;
+}
+
 /// ADR 0055 plan slice S37d (C3-1): two new devices of an account whose only
 /// device holding a Space is offline hold sessions with each other that
 /// bring neither the Space; neither gives up, and once the holder comes
@@ -5228,4 +5304,57 @@ async fn first_catch_up_preserves_live_mentions_received_with_the_initial_histor
         .spaces_dashboard_for(&sibling.device, &[room])
         .unwrap();
     assert_eq!((after[0].unread_count, after[0].mention_count), (1, 1));
+}
+
+/// 0.0.1 test #75: a Space a device knows only from its account's directory
+/// is never a dead entry: a retry of it is taken, and it can be removed,
+/// after which it is fetched and listed no more. The device holding the
+/// Space leaves it instead.
+#[tokio::test(start_paused = true)]
+async fn a_space_still_fetching_can_be_retried_and_removed() {
+    let seed = fresh_seed();
+    let a = Device::import("t75-remove-a", &seed).await;
+    let b = Device::import("t75-remove-b", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let room = a
+        .app
+        .scoped_rooms()
+        .create_space(&a.device, "Kept", base)
+        .expect("create the Space")
+        .room_id;
+    pair(&a, &b);
+    assert_eq!(record_directory(&a), 1, "one JOINED for the Space");
+    sync_account_core(&a, &b);
+
+    let rooms = b.app.scoped_rooms();
+    let listed = rooms.syncing_spaces().expect("list the syncing Spaces");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (
+            listed[0].room_id,
+            listed[0].known_members,
+            listed[0].last_attempt_ms
+        ),
+        (room, 0, None),
+        "the owner's own account is no other member, and no runtime tried it"
+    );
+    rooms.retry_syncing_space(room).expect("retry the Space");
+    assert!(matches!(
+        a.app
+            .scoped_rooms()
+            .forget_syncing_space(&a.device, room, test_now_ms()),
+        Err(super::ScopedRoomError::SpaceNotFound { .. })
+    ));
+
+    rooms
+        .forget_syncing_space(&b.device, room, test_now_ms())
+        .expect("remove the Space being fetched");
+    assert!(
+        rooms
+            .syncing_spaces()
+            .expect("list the syncing Spaces")
+            .is_empty(),
+        "a removed Space is fetched no more"
+    );
+    assert!(!lists_space(&b, room));
 }

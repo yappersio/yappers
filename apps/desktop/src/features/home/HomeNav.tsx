@@ -7,11 +7,13 @@ import {
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
 import { NavSlot } from "../../app/shell/RegionSlots";
+import { openSyncingSpaceStatus, useSyncingSpaceActions } from "../../app/shell/SyncingSpaceDialog";
+import { syncingSpaceName } from "../../app/shell/syncingSpaceModel";
 import { useSpaceTravel, usePeerTravel } from "../../app/shell/spaceTravel";
 import { spaceUnread } from "../../app/shell/switcherModel";
 import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
 import type { ContactSnapshot } from "../../bridge/backend";
-import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
+import type { ScopedSpaceAvatarSummary, ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
 import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
 import {
   scopedChannelsKey,
@@ -19,11 +21,11 @@ import {
 } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import type { MessageCatalog } from "../../i18n/types";
-import { shortId } from "../../shared/format/shortId";
+import { friendName } from "../people/personName";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { HubContextMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import type { UiLayoutDocument } from "../../state/layout/schema";
@@ -116,7 +118,7 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
               avatar={space.avatar} reorder={reorder.bindings(space.spaceId, space.name)} />
           ))}
           {syncing.map((item) => (
-            <HomeSyncingSpaceRow key={item.spaceId} text={text} state={item.state} />
+            <HomeSyncingSpaceRow key={item.spaceId} accountId={accountId} entry={item} />
           ))}
         </ul>
       )}
@@ -200,28 +202,35 @@ function HomeSpaceRow({
   );
 }
 
-function HomeSyncingSpaceRow({
-  text,
-  state,
-}: {
-  text: MessageCatalog["home"];
-  state: "connecting" | "noPeerReachable";
-}) {
+/** A Space still fetching (0.0.1 test #75): its name and state; it opens its status, its menu tries again or leaves. */
+function HomeSyncingSpaceRow({ accountId, entry }: { accountId: string; entry: ScopedSyncingSpace }) {
+  const { messages } = useI18n();
+  const actions = useSyncingSpaceActions();
+  const name = syncingSpaceName(entry, messages.shell.switcher.syncingSpace);
+  const state = messages.shell.syncingSpace.state[entry.state];
   return (
     <li data-scope="home-nav" data-part="item" data-row="space" data-state="syncing" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
-      <span data-scope="nav-item" data-part="root" data-row="space" aria-disabled="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root">
-        <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
-          <span data-scope="home-nav" data-part="space-thumb" data-state="syncing" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-space-thumb" />
-        </span>
-        <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
-          <span data-scope="home-nav" data-part="name" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
-            {text.syncingSpaceName}
-          </span>
-          <span data-scope="home-nav" data-part="status" data-type="caption" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-status">
-            {state === "connecting" ? text.syncingSpaceConnecting : text.syncingSpaceNoPeer}
-          </span>
-        </span>
-      </span>
+      <HubContextMenu label={messages.shell.switcher.spaceItem(name, [state])}
+        items={actions.menuEntries(accountId, entry.spaceId, name)} renderTarget={(targetProps) => (
+          <button type="button" {...targetProps} data-scope="nav-item" data-part="root" data-row="space"
+            onClick={(event) => openSyncingSpaceStatus(accountId, entry.spaceId, event.currentTarget)}
+            className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root"
+          >
+            <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
+              <span data-scope="home-nav" data-part="space-thumb" data-state="syncing" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-space-thumb" />
+            </span>
+            <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
+              <span data-scope="home-nav" data-part="name" data-user-text={entry.name === null ? undefined : ""}
+                className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name"
+              >
+                {name}
+              </span>
+              <span data-scope="home-nav" data-part="status" data-type="caption" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-status">
+                {state}
+              </span>
+            </span>
+          </button>
+        )} />
     </li>
   );
 }
@@ -245,14 +254,14 @@ function HomePeopleSection({
       .filter((contact) => contact.state === "accepted")
       .map((contact) => ({
         contact,
-        name: contact.profile?.displayName ?? shortId(contact.accountId),
+        name: friendName(contact, messages),
         pinned: pinned.has(contact.accountId),
       }))
       .sort((left, right) => {
         if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
         return collator.compare(left.name, right.name);
       });
-  }, [contacts, document, localeTag]);
+  }, [contacts, document, localeTag, messages]);
   const visible = entries.slice(0, MAX_HOME_LIST_ROWS);
 
   function openPerson(event: MouseEvent<HTMLAnchorElement>, peerAccountId: string) {

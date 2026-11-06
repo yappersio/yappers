@@ -118,6 +118,22 @@ pub(super) fn reduce_devices<F: Family>(
                     });
                 }
             }
+            // Latest state per generation: a removal signed with an earlier one in its history
+            // restates that one's cutoffs and replaces it. Concurrent removals all stand.
+            let mut superseded = BTreeSet::new();
+            for earlier in &freezes {
+                for later in &freezes {
+                    if earlier.governance_op_id != later.governance_op_id
+                        && reachability
+                            .is_ancestor(earlier.governance_op_id, later.governance_op_id)?
+                    {
+                        superseded.insert(earlier.governance_op_id);
+                    }
+                }
+            }
+            let (superseded_freezes, freezes): (Vec<_>, Vec<_>) = freezes
+                .into_iter()
+                .partition(|freeze| superseded.contains(&freeze.governance_op_id));
             let mut conflict_resolved = !conflicting_authorizations;
             if !conflict_resolved {
                 for freeze in &freezes {
@@ -147,6 +163,7 @@ pub(super) fn reduce_devices<F: Family>(
                 conflicting_authorizations,
                 conflict_resolved,
                 freezes,
+                superseded_freezes,
                 activation_id,
                 pending: false,
                 active: false,

@@ -22,7 +22,7 @@ import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { shortId } from "../../shared/format/shortId";
+import { friendName } from "../people/personName";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -371,7 +371,7 @@ function SharedContext({
   onBack(): void;
 }) {
   const { messages } = useI18n();
-  const name = contact.profile?.displayName ?? shortId(contact.accountId);
+  const name = friendName(contact, messages);
   return (
     <ContextSlot title={messages.sharedContent.titleDm(name)} titleName={name}>
       <DmSharedContent accountId={accountId} peerAccountId={contact.accountId} peerName={name} onBack={onBack} />
@@ -498,7 +498,7 @@ function Chooser({
       />
       <ul data-scope="messages-chooser" data-part="cards" aria-label={text.choosePerson} className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-cards">
         {accepted.map((contact) => {
-          const name = contact.profile?.displayName ?? shortId(contact.accountId);
+          const name = friendName(contact, messages);
           const status = contact.profile?.status ?? null;
           return (
             <li key={contact.accountId} data-scope="messages-chooser" data-part="card-item" className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card-item">

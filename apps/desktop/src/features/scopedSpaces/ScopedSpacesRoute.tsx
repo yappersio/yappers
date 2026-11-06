@@ -202,7 +202,9 @@ export function ScopedSpacesRoute({
   if (selection.kind === "invalid") {
     edge = { kind: "invalid" };
   } else if (activeSpaceId === null) {
-    const phase = scopedListPhase(listEntry, spaces.length);
+    // 0.0.1 test #75: Spaces still being fetched are Spaces too: the dashboard lists them.
+    const fetching = listEntry?.kind === "spaceList" ? listEntry.syncing.length : 0;
+    const phase = scopedListPhase(listEntry, spaces.length + fetching);
     if (departed !== null) {
       edge = { kind: "departed", name: departed.name, reason: departed.reason, onDismiss: () => setDeparted(null) };
     } else if (phase === "loading") {

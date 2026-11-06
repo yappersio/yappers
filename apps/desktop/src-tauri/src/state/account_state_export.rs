@@ -234,6 +234,20 @@ impl DesktopState {
                 let native_presence = serde_json::to_string(&self.presence_settings())
                     .map_err(|_| error("account_export_preferences_unavailable"))?;
                 documents.insert("presence-settings".to_owned(), native_presence);
+                // 0.0.1 test #75: every Space's name, so a restored device names the Spaces it
+                // still fetches. A list that cannot be read keeps the names already held.
+                let listed = self
+                    .app
+                    .scoped_rooms()
+                    .list_spaces()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|space| space.is_member)
+                    .map(|space| (space.room_id, space.name.as_str().to_owned()));
+                let space_names =
+                    serde_json::to_string(&self.syncing_spaces.names_for_backup(listed))
+                        .map_err(|_| error("account_export_preferences_unavailable"))?;
+                documents.insert("space-names".to_owned(), space_names);
                 // Only explicit settings files, not applied route/cache files or user data.
                 for (key, file_name) in [
                     ("relay-settings", "relay-settings.json"),

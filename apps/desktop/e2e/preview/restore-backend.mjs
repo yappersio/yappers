@@ -1,11 +1,17 @@
-// Mocks the restore step (#32/#34) and the message clock notice (#37): `restore_backup_search`,
-// `skip_restore_backup_search`, `confirm_restore_backup`, `restore_device_review`,
+// Mocks the restore step (#32/#34), the ask of a trusted friend (#59) and the message clock notice
+// (#37): `restore_backup_search`, `skip_restore_backup_search`, `confirm_restore_backup`,
+// `ask_friend_for_restore_backup`, `restore_backup_available`, `restore_device_review`,
 // `remove_devices`, `keep_unused_device` and `message_clock_notice`. The URL picks where the device
 // starts:
 //
-//   ?restore=searching|found|needs_unlock|installed|confirm   the backup search's state (none without)
-//   ?unusedDevices=1                                          the laptop is unused (the strip shows)
-//   ?clockOffset=<ms>                                         this device's clock is off by that much
+//   ?restore=searching|found|needs_unlock|installed|confirm|confirm_unread|asking
+//                                     the backup search's state (none without)
+//   ?restoreAsk=<outcome>             the device was restored from its words, and an ask of a friend
+//                                     ends with that outcome (installed, no_copy, unreachable,
+//                                     needs_unlock, not_restored, invalid_code)
+//   ?askPhaseMs=<ms>                  how long each ask phase lasts (1200 by default)
+//   ?unusedDevices=1                  the laptop is unused (the strip shows)
+//   ?clockOffset=<ms>                 this device's clock is off by that much
 //
 // `window.__HUB_PREVIEW__.restore.set(kind)` moves the search on (a walk's "the friend answered").
 
@@ -14,6 +20,8 @@ const COMMANDS = [
   "restore_backup_search",
   "skip_restore_backup_search",
   "confirm_restore_backup",
+  "ask_friend_for_restore_backup",
+  "restore_backup_available",
   "restore_device_review",
   "remove_devices",
   "keep_unused_device",
@@ -23,8 +31,11 @@ const COMMANDS = [
 export function readRestoreParams(search) {
   const params = new URLSearchParams(search);
   const offset = Number(params.get("clockOffset"));
+  const phaseMs = Number(params.get("askPhaseMs"));
   return {
     restore: params.get("restore"),
+    restoreAsk: params.get("restoreAsk"),
+    askPhaseMs: params.has("askPhaseMs") && Number.isFinite(phaseMs) ? phaseMs : 1_200,
     unusedDevices: params.get("unusedDevices") === "1",
     clockOffsetMs: params.has("clockOffset") && Number.isFinite(offset) ? offset : null,
   };
@@ -47,9 +58,14 @@ function statusOf(kind) {
     case "found": return { kind: "found", version: "7" };
     case "needs_unlock": return { kind: "needs_unlock" };
     case "installed":
-      return { kind: "installed", version: "7", contacts: 6, spaces: 4, ciphertextHash: null, preferences: null, settingsSkipped: [] };
+      return { kind: "installed", version: "7", contacts: 6, contactsWaiting: 0, contactsFailed: 0, spaces: 4, recordsLeft: 0, ciphertextHash: null,
+        preferences: null, settingsSkipped: [] };
     case "confirm":
-      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: "Kenji Sato", version: "7", foundAtMs: Date.now() - 3 * 3_600_000 };
+      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: "Kenji Sato", version: "7", foundAtMs: Date.now() - 3 * 3_600_000,
+        preview: { createdAtMs: Date.now() - 2 * DAY_MS, contacts: 6, spaces: 4 } };
+    case "confirm_unread":
+      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: null, version: "7", foundAtMs: Date.now() - 3 * 3_600_000, preview: null };
+    case "asking": return { kind: "asking", holderName: "Kenji Sato", phase: "connecting" };
     case "ended": return { kind: "ended", installed: false };
     default: return { kind: "none" };
   }
@@ -67,6 +83,20 @@ export function createRestoreBackend({ params, world, revoke }) {
         case "restore_backup_search": return structuredClone(status);
         case "skip_restore_backup_search": status = statusOf("ended"); return null;
         case "confirm_restore_backup": status = args.install ? statusOf("installed") : statusOf("ended"); return structuredClone(status);
+        case "restore_backup_available": return params.restoreAsk !== null;
+        case "ask_friend_for_restore_backup": {
+          const before = status;
+          const friend = (world.snapshot?.account?.contacts ?? []).find((contact) => contact.accountId === args.accountId);
+          const holderName = args.code !== undefined ? "Kenji Sato" : (friend?.profile?.displayName ?? null);
+          const outcome = params.restoreAsk ?? "installed";
+          const phases = outcome === "installed" || outcome === "needs_unlock" ? ["connecting", "found", "restoring"] : ["connecting"];
+          for (const phase of phases) {
+            status = { kind: "asking", holderName, phase };
+            await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
+          }
+          status = outcome === "installed" ? statusOf("installed") : outcome === "needs_unlock" ? statusOf("needs_unlock") : before;
+          return { outcome, status: structuredClone(status) };
+        }
         case "restore_device_review":
           return others().map((device, index) => ({
             deviceId: device.deviceId, deviceGeneration: device.deviceGeneration,

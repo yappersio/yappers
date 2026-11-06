@@ -7,8 +7,9 @@
 //   2. Every other Space the account is a member of, in Space-list order.
 //   3. The Spaces still syncing: listed by the account's directory, nothing
 //      of them on this device yet (ADR 0055 decision 63). They show as
-//      syncing under a stand-in name, are never hidden, and are not reached
-//      by activation or the Space shortcuts until they arrive.
+//      syncing under the name the account's backup gave them, or a stand-in,
+//      are never hidden, and are skipped by the Space shortcuts; activating
+//      one opens its status (0.0.1 test #75).
 //   4. The `create` and `join` items.
 // People and devices are reached through Messages, People and Devices.
 // Nothing here claims a fact the stores do not hold: unread totals exist only
@@ -27,6 +28,7 @@ import { scopedMayMirror } from "../../features/scopedSpaces/scopedSpaceCapabili
 import { entityRefKey, type PersistedEntityRef } from "../../shared/entities/EntityRef";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import type { DockLayout } from "../../state/layout/schema";
+import { syncingSpaceName } from "./syncingSpaceModel";
 
 interface ItemBase {
   /** Stable across renders and positions: `space:<id>`, `group:<id>`, `create`, `join`. */
@@ -61,8 +63,8 @@ export interface SwitcherSpaceItem extends ItemBase, EntityPlacement {
   refreshing: boolean;
   /**
    * How this device is getting on with a Space it holds nothing of yet
-   * (`connecting`, `noPeerReachable`); `null` once the Space is here. A
-   * syncing item has a stand-in name and no code, place art or facts.
+   * (`connecting`, `noPeerReachable`, `unreachable`); `null` once the Space is here. A
+   * syncing item has its backup's name or a stand-in, and no code or facts.
    */
   syncing: ScopedSyncingState | null;
   owner: boolean;
@@ -102,7 +104,7 @@ export interface SwitcherInput {
   spaces: readonly ScopedSpaceSummary[];
   /** The Space list's syncing entries (ADR 0055 decision 63). */
   syncing: readonly ScopedSyncingSpace[];
-  /** The stand-in name of a syncing Space (it has none on this device). */
+  /** The stand-in name of a syncing Space its backup did not name. */
   syncingName: string;
   facts: ReadonlyMap<string, SpaceFacts>;
   /** The Space this device is in voice in, or null. */
@@ -151,7 +153,7 @@ function syncingItem(entry: ScopedSyncingSpace, input: SwitcherInput): SwitcherS
     folderId: null,
     docked: false,
     spaceId: entry.spaceId,
-    name: input.syncingName,
+    name: syncingSpaceName(entry, input.syncingName),
     place: input.places(entry.spaceId),
     code: "",
     avatar: null,

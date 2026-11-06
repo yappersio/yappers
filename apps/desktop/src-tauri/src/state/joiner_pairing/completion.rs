@@ -48,6 +48,15 @@ impl DesktopState {
         attempt_id: u64,
         result: Result<DevicePairingReport, JoinerPairingAttemptError>,
     ) -> Option<JoinerPairingCompletion> {
+        if let Err(error) = result.as_ref()
+            && !error.is_cancelled()
+        {
+            tracing::info!(
+                ?error,
+                reason = ?error.failure(),
+                "device pairing: the pairing stopped before this device was ready"
+            );
+        }
         // The listener has already shut down. Retire only an unbound expired
         // attempt, so Retry can start again without discarding authorization.
         if matches!(

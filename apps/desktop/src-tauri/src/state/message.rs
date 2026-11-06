@@ -198,6 +198,11 @@ impl DesktopState {
             })
             .await?;
         let local_account = device.identity().account_id();
+        if before_seq.is_none() {
+            // #58: the DM opened; a friend whose profile card is missing is asked for it.
+            self.app
+                .ask_profile_card_on_dm_open(local_account, peer_account_id);
+        }
         // R-DESK-1: a page opens and decrypts archived DMs on the store.
         let page = hub_app::run_store_work(|| {
             self.app.message_history().page(

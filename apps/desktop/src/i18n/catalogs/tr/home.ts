@@ -11,9 +11,6 @@ export const homeMessages: MessageCatalog["home"] = {
   showAllPeople: "Tümünü göster",
   noSpacesYet: "Henüz Space yok.",
   noPeopleYet: "Henüz kişi yok.",
-  syncingSpaceName: "Eşitlenen Space",
-  syncingSpaceConnecting: "Eşitleniyor…",
-  syncingSpaceNoPeer: "Bir üye bekleniyor",
   spaceUnreadCount: (count: number) => `${count} okunmamış`,
   setUpProfileTitle: "Profilini oluştur",
   greetingLead: (period: "morning" | "afternoon" | "evening" | "night"): string => {

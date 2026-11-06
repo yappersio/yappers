@@ -43,6 +43,9 @@ pub struct DeviceGenerationState<A = DeviceAuthorizedPayload> {
     pub conflicting_authorizations: bool,
     pub conflict_resolved: bool,
     pub freezes: Vec<FreezeConstraint>,
+    /// Earlier removals a later one restated (latest state per generation). They freeze
+    /// nothing; an opening of one stays valid evidence a document may keep.
+    pub superseded_freezes: Vec<FreezeConstraint>,
     pub activation_id: Option<GovernanceOpId>,
     pub pending: bool,
     pub active: bool,

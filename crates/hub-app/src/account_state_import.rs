@@ -5,12 +5,16 @@
 //! relationship records -- verified against recovered own authority and root-verified peer
 //! evidence, through the same idempotent paths sibling sync uses. Newer local evidence therefore
 //! always stands, and a backup never synthesizes a device authorization, a contact acceptance or a
-//! Space membership. Records without verifiable evidence here stay out and are counted.
+//! Space membership. Records without verifiable evidence here stay out and are counted, and
+//! logged by reason. A device removed since it signed a record keeps that record: the removal's
+//! committed cutoffs are rebuilt from the backup's own records (`freeze_openings`) when this
+//! device never held them.
 //!
 //! A pending row in the Store journal keeps the exact file from before the first merge until
 //! the caller has installed the preferences too, so a crash at any point resumes from the same
 //! bytes. Preferences carry no signature: they apply only from a file no older than the newest
 //! backup this device knows (comparable apps restore settings from the newest backup only).
+mod freeze_openings;
 mod friends;
 
 use crate::{
@@ -316,8 +320,16 @@ impl HubApp {
         }
         self.store().account_backup_adoptions().begin(owner, blob)?;
         let evidence = self.backup_adoption_evidence(owner);
-        let (account_records_merged, account_records_left) =
+        let (account_records_merged, mut left_out) =
             self.merge_backup_account_records(identity, &snapshot, evidence.as_ref());
+        let account_records_left = left_out.values().sum::<usize>();
+        let rebuilt = evidence.as_ref().map_or_else(Default::default, |evidence| {
+            freeze_openings::rebuild(
+                owner,
+                &evidence.governance,
+                snapshot.relationships.as_slice(),
+            )
+        });
         let mut lanes_merged = 0;
         let mut lanes_left = 0;
         for relationship in snapshot.relationships.as_slice() {
@@ -339,17 +351,59 @@ impl HubApp {
                 })
                 .collect::<BTreeSet<_>>()
                 .len();
-            match self.merge_backup_relationship(owner, relationship) {
+            let openings = rebuilt
+                .records
+                .get(&relationship.descriptor.peer_account)
+                .map_or(&[][..], Vec::as_slice);
+            match self.merge_backup_relationship(owner, relationship, openings) {
                 Ok(merged) => lanes_merged += merged,
                 Err(error) => {
                     tracing::warn!(?error, peer = ?relationship.descriptor.peer_account, "backup relationship not restored");
                     lanes_left += lanes;
+                    *left_out
+                        .entry("relationship: lanes of a document this device refused")
+                        .or_default() += lanes;
                 }
             }
+        }
+        if snapshot.omitted.account_records > 0 {
+            *left_out
+                .entry("account record: omitted by the device that sealed the backup")
+                .or_default() += snapshot.omitted.account_records as usize;
         }
         crate::account_view_publication::retry_view_publication(|| {
             self.rebuild_account_view(owner)
         })?;
+        let sealer = version.author_device_id;
+        let mut restated_removals = 0;
+        for removal in &rebuilt.unmatched {
+            match self.restate_lost_removal(root, owner, sealer, removal, &snapshot) {
+                Ok(true) => restated_removals += 1,
+                Ok(false) => {
+                    *left_out
+                        .entry("relationship: a removal whose cutoffs this backup cannot rebuild")
+                        .or_default() += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        device = ?removal.device_id,
+                        "backup: restating a removed device's lost cutoffs failed"
+                    );
+                    *left_out
+                        .entry("relationship: restating a removal's lost cutoffs failed")
+                        .or_default() += 1;
+                }
+            }
+        }
+        tracing::info!(
+            account_records_merged,
+            lanes_merged,
+            rebuilt_cutoff_documents = rebuilt.records.len(),
+            restated_removals,
+            left_out = ?left_out,
+            "backup: adopted; records and lanes left out, by reason"
+        );
         let restored = self.current_account_view(owner)?;
         let (contacts, contacts_waiting, contacts_failed) =
             self.restore_backup_contact_list(root, identity, &snapshot, &restored)?;
@@ -450,34 +504,49 @@ impl HubApp {
     /// restore it into that original container after source and domain validation. Moving it
     /// backwards would violate B1. Explicit descriptors bind those origins without inferring a
     /// range of generations from an untrusted generation number.
-    /// Another account document is recreated only at its first generation.
+    /// Another account document is recreated only at its first generation. Returns how many
+    /// records joined, and how many stayed out by reason.
     fn merge_backup_account_records(
         &self,
         identity: LocalIdentity,
         snapshot: &AccountStateExport,
         evidence: Option<&AdoptionEvidence>,
-    ) -> (usize, usize) {
+    ) -> (usize, BTreeMap<&'static str, usize>) {
+        const UNAVAILABLE: &str = "account record: no verified governance on this device";
+        const UNVERIFIED: &str =
+            "account record: author not in a validated manifest, or a bad signature";
+        const NO_DOCUMENT: &str = "account record: no restorable document for it";
+        const LATER_CORE: &str = "account record: not admitted into its later core";
+        const REFUSED: &str = "account record: refused by its document";
+        const FAILED: &str = "account record: its document could not be written";
         let owner = identity.account_id();
         let carried = snapshot.account_carry.as_slice();
+        let mut left = BTreeMap::<&'static str, usize>::new();
+        let mut leave = |reason: &'static str, count: usize| {
+            if count > 0 {
+                *left.entry(reason).or_default() += count;
+            }
+        };
         let (Some(evidence), Ok(actor)) = (
             evidence,
             DocumentActor::new(identity.device_id(), identity.device_generation()),
         ) else {
-            return (0, carried.len());
+            leave(UNAVAILABLE, carried.len());
+            return (0, left);
         };
-        let mut left = 0;
         let mut verified = Vec::with_capacity(carried.len());
         for operation in carried {
             if evidence.verifies_operation(owner, operation) {
                 verified.push(operation);
             } else {
-                left += 1;
+                leave(UNVERIFIED, 1);
             }
         }
         let generation =
             backup_core_generation(owner, snapshot, &verified).max(evidence.core_generation);
         let Ok(core) = AccountDocumentDescriptor::account_core_generation(owner, generation) else {
-            return (0, carried.len());
+            leave(NO_DOCUMENT, verified.len());
+            return (0, left);
         };
         let mut origins = BTreeMap::new();
         for body in snapshot.origin_descriptors.as_slice() {
@@ -487,7 +556,8 @@ impl HubApp {
         }
         let descriptors: Vec<_> = origins.values().map(|origin| origin.body.clone()).collect();
         let Ok(cores) = DocumentCatalog::new(owner, &descriptors) else {
-            return (0, carried.len());
+            leave(NO_DOCUMENT, verified.len());
+            return (0, left);
         };
         let mut core_operations = Vec::new();
         let mut by_document = BTreeMap::<DocumentId, Vec<SignedOp>>::new();
@@ -498,7 +568,7 @@ impl HubApp {
                 body.document_kind == DocumentKind::ACCOUNT_CORE && body.generation <= generation
             }) {
                 let Ok(origin) = AccountDocumentDescriptor::new(owner, body.clone()) else {
-                    left += 1;
+                    leave(NO_DOCUMENT, 1);
                     continue;
                 };
                 origins.entry(document_id).or_insert(origin);
@@ -535,10 +605,10 @@ impl HubApp {
                     operations.retain(|operation| {
                         later_records.contains(&operation.unsigned.operation_id)
                     });
-                    left += original_count - operations.len();
+                    leave(LATER_CORE, original_count - operations.len());
                     merges.push((descriptor.clone(), operations));
                 }
-                _ => left += operations.len(),
+                _ => leave(NO_DOCUMENT, operations.len()),
             }
         }
         for (descriptor, operations) in merges {
@@ -554,18 +624,94 @@ impl HubApp {
             ) {
                 Ok(merge) => {
                     merged += merge.inserted;
-                    left += merge.refused;
+                    leave(REFUSED, merge.refused);
                 }
-                Err(_) => left += operations.len(),
+                Err(_) => leave(FAILED, operations.len()),
             }
         }
         (merged, left)
     }
 
+    /// Restates under `root` the lane cutoffs of `removal`, whose openings no device here holds
+    /// and this backup cannot rebuild, as the heads this backup holds -- only when the removed
+    /// device sealed this backup itself (`sealer`, root-signed in the file). Its records are
+    /// then provably its own, signed while it held the account's root: a device key alone can
+    /// sign no backup, so nothing a stolen key signed after the removal is in it. The
+    /// restatement is a root-signed removal with the earlier one in its history, which replaces
+    /// it ([`crate::DeviceManagementUseCases::prepare_restated_removal`]); it keeps the earlier
+    /// account-core cutoff. Returns whether it restated.
+    fn restate_lost_removal(
+        &self,
+        root: &RootVaultSession,
+        owner: AccountId,
+        sealer: hub_core::ids::DeviceId,
+        removal: &freeze_openings::UnmatchedRemoval,
+        snapshot: &AccountStateExport,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        if removal.device_id != sealer
+            || self.holds_freeze_openings(owner, snapshot, removal.governance_op_id)?
+        {
+            return Ok(false);
+        }
+        let devices = self.devices();
+        let prepared = devices.prepare_restated_removal(
+            removal.device_id,
+            removal.device_generation,
+            removal.heads.clone(),
+        )?;
+        let report = devices.commit_restated_removal(root, prepared)?;
+        tracing::info!(
+            device = ?removal.device_id,
+            device_generation = removal.device_generation,
+            restated = ?report.governance_op_id,
+            "backup: restated the lost cutoffs of a removed device that sealed this backup"
+        );
+        Ok(true)
+    }
+
+    /// Whether a relationship document of `snapshot`'s peers here holds an opening of
+    /// `removal`: this device then has its cutoffs and restates nothing.
+    fn holds_freeze_openings(
+        &self,
+        owner: AccountId,
+        snapshot: &AccountStateExport,
+        removal: hub_core::ids::GovernanceOpId,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        use hub_core::relationship_publication::RelationshipDocumentRecordKind;
+        for relationship in snapshot.relationships.as_slice() {
+            if relationship.descriptor.owner_account != owner {
+                continue;
+            }
+            let descriptor =
+                hub_store::RelationshipDocumentDescriptor::new(relationship.descriptor.clone())?;
+            let Some(stored) = self.store().documents().get_relationship(&descriptor)? else {
+                continue;
+            };
+            let mut document = hub_viewbase::RelationshipDocument::load(
+                relationship.descriptor.clone(),
+                &stored.bytes,
+            )?;
+            let holds = document.records()?.iter().any(|record| {
+                record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING
+                    && decode_canonical_body::<
+                        hub_core::relationship_smt::RelationshipLaneFreezeOpening,
+                    >(record.value.as_slice())
+                    .is_ok_and(|opening| opening.revoke_governance_op_id == removal)
+            });
+            if holds {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Merges the backed-up records of one relationship document, with the `openings` this
+    /// device rebuilt for it.
     fn merge_backup_relationship(
         &self,
         owner: AccountId,
         relationship: &ExportRelationship,
+        openings: &[hub_core::relationship_publication::RelationshipDocumentRecord],
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let peer = relationship.descriptor.peer_account;
         if !relationship.peer_governance.is_empty() {
@@ -620,9 +766,16 @@ impl HubApp {
                 ));
             }
         }
+        let records: Vec<_> = relationship
+            .records
+            .as_slice()
+            .iter()
+            .chain(openings)
+            .cloned()
+            .collect();
         let mut conflicts = 0;
         let changed = loop {
-            match self.adopt_relationship_records(owner, peer, relationship.records.as_slice()) {
+            match self.adopt_relationship_records(owner, peer, &records) {
                 Err(error)
                     if conflicts < 3
                         && matches!(

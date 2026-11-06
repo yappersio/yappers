@@ -39,6 +39,31 @@ pub async fn scoped_list_spaces(
     state.scoped_list_spaces().await.map_err(Into::into)
 }
 
+/// 0.0.1 test #75: tries a Space this device is still fetching again now.
+#[tauri::command]
+pub async fn scoped_retry_syncing_space(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .scoped_retry_syncing_space(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// 0.0.1 test #75: removes a Space this device is still fetching from the
+/// account's Spaces.
+#[tauri::command]
+pub async fn scoped_remove_syncing_space(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .scoped_remove_syncing_space(space_id)
+        .await
+        .map_err(Into::into)
+}
+
 /// Plan slice T15: the Space and, right after it, its `general-chat` text
 /// channel and `general-voice` voice channel. A channel that cannot be made
 /// never fails the command: the Space stays, and the response's

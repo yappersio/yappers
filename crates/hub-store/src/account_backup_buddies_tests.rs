@@ -285,3 +285,26 @@ fn equal_sequence_statements_converge_independently_of_arrival_order() {
         );
     }
 }
+
+/// #58/#59 data-loss rule: a much smaller copy from another device of the same account (a
+/// device restored without its backup) never replaces the held copy; the same device's
+/// smaller copy, or a similar-size copy from another device, does.
+#[test]
+fn a_much_emptier_copy_from_another_device_does_not_replace_the_held_one() {
+    use hub_core::{account_backup::AccountBackupVersion, ids::DeviceId};
+    let copy = |device: u8, counter: u64, file_len: u32| crate::HeldBackupMeta {
+        owner: hub_core::ids::AccountId::from_bytes([1; 32]),
+        backup_version: AccountBackupVersion {
+            counter,
+            author_device_id: DeviceId::from_bytes([device; 32]),
+        },
+        ciphertext_hash: [counter as u8; 32],
+        file_len,
+        received_at_ms: 1,
+        challenged_at_ms: 0,
+    };
+    let held = copy(1, 5, 12_000);
+    assert!(crate::is_emptier_replacement(&held, &copy(2, 6, 2_000)));
+    assert!(!crate::is_emptier_replacement(&held, &copy(1, 6, 2_000)));
+    assert!(!crate::is_emptier_replacement(&held, &copy(2, 6, 9_000)));
+}

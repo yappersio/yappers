@@ -10,8 +10,9 @@ import { notificationPreferencesStore } from "../app/notifications/notificationP
 import { readReadyAccount } from "../app/notifications/readAccount";
 import { readChatPreferences } from "../features/groups/chatPreferences";
 import { groupDataSnapshot } from "../features/groups/groupData";
-import { contactDisplayName, knownMemberNames } from "../features/people/personName";
+import { contactKnownName, knownMemberNames } from "../features/people/personName";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
+import { shortId } from "../shared/format/shortId";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedMembersKey } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { canonicalStore } from "../state/canonical/canonicalStore";
 import { inboxEventGates } from "../app/notifications/inboxRegistry";
@@ -42,7 +43,8 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   const memberNames = knownMemberNames(entries);
   const contacts: Record<string, string> = {};
   for (const contact of account.contacts.slice(0, MAX_ENTRIES)) {
-    if (contact.state === "accepted") contacts[contact.accountId] = contactDisplayName(contact, memberNames);
+    // Built outside React with no catalog: an unnamed friend keeps the short account id here.
+    if (contact.state === "accepted") contacts[contact.accountId] = contactKnownName(contact, memberNames) || shortId(contact.accountId);
   }
   const ownNames = new Set<string>(account.displayName ? [account.displayName] : []);
   const levels: Record<string, string> = {};

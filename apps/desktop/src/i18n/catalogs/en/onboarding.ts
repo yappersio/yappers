@@ -197,10 +197,15 @@ export const onboardingMessages = {
         return "Device limit reached";
       case "interrupted":
         return "Pairing was interrupted";
+      case "sync_refused":
+        return "Sync didn't finish";
       case "failed":
         return "Pairing could not be completed";
     }
   },
-  failureDetail: (reason: PairingFailure): string => commandErrorMessage("en", "pairing_" + reason, "onboarding.failureDetail"),
+  failureDetail: (reason: PairingFailure): string =>
+    reason === "sync_refused"
+      ? "Part of your account didn't sync. Keep both devices open on the latest Yappers, then resume."
+      : commandErrorMessage("en", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("en", code, "onboarding.error"),
 } as const;

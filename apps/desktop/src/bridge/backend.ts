@@ -127,7 +127,12 @@ export type JoinerPairingSnapshot = { session_id: string } & (
 );
 
 export type PairingFailure =
-  "timed_out" | "source_unavailable" | "device_limit" | "interrupted" | "failed";
+  | "timed_out"
+  | "source_unavailable"
+  | "device_limit"
+  | "interrupted"
+  | "sync_refused"
+  | "failed";
 
 export interface ProfileSnapshot {
   displayName: string;
@@ -629,6 +634,12 @@ export interface DevicesRemoveResponse {
   incomplete: boolean;
 }
 
+/** #59: where a direct ask of a friend for the backup stands. */
+export type RestoreAskPhase = "connecting" | "found" | "restoring";
+
+/** #59: how a direct ask of a friend for the backup ended. */
+export type RestoreAskOutcome = "installed" | "no_copy" | "unreachable" | "needs_unlock" | "not_restored" | "invalid_code";
+
 /** #32: the trusted-friend backup search after a restore from the recovery words. */
 export type RestoreBackupSearch =
   | { kind: "none" }
@@ -641,7 +652,11 @@ export type RestoreBackupSearch =
       holderName: string | null;
       version: string;
       foundAtMs: number;
+      /** #64: when the copy was made and what it holds; null when this device cannot read it. */
+      preview: { createdAtMs: number | null; contacts: number; spaces: number } | null;
     }
+  /** #59: a direct ask of one friend runs (`askFriendForRestoreBackup`). */
+  | { kind: "asking"; holderName: string | null; phase: RestoreAskPhase }
   | {
       kind: "installed";
       version: string;
@@ -679,6 +694,21 @@ export function restoreBackupSearch(): Promise<RestoreBackupSearch> {
 /** After "continue without backup": yes installs the copy a friend offered, no ends the search. */
 export function confirmRestoreBackup(install: boolean): Promise<RestoreBackupSearch> {
   return invoke<RestoreBackupSearch>("confirm_restore_backup", { install });
+}
+
+/**
+ * #59: asks one trusted friend directly for the backup, by friend code (short or permanent) or by
+ * a known friend's account. Runs up to about a minute; meanwhile the search reads `asking`.
+ */
+export function askFriendForRestoreBackup(
+  target: { code: string } | { accountId: string },
+): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch }> {
+  return invoke<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch }>("ask_friend_for_restore_backup", target);
+}
+
+/** #59: whether this account was restored from its recovery words on this device. */
+export function restoreBackupAvailable(): Promise<boolean> {
+  return invoke<boolean>("restore_backup_available");
 }
 
 export function skipRestoreBackupSearch(): Promise<void> {

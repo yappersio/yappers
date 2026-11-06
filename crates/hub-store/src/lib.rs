@@ -50,7 +50,7 @@ pub use account_backup_adoption::{
 mod account_backup_buddies;
 pub use account_backup_buddies::{
     BackupBuddyRepository, BackupBuddyStoreError, BackupHolderCheck, BackupTrustRecordOutcome,
-    BackupTrustStanding, HeldBackupMeta, HoldOutcome,
+    BackupTrustStanding, HeldBackupMeta, HoldOutcome, is_emptier_replacement,
 };
 #[cfg(test)]
 mod account_backup_test_vectors;
