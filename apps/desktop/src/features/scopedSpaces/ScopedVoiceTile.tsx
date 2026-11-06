@@ -198,6 +198,21 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   const path = voicePathLabel(tile, text);
   const corner = pathShort(tile, text);
   const look = useNameLook(tile.accountId);
+  // The LIVE badge, compact, in the card's flow between the avatar and the name (test 0.0.1
+  // #92), or over a camera picture's corner; one click on it watches.
+  const liveBadge = tile.live && (
+    <span data-scope="voice-tile" data-part="live" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-live">
+      <ParticipantLiveBadge
+        accountId={tile.accountId}
+        deviceId={tile.deviceId}
+        name={tile.name}
+        own={tile.isLocal}
+        blocked={tile.blocked}
+        size="sm"
+        onWatch={onWatch}
+      />
+    </span>
+  );
   // The one place a relayed link shows on the card: a plain detail, never a warning.
   const relayChip = (
     <span data-scope="voice-tile" data-part="relay-chip" data-type="caption" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-chip">
@@ -266,20 +281,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
             {state === "muted" ? <MicOff size={16} /> : <HeadphoneOff size={16} />}
           </span>
         )}
-        {tile.live && (
-          <span data-scope="voice-tile" data-part="live" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-live">
-            <ParticipantLiveBadge
-              accountId={tile.accountId}
-              deviceId={tile.deviceId}
-              name={tile.name}
-              own={tile.isLocal}
-              blocked={tile.blocked}
-              size="md"
-              onWatch={onWatch}
-            />
-          </span>
-        )}
       </span>
+      {liveBadge}
       {tile.path === "relayed" && relayChip}
       <span data-scope="voice-tile" data-part="name" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name">
         <span
@@ -327,7 +330,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         <i />
       </span>
       {video && <VoiceVideoFace tile={tile} video={video} menu={menu.targetProps}
-        lookStyle={look.style} />}
+        lookStyle={look.style} live={liveBadge} />}
       {menu.layer}
     </li>
   );
@@ -347,9 +350,11 @@ export interface VoiceTileVideo {
  * stop), the corner label says who it is with their mute marks, and this device's controls sit
  * over the picture's foot.
  */
-export function VoiceVideoFace({ tile, video, menu, lookStyle }: {
+export function VoiceVideoFace({ tile, video, menu, lookStyle, live }: {
   tile: VoiceTileModel; video: VoiceTileVideo; menu: VoiceParticipantMenuTargetProps;
   lookStyle: CSSProperties | undefined;
+  /** The LIVE badge of a device that also shares its screen, over the picture's corner. */
+  live?: ReactNode;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -369,6 +374,8 @@ export function VoiceVideoFace({ tile, video, menu, lookStyle }: {
       {tile.isLocal && <small>{text.youSuffix}</small>}
       {tile.deafened ? <HeadphoneOff size={14} /> : tile.muted ? <MicOff size={14} /> : null}
     </span>
+    {live && <span data-scope="voice-tile" data-part="video-live"
+      className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-live">{live}</span>}
     {video.controls && <span role="group" aria-label={text.callControls}
       data-scope="voice-tile" data-part="video-controls"
       className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-controls">

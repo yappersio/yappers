@@ -229,7 +229,8 @@ fn ring_samples(sample_rate_hz: u32) -> usize {
 
 fn device_by_id(host: &cpal::Host, selected_id: &str) -> Result<Device, AudioPlatformError> {
     let id = DeviceId::from_str(selected_id).map_err(|_| AudioPlatformError::DeviceId)?;
-    host.device_by_id(&id).ok_or(AudioPlatformError::DeviceUnavailable)
+    host.device_by_id(&id)
+        .ok_or(AudioPlatformError::DeviceUnavailable)
 }
 
 fn device_id(device: &Device) -> Result<String, AudioPlatformError> {

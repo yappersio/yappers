@@ -134,9 +134,10 @@
   .hub-scope-timeline.hub-part-date-divider::before,
   .hub-scope-timeline.hub-part-date-divider::after { display: none; }
   .hub-scope-timeline.hub-part-item { position: relative; }
+  /* The first day's label keeps the concept's right edge on a line of its own above the
+     messages, never drawn over them (test 0.0.1 #97). */
   .hub-scope-timeline.hub-part-item:first-child .hub-part-date-divider {
-    position: absolute; inset-block-start: var(--hub-space-4);
-    inset-inline-end: var(--hub-space-8); margin: 0; }
+    justify-items: end; margin: var(--hub-space-4) var(--hub-space-8) 0; }
   .hub-scope-message-group.hub-part-group {
     --hub-message-pad-inline: var(--hub-space-8); padding-block-start: var(--hub-space-7); }
   .hub-scope-timeline.hub-part-item:first-child .hub-scope-message-group.hub-part-group {

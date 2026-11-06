@@ -11,7 +11,6 @@ type LiveShare = Parameters<typeof ShareLiveView>[0]["share"];
 
 const LIVE: LiveShare = {
   phase: "live",
-  surface: "monitor",
   quality: { resolution: "p1080", frameRate: 30 },
   encoding: {
     codec: "h264_annexb",
@@ -65,14 +64,14 @@ function words(html: string): string {
 }
 
 describe("ShareLiveView", () => {
-  it("says the reader is live, with what is shared and at which quality", () => {
+  it("says the reader is live, and at which quality, without naming the surface", () => {
     const html = render();
     expect(byRole(html, "img", "You're live")).not.toBeNull();
     expect(hasPart(html, "live-badge", "dot")).toBe(true);
-    expect(byRole(html, "status")?.attrs["data-part"]).toBe("title");
-    expect(words(html)).toContain("Screen");
+    expect(byRole(html, "status")?.attrs["data-part"]).toBe("status");
+    expect(words(html)).not.toContain("Screen");
     expect(words(html)).toContain("1080p \u00b7 30 fps");
-    expect(words(render({ surface: "window" }))).toContain("Window");
+    expect(words(html)).not.toContain("Window");
   });
 
   it("stops, changes the source and changes the quality from one panel", () => {
@@ -144,6 +143,6 @@ describe("ShareLiveView", () => {
     const html = render({}, "tr");
     expect(byRole(html, "img", "Yay\u0131ndas\u0131n")).not.toBeNull();
     expect(byRole(html, "button", "Ekran payla\u015f\u0131m\u0131n\u0131 durdur")).not.toBeNull();
-    expect(words(html)).toContain("Ekran");
+    expect(words(html)).toContain("Kaynağı değiştir");
   });
 });

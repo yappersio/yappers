@@ -152,25 +152,6 @@
   padding: 0 5px;
 }
 
-.hub-exp-sky [data-voice-part="invite"],
-.hub-exp-sky [data-voice-part="chat"] {
-  block-size: 34px;
-  padding: 0 12px;
-  gap: 7px;
-  border-radius: var(--hub-radius-pill);
-  background: transparent;
-  color: var(--hub-text-secondary);
-  font: var(--hub-type-button);
-  font-stretch: var(--hub-type-button-stretch);
-  letter-spacing: var(--hub-type-button-tracking);
-  text-transform: var(--hub-type-button-case);
-}
-
-.hub-exp-sky [data-voice-part="invite"]:hover,
-.hub-exp-sky [data-voice-part="chat"]:hover {
-  background: var(--hub-surface-hover);
-}
-
 /* The stage body: the pack's decor paints the place and its haze. The top band keeps the pills'
  * room and a notice line under them; the cards stand above the dock (`.stage__people`). */
 .hub-exp-sky .hub-scope-voice-stage.hub-part-top {
@@ -568,7 +549,7 @@
 }
 
 /* Header (`.chhead` in the voice frame): a station stop, the signage name, the topic line, the
- * links chip, Invite, Chat and More. */
+ * links chip and More. */
 .hub-exp-night .hub-scope-voice-stage.hub-part-header {
   gap: 11px;
   block-size: 56px;
@@ -632,8 +613,6 @@
   display: flex;
 }
 
-.hub-exp-night [data-voice-part="invite"],
-.hub-exp-night [data-voice-part="chat"],
 .hub-exp-night [data-voice-part="more"] {
   inline-size: 32px;
   block-size: 32px;
@@ -641,15 +620,6 @@
   border-radius: var(--hub-radius-md);
   background: transparent;
   color: var(--hub-text-secondary);
-}
-
-.hub-exp-night [data-voice-part="invite"] .hub-part-label-stack,
-.hub-exp-night [data-voice-part="chat"] .hub-part-label-stack {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
 }
 
 /* Stage: the now-speaking sign (`.nowsign`), the line and its stations (`.vp`, `.vlabel`). The
@@ -785,13 +755,13 @@
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-avatar {
   margin-block-end: 18px;
-  border-radius: var(--hub-radius-pill);
+  border-radius: var(--hub-radius-avatar);
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: 136px;
   block-size: 136px;
-  border-radius: var(--hub-radius-pill);
+  border-radius: var(--hub-radius-avatar);
   box-shadow: var(--night-station-ring);
   font-size: 46px;
 }
@@ -1148,29 +1118,6 @@
 .hub-exp-lens .hub-scope-voice-stage.hub-part-meta-sep,
 .hub-exp-lens .hub-scope-voice-stage.hub-part-meta-space {
   display: none;
-}
-
-.hub-exp-lens [data-voice-part="invite"],
-.hub-exp-lens [data-voice-part="chat"] {
-  inline-size: 36px;
-  block-size: 36px;
-  padding: 0;
-  border-radius: var(--hub-radius-sm);
-  background: transparent;
-  color: var(--hub-text-secondary);
-}
-
-.hub-exp-lens [data-voice-part="invite"] .hub-part-label-stack,
-.hub-exp-lens [data-voice-part="chat"] .hub-part-label-stack {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
-.hub-exp-lens [data-voice-part="chat"] {
-  order: -1;
 }
 
 /* Stage (`.stage`): a rounded pane over the blurred place; the live pill in its corner, the
@@ -1593,25 +1540,6 @@
   display: none;
 }
 
-.hub-exp-horizon [data-voice-part="invite"],
-.hub-exp-horizon [data-voice-part="chat"] {
-  inline-size: 34px;
-  block-size: 34px;
-  padding: 0;
-  border-radius: var(--hub-radius-pill);
-  background: transparent;
-  color: var(--hub-text-primary);
-}
-
-.hub-exp-horizon [data-voice-part="invite"] .hub-part-label-stack,
-.hub-exp-horizon [data-voice-part="chat"] .hub-part-label-stack {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
 /* Stage: pods on an arc (`.pods`, `.pod`), 158 px down the stage, the outer two lower. */
 .hub-exp-horizon .hub-scope-voice-stage.hub-part-root {
   --voice-pitch-max: 170px;
@@ -1946,24 +1874,6 @@
 .hub-exp-pixel .hub-scope-voice-stage.hub-part-meta-sep,
 .hub-exp-pixel .hub-scope-voice-stage.hub-part-meta-space {
   display: none;
-}
-
-.hub-exp-pixel [data-voice-part="invite"],
-.hub-exp-pixel [data-voice-part="chat"] {
-  inline-size: 32px;
-  block-size: 32px;
-  padding: 0;
-  background: transparent;
-  color: var(--hub-text-secondary);
-}
-
-.hub-exp-pixel [data-voice-part="invite"] .hub-part-label-stack,
-.hub-exp-pixel [data-voice-part="chat"] .hub-part-label-stack {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
 }
 
 /* Stage: two columns of framed tiles 52 px down the stage (`.tiles`, `.tile`), more rows when
@@ -2525,25 +2435,6 @@
   display: inline;
 }
 
-.hub-exp-relay [data-voice-part="invite"],
-.hub-exp-relay [data-voice-part="chat"] {
-  inline-size: 34px;
-  block-size: 34px;
-  padding: 0;
-  border-radius: var(--hub-radius-xs);
-  background: transparent;
-  color: var(--hub-text-secondary);
-}
-
-.hub-exp-relay [data-voice-part="invite"] .hub-part-label-stack,
-.hub-exp-relay [data-voice-part="chat"] .hub-part-label-stack {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
 /* Stage: a two by two poster grid filling the stage (`.stage-grid`); with more people, columns of
  * the poster's size (374 x 345), rows scrolling above the foot. */
 .hub-exp-relay .hub-scope-voice-stage.hub-part-top {
@@ -3083,3 +2974,127 @@
   outline-offset: var(--hub-focus-offset);
 }
 /* Relay's cut card draws its ring on the chamfer frame instead (relay-cut-corner.css). */
+
+/* ------------------------------------------------------------------ */
+/* The call's voice room (test 0.0.1 #88, #89). Each look's content    */
+/* inset, the stage header's own start, which the call bar, the grid,  */
+/* a focused picture and the strip share (features/calls/call-media.css); */
+/* and the room's compact cards: camera-off cards fit their content,   */
+/* camera cards keep a 16:9 picture at two cards' width.              */
+
+.hub-exp-sky { --voice-room-inset: 15px; }
+.hub-exp-night { --voice-room-inset: 16px; --voice-room-inset-end: 14px; }
+.hub-exp-lens { --voice-room-inset: 20px; --voice-room-inset-end: 14px; }
+.hub-exp-horizon { --voice-room-inset: 20px; }
+.hub-exp-pixel { --voice-room-inset: 24px; }
+.hub-exp-relay { --voice-room-inset: 24px; }
+.hub-exp-terminal { --voice-room-inset: 20px; --voice-room-inset-end: 14px; }
+
+/* The grid's cards and the strip's beside a focused picture alike. */
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root {
+  inline-size: var(--voice-pitch);
+  block-size: auto;
+  min-block-size: 0;
+  padding: var(--hub-space-4) var(--hub-space-2) var(--hub-space-3);
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root .hub-scope-voice-tile.hub-part-avatar
+  > .hub-scope-avatar.hub-part-root {
+  inline-size: 64px;
+  block-size: 64px;
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root[data-video] {
+  inline-size: min(100%, calc(2 * var(--voice-pitch) + var(--voice-gap)));
+  block-size: auto;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* The voice panel's one rhythm (test 0.0.1 #91), in every look: its   */
+/* rows (the status with its place, a line, the screen sharing or the  */
+/* live card, the controls) stand one gap apart inside one padding, the */
+/* same above and below; no row carries a margin of its own.           */
+
+.hub-scope-voice-panel.hub-part-root:is([class*="hub-exp-"] *) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
+  block-size: auto;
+  padding: var(--hub-space-3);
+}
+
+.hub-scope-voice-panel.hub-part-root:is([class*="hub-exp-"] *) > * {
+  margin-block: 0;
+  padding-block: 0;
+}
+
+.hub-scope-voice-panel:is(.hub-part-top, .hub-part-controls):is([class*="hub-exp-"] *) {
+  padding-inline: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* A sharer's card (test 0.0.1 #92), in every look: the compact LIVE   */
+/* badge stands in the card's flow between the avatar and the name,    */
+/* one gap above it and the same below, over neither.                  */
+
+.hub-scope-voice-tile.hub-part-root[data-live]:is([class*="hub-exp-"] *) > .hub-part-avatar {
+  margin-block-end: var(--hub-space-2);
+}
+
+.hub-scope-voice-tile.hub-part-root[data-live]:is([class*="hub-exp-"] *) > .hub-part-live {
+  margin-block: 0 var(--hub-space-2);
+}
+
+.hub-scope-voice-tile.hub-part-root[data-live]:is([class*="hub-exp-"] *) > .hub-part-name {
+  margin-block-start: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* The voice stage header in a narrow stage (test 0.0.1 #94), in every */
+/* look: the title keeps its room first; the facts give way before it. */
+
+.hub-scope-voice-stage.hub-part-title:is([class*="hub-exp-"] *) {
+  flex: 0 1 auto;
+}
+
+.hub-scope-voice-stage.hub-part-meta:is([class*="hub-exp-"] *) {
+  flex: 1 1000 0;
+  min-width: 0;
+}
+
+/* The panel's head (test 0.0.1 #91), in every look: the status sign and the state on one line,
+ * the call's place under them from the same start edge as every row below; the round trip and
+ * the clock end the first line. */
+.hub-scope-voice-panel.hub-part-top:is([class*="hub-exp-"] *) {
+  display: grid;
+  grid-template-areas: none;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--hub-space-1) 0;
+}
+
+.hub-scope-voice-panel.hub-part-text:is([class*="hub-exp-"] *) {
+  display: contents;
+}
+
+.hub-scope-voice-panel.hub-part-signal:is([class*="hub-exp-"] *) {
+  grid-area: 1 / 1;
+  margin: 0 var(--hub-space-2) 0 0;
+}
+
+.hub-scope-voice-panel.hub-part-state:is([class*="hub-exp-"] *) {
+  grid-area: 1 / 2;
+  margin: 0;
+}
+
+.hub-scope-voice-panel.hub-part-where:is([class*="hub-exp-"] *) {
+  grid-area: 2 / 1 / 3 / -1;
+  margin: 0;
+}
+
+.hub-scope-voice-panel:is(.hub-part-ping, .hub-part-timer):is([class*="hub-exp-"] *) {
+  grid-row: 1;
+  margin: 0 0 0 var(--hub-space-2);
+}

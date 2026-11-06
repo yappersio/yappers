@@ -48,30 +48,23 @@ function QualityPopover({
       closeLabel={text.viewersClose}
       size="md"
       trigger={{
-        // A popover's trigger is one plain button; this one wears a button's anatomy, the same
-        // size as Change source beside it.
+        // A popover's trigger is one plain button; this one wears an icon button's anatomy.
         render: (props) => (
           <button
             {...anatomyProps("button", {
 ...(props),
 "type": "button",
-"className": "hub-button",
-"data-scope": "button",
+"className": "hub-icon-button",
+"data-scope": "icon-button",
 "data-part": "root",
-"data-variant": "secondary",
 "data-size": "sm",
-"data-state": "idle",
+"data-tone": "neutral",
 "data-share-part": "quality",
 "aria-label": text.qualityLabel
 })}
           >
-            <span data-scope="button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-button hub-has-part hub-part-icon">
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
               <SlidersHorizontal size={16} />
-            </span>
-            <span data-scope="button" data-part="label-stack" className="hub-has-scope hub-scope-button hub-has-part hub-part-label-stack">
-              <span data-scope="button" data-part="label" data-type="button" data-truncate="" className="hub-has-scope hub-scope-button hub-has-part hub-part-label">
-                {text.quality}
-              </span>
             </span>
           </button>
         ),
@@ -125,11 +118,12 @@ function QualityPopoverBody({
 
 /**
  * The live section of the panel while this device shares (T13, SS6; `docs/design/screen-share.md`,
- * "What the user gets"), on one grid at one control height: the LIVE badge, what is shared and a
- * compact Stop; the local preview and how many watch (opening who); Change source and Quality as
- * two equal buttons; and the sound switch where the host captures the system's sound (SS7).
- * Change source opens the picker again and the stream goes on; a cancelled picker changes nothing. While the source, the quality or the sound is changing,
- * and once the share is stopping, the controls wait.
+ * "What the user gets"), on one grid at one control height: the local preview with the LIVE badge
+ * on its corner and, beside it, the quality and how many watch (opening who); Change source with
+ * Quality at the row's end; the sound switch where the host captures the system's sound (SS7);
+ * and Stop across the card's foot. Change source opens the picker again and the stream goes on;
+ * a cancelled picker changes nothing. While the source, the quality or the sound is changing, and
+ * once the share is stopping, the controls wait.
  */
 export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string }) {
   const { messages } = useI18n();
@@ -167,7 +161,6 @@ export function ShareLiveView({
   share: Pick<
     ShareControllerState,
     | "phase"
-    | "surface"
     | "quality"
     | "encoding"
     | "viewers"
@@ -192,6 +185,13 @@ export function ShareLiveView({
   const stopping = share.phase === "stopping";
   const held = share.changing || stopping;
   const viewers: readonly StreamPeer[] = share.viewers;
+  // The badge says it all ("You're live"), over the preview's corner; screen readers hear it when
+  // the share starts.
+  const status = (
+    <span data-scope="share-live" data-part="status" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-status">
+      <LiveBadge name="" label={text.youAreLive} mode="static" size="md" healthCause={healthCause} />
+    </span>
+  );
   return (
     <section
       data-scope="share-live"
@@ -199,29 +199,6 @@ export function ShareLiveView({
       data-state={share.phase}
       aria-label={text.panelLabel} className="hub-has-scope hub-scope-share-live hub-has-part hub-part-root"
     >
-      <div data-scope="share-live" data-part="head" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-head">
-        <LiveBadge
-          name=""
-          label={text.youAreLive}
-          mode="static"
-          size="md"
-          healthCause={healthCause}
-        />
-        <p data-scope="share-live" data-part="title" data-type="body" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-title">
-          {share.surface === "window" ? text.window : text.screen}
-        </p>
-        <HubButton
-          variant="danger"
-          size="sm"
-          icon={<Square size={16} aria-hidden="true" />}
-          data-share-part="stop"
-          aria-label={text.stopLabel}
-          state={stopping ? "busy" : "idle"}
-          onClick={onStop}
-        >
-          {text.stop}
-        </HubButton>
-      </div>
       <div
         data-scope="share-live"
         data-part="body"
@@ -231,11 +208,13 @@ export function ShareLiveView({
         {showPreview && (
           <div data-scope="share-live" data-part="preview" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-preview">
             <ShareLocalPreview stream={share.preview} label={previewLabel} />
+            {status}
           </div>
         )}
         <div data-scope="share-live" data-part="facts" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-facts">
+          {!showPreview && status}
           {share.quality !== null && (
-            <p data-scope="share-live" data-part="quality-line" data-type="micro" data-numeric="" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-quality-line">
+            <p data-scope="share-live" data-part="quality-line" data-type="meta" data-numeric="" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-quality-line">
               {text.qualitySummary(
                 text.resolutionName(share.quality.resolution),
                 share.quality.frameRate,
@@ -247,7 +226,7 @@ export function ShareLiveView({
       </div>
       <div data-scope="share-live" data-part="actions" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions">
         <HubButton
-          variant="secondary"
+          variant="ghost"
           size="sm"
           icon={<MonitorUp size={16} aria-hidden="true" />}
           data-share-part="change-source"
@@ -269,6 +248,17 @@ export function ShareLiveView({
           />
         </div>
       )}
+      <HubButton
+        variant="danger"
+        size="sm"
+        icon={<Square size={16} aria-hidden="true" />}
+        data-share-part="stop"
+        aria-label={text.stopLabel}
+        state={stopping ? "busy" : "idle"}
+        onClick={onStop}
+      >
+        {text.stop}
+      </HubButton>
     </section>
   );
 }

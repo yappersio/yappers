@@ -40,9 +40,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Voice stage.
   stageMeta: (count: number) => `Ses · ${count} bağlı`,
   stageMetaHere: (count: number) => `Ses · ${count} kişi burada`,
-  invite: "Davet et",
-  chat: "Sohbet",
-  openChat: (channel: string) => `Sohbet: #${channel} kanalını aç`,
   live: "Canlı",
   liveFor: (minutes: number) =>
     minutes === 0 ? "Bir dakikadan az süredir canlı" : `${minutes} dakikadır canlı`,

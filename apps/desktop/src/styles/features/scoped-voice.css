@@ -584,10 +584,10 @@
   gap: 7px;
 }
 
+/* The title keeps its room first: the facts beside it give way before it truncates. */
 .hub-scope-voice-stage.hub-part-title {
-  flex: none;
+  flex: 0 1 auto;
   min-width: 0;
-  max-inline-size: 40%;
   /* --hub-ink-room keeps a descender or an accent inside the clip at every look's line height. */
   margin: calc(-1 * var(--hub-ink-room)) 0;
   padding-block: var(--hub-ink-room);
@@ -611,7 +611,7 @@
 
 .hub-scope-voice-stage.hub-part-meta {
   display: flex;
-  flex: 1;
+  flex: 1 1000 0;
   align-items: center;
   gap: 8px;
   min-width: 0;

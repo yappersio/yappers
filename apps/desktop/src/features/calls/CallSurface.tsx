@@ -109,7 +109,7 @@ function CallStage({ model }: { model: CallStripModel }) {
       </div>}
     <div className="call-others">
       {layout.cards.length > 0 && <ul data-call-roster=""
-        className={focused ? "call-strip-list" : "hub-scope-voice-stage hub-part-tiles"}
+        className={focused ? "call-strip-list" : "call-grid"}
         aria-label={messages.voice.callPeople(model.people.length)}>
         {layout.cards.map(person => <CallParticipant key={person.key} person={person}
           scope={model.scope} dm={dm} compact={false} video={video(person)} />)}

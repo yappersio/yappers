@@ -1,10 +1,19 @@
 @layer hub.features {
+  /*
+   * The voice room's content edges (`--voice-room-inset`, and `--voice-room-inset-end` where the
+   * header ends on the shell's own control; each look's in skins/voice.css): the call bar's
+   * content, the grid, a focused picture and the strip all start and end on the stage header's. The call bar spans the stage as the header does, out of the notice
+   * slot's own padding.
+   */
   .call-strip {
     display:flex;
     align-items:center;
     gap:var(--hub-space-2);
     min-inline-size:0;
-    padding:var(--hub-space-1) var(--hub-space-2);
+    margin-inline:calc(-1 * var(--hub-space-3));
+    padding-block:var(--hub-space-1);
+    padding-inline:var(--voice-room-inset,var(--hub-space-2))
+      var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
     color:var(--hub-text-body);
     background:var(--hub-surface-reading-solid);
     border-block-end:1px solid var(--hub-line-default);
@@ -102,14 +111,16 @@
     container:call-stage / inline-size;
   }
   .call-surface {
-    --voice-pitch:200px;
+    --voice-pitch:160px;
     --voice-gap:var(--hub-space-3);
     display:grid;
     grid-template-columns:minmax(0,1fr);
     align-content:start;
     row-gap:var(--hub-space-2);
     overflow:auto;
-    padding:var(--hub-space-2);
+    padding-block:var(--hub-space-2);
+    padding-inline:var(--voice-room-inset,var(--hub-space-2))
+      var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
   }
   /* A desktop stage takes the height its handle sets (`CallStageHandle`), and is the frame its
      rows are measured in. */
@@ -152,10 +163,27 @@
     min-inline-size:0;
     min-block-size:0;
   }
-  /* The cards fill the stage's width, a row's cards one height. */
-  .call-surface .hub-scope-voice-stage.hub-part-tiles {
+  /*
+   * The grid: compact cards from the start edge, a row's cards one height; cameras first, at their
+   * own 16:9 size (skins/voice.css).
+   */
+  .call-grid {
+    display:flex;
+    flex-wrap:wrap;
     align-items:stretch;
-    max-inline-size:100%;
+    justify-content:flex-start;
+    gap:var(--voice-gap);
+    margin:0;
+    padding:0;
+    list-style:none;
+  }
+  .call-grid > [data-video] {
+    order:-1;
+  }
+  /* A watched screen fills the room between the edges; only its letterbox shows black. */
+  .call-surface .hub-scope-stream-stage.hub-part-root {
+    inline-size:100%;
+    block-size:100%;
   }
   /* The others beside an enlarged picture: the same cards in one column (a row on a phone). */
   .call-strip-list {
@@ -209,7 +237,9 @@
     cursor:row-resize;
     touch-action:none;
   }
+  /* The grip shows where the bar is meant for the pointer: under it, on focus, while dragged. */
   .call-stage-handle::after {
+    opacity:0;
     content:"";
     position:absolute;
     inset-block-start:50%;
@@ -221,6 +251,7 @@
     transform:translate(-50%,-50%);
   }
   .call-stage-handle:is(:hover,:focus-visible,[data-dragging])::after {
+    opacity:1;
     background:var(--hub-accent);
   }
   /* The house ring, drawn inside the bar (forced colours too): the expansion clips outside it. */

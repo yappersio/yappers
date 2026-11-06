@@ -103,6 +103,37 @@ export const VOICE_SCENARIOS = [
     { kind: "wait", ms: 600 },
     { kind: "hover-target", selector: "[data-call-focus-card] .hub-part-video" },
   ] },
+  // The enlarged camera in full screen, as a watched stream goes (test 0.0.1 #43).
+  { id: "call-media-focus-fullscreen", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 2, roster: 3 }, { kind: "assert-call-media", cameras: 2 },
+    { kind: "click-target", selector: "[data-video]:not([data-local]) .hub-part-video" },
+    { kind: "wait-for", selector: "[data-call-focus-card] .hub-camera-peer[data-playing]" },
+    { kind: "click-target", selector: '[data-call-focus-card] [data-stage-part="fullscreen"]' },
+    { kind: "wait", ms: 600 },
+    { kind: "hover-target", selector: "[data-call-focus-card] .hub-part-video" },
+  ] },
+  // A phone's portrait camera keeps its shape enlarged and in full screen, letterboxed.
+  ...[false, true].map(fullscreen => ({ id: `call-media-focus-portrait${fullscreen ? "-fullscreen" : ""}`,
+    world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 2, roster: 3 }, { kind: "assert-call-media", cameras: 2 },
+      { kind: "click-target", selector: "[data-video]:not([data-local]):nth-child(2) .hub-part-video" },
+      { kind: "wait-for", selector: "[data-call-focus-card] .hub-camera-peer[data-playing]" },
+      ...(fullscreen ? [
+        { kind: "click-target", selector: '[data-call-focus-card] [data-stage-part="fullscreen"]' },
+        { kind: "wait", ms: 600 },
+      ] : []),
+    ] })),
+  { id: "call-media-focus-self-fullscreen", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE,
+    steps: [
+      { kind: "seed-call-media", cameras: 1, roster: 2 }, { kind: "assert-call-media", cameras: 1 },
+      { kind: "click", role: "button", nameKey: "screenShare.cameraOn" },
+      { kind: "wait-for", selector: ".hub-camera-self" },
+      { kind: "click-target", selector: "[data-local][data-video] .hub-part-video" },
+      { kind: "wait", ms: 600 },
+      { kind: "click-target", selector: '[data-call-focus-card] [data-stage-part="fullscreen"]' },
+      { kind: "wait", ms: 600 },
+      { kind: "hover-target", selector: "[data-call-focus-card] .hub-part-video" },
+    ] },
   {
     id: "voice-stage-not-joined",
     world: "default",

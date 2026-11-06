@@ -8,7 +8,7 @@
     overflow: hidden;
   }
   .hub-scope-voice-tile.hub-part-root[data-video] > :not(:is(.hub-part-video,
-    .hub-part-video-label, .hub-part-video-controls)) {
+    .hub-part-video-label, .hub-part-video-live, .hub-part-video-controls)) {
     visibility: hidden;
   }
   .hub-scope-voice-tile.hub-part-video {
@@ -53,6 +53,12 @@
   .call-focus-card .hub-scope-voice-tile.hub-part-video .hub-scope-stream-stage.hub-part-canvas {
     object-fit: contain;
   }
+  /* The decoded picture is laid over its frame, so a portrait one never sizes the frame itself. */
+  .hub-camera-self,
+  .hub-scope-voice-tile.hub-part-video .hub-scope-stream-stage.hub-part-canvas {
+    position: absolute;
+    inset: 0;
+  }
   .hub-camera-self[data-mirrored] { transform: scaleX(-1); }
   .hub-camera-peer {
     position: absolute;
@@ -72,6 +78,12 @@
     text-align: center;
   }
 
+  /* A device that also shares its screen: its LIVE badge in the picture's top-left corner. */
+  .hub-scope-voice-tile.hub-part-video-live {
+    position: absolute;
+    inset-block-start: var(--hub-space-2);
+    inset-inline-start: var(--hub-space-2);
+  }
   /* Who it is, in the picture's bottom-left corner. */
   .hub-scope-voice-tile.hub-part-video-label {
     position: absolute;
@@ -134,5 +146,10 @@
     block-size: 100%;
     overflow: hidden;
     border-radius: var(--hub-radius-lg);
+  }
+  /* Full screen (the stream stage's layer): the picture alone on black, edge to edge. */
+  .call-focus-card[data-fullscreen] {
+    border-radius: 0;
+    background: var(--hub-paint-features-screen-share-16);
   }
 }
