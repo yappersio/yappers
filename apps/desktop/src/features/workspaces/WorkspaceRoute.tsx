@@ -1,7 +1,7 @@
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate, useParams } from "react-router";
-import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, Paintbrush, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { NavSlot, ContextSlot, useCollapseNavColumn, useContextColumn } from "../../app/shell/RegionSlots";
 import { usePublishWorkspaceConversation } from "../../app/notifications/workspaceConversation";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
@@ -14,6 +14,8 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubPromptDialog } from "../../shared/ui/overlay/HubPromptDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
+import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
+import { MessagesAppearanceInspector, allocateAppearanceSessionId } from "../messages/appearance/MessagesAppearanceInspector";
 import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, findSplit, insertWindow, leaves, promoteWindow, removeWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating, withoutPromotion } from "./model/tree";
 import { MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
 import { workspaceStore, useWorkspaceState } from "./state/workspaceStore";
@@ -40,7 +42,7 @@ interface MenuSession { id?: string; split?: string; position: { x: number; y: n
 interface FormSession { kind: "rename" | "save"; anchor: HTMLElement | null; owner: OperationOwner }
 
 export function WorkspaceRoute(props: Props) {
-  const { locale } = useI18n();
+  const { locale, messages } = useI18n();
   const text = workspaceCopy[locale];
   // The left column folds away for more room (#19); the choice is this device's.
   const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
@@ -95,6 +97,10 @@ export function WorkspaceRoute(props: Props) {
   const [form, setForm] = useState<FormSession | null>(null);
   const formRef = useRef(form); formRef.current = form;
   const [inspector, setInspector] = useState<{ id: string; kind: "members" | "pins" | "files"; trigger: HTMLElement | null } | null>(null);
+  // The chat appearance of every chat window (#77): one inspector session per opening.
+  const [appearance, setAppearance] = useState<{ sessionId: number; trigger: HTMLElement | null } | null>(null);
+  const layoutDocument = useUiLayoutStore(layout => layout.document);
+  const appearanceTarget = useMemo(() => ({ scope: "canvas" as const, accountId: props.accountId }), [props.accountId]);
   const [arrange, setArrange] = useState(false);
   const [resizeMode, setResizeMode] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -107,7 +113,7 @@ export function WorkspaceRoute(props: Props) {
 
   useEffect(() => { workspaceStore.hydrate(props.accountId, locale); }, [props.accountId, locale]);
   useEffect(() => { if (ready && workspaceId && state.document.workspaces[workspaceId]) workspaceStore.selectWorkspace(workspaceId); }, [ready, workspaceId]);
-  useEffect(() => { setMenu(null); setInspector(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
+  useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
     toast.show({ tone: "warning", title: locale === "tr" ? "Düzen bu cihaza kaydedilemedi." : "The layout could not be saved on this device.", owner: "workspace", dedupeKey: `workspace-storage:${props.accountId}`, action: { label: locale === "tr" ? "Yeniden dene" : "Retry", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.retryWrite(); } } });
@@ -196,8 +202,10 @@ export function WorkspaceRoute(props: Props) {
     workspaceStore.updateWorkspace(owner.workspaceId, current => toggleFloating(current, id, bounds));
     setMenu(null); focusWindow(id, true);
   }, [bounds, gestures.cancel, focusWindow, isCurrentOwner, owner]);
-  const showInspector = useCallback((id: string, kind: "members" | "pins" | "files", trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; focusWindow(id); setMenu(null); setInspector({ id, kind, trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, focusWindow, isCurrentOwner, owner]);
+  const showInspector = useCallback((id: string, kind: "members" | "pins" | "files", trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; focusWindow(id); setMenu(null); setAppearance(null); setInspector({ id, kind, trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, focusWindow, isCurrentOwner, owner]);
   const closeInspector = useCallback(() => { if (!isCurrentOwner(owner)) return; const trigger = inspector?.trigger; setInspector(null); requestAnimationFrame(() => { if (isCurrentOwner(owner) && trigger?.isConnected) trigger.focus(); }); }, [inspector, isCurrentOwner, owner]);
+  const showAppearance = useCallback((trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; setMenu(null); setInspector(null); setAppearance({ sessionId: allocateAppearanceSessionId(), trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, isCurrentOwner, owner]);
+  const closeAppearance = useCallback(() => { const trigger = appearance?.trigger; setAppearance(null); requestAnimationFrame(() => { if (isCurrentOwner(owner) && trigger?.isConnected) trigger.focus(); }); }, [appearance, isCurrentOwner, owner]);
   const showMenu = useCallback((id: string | undefined, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     event.preventDefault(); event.stopPropagation(); gestures.cancel();
     if (!isCurrentOwner(owner)) return;
@@ -317,7 +325,8 @@ export function WorkspaceRoute(props: Props) {
       { id: "below", label: text.openBelow, onSelect: () => openPicker(stage.current, "vertical", id) },
       ...(item.source.kind !== "dm" && item.source.kind !== "pins" && item.source.kind !== "files" ? [{ id: "members", label: text.members, onSelect: () => showInspector(id, "members", stage.current) }] : []),
       ...(["group", "channel"].includes(item.source.kind) ? [{ id: "pins", label: text.pins, onSelect: () => showInspector(id, "pins", stage.current) }] : []),
-      ...(["dm", "group", "channel"].includes(item.source.kind) ? [{ id: "files", label: text.files, onSelect: () => showInspector(id, "files", stage.current) }] : []),
+      ...(["dm", "group", "channel"].includes(item.source.kind) ? [{ id: "files", label: text.files, onSelect: () => showInspector(id, "files", stage.current) },
+        { id: "appearance", label: messages.messages.appearanceOpen, icon: <Paintbrush size={16} />, onSelect: () => showAppearance(stage.current) }] : []),
       { kind: "separator", id: "close-separator" },
       { id: "close", label: text.close, icon: <X size={16} />, onSelect: () => closeWindow(id) },
     ];
@@ -394,6 +403,7 @@ export function WorkspaceRoute(props: Props) {
       {(gestures.projection.parked.length > 0 || arrange) && <div className="workspace-context-hud">{gestures.projection.parked.length > 0 && <HubMenu label={`${gestures.projection.parked.length} ${text.parked}`} items={gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }))} />}{arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>}</div>}
       <span className="workspace-sr" aria-live="polite">{announcement}</span>
     </main>
+    {appearance && layoutDocument?.accountId === props.accountId && <ContextSlot title={messages.messages.appearanceTitle}><MessagesAppearanceInspector key={appearance.sessionId} document={layoutDocument} sessionId={appearance.sessionId} target={appearanceTarget} onClose={closeAppearance} /></ContextSlot>}
     {inspector && workspace.windows[inspector.id] && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={workspace.windows[inspector.id].source} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
     <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div></div></HubDialog>

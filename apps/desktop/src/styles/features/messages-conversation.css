@@ -27,6 +27,40 @@
   min-height: 0;
 }
 
+/*
+ * An overlay sheet at the window's end (Space settings) covers the stage's end while no docked
+ * context column takes that room: a chat on the stage (a channel or a conversation) keeps its
+ * start edge and gives the covered width up at its end, as beside a docked panel (#56). The
+ * sheet sits 8 px in from the window's edge, with 8 px of air before it. A margin, so a composer
+ * the look floats over the history narrows with it.
+ */
+:root:not([data-mobile-runtime])
+  body:has(
+    > #hub-layer-sheet
+      > *
+      > .hub-scope-sheet.hub-part-root
+      > .hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-side="end"]:not([data-status="close"])
+  ) {
+  --messages-sheet-cover: calc(
+    min(var(--hub-layout-aside-w), 100vw - var(--hub-space-4)) + var(--hub-space-4)
+  );
+
+  &:has(
+      > #hub-layer-sheet
+        > *
+        > .hub-scope-sheet.hub-part-root
+        > .hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-side="end"][data-width="480"]:not([data-status="close"])
+    ) {
+    --messages-sheet-cover: calc(min(480px, 100vw - var(--hub-space-4)) + var(--hub-space-4));
+  }
+
+  .hub-scope-shell.hub-part-root:not([data-context="docked"])
+    .hub-scope-shell.hub-part-stage
+    :is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
+    margin-inline-end: max(0px, min(var(--messages-sheet-cover), 100% - 20rem));
+  }
+}
+
 /* A DM call's surface sits above the conversation, which stays the surface's direct child. */
 .hub-scope-messages-surface.hub-part-root:has(> .call-expansion) {
   grid-template-rows: auto minmax(0, 1fr);
@@ -267,48 +301,43 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Bubbles: plain rows by default; the view's own appearance (its nearest surface) may ask     */
-/* for soft or accent bubbles. The surface's direct conversation child is matched, so a        */
+/* Bubbles: plain rows everywhere, except in a Workspace window whose chat appearance asks     */
+/* for soft or accent bubbles (CanvasChatSurface). Only the text is a bubble: a file or an     */
+/* image keeps its own card under it, so nothing is framed twice.                             */
 
-.hub-scope-messages-surface {
+.hub-scope-canvas-chat.hub-part-root {
   --messages-bubble-pad-block: var(--hub-space-1-5);
   --messages-bubble-pad-inline: var(--hub-space-3);
 }
 
-.hub-scope-messages-surface:is([data-appearance-incoming="soft"], [data-appearance-incoming="accent"])
-  > .hub-scope-messages-conversation
+.hub-scope-canvas-chat:is([data-appearance-incoming="soft"], [data-appearance-incoming="accent"])
   .hub-scope-message-row.hub-part-row:not([data-own]):not([data-emoji-only])
-  :is(.hub-part-body, .hub-part-attachments),
-.hub-scope-messages-surface:is([data-appearance-outgoing="soft"], [data-appearance-outgoing="accent"])
-  > .hub-scope-messages-conversation
+  > .hub-part-main > .hub-scope-message-row.hub-part-body,
+.hub-scope-canvas-chat:is([data-appearance-outgoing="soft"], [data-appearance-outgoing="accent"])
   .hub-scope-message-row.hub-part-row[data-own]:not([data-emoji-only])
-  :is(.hub-part-body, .hub-part-attachments) {
+  > .hub-part-main > .hub-scope-message-row.hub-part-body {
   inline-size: fit-content;
   max-inline-size: 100%;
   margin-block: var(--hub-space-0-5);
   padding: var(--messages-bubble-pad-block) var(--messages-bubble-pad-inline);
-  border-radius: var(--messages-bubble-shape-radius, var(--messages-bubble-radius, var(--hub-radius-lg)));
+  border-radius: var(--messages-bubble-radius, var(--hub-radius-lg));
   outline: var(--hub-line-width) solid var(--messages-bubble-edge);
   outline-offset: calc(-1 * var(--hub-line-width));
   background: var(--messages-bubble-fill);
   clip-path: var(--messages-bubble-clip, none);
 }
 
-.hub-scope-messages-surface[data-appearance-incoming="soft"]
-  > .hub-scope-messages-conversation
+.hub-scope-canvas-chat[data-appearance-incoming="soft"]
   .hub-scope-message-row.hub-part-row:not([data-own]),
-.hub-scope-messages-surface[data-appearance-outgoing="soft"]
-  > .hub-scope-messages-conversation
+.hub-scope-canvas-chat[data-appearance-outgoing="soft"]
   .hub-scope-message-row.hub-part-row[data-own] {
   --messages-bubble-fill: var(--hub-surface-sunken);
   --messages-bubble-edge: var(--hub-line-subtle);
 }
 
-.hub-scope-messages-surface[data-appearance-incoming="accent"]
-  > .hub-scope-messages-conversation
+.hub-scope-canvas-chat[data-appearance-incoming="accent"]
   .hub-scope-message-row.hub-part-row:not([data-own]),
-.hub-scope-messages-surface[data-appearance-outgoing="accent"]
-  > .hub-scope-messages-conversation
+.hub-scope-canvas-chat[data-appearance-outgoing="accent"]
   .hub-scope-message-row.hub-part-row[data-own] {
   --messages-bubble-fill: var(--messages-accent-fill, var(--hub-accent-soft));
   --messages-bubble-edge: var(--hub-line-accent);
@@ -316,7 +345,7 @@
 
 /* Forced colours drop fills: bubbles keep a system-coloured edge, and no shape clips it. */
 @media (forced-colors: active) {
-  .hub-scope-message-row.hub-part-row :is(.hub-part-body, .hub-part-attachments) {
+  .hub-scope-canvas-chat .hub-scope-message-row.hub-part-body {
     --messages-bubble-edge: CanvasText;
     clip-path: none;
   }

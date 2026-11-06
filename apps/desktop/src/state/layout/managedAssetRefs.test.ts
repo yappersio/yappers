@@ -12,13 +12,13 @@ describe("managed background references", () => {
     const document = createDefaultUiLayout("account-a");
     document.messages.defaults.appearance.background =
       managedBackground("defaults");
-    document.messages.classic.appearance.background =
-      managedBackground("classic");
+    document.messages.canvas.appearance.background =
+      managedBackground("canvas");
 
     expect(collectManagedBackgroundAssetIds(document)).toEqual(
       new Set([
         assetId("defaults"),
-        assetId("classic"),
+        assetId("canvas"),
       ]),
     );
   });

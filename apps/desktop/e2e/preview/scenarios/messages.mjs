@@ -113,11 +113,13 @@ export const MESSAGES_SCENARIOS = [
     ],
   },
   {
-    id: "messages-appearance",
+    id: "workspaces-appearance",
     world: "default",
-    route: aiko,
+    route: "/workspaces",
     steps: [
-      { kind: "click", role: "button", nameKey: "messages.appearanceOpenClassic" },
+      { kind: "context-menu", selector: '[data-workspace-grip="window-2"]' },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "click", role: "menuitem", nameKey: "messages.appearanceOpen" },
       { kind: "wait", ms: 600 },
     ],
   },

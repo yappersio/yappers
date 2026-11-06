@@ -1,5 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
+import { Eraser, Images, MoreHorizontal } from "lucide-react";
 import { useRef, type Ref } from "react";
 import { MobileChatHeader } from "../../mobile/MobileChatHeader";
 import { MobileConversationActions } from "../../mobile/MobileConversationActions";
@@ -20,20 +20,16 @@ import { markConversationClearOpener } from "./ClearConversationModal";
 export function ConversationHeader({
   accountId,
   contact,
-  appearanceOpen,
   sharedOpen,
   onShowProfile,
   onToggleShared,
-  onToggleAppearance,
   headingRef,
 }: {
   accountId: string;
   contact: ContactSnapshot;
-  appearanceOpen: boolean;
   sharedOpen: boolean;
   onShowProfile(trigger: HTMLElement): void;
   onToggleShared(): void;
-  onToggleAppearance(trigger: HTMLElement): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const cameraAvailable = useCamera().available;
@@ -120,8 +116,6 @@ export function ConversationHeader({
         <MobileConversationActions actions={[
           { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
             run: () => onToggleShared() },
-          { id: "appearance", label: text.appearanceTitle, icon: <Paintbrush size={20} />,
-            run: onToggleAppearance },
           { id: "clear", label: text.clearThisDeviceEllipsis, icon: <Eraser size={20} />,
             danger: true, run: clearConversation },
         ]} />
@@ -142,18 +136,6 @@ export function ConversationHeader({
           />
         </span>
         {callButtons}
-        <span data-scope="channel-header" data-part="tool"
-          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
-        >
-          <HubIconButton
-            size="md"
-            label={text.appearanceOpenClassic}
-            icon={<Paintbrush aria-hidden="true" />}
-            pressed={appearanceOpen}
-            data-focus-origin="messages-appearance-trigger"
-            onClick={(event) => onToggleAppearance(event.currentTarget)}
-          />
-        </span>
         <span ref={moreTool} data-scope="channel-header" data-part="tool"
           className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
         >

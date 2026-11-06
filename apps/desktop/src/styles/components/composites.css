@@ -63,6 +63,15 @@
   contain-intrinsic-size: auto 96px;
 }
 
+/* WebKit (macOS, iOS) can keep laying a drawn group out at its placeholder height, so a group
+   taller than that (a picture's slot) painted over the groups after it (#69). There every group is
+   drawn for real, as a windowed timeline's are. */
+@supports (font: -apple-system-body) {
+  .hub-scope-timeline.hub-part-item {
+    content-visibility: visible;
+  }
+}
+
 /* The group holding the reader's top row is drawn for real, even freshly mounted: an older page
    re-keys the group it joins, and anchoring must find the reader's row at its real place, not
    inside a 96 px placeholder (the reader would be left at the top, and the next page would load). */

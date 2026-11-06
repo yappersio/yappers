@@ -22,15 +22,16 @@ describe("Messages inbox preference mutations", () => {
     const document = createDefaultUiLayout("account-a"); document.layoutRevision = Number.MAX_SAFE_INTEGER;
     expect(rememberClassicAccount(document, "peer-a")).toBe(document);
   });
-  it("commits bounded default and Classic appearance separately", () => {
+  it("commits bounded default and Canvas appearance separately", () => {
     const document = createDefaultUiLayout("account-a");
-    const appearance = { ...document.messages.classic.appearance, frameTint: "accent" as const };
-    const next = commitMessagesAppearance(document, { scope: "classic", accountId: "account-a" }, appearance);
-    expect(next.messages.classic.appearance).toEqual(appearance);
+    const appearance = { ...document.messages.canvas.appearance, outgoingBubbleSurface: "accent" as const };
+    const next = commitMessagesAppearance(document, { scope: "canvas", accountId: "account-a" }, appearance);
+    expect(next.messages.canvas.appearance).toEqual(appearance);
     expect(next.messages.defaults).toEqual(document.messages.defaults);
-    expect(commitMessagesAppearance(next, { scope: "classic", accountId: "account-a" }, appearance)).toBe(next);
-    expect(commitMessagesAppearance(next, { scope: "classic", accountId: "account-a" }, { ...appearance, panelRadius: 10000 })).toBe(next);
-    expect(commitMessagesAppearance(next, { scope: "classic", accountId: "other" }, appearance)).toBe(next);
+    expect(next.messages.classic).toEqual(document.messages.classic);
+    expect(commitMessagesAppearance(next, { scope: "canvas", accountId: "account-a" }, appearance)).toBe(next);
+    expect(commitMessagesAppearance(next, { scope: "canvas", accountId: "account-a" }, { ...appearance, bubbleRadius: 10000 })).toBe(next);
+    expect(commitMessagesAppearance(next, { scope: "canvas", accountId: "other" }, appearance)).toBe(next);
     const defaults = commitMessagesAppearance(next, { scope: "defaults", accountId: "account-a" }, appearance);
     expect(defaults.messages.defaults.appearance).toEqual(appearance);
     expect(defaults.layoutRevision).toBe(2);

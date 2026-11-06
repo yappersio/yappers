@@ -83,12 +83,11 @@
     .hub-scope-choice-cards.hub-part-item,
     .hub-scope-checkbox.hub-part-control,
     .hub-scope-onboarding.hub-part-choice,
-    .hub-scope-message-row.hub-part-row:not([data-emoji-only])
-      :is(.hub-part-body, .hub-part-attachments)
+    .hub-scope-canvas-chat
+      .hub-scope-message-row.hub-part-row:not([data-emoji-only])
+      > .hub-part-main
+      > .hub-scope-message-row.hub-part-body
   )::after,
-.hub-exp-relay
-  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
-  > .hub-scope-messages-conversation::before,
 .hub-exp-relay .hub-scope-onboarding-card.hub-part-root::after,
 .hub-exp-relay .hub-scope-shared-item[data-layout="tile"],
 .hub-exp-relay .hub-scope-shared-item[data-layout="tile"]::before,
@@ -104,8 +103,10 @@
 .hub-exp-relay .hub-scope-messages-chooser.hub-part-card,
 .hub-exp-relay .hub-scope-messages-conversation,
 .hub-exp-relay
+  .hub-scope-canvas-chat
   .hub-scope-message-row.hub-part-row:not([data-emoji-only])
-  :is(.hub-part-body, .hub-part-attachments),
+  > .hub-part-main
+  > .hub-scope-message-row.hub-part-body,
 .hub-exp-relay .hub-scope-switcher.hub-part-item[data-door]:focus-visible::before {
   --hub-cut-primitive: 1;
   --hub-cut-clip: polygon(

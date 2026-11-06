@@ -82,11 +82,16 @@
   --hub-cut-bl: 0px;
   --messages-plate-clip: var(--hub-cut-clip);
 }
+/* A bubble of a Workspace window's chat appearance: the bubble corner is its chamfer, 12 px at
+   most (a deeper cut eats a one-line bubble's text). */
 .hub-exp-relay
+  .hub-scope-canvas-chat
   .hub-scope-message-row.hub-part-row:not([data-emoji-only])
-  :is(.hub-part-body, .hub-part-attachments) {
+  > .hub-part-main
+  > .hub-scope-message-row.hub-part-body {
+  --messages-bubble-cut: min(var(--messages-bubble-radius, var(--hub-cut-s)), 12px);
   --hub-cut-tl: 0px;
-  --hub-cut-tr: var(--hub-cut-s);
+  --hub-cut-tr: var(--messages-bubble-cut);
   --hub-cut-br: 0px;
   --hub-cut-bl: 0px;
   --messages-bubble-clip: var(--hub-cut-clip);
@@ -95,7 +100,7 @@
   .hub-exp-relay :is(.hub-scope-messages-conversation, .hub-scope-messages-chooser.hub-part-card) {
     --messages-plate-clip: none;
   }
-  .hub-exp-relay .hub-scope-message-row :is(.hub-part-body, .hub-part-attachments) {
+  .hub-exp-relay .hub-scope-canvas-chat .hub-scope-message-row.hub-part-body {
     --messages-bubble-clip: none;
   }
 }

@@ -28,13 +28,18 @@ export interface InlineAttachmentBodyProps {
   children: ReactNode;
 }
 
-/** The reserved media box always keeps the ordinary Download/Save card available. */
+/**
+ * The reserved media box always keeps the ordinary Download/Save card available. While the preview
+ * loads, its slot holds the box; a preview that failed (an undecodable picture) gives the box up,
+ * and the card stands alone, as for any file without a preview (#69).
+ */
 export function InlineAttachmentBody({ source, kind, preview, failed, requested, onRequest, onFailed,
   onOpen, children }: InlineAttachmentBodyProps) {
   const { messages } = useI18n();
   const ready = preview !== null && !failed;
   return (
     <div data-scope="inline-attachment" data-part="body" data-kind={kind} data-ready={ready ? "" : undefined}
+      data-failed={failed ? "" : undefined}
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-body"
     >
       {ready && (preview.kind === "image" ? (
@@ -53,7 +58,7 @@ export function InlineAttachmentBody({ source, kind, preview, failed, requested,
           {messages.viewer.player.play}
         </HubButton>
       )}
-      {!ready && kind === "image" && (
+      {!ready && !failed && kind === "image" && (
         <div data-scope="inline-attachment" data-part="placeholder" aria-hidden="true"
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-placeholder"
         >
@@ -179,7 +184,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
 
   if (kind === null) return <>{children}</>;
   return (
-    <div ref={root} data-scope="inline-attachment" data-part="root" data-kind={kind}
+    <div ref={root} data-scope="inline-attachment" data-part="root" data-kind={kind} data-failed={failed ? "" : undefined}
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
     >
       <InlineAttachmentBody source={source} kind={kind} preview={visible && observed.current ? preview : null} failed={failed}

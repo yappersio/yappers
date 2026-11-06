@@ -23,10 +23,6 @@
     --hub-shadow-skins-messages-5: inset 0 0 0 var(--hub-px) var(--hub-line-strong),
       0 var(--hub-px) 0 0 var(--hub-line-strong);
   }
-
-  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) > .hub-scope-messages-conversation {
-    --hub-shadow-skins-messages-6: 0 var(--hub-px) 0 0 var(--messages-frame);
-  }
 }
 .hub-exp-relay {
 

@@ -11,7 +11,7 @@ export function collectManagedBackgroundAssetIds(
 ): Set<string> {
   const assetIds = new Set<string>();
   addManagedBackgroundAssetId(document.messages.defaults.appearance, assetIds);
-  addManagedBackgroundAssetId(document.messages.classic.appearance, assetIds);
+  addManagedBackgroundAssetId(document.messages.canvas.appearance, assetIds);
   return assetIds;
 }
 

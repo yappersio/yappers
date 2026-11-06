@@ -14,7 +14,6 @@ export const focusOrigins = [
   "people-row-actions-trigger",
   "person-profile-trigger",
   "dock-folder-actions-trigger",
-  "messages-appearance-trigger",
   "command-shortcut",
   "inspector-help-trigger",
   "route-fallback",

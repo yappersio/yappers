@@ -145,7 +145,7 @@ describe("managed background assets", () => {
 
   it("collects references without paths, bytes, or object URLs", () => {
     const document = createDefaultUiLayout("account-a");
-    document.messages.classic.appearance.background = {
+    document.messages.canvas.appearance.background = {
       kind: "managed-image",
       assetId: `asset-${"a".repeat(48)}`,
       fit: "cover",
