@@ -48,8 +48,10 @@ import {
   type ScopedWindowPins,
   type ScopedWindowRead,
 } from "./scopedMessageWindow";
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import {
   coalesceLoad,
+  flightOf,
   isLatestGeneration,
   loadInFlight,
   nextRequestGeneration,
@@ -309,6 +311,35 @@ async function loadNewestOnce(
     return;
   }
   void revalidateScopedReaderRows(store, spaceId, channelId);
+}
+
+/**
+ * The newest `limit` messages of a channel for a reader that only looks at them (the notification
+ * watcher). When a change notice refreshes a cached window that shows the newest messages, that
+ * window's own load reads the newest page: this waits for it and reads the window, so the notice
+ * reads the page once. Otherwise (nothing cached, the reader paged away, the load failed) it
+ * reads the page itself. Called while an event is dispatched, it first lets every listener of
+ * that event start its loads.
+ */
+export async function readNewestScopedMessages(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  limit: number,
+): Promise<ScopedMessage[]> {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  await Promise.resolve();
+  const flight = flightOf(store, key);
+  const cached = messagesEntry(store, key);
+  if (flight !== null && cached !== null && !scopedWindowOf(cached).hasNewer) {
+    await flight;
+    const latest = messagesEntry(store, key);
+    if (latest !== null && latest.status !== "error" && latest.status !== "loading" &&
+      !scopedWindowOf(latest).hasNewer) {
+      return latest.messages.slice(0, limit);
+    }
+  }
+  return (await scopedChannelMessages(spaceId, channelId, null, limit)).messages;
 }
 
 // ---------------------------------------------------------------------------

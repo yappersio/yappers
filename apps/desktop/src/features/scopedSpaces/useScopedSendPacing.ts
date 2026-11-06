@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { scopedSendPacing, type ScopedSendPace } from "../../bridge/scopedModerationBridge";
-import { listenForInvalidations } from "../../bridge/stateEvents";
+import { fullFromElsewhere, listenForInvalidations } from "../../bridge/stateEvents";
 
 import {
   composerPacingAfterSend,
@@ -55,7 +55,7 @@ export function useScopedSendPacing(spaceId: string, channelId: string, enabled:
     let unlisten: (() => void) | null = null;
     // A slow mode or wait set meanwhile reaches this Space's own scope.
     void listenForInvalidations((event) => {
-      if (event.full || event.scopes.some((scope) => scope.kind === "space" && scope.spaceId === spaceId)) {
+      if (fullFromElsewhere(event) || event.scopes.some((scope) => scope.kind === "space" && scope.spaceId === spaceId)) {
         read();
       }
     }).then(

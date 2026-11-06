@@ -6,7 +6,7 @@
 
 import { useEffect, useRef } from "react";
 
-import { listenForInvalidations } from "../../bridge/stateEvents";
+import { fullFromElsewhere, listenForInvalidations } from "../../bridge/stateEvents";
 
 export function useSpaceInvalidation(
   spaceId: string, onChange: () => void, channelId?: string,
@@ -23,7 +23,7 @@ export function useSpaceInvalidation(
           (scope.kind === "spaceChannel" && scope.spaceId === spaceId &&
             (channelId === undefined || scope.channelId === channelId)),
       );
-      if (event.full || touches) latest.current();
+      if (fullFromElsewhere(event) || touches) latest.current();
     }).then(
       (stop) => {
         if (stopped) stop();

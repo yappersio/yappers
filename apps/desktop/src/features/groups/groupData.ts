@@ -1,14 +1,16 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { listGroups, groupCall, setGroupCallAttention, invalidatesGroups, type GroupInfo, type GroupCall } from "../../bridge/groupsBridge";
+import { listGroups, groupCall, setGroupCallAttention, type GroupInfo, type GroupCall } from "../../bridge/groupsBridge";
 import { scopedChannelMessages } from "../../bridge/scopedMessagesBridge";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { scopedSpacesDashboard, type ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
 import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
 import { currentSessions } from "../../state/session/currentSession";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { readChatPreferences, subscribeChatPreferences } from "./chatPreferences";
 import { reusableGroupPreview } from "./chatModel";
+import { groupReloadFor, mergeGroupReload, type GroupReload } from "./groupReload";
 
 export interface GroupData { accountId: string | null; groups: readonly GroupInfo[]; calls: Readonly<Record<string, GroupCall>>; previews: Readonly<Record<string, ScopedMessage>>; spaces: readonly ScopedSpaceDashboard[]; spacesComplete: boolean; loading: boolean; errorCode: string | null; }
 const EMPTY: GroupData = { accountId: null, groups: [], calls: {}, previews: {}, spaces: [], spacesComplete: false, loading: true, errorCode: null };
@@ -24,17 +26,27 @@ export function useGroups(account: string): GroupData { return useSyncExternalSt
 export function useGroupsOwner(accountId: string): void {
   useEffect(() => {
     const mine = ++generation;
-    let live = true, running = false, again = false, stopEvents: (() => void) | null = null;
+    let live = true, running = false, again: GroupReload = null, stopEvents: (() => void) | null = null;
     let attentionEpoch: number | null = null;
     const attention = new Map<string,string>();
     // The group revision each held preview was read at.
     let previewRevisions = new Map<string, number>();
     const active = () => live && generation === mine && currentSessions.getSnapshot()?.accountId === accountId;
     emit({ ...EMPTY, accountId });
-    async function load() {
+    /** The Spaces' summary alone, after a change of a Space that is not a group. */
+    async function loadSpaces() {
+      const spaces = await scopedSpacesDashboard(accountId).then(rows => rows, () => null);
+      if (!active() || !currentSessions.getSnapshot()?.current()) return;
+      emit(spaces === null ? { ...value, spacesComplete: false } : { ...value, spaces, spacesComplete: true });
+    }
+    async function load(reload: Exclude<GroupReload, null> = "all") {
       if (!active()) return;
-      if (running) { again = true; return; }
+      if (running) { again = mergeGroupReload(again, reload); return; }
       running = true;
+      if (reload === "spaces") {
+        try { await loadSpaces(); } finally { running = false; drain(); }
+        return;
+      }
       try {
         const session = currentSessions.getSnapshot();
         if(attentionEpoch !== session?.epoch){attention.clear();attentionEpoch=session?.epoch ?? null;}
@@ -76,8 +88,13 @@ export function useGroupsOwner(accountId: string): void {
           errorCode: groupsResult.status === "rejected" ? commandErrorCode(groupsResult.reason) : null });
       } finally {
         running = false;
-        if (again && active()) { again = false; void load(); }
+        drain();
       }
+    }
+    function drain() {
+      const next = again;
+      again = null;
+      if (next !== null && active()) void load(next);
     }
     const refresh = () => { void load(); };
     requestRefresh = refresh;
@@ -88,8 +105,9 @@ export function useGroupsOwner(accountId: string): void {
     void listenForInvalidations(event => {
       if (!active() || (event.accountId !== null && event.accountId !== accountId)) return;
       if(event.full)attention.clear();
-      const relevant=event.scopes.filter(scope=>(scope.kind!=="spacePresence" && scope.kind!=="spaceMemberProfiles") || value.groups.some(group=>group.groupId===scope.spaceId));
-      if (event.full || invalidatesGroups(relevant)) refresh();
+      const reload = groupReloadFor(event, value.groups);
+      // The Spaces' summary feeds only the phone's Chats badge (`MobileChatModeRow`).
+      if (reload === "all" || (reload === "spaces" && isMobileRuntime())) void load(reload);
     }).then(stop => { if (live) stopEvents = stop; else stop(); }, () => undefined);
     refresh();
     return () => { live = false; stopEvents?.(); prefsStop(); chatStop(); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", visibility); if (requestRefresh === refresh) requestRefresh = null; if (generation === mine) { ++generation; emit(EMPTY); } };

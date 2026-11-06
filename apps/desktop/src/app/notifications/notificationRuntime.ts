@@ -14,11 +14,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
 
-import { scopedChannelMessages } from "../../bridge/scopedMessagesBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { conversationQueryAdapter } from "../../features/messages/ConversationQueryAdapter";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { fetchScopedSpaceChannels } from "../../features/scopedSpaces/scopedSpaceQueries";
+import { readNewestScopedMessages } from "../../features/scopedSpaces/scopedChannelMessagesQuery";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import {
   fetchScopedVoiceParticipants,
@@ -90,8 +90,8 @@ export function createDesktopNotificationEngine(
     canonical: canonicalStore,
     conversations: conversationStore,
     listen: listenForInvalidations,
-    fetchChannelMessages: async (spaceId, channelId) =>
-      (await scopedChannelMessages(spaceId, channelId, null, CHANNEL_PAGE_LIMIT)).messages,
+    fetchChannelMessages: (spaceId, channelId) =>
+      readNewestScopedMessages(scopedSpaceQueryStore, spaceId, channelId, CHANNEL_PAGE_LIMIT),
     refreshChannels: (spaceId) => fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId),
     refreshConversation: (accountId, peerAccountId) =>
       conversationQueryAdapter.refreshForNotice(accountId, peerAccountId),

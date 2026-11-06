@@ -1,4 +1,4 @@
-import { listenForInvalidations, type InvalidationScope } from "../../bridge/stateEvents";
+import { fullFromElsewhere, listenForInvalidations, type InvalidationScope } from "../../bridge/stateEvents";
 export const REPORT_PERMISSIONS = ["delete_others_messages", "kick", "ban"] as const;
 export function mayReadReports(permissions: readonly string[]): boolean {
   return REPORT_PERMISSIONS.some((p) => permissions.includes(p));
@@ -13,7 +13,7 @@ export function onReportChanges(account: string, space: string, changed: () => v
   let stopped = false;
   listenForInvalidations((event) => {
     if ((event.accountId === null || event.accountId === account)
-      && (event.full || event.scopes.some((s) => reportInvalidationSpace(s) === space))) changed();
+      && (fullFromElsewhere(event) || event.scopes.some((s) => reportInvalidationSpace(s) === space))) changed();
   }).then((unlisten) => {
     if (stopped) unlisten();
     else stop = unlisten;

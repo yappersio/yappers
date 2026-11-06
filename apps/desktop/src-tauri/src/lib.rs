@@ -417,6 +417,7 @@ pub fn run() {
             commands::discard_space_attachment_selection,
             commands::remove_space_attachment_selection_file,
             commands::get_conversation_page,
+            commands::get_dm_summary_pages,
             commands::get_conversation_page_around,
             commands::get_conversation_placeholders,
             commands::send_direct_message,

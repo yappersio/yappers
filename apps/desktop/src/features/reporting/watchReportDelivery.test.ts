@@ -21,6 +21,7 @@ vi.mock("../../state/canonical/canonicalStore", () => ({
 vi.mock("../../bridge/reportingBridge", () => ({ reportDelivery: vi.fn() }));
 vi.mock("../../shared/ui/overlay/toast", () => ({ toast: { show: vi.fn() } }));
 vi.mock("../../bridge/stateEvents", () => ({
+  fullFromElsewhere: (event: AppInvalidatedEvent) => event.full && event.fullCause !== "command",
   listenForInvalidations: vi.fn(async (changed) => {
     seen.changed = changed;
     return seen.stop;

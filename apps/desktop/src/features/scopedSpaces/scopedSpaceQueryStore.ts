@@ -208,10 +208,19 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
         }),
       replace: (key, entry) =>
         set((state) => {
+          const shown = state.entries[key];
+          // A read that brings back what is already held keeps its identity (`sameShownEntry`);
+          // the refresh policy then marks the shared entry, and its timer holds that exact marker.
+          const prepared = refresh.prepare(key, shareStructure(shown, entry));
+          if (shown !== undefined && quietOverReady(shown, prepared)) {
+            // A background read's marker over data already shown: every fetch action reads it
+            // (its generation, its window marks) from `getState()`, but nothing on screen would
+            // change, so no subscriber is told. Its result, or its one-second reveal, is.
+            state.entries[key] = prepared;
+            return state;
+          }
           const order = [...state.order.filter((candidate) => candidate !== key), key];
-          // A read that brings back what is already held keeps its identity (`sameShownEntry`).
-          const shared = shareStructure(state.entries[key], entry);
-          const entries = { ...state.entries, [key]: refresh.prepare(key, shared) };
+          const entries = { ...state.entries, [key]: prepared };
           if (order.length <= MAX_SCOPED_QUERY_ENTRIES) {
             return { entries, order };
           }
@@ -265,6 +274,25 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
       },
     };
   });
+}
+
+/** What a background read's marker may change of an entry without anything on screen changing. */
+const QUIET_FIELDS = new Set(["status", "refreshVisible", "requestGeneration", "errorCode", "changedAt", "readAt", "below"]);
+
+/**
+ * Whether `next` is a quiet background-read marker (`scopedRefreshPolicy.ts`) over a ready entry
+ * that it leaves showing the same rows: only the read's bookkeeping differs.
+ */
+function quietOverReady(shown: ScopedQueryEntry, next: ScopedQueryEntry): boolean {
+  if (shown.status !== "ready" || shown.errorCode !== null) return false;
+  if (next.status !== "refreshing" || next.refreshVisible !== false) return false;
+  const shownFields = shown as unknown as Record<string, unknown>;
+  const nextFields = next as unknown as Record<string, unknown>;
+  const keys = new Set([...Object.keys(shownFields), ...Object.keys(nextFields)]);
+  for (const key of keys) {
+    if (!QUIET_FIELDS.has(key) && !Object.is(shownFields[key], nextFields[key])) return false;
+  }
+  return true;
 }
 
 export const scopedSpaceQueryStore = createScopedSpaceQueryStore();

@@ -6,6 +6,7 @@ import {
   loadOlderScopedChannelMessages,
   loadScopedChannelMessages,
   markScopedChannelRead,
+  readNewestScopedMessages,
 } from "./scopedChannelMessagesQuery";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { coalesceLoad, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
@@ -186,6 +187,38 @@ describe("the newest page coalesces (MC3 finding F1-a)", () => {
       messages: [message("6", 6), message("5", 5), message("4", 4), message("3", 3), message("2", 2)],
       nextCursor: "c2",
     });
+  });
+});
+
+describe("readNewestScopedMessages (one page read per change notice)", () => {
+  it("waits for the cached window's own load and reads the window", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({ messages: [message("1", 1)], nextCursor: null } as never);
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce(
+      { messages: [message("3", 3), message("2", 2), message("1", 1)], nextCursor: null } as never);
+    // The watcher asks first; the cache's owner starts its load for the same event after it.
+    const read = readNewestScopedMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    void loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    await expect(read).resolves.toEqual([message("3", 3), message("2", 2)]);
+    expect(scopedChannelMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the page itself when nothing cached is loading or the load failed", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({ messages: [message("1", 1)], nextCursor: null } as never);
+    await expect(readNewestScopedMessages(store, SPACE_ID, CHANNEL_ID, 20)).resolves.toEqual([message("1", 1)]);
+    expect(scopedChannelMessages).toHaveBeenLastCalledWith(SPACE_ID, CHANNEL_ID, null, 20);
+
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({ messages: [message("1", 1)], nextCursor: null } as never);
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    vi.mocked(scopedChannelMessages)
+      .mockRejectedValueOnce({ code: "scoped_unavailable" })
+      .mockResolvedValueOnce({ messages: [message("2", 2), message("1", 1)], nextCursor: null } as never);
+    const read = readNewestScopedMessages(store, SPACE_ID, CHANNEL_ID, 20);
+    void loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    await expect(read).resolves.toEqual([message("2", 2), message("1", 1)]);
+    expect(scopedChannelMessages).toHaveBeenCalledTimes(4);
   });
 });
 

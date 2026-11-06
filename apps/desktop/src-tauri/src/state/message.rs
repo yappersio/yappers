@@ -82,23 +82,43 @@ impl ConversationPageResponse {
             .count()
     }
 
+    /// What a DM list row reads of the newest page: its newest DM and its unread incoming ones,
+    /// with the page's cursor and read marks; the other rows stay here.
+    fn into_summary(mut self) -> Self {
+        let keep: Vec<bool> = self
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| index == 0 || self.is_unread_incoming(message))
+            .collect();
+        let mut keep = keep.into_iter();
+        self.messages.retain(|_| keep.next().unwrap_or(false));
+        self
+    }
+
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     fn unread_incoming(&self) -> impl Iterator<Item = &ConversationMessageSnapshot> {
-        let read_seq = self
-            .read_through_seq
-            .as_deref()
-            .and_then(|seq| seq.parse::<u64>().ok());
-        let read_created = self.read_through_created_at_ms;
-        self.messages.iter().filter(move |message| {
-            matches!(message.direction, ConversationDirectionSnapshot::Incoming)
-                && read_seq.is_none_or(|through| {
+        self.messages
+            .iter()
+            .filter(move |message| self.is_unread_incoming(message))
+    }
+
+    /// An incoming DM past both read marks (D4-02).
+    fn is_unread_incoming(&self, message: &ConversationMessageSnapshot) -> bool {
+        matches!(message.direction, ConversationDirectionSnapshot::Incoming)
+            && self
+                .read_through_seq
+                .as_deref()
+                .and_then(|seq| seq.parse::<u64>().ok())
+                .is_none_or(|through| {
                     message
                         .archive_seq
                         .parse::<u64>()
                         .is_ok_and(|seq| seq > through)
                 })
-                && read_created.is_none_or(|through| message.created_at_ms > through)
-        })
+            && self
+                .read_through_created_at_ms
+                .is_none_or(|through| message.created_at_ms > through)
     }
 }
 
@@ -233,6 +253,24 @@ impl DesktopState {
             &transfers,
             local_account,
         ))
+    }
+
+    /// The DM list's rows for `peer_account_ids`, in one call: per peer its newest page cut to
+    /// what a row shows (`ConversationPageResponse::into_summary`), or the error its page read
+    /// gave.
+    pub async fn dm_summary_pages(
+        &self,
+        peer_account_ids: Vec<String>,
+    ) -> Vec<(String, Result<ConversationPageResponse, DesktopStateError>)> {
+        let mut pages = Vec::with_capacity(peer_account_ids.len());
+        for peer_account_id in peer_account_ids {
+            let page = self
+                .conversation_page(peer_account_id.clone(), None)
+                .await
+                .map(ConversationPageResponse::into_summary);
+            pages.push((peer_account_id, page));
+        }
+        pages
     }
 
     /// The page of the conversation with `peer_account_id` that holds the
@@ -712,6 +750,63 @@ mod tests {
             attachments: Vec::new(),
             reactions: Vec::new(),
         }
+    }
+
+    /// A DM list row keeps the page's newest DM and its unread incoming DMs, with the page's
+    /// cursor and read marks, so the frontend summarizes it exactly as it would the whole page.
+    #[test]
+    fn a_summary_page_keeps_the_newest_and_the_unread_incoming_dms() {
+        let row = |direction, archive_seq: u64, created_at_ms| {
+            ConversationMessageSnapshot::new(
+                ConversationMessage {
+                    direction,
+                    archive_seq,
+                    created_at_ms,
+                    text: format!("dm {archive_seq}"),
+                    ..message(None)
+                },
+                &DmAttachmentTransfers::default(),
+                AccountId::from_bytes([8; 32]),
+            )
+        };
+        let page = ConversationPageResponse {
+            revision: 9,
+            messages: vec![
+                row(LocalMessageDirection::Outgoing, 7, 70),
+                row(LocalMessageDirection::Incoming, 6, 60),
+                row(LocalMessageDirection::Incoming, 5, 50),
+                row(LocalMessageDirection::Incoming, 4, 40),
+                row(LocalMessageDirection::Outgoing, 3, 30),
+            ],
+            next_before_seq: Some("3".to_owned()),
+            read_through_seq: Some("4".to_owned()),
+            read_through_created_at_ms: Some(40),
+        };
+        let summary = serde_json::to_value(page.into_summary()).unwrap();
+        let kept: Vec<_> = summary["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["archiveSeq"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(kept, ["7", "6", "5"]);
+        assert_eq!(summary["revision"], 9);
+        assert_eq!(summary["nextBeforeSeq"], "3");
+        assert_eq!(summary["readThroughSeq"], "4");
+        assert_eq!(summary["readThroughCreatedAtMs"], 40);
+
+        // With nothing unread, the newest DM alone.
+        let read = ConversationPageResponse {
+            revision: 9,
+            messages: vec![
+                row(LocalMessageDirection::Incoming, 2, 20),
+                row(LocalMessageDirection::Incoming, 1, 10),
+            ],
+            next_before_seq: None,
+            read_through_seq: Some("2".to_owned()),
+            read_through_created_at_ms: None,
+        };
+        assert_eq!(read.into_summary().messages.len(), 1);
     }
 
     /// Test round 1, T20: a DM's reply crosses the snapshot flat, in both of
