@@ -28,8 +28,6 @@
   .workspace-window-actions { display:flex; align-items:center; flex:none; gap:1px; }
   .workspace-window-actions button { width:24px; height:26px; min-width:24px; min-height:26px; padding:4px; }
   .workspace-window-actions svg { width:14px; height:14px; }
-  .workspace-window-close { opacity:0; }
-  .workspace-window-header:hover .workspace-window-close,.workspace-window-header:focus-within .workspace-window-close { opacity:1; }
   .workspace-window-search { position:absolute; z-index:3; right:53px; width:min(230px,calc(100% - 82px)); height:28px; display:flex; align-items:center; gap:5px; padding:0 5px 0 8px; border:1px solid var(--hub-field-border); border-radius:var(--hub-radius-control); background:var(--hub-surface-overlay); animation:workspace-search-open 180ms var(--hub-ease-standard) both; }
   .workspace-window-search .hub-scope-text-field.hub-part-control { flex: 1; min-width: 0; min-height: 24px; height: 24px; border: 0; background: transparent; box-shadow: none; padding: 0; }
   .workspace-window-search input { min-width:0; flex:1; width:0; height:100%; padding:0; border:0; background:none; outline:0; color:var(--hub-text-primary); font:inherit; }
@@ -59,10 +57,14 @@
   .workspace-nav-heading { display:flex; align-items:center; justify-content:space-between; min-width:0; gap:8px; }
   .workspace-nav-heading h2 { margin:0; color:var(--hub-text-tertiary); }
   .workspace-nav { display:flex; flex-direction:column; min-height:0; padding:var(--hub-space-2) var(--hub-space-2) var(--hub-space-4); gap:var(--hub-space-2); }
-  .workspace-name { display:flex; align-items:center; min-block-size:var(--hub-control-sm); padding-inline:var(--hub-space-2); color:var(--hub-text-tertiary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .workspace-slots { display:grid; grid-template-columns:repeat(9,minmax(0,1fr)); gap:2px; }
-  .workspace-slots button { min-width:0; height:28px; padding:2px; border:0; border-radius:var(--hub-radius-control); background:none; color:var(--hub-text-secondary); cursor:pointer; }
-  .workspace-slots button:hover { background:var(--hub-surface-hover); }.workspace-slots button[aria-current=page] { background:var(--hub-accent-soft); color:var(--hub-accent-ink); box-shadow:inset 0 -2px var(--hub-accent); }
+  /* The canvases' strip (#111): one scrolling row under the heading, the look's own hover and
+     selected fills (the sidebar rows'), every item one control height; "+" at its end. */
+  .workspace-strip { display:flex; align-items:center; gap:2px; min-width:0; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; padding-block:2px; }
+  .workspace-strip::-webkit-scrollbar { display:none; }
+  .workspace-strip-item { display:inline-flex; flex:none; align-items:center; gap:var(--hub-space-1-5); min-inline-size:var(--hub-control-sm); block-size:var(--hub-control-sm); padding-inline:var(--hub-space-2); border:0; border-radius:var(--hub-radius-control); background:none; color:var(--hub-text-secondary); cursor:pointer; justify-content:center; }
+  .workspace-strip-item:hover { background:var(--hub-surface-hover); color:var(--hub-text-primary); }
+  .workspace-strip-item[aria-current=page] { background:var(--hub-accent-soft); color:var(--hub-accent-ink); box-shadow:inset 0 -2px var(--hub-accent); }
+  .workspace-strip-name { max-inline-size:14ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .workspace-source-search { display:flex; align-items:center; gap:7px; min-height:34px; padding:0 9px; border:1px solid var(--hub-field-border); border-radius:var(--hub-radius-control); background:var(--hub-field-bg); color:var(--hub-text-secondary); }
   .workspace-source-search input { flex:1; min-width:0; width:0; padding:7px 0; border:0; outline:0; background:none; color:var(--hub-text-primary); font:inherit; }
   .workspace-source-search input::placeholder { color:var(--hub-text-placeholder); }
@@ -77,6 +79,20 @@
   .workspace-desktop-only { margin:auto; color:var(--hub-text-secondary); font:var(--hub-type-body); }
   /* One header height per look, shared by every window and the nav's heading row, so their titles sit on one line. */
   .hub-exp-night,.hub-exp-pixel { --workspace-header-height:36px; }.hub-exp-horizon,.hub-exp-lens,.hub-exp-relay,.hub-exp-sky { --workspace-header-height:40px; }
+  /* Threshold: one collapsed grid of faint 1 px lines (#110). The Canvas draws the outer frame's top
+     and start; each tiled window draws its own end and bottom, so a seam between two windows is one
+     line. The focused window's full-contrast frame lies over its four lines, never beside them. */
+  .hub-exp-terminal .workspace-stage {
+    border-block-start:var(--hub-line-width) solid var(--hub-line-subtle);
+    border-inline-start:var(--hub-line-width) solid var(--hub-line-subtle); }
+  .hub-exp-terminal .workspace-material {
+    box-shadow:inset calc(-1 * var(--hub-line-width)) calc(-1 * var(--hub-line-width)) 0 0 var(--hub-line-subtle); }
+  .hub-exp-terminal .workspace-material:is(.is-floating,.is-moving) {
+    box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle), var(--hub-shadow-float); }
+  .hub-exp-terminal .workspace-material.is-focused::before {
+    inset:calc(-1 * var(--hub-line-width)) 0 0 calc(-1 * var(--hub-line-width));
+    box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-text-primary); }
+  .hub-exp-terminal .workspace-material.is-focused:is(.is-floating,.is-moving)::before { inset:0; }
   .hub-exp-pixel .workspace-material { backdrop-filter:none; border:var(--hub-line-width,1px) solid var(--hub-line-default); }
   .hub-exp-relay .workspace-material { backdrop-filter:none; --_line:var(--hub-line-default); border:var(--hub-line-width,1px) solid transparent; }
   .hub-exp-pixel .workspace-material.is-focused { border-color:color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); }
@@ -94,9 +110,15 @@
 
 /* This density is a Workspace presenter, not a replacement for any look's ordinary chat. */
 @layer hub.skins {
-  .hub-scope-shell.hub-part-root[data-route="workspaces"] .hub-scope-shell.hub-part-stage {
+  :root .hub-scope-shell.hub-part-root[data-route="workspaces"] .hub-scope-shell.hub-part-layout .hub-scope-shell.hub-part-stage {
     border:0; border-radius:0; background:transparent; box-shadow:none;
   }
+  /* The call strip over the windows is one of them (#110): the window's radius, surface and shadow,
+     on the windows' own edges, with the windows' gap under it. */
+  .hub-scope-shell.hub-part-root[data-route="workspaces"] .hub-scope-shell.hub-part-notice { padding:0; }
+  .hub-scope-shell.hub-part-root[data-route="workspaces"] .call-strip {
+    margin:0 0 var(--hub-shell-gutter); border:0; border-radius:var(--hub-radius-panel);
+    background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel); }
   /* The windows are the panels: no look paints a stage plate, rim or sheet behind them, so the gaps
      between windows show only the world, as the gaps between the shell's own panels do. */
   :root .hub-scope-shell.hub-part-root[data-route="workspaces"] .hub-scope-shell.hub-part-stage::after { content:none; }
@@ -105,9 +127,14 @@
   .workspace-nav-tools { display:flex; align-items:center; gap:var(--hub-space-1); }
   /* The left column folded away (#19): the shell gives its width to the windows, in every look,
      and the route keeps a rail with the toggle that brings it back. */
-  .hub-scope-shell.hub-part-root[data-nav-collapsed] > .hub-scope-shell.hub-part-layout[data-layout] { --_nav-w:0px; }
+  /* Folded, the column and the gap after it give their width to the windows in every look, so the
+     Canvas has one outer gap on both sides (#110). */
+  .hub-scope-shell.hub-part-root[data-nav-collapsed] > .hub-scope-shell.hub-part-layout { --_nav-w:0px; }
+  .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-stage { margin-inline-start:calc(-1 * var(--hub-layout-gap)); }
   .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-nav:not([data-drawer]) { display:none; }
-  .workspace-nav-rail { flex:none; display:flex; flex-direction:column; align-items:center; gap:var(--hub-space-1); padding-inline-end:var(--hub-shell-gutter); }
+  /* Folded, the column leaves no rail: an invisible strip on the Canvas's left edge opens it when
+     the pointer rests there (#110). */
+  .workspace-column-edge { position:fixed; z-index:90; }
   .workspace-route .workspace-window-body {
     --hub-layout-msg-avatar:24px;
     --hub-layout-msg-gap:9px;
@@ -137,7 +164,7 @@
   /* Aperture's veil behind its floating composer, at the window's composer height. */
   :root .hub-exp-lens .workspace-route .workspace-window-body [data-chat-surface].hub-scope-space-channel.hub-part-root::after { block-size:calc(var(--space-composer-block,48px) + 24px); }
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part="head"] { padding:12px 14px 6px; }
-  .workspace-route .workspace-window-body [data-scope="message-group"][data-part="group"] { --hub-message-avatar:24px; --hub-message-gap:9px; --hub-message-pad-inline:14px; grid-template-columns:24px minmax(0,1fr); column-gap:9px; padding:12px 14px 0; }
+  :root .workspace-route .workspace-window-body [data-scope="message-group"][data-part="group"] { --hub-message-avatar:24px; --hub-message-gap:9px; --hub-message-pad-inline:14px; grid-template-columns:24px minmax(0,1fr); column-gap:9px; padding:12px 14px 0; }
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="avatar"] { inline-size:24px; block-size:24px; margin-block-start:2px; }
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="avatar"] [data-scope="avatar"][data-part="root"] { inline-size:24px; block-size:24px; }
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="header"] { gap:7px; }
@@ -147,7 +174,12 @@
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part="date-divider"],
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part="new-divider"] { margin:10px 14px 6px; padding:0; }
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part$="divider"] [data-part="divider-label"] { padding:3px 7px; }
-  .workspace-route .workspace-window-body [data-scope="space-composer"][data-part="root"] { flex:none; padding:0 9px 9px; }
+  /* A window's messages: the avatar 24 px at 14, the text 9 after it. The start and the composer
+     stand on the same columns (0.0.1 test #108). */
+  :root .workspace-route .workspace-window > .workspace-window-body [data-chat-surface].hub-part-root {
+    --space-skeleton-x:14px; --space-skeleton-avatar:24px; --space-skeleton-gap:9px; --space-start-mark-scale:0.6; }
+  :root .workspace-route .workspace-window-body .hub-scope-timeline.hub-part-root { --hub-timeline-pad-inline:14px; }
+  .workspace-route .workspace-window-body [data-scope="space-composer"][data-part="root"] { flex:none; padding:0 var(--space-skeleton-x) 9px; }
   .workspace-route .workspace-window-body [data-scope="space-composer"][data-part="typing"] { block-size:auto; min-block-size:0; padding:0; }
   .workspace-route .workspace-window-body [data-scope="typing-line"][data-state="off"] { display:none; }
   .workspace-route .workspace-window-body [data-scope="typing-line"][data-state="on"] { block-size:auto; padding:0 5px; }

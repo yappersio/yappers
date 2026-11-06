@@ -1,16 +1,18 @@
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
-import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, Layers, MoreHorizontal, Paintbrush, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, Paintbrush, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { NavSlot, ContextSlot, useCollapseNavColumn, useContextColumn } from "../../app/shell/RegionSlots";
 import { usePublishWorkspaceConversation } from "../../app/notifications/workspaceConversation";
 import { usePublishVisibleVoiceWindows } from "./state/visibleVoiceWindows";
+import { useColumnDrawer } from "./view/useColumnDrawer";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubContextMenuLayer, HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubPromptDialog } from "../../shared/ui/overlay/HubPromptDialog";
@@ -19,9 +21,8 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { MessagesAppearanceInspector, allocateAppearanceSessionId } from "../messages/appearance/MessagesAppearanceInspector";
 import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, findSplit, insertWindow, leaves, promoteWindow, removeWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating, withoutPromotion } from "./model/tree";
-import { MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
+import { MAX_WORKSPACES, MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
 import { workspaceStore, useWorkspaceState } from "./state/workspaceStore";
-import { readNavCollapsed, writeNavCollapsed } from "./state/navColumn";
 import { useWorkspaceShortcuts } from "./shortcuts/useWorkspaceShortcuts";
 import type { WorkspaceCommand } from "./shortcuts/commands";
 import { useWorkspaceCatalogue } from "./sources/catalogue";
@@ -46,9 +47,9 @@ interface FormSession { kind: "rename" | "save"; anchor: HTMLElement | null; own
 export function WorkspaceRoute(props: Props) {
   const { locale, messages } = useI18n();
   const text = workspaceCopy[locale];
-  // The left column folds away for more room (#19); the choice is this device's.
-  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
-  const toggleNav = () => { writeNavCollapsed(!navCollapsed); setNavCollapsed(!navCollapsed); };
+  // The left column folds away for more room (#19, #110); the choice is this device's.
+  const column = useColumnDrawer();
+  const navCollapsed = column.collapsed;
   useCollapseNavColumn(navCollapsed && !isMobileRuntime());
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
@@ -264,12 +265,20 @@ export function WorkspaceRoute(props: Props) {
     }
   }
 
+  /** Deletes the open canvas (#111), never the last one, after a confirm that says what goes. */
   async function deleteWorkspace() {
-    if (!isCurrentOwner(owner)) return;
+    if (!isCurrentOwner(owner) || state.document.order.length <= 1) return;
     setMenu(null);
     const answer = await confirm({ title: text.deleteTitle, description: text.deleteBody, details: workspace.name, confirmLabel: text.delete, cancelLabel: text.cancel, tone: "danger", initialFocus: "cancel",
       target: { key: `workspace-delete:${owner.accountId}:${owner.workspaceId}:${owner.generation}`, isCurrent: () => isCurrentOwner(owner) } });
-    if (answer.status === "confirmed" && isCurrentOwner(owner)) workspaceStore.clearWorkspace(owner.workspaceId);
+    if (answer.status === "confirmed" && isCurrentOwner(owner)) workspaceStore.removeWorkspace(owner.workspaceId);
+  }
+
+  /** A new canvas at the end of the strip, opened at once. */
+  function addCanvas() {
+    if (!isCurrentOwner(owner)) return;
+    const id = workspaceStore.addWorkspace(`${text.workspaces} ${state.document.order.length + 1}`);
+    if (id) void navigate(buildWorkspaceRoute(id), { state: productLocationState(props.accountId) });
   }
 
   async function submitForm(value: string) {
@@ -296,6 +305,7 @@ export function WorkspaceRoute(props: Props) {
   }
   const presetItems: HubMenuEntry[] = (["dwindle", "master", "columns", "balanced"] as const).map(preset => ({ id: preset, label: preset === "dwindle" ? text.auto : text[preset], onSelect: () => { commit(applyPreset(workspace, preset, bounds, gap)); setMenu(null); } }));
   const workspaceItems: HubMenuEntry[] = [
+    ...(navCollapsed ? [{ id: "show-column", label: text.showColumn, icon: <PanelLeftOpen size={16} />, onSelect: column.open }] : []),
     { id: "add", label: text.add, icon: <Plus size={16} />, onSelect: () => openPicker(stage.current) },
     { kind: "submenu", id: "add-column", label: text.addColumn, icon: <Columns3 size={16} />, items: ([
       ["left", text.dockLeft], ["right", text.dockRight],
@@ -307,7 +317,7 @@ export function WorkspaceRoute(props: Props) {
     { id: "arrange", label: arrange ? text.done : text.arrange, icon: <Keyboard size={16} />, onSelect: () => { setArrange(value => !value); setMenu(null); stage.current?.focus(); } },
     { id: "rename", label: text.rename, onSelect: () => { if (!isCurrentOwner(owner)) return; setMenu(null); setForm({ kind: "rename", anchor: stage.current, owner }); } },
     { kind: "separator", id: "danger" },
-    { id: "delete", label: text.deleteWorkspace, tone: "danger", icon: <Trash2 size={16} />, onSelect: deleteWorkspace },
+    ...(state.document.order.length > 1 ? [{ id: "delete", label: text.deleteWorkspace, tone: "danger" as const, icon: <Trash2 size={16} />, onSelect: deleteWorkspace }] : []),
   ];
   function windowItems(id: string): HubMenuEntry[] {
     const item = workspace.windows[id]; if (!item) return workspaceItems;
@@ -367,10 +377,28 @@ export function WorkspaceRoute(props: Props) {
   const parkedLabel = `${parkedItems.length} ${text.parked}`;
   const endArrange = arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
   return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
-    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={toggleNav} /></span></div>}>
+    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} /></span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
-        <div className="workspace-name" data-type="section-label" data-user-text="">{workspace.name}</div>
-        <div className="workspace-slots">{state.document.order.map((id, index) => <button type="button" key={id} aria-current={id === workspace.id ? "page" : undefined} aria-label={`${index + 1}: ${state.document.workspaces[id].name}`} onClick={() => selectWorkspace(id)} data-type="meta">{index + 1}</button>)}</div>
+        {/* The canvases as one scrolling strip right under the heading (#111): each its number, the
+            open one its name too; "+" at the end adds one; a canvas's own menu renames or deletes it. */}
+        <div className="workspace-strip" role="list" aria-label={text.workspaces}>
+          {state.document.order.map((id, index) => {
+            const item = state.document.workspaces[id], current = id === workspace.id;
+            return <HubTooltip key={id} content={<span data-user-text="">{item.name}</span>} disabled={current}>
+              <button type="button" role="listitem" className="workspace-strip-item" aria-current={current ? "page" : undefined}
+                aria-label={`${index + 1}: ${item.name}`} onClick={() => selectWorkspace(id)}
+                onContextMenu={event => { const position = { x: event.clientX, y: event.clientY }; event.preventDefault();
+                  if (!current) selectWorkspace(id);
+                  // The canvas's own menu (rename, delete) opens once it is the open canvas.
+                  requestAnimationFrame(() => setMenu({ position, anchor: null }));
+                }}>
+                <span data-type="meta" data-numeric="">{index + 1}</span>
+                {current && <span className="workspace-strip-name" data-type="nav-item" data-user-text="">{item.name}</span>}
+              </button>
+            </HubTooltip>;
+          })}
+          {state.document.order.length < MAX_WORKSPACES && <HubIconButton size="compact" label={text.newCanvas} icon={<Plus size={14} />} onClick={addCanvas} />}
+        </div>
         <HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} />
         {(parkedItems.length > 0 || arrange) && <div className="workspace-context-hud">{parkedItems.length > 0 && <HubMenu label={parkedLabel} items={parkedItems} />}{endArrange}</div>}
         {navList}
@@ -379,15 +407,8 @@ export function WorkspaceRoute(props: Props) {
     <main className="workspace-route" data-workspace-id={workspace.id} data-nav-collapsed={navCollapsed ? "" : undefined}
       onDoubleClick={event => { if (event.target === event.currentTarget || event.target === stage.current) openPicker(stage.current); }}
       onContextMenu={event => { if (event.target === event.currentTarget || event.target === stage.current) showMenu(undefined, event); }}>
-      {/* Folded away, the column leaves a rail with the one way back, where the column was. */}
-      {navCollapsed && <div className="workspace-nav-rail">
-        <HubIconButton size="sm" label={text.showColumn} pressed={false} aria-controls="hub-shell-nav"
-          icon={<PanelLeftOpen size={16} aria-hidden="true" />} onClick={toggleNav} />
-        {parkedItems.length > 0 && <HubMenu label={parkedLabel} items={parkedItems}
-          trigger={{ kind: "icon", icon: <Layers size={16} />, badge: <HubBadge kind="count" value={parkedItems.length} /> }} />}
-        {arrange && <HubIconButton size="sm" label={`${text.arrange} · Esc`} pressed icon={<Grid2X2 size={16} aria-hidden="true" />}
-          onClick={() => { setArrange(false); setResizeMode(false); }} />}
-      </div>}
+      {/* Folded away, the column leaves no rail: resting on the left edge opens it (#110). */}
+      {navCollapsed && createPortal(<div ref={column.edgeRef} className="workspace-column-edge" aria-hidden="true" {...column.edge} />, document.body)}
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}

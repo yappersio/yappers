@@ -68,7 +68,10 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         onKeyDown={event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); event.stopPropagation(); props.onMenu(window.id, event); } }}>
         <Icon aria-hidden="true" className="workspace-window-kind" />
         <div className="workspace-window-identity"><HubTooltip kind="truncation" label={props.title}><span className="workspace-window-title" data-type="panel-title" data-user-text="">{props.title}</span></HubTooltip>{props.subtitle && <HubTooltip kind="truncation" label={props.subtitle}><span className="workspace-window-subtitle" data-type="caption" data-user-text="">{props.subtitle}</span></HubTooltip>}</div>
+        {/* More first, then the window's own tools, then Close last, always shown: no reserved
+            empty slot, and nothing moves when focus moves between windows (#110). */}
         <div className="workspace-window-actions">
+          <HubIconButton label={text.menu} size="compact" onClick={event => props.onMenu(window.id, event)}><MoreHorizontal size={14} /></HubIconButton>
           <HubIconButton
             label={props.floating ? text.tile : text.float}
             size="compact"
@@ -80,7 +83,6 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
           />
           {window.source.kind === "dm" ? <WorkspaceRecipient source={window.source} onMembers={() => {}} /> : window.source.kind !== "files" && window.source.kind !== "pins" && <HubIconButton label={text.members} size="compact" onClick={event => props.onMembers(window.id, event.currentTarget)}><Users size={14} /></HubIconButton>}
           {chat && <HubIconButton ref={searchTrigger} data-workspace-tool="search" label={searchLabel} size="compact" pressed={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}><Search size={14} /></HubIconButton>}
-          <HubIconButton label={text.menu} size="compact" onClick={event => props.onMenu(window.id, event)}><MoreHorizontal size={14} /></HubIconButton>
           <HubIconButton label={text.close} size="compact" className="workspace-window-close"
             onClick={closeWindow}><X size={14} /></HubIconButton>
         </div>

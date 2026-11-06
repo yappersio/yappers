@@ -180,9 +180,10 @@
   /* .msgs: rows 2 px 64 px 2 px 76 px, the avatar at 22, the status at the row's end */
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 38 px, the text 16 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 22px;
       --space-skeleton-avatar: 38px;
+      --space-start-mark-scale: 0.95;
       --space-skeleton-gap: 16px;
     }
 
@@ -281,9 +282,10 @@
       padding: 0;
     }
 
-    /* .cfoot: 0 20 22; the reserved footer line sits in the bottom gutter */
+    /* .cfoot: the reserved footer line sits in the bottom gutter; the composer starts and ends on
+       the messages' avatar inset (0.0.1 test #108). */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 20px 4px;
+      padding: 0 var(--space-skeleton-x) 4px;
     }
 
     /* .composer: 52 px, radius 14, padding 0 8, gap 4; the ring and drop are the pack shadow; .send 36 radius 11 */
@@ -658,9 +660,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 36 px, the text 12 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 22px;
       --space-skeleton-avatar: 36px;
+      --space-start-mark-scale: 0.9;
       --space-skeleton-gap: 12px;
     }
 
@@ -794,9 +797,10 @@
       outline-offset: -3px;
     }
 
-    /* .composer-wrap: 0 18 16, the typing line's 26 px above the composer */
+    /* .composer-wrap: the typing line's 26 px above the composer, which starts and ends on the
+       messages' avatar inset (#108) */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 18px 0;
+      padding: 0 var(--space-skeleton-x) 0;
     }
 
     .hub-scope-space-composer.hub-part-typing {
@@ -1078,9 +1082,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 24, 36 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 24px;
       --space-skeleton-avatar: 36px;
+      --space-start-mark-scale: 0.9;
       --space-skeleton-gap: 14px;
     }
 
@@ -1101,9 +1106,10 @@
       pointer-events: none;
     }
 
+    /* The floating composer starts and ends on the messages' avatar inset (#108). */
     .hub-scope-space-composer.hub-part-root {
       position: absolute;
-      inset-inline: 20px;
+      inset-inline: var(--space-skeleton-x);
       inset-block-end: 4px;
       z-index: var(--hub-layer-local-overlay);
       padding: 0;
@@ -1386,12 +1392,12 @@
     text-transform: inherit;
   }
 
-  /* .ch: 34 px, radius 10 */
+  /* .ch: 34 px, radius 10; its counts end on the column's end edge, under the "+" (#87) */
   .hub-scope-channel-row.hub-part-link {
     gap: 10px;
     block-size: 34px;
     margin-block: 0;
-    padding: 0 8px 0 10px;
+    padding: 0 24px 0 10px;
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
@@ -1566,9 +1572,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 40 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 22px;
       --space-skeleton-avatar: 40px;
+      --space-start-mark-scale: 1;
       --space-skeleton-gap: 14px;
     }
 
@@ -1578,9 +1585,10 @@
       grid-template-rows: minmax(0, 1fr);
     }
 
+    /* The floating composer starts and ends on the messages' avatar inset (#108). */
     .hub-scope-space-composer.hub-part-root {
       position: absolute;
-      inset-inline: 16px;
+      inset-inline: var(--space-skeleton-x);
       inset-block-end: 0;
       z-index: var(--hub-layer-local-overlay);
       padding: 0;
@@ -2123,9 +2131,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 24, 36 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 24px;
       --space-skeleton-avatar: 36px;
+      --space-start-mark-scale: 0.9;
       --space-skeleton-gap: 14px;
     }
 
@@ -2139,7 +2148,7 @@
     }
 
     .hub-scope-space-channel.hub-part-start {
-      padding: 24px 32px 10px 24px;
+      padding: 24px 32px 10px var(--space-skeleton-x);
     }
 
     .hub-scope-timeline.hub-part-date-divider {
@@ -2321,7 +2330,7 @@
     /* .composer: 0 24 18, the typing line's 22 px; .cbox 48, framed in ink on a shelf; .send 40 x 32, framed, on a
      * shelf */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 24px;
+      padding: 0 var(--space-skeleton-x);
     }
 
     .hub-scope-space-composer.hub-part-typing {
@@ -2665,9 +2674,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 24, 35 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 24px;
       --space-skeleton-avatar: 35px;
+      --space-start-mark-scale: 0.875;
       --space-skeleton-gap: 14px;
     }
 
@@ -2953,7 +2963,7 @@
 
     /* .cmp-wrap: 0 24 12, the typing line's 24 px; .composer 52, gap 2, padding 0 8; .cmp-send 38 x 36 */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 24px 12px;
+      padding: 0 var(--space-skeleton-x) 12px;
     }
 
     .hub-scope-space-composer.hub-part-typing {

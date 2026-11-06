@@ -42,7 +42,7 @@
   /* Every Space tile is one box (0.0.1 test #29): a fixed width whatever its name's length, the
    * name cut with an ellipsis; the hover dither and the selected frame both fill that box. */
   .hub-scope-switcher.hub-part-item[data-switcher-item] {
-    inline-size: var(--hub-space-20); flex: none; overflow: hidden; }
+    inline-size: var(--hub-space-20); flex: none; }
   .hub-scope-switcher.hub-part-item[data-switcher-item] .hub-part-label {
     max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hub-scope-switcher.hub-part-item[aria-current="page"] {
@@ -59,7 +59,9 @@
     .hub-scope-switcher.hub-part-label { display: none; }
   .hub-scope-switcher.hub-part-entry[data-partial] { opacity: 0; pointer-events: none; }
   .hub-scope-switcher:is(.hub-part-badge, .hub-part-voice) { inset-inline-end: 0; }
-  .hub-scope-switcher.hub-part-badge { inset-block-start: 0; }
+  /* The count hangs off the thumb's top-end corner, never over the initials, its top on the tile's
+     own top so the dock's scroller never cuts it (#83). */
+  .hub-scope-switcher.hub-part-badge { inset-block-start: 0; translate: 50% calc(-1 * var(--hub-space-1)); }
   .hub-scope-switcher.hub-part-voice { inset-block-end: 0; }
   .hub-scope-switcher.hub-part-item[data-join-requests]::before {
     inset-block-start: var(--hub-space-1); inset-inline-start: var(--hub-space-1); }
@@ -134,14 +136,17 @@
   .hub-scope-timeline.hub-part-older[data-state="loading"] { block-size: 0; padding: 0; }
   .hub-scope-timeline.hub-part-older[data-state="loading"] .hub-part-older-skeleton {
     display: none; }
-  .hub-scope-timeline.hub-part-date-divider { margin: var(--hub-space-1) var(--hub-space-6); }
+  /* Every day label, the first and the later ones, "today" and dated alike, stands at the
+     concept's right edge on the messages' own inset, on a line of its own above them, never drawn
+     over them (test 0.0.1 #97, #108). */
+  .hub-scope-timeline.hub-part-date-divider {
+    grid-template-columns: minmax(0, 1fr); justify-items: end;
+    margin: var(--hub-space-1) var(--hub-space-8); padding-inline: 0; }
   .hub-scope-timeline.hub-part-date-divider::before,
   .hub-scope-timeline.hub-part-date-divider::after { display: none; }
   .hub-scope-timeline.hub-part-item { position: relative; }
-  /* The first day's label keeps the concept's right edge on a line of its own above the
-     messages, never drawn over them (test 0.0.1 #97). */
   .hub-scope-timeline.hub-part-item:first-child .hub-part-date-divider {
-    justify-items: end; margin: var(--hub-space-4) var(--hub-space-8) 0; }
+    margin-block-start: var(--hub-space-4); }
   .hub-scope-message-group.hub-part-group {
     --hub-message-pad-inline: var(--hub-space-8); padding-block-start: var(--hub-space-7); }
   .hub-scope-timeline.hub-part-item:first-child .hub-scope-message-group.hub-part-group {
@@ -158,7 +163,7 @@
     --hub-composer-radius: var(--hub-radius-panel);
     --hub-composer-send-radius: var(--hub-radius-panel);
     --hub-composer-edge: inset 0 0 0 var(--hub-line-width) var(--hub-field-border);
-    margin: var(--hub-space-4) var(--hub-space-6) var(--hub-space-6); }
+    margin: var(--hub-space-4) 0 var(--hub-space-6); }
   .hub-scope-composer.hub-part-control { position: relative; }
   .hub-scope-composer textarea:focus:placeholder-shown { caret-color: transparent; }
   .hub-scope-composer textarea:focus:placeholder-shown::placeholder { color: transparent; }
@@ -303,4 +308,13 @@
   --hub-channel-list-ink-start: 21px;
   --hub-space-nav-end-offset: 12px;
   --hub-channel-list-ink-end: 23px;
+}
+
+/* The messages' geometry on a channel or a chat, for the skeleton, the start and the composer (#108):
+ * the avatar 32 px at the group's 32 px inset, the text 14 px after it. */
+.hub-exp-terminal [data-chat-surface]:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
+  --space-skeleton-x: var(--hub-space-8);
+  --space-skeleton-avatar: var(--hub-layout-msg-avatar);
+  --space-skeleton-gap: var(--hub-layout-msg-gap);
+  --space-start-mark-scale: 0.8;
 }

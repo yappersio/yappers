@@ -1,5 +1,5 @@
 import {
-  MAX_WORKSPACES, MAX_WORKSPACE_TEMPLATES, MAX_WORKSPACE_WINDOWS, sourceKey,
+  DEFAULT_WORKSPACES, MAX_WORKSPACES, MAX_WORKSPACE_TEMPLATES, MAX_WORKSPACE_WINDOWS, sourceKey,
   type ConversationSource, type Workspace, type WorkspaceArrangement, type WorkspaceDocument,
   type WorkspaceNode, type WorkspaceRect, type WorkspaceSource,
 } from "../model/types";
@@ -18,7 +18,7 @@ export function createWorkspace(workspaceId: string, name: string): Workspace {
   return { id: workspaceId, name, root: null, windows: {}, floating: {}, focusedId: null, mode: "dwindle", gaps: true };
 }
 export function createWorkspaceDocument(locale: "en" | "tr" = "en"): WorkspaceDocument {
-  const order = Array.from({ length: MAX_WORKSPACES }, (_, n) => `workspace-${n + 1}`);
+  const order = Array.from({ length: DEFAULT_WORKSPACES }, (_, n) => `workspace-${n + 1}`);
   return { version: 1, activeWorkspaceId: order[0], order, workspaces: Object.fromEntries(order.map((key, n) =>
     [key, createWorkspace(key, `${locale === "tr" ? "Kanvas" : "Canvas"} ${n + 1}`)])), templates: [] };
 }
@@ -96,8 +96,8 @@ export function parseWorkspaceDocument(raw: string): WorkspaceDocument | null {
   if (new TextEncoder().encode(raw).length > WORKSPACE_MAX_BYTES) return null;
   let input: unknown; try { input = JSON.parse(raw); } catch { return null; }
   if (!record(input) || input.version !== 1 || !id(input.activeWorkspaceId) || !Array.isArray(input.order)
-    || input.order.length !== MAX_WORKSPACES || !record(input.workspaces) || !Array.isArray(input.templates)
-    || input.templates.length > MAX_WORKSPACE_TEMPLATES || Object.keys(input.workspaces).length !== MAX_WORKSPACES) return null;
+    || input.order.length < 1 || input.order.length > MAX_WORKSPACES || !record(input.workspaces) || !Array.isArray(input.templates)
+    || input.templates.length > MAX_WORKSPACE_TEMPLATES || Object.keys(input.workspaces).length !== input.order.length) return null;
   const order: string[] = [], workspaces: Record<string, Workspace> = {};
   for (const key of input.order) {
     if (!id(key) || order.includes(key)) return null;

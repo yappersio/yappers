@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createWorkspaceStore } from "./workspaceStore";
-import { workspaceStorageKey } from "./persistence";
+import { createWorkspaceDocument, parseWorkspaceDocument, workspaceStorageKey } from "./persistence";
 import { applyPreset, dockWindow, leaves, projectWorkspace, swapWindows } from "../model/tree";
-import { MAX_WORKSPACE_WINDOWS } from "../model/types";
+import { DEFAULT_WORKSPACES, MAX_WORKSPACES, MAX_WORKSPACE_WINDOWS } from "../model/types";
 
 function memory() { const values = new Map<string, string>(); return { values, getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } }; }
 describe("Workspace store transactions", () => {
@@ -109,5 +109,50 @@ describe("Workspace store transactions", () => {
     expect(store.active()).toBe(active); expect(Object.keys(active.windows)).toHaveLength(0);
     expect(store.getSnapshot().document.workspaces[target].windows[id].source).toEqual({ kind: "dm", peerId: "elif" });
     expect(store.addWindow({ kind: "dm", peerId: "unknown-slot" }, { workspaceId: "missing", dockEdge: "left" })).toBeNull();
+  });
+});
+
+function memoryStore() {
+  const items = new Map<string, string>();
+  const store = createWorkspaceStore(() => ({
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => { items.set(key, value); },
+  }));
+  store.hydrate("account", "tr");
+  return store;
+}
+
+describe("the canvases' strip (0.0.1 test #111)", () => {
+  it("starts with the default canvases and reads any count from one up to the cap", () => {
+    const document = createWorkspaceDocument("tr");
+    expect(document.order).toHaveLength(DEFAULT_WORKSPACES);
+    expect(document.workspaces[document.order[0]].name).toBe("Kanvas 1");
+    const three = { ...document, order: document.order.slice(0, 3),
+      workspaces: Object.fromEntries(document.order.slice(0, 3).map((id) => [id, document.workspaces[id]])) };
+    expect(parseWorkspaceDocument(JSON.stringify(three))?.order).toEqual(three.order);
+    expect(parseWorkspaceDocument(JSON.stringify({ ...three, order: [], workspaces: {} }))).toBeNull();
+  });
+
+  it("adds a canvas at the end and opens it, up to the cap", () => {
+    const store = memoryStore();
+    const id = store.addWorkspace("Kanvas 11");
+    expect(id).not.toBeNull();
+    const { document } = store.getSnapshot();
+    expect(document.order.at(-1)).toBe(id);
+    expect(document.activeWorkspaceId).toBe(id);
+    for (let n = document.order.length; n < MAX_WORKSPACES; n += 1) store.addWorkspace(`Kanvas ${n + 1}`);
+    expect(store.getSnapshot().document.order).toHaveLength(MAX_WORKSPACES);
+    expect(store.addWorkspace("one too many")).toBeNull();
+  });
+
+  it("deletes a canvas, opens its neighbour when it was open, and never deletes the last one", () => {
+    const store = memoryStore();
+    const [first, second] = store.getSnapshot().document.order;
+    expect(store.removeWorkspace(first)).toBe(true);
+    expect(store.getSnapshot().document.activeWorkspaceId).toBe(second);
+    for (const id of store.getSnapshot().document.order.slice(1)) store.removeWorkspace(id);
+    const last = store.getSnapshot().document.order;
+    expect(last).toEqual([second]);
+    expect(store.removeWorkspace(second)).toBe(false);
   });
 });

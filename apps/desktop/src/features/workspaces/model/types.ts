@@ -70,7 +70,9 @@ export interface AddWindowOptions extends InsertWindowOptions {
   dockEdge?: WorkspaceDockEdge;
 }
 
-export const MAX_WORKSPACES = 9;
+/** A new account starts with this many canvases; one can be added up to the cap, or deleted down to one (#111). */
+export const DEFAULT_WORKSPACES = 10;
+export const MAX_WORKSPACES = 30;
 export const MAX_WORKSPACE_WINDOWS = 12;
 export const MAX_WORKSPACE_TEMPLATES = 20;
 export const WORKSPACE_MIN_WIDTH = 240;

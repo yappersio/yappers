@@ -171,6 +171,9 @@
 }
 
 .hub-exp-pixel .hub-scope-shell.hub-part-layout[data-layout="pixel"] {
+  /* The skyline bar keeps its full height in a short window, so the row under it must too, or the
+     stage would start under the bar (#110). */
+  --_chrome-h: var(--hub-layout-chrome-h);
   --_context-gap: 0px;
   grid-template-columns: var(--hub-shell-gutter) var(--_nav-w) var(--hub-shell-gutter) minmax(0, 1fr) var(--_context-gap) auto var(--hub-shell-gutter);
   grid-template-rows: var(--_chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-shell-gutter);
@@ -1430,7 +1433,9 @@
 .hub-exp-pixel .hub-scope-space-peek.hub-part-root[data-decor-host="pixel"] {
   display: grid;
   gap: 4px;
+  box-sizing: border-box;
   width: 248px;
+  max-inline-size: 100%;
   padding: 0 0 12px;
   color: var(--hub-text-primary);
   background: var(--hub-surface-overlay);

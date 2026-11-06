@@ -551,11 +551,11 @@ function ConversationStart({
       data-part="root"
       className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-root"
     >
-      <HubAvatar seed={peer.accountId} name={peer.name} size="2xl" standalone={false} />
+      <HubAvatar seed={peer.accountId} name={peer.name} size="md" standalone={false} />
       <p
         data-scope="messages-start"
         data-part="title"
-        data-type="channel-title"
+        data-type="panel-title"
         className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-title"
       >
         <span data-user-text="">{peer.name}</span>

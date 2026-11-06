@@ -1,6 +1,8 @@
 @layer hub.features {
 .workspace-source-state { display: grid; place-items: center; min-height: 100%; padding: 20px; color: var(--hub-text-secondary); font: var(--hub-type-body); text-align: center; }
-.workspace-source-tool { min-height: 0; height: 100%; overflow: auto; display: flex; flex-direction: column; }
+/* A tool window (files, pins, members, a search) keeps the windows' body inset under its header:
+   its first control never touches the header line (#110). */
+.workspace-source-tool { min-height: 0; height: 100%; overflow: auto; display: flex; flex-direction: column; box-sizing: border-box; padding-block-start: var(--hub-space-3); }
 .workspace-source-tool > [data-part="root"] { min-height: 0; flex: 1; }
 /* A window draws its own header; the docked inspector keeps the panel's title, count, tools and Close. */
 .workspace-window-body .workspace-source-tool [data-scope="space-search"][data-part="header"], .workspace-window-body .workspace-source-tool [data-scope="shared-content"][data-part="header"], .workspace-window-body .workspace-source-tool [data-scope="space-members"][data-part="header"] { display: none; }

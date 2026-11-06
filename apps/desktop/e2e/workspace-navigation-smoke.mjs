@@ -14,7 +14,7 @@ const checks = [], errors = [];
 page.on("pageerror", error => errors.push(error.message));
 const check = (name, pass) => { checks.push({ name, pass: Boolean(pass) }); if (!pass) throw new Error(name); };
 const settle = () => page.waitForTimeout(350);
-const slot = number => page.locator(".workspace-slots button").nth(number - 1);
+const slot = number => page.locator(".workspace-strip-item").nth(number - 1);
 const shown = id => page.locator(`.workspace-route[data-workspace-id="${id}"]`).count();
 const state = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), `hub.workspaces.v1.${encodeURIComponent(previewIds.localAccountId)}`);
 

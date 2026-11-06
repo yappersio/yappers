@@ -67,15 +67,16 @@
     --_ink: var(--hub-badge-fg);
   }
 
-  /* Its header keeps the chevron at the end: the plus stands to its right. */
+  /* Its header keeps the chevron at the end: the plus stands to its right, as far in from the
+     column's end as the label is from its start (#87). */
   .hub-scope-channel-list.hub-part-category {
     --space-category-head-h: 30px;
-    --space-category-tool-end: 2px;
+    --space-category-tool-end: 17px;
   }
 
   .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
     > .hub-scope-disclosure > .hub-part-trigger {
-    padding-inline-end: 44px;
+    padding-inline-end: 59px;
   }
 }
 
