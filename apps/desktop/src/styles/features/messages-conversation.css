@@ -34,23 +34,12 @@
  * sheet sits 8 px in from the window's edge, with 8 px of air before it. A margin, so a composer
  * the look floats over the history narrows with it.
  */
-:root:not([data-mobile-runtime])
-  body:has(
-    > #hub-layer-sheet
-      > *
-      > .hub-scope-sheet.hub-part-root
-      > .hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-side="end"]:not([data-status="close"])
-  ) {
+:root:not([data-mobile-runtime]) body[data-sheet-cover] {
   --messages-sheet-cover: calc(
     min(var(--hub-layout-aside-w), 100vw - var(--hub-space-4)) + var(--hub-space-4)
   );
 
-  &:has(
-      > #hub-layer-sheet
-        > *
-        > .hub-scope-sheet.hub-part-root
-        > .hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-side="end"][data-width="480"]:not([data-status="close"])
-    ) {
+  &[data-sheet-cover="480"] {
     --messages-sheet-cover: calc(min(480px, 100vw - var(--hub-space-4)) + var(--hub-space-4));
   }
 
