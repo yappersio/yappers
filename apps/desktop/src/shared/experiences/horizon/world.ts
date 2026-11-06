@@ -5,8 +5,8 @@
 // - An artwork is cropped from the full picture as the mockup frames it
 //   (`.scene-tokyo`, `.scene-istanbul`: the picture stretched over a box that
 //   puts the city's horizon on the apex).
-// - Worlds are taller than the window (`WORLD_BLEED` above and below), so a
-//   portal can roll them about the pivot without showing an edge.
+// - Worlds are taller than the window (`WORLD_BLEED` above and below); every
+//   stage that shows one places it by the same bleed.
 // - The frost (the mockup's `backdrop-filter: blur(30px) saturate(190%)
 //   brightness(.80)`) is the world blurred once in the effects worker at an
 //   eighth of its size; the saturation and dimming are applied where a frost
@@ -168,8 +168,8 @@ export function worldCanvasGeneration(canvas: HTMLCanvasElement): number {
 }
 
 /**
- * What each glass pane's own frost canvas last showed (WorldBackdrop's `paintPanes` skips a repaint
- * of the same); clearing a canvas, or a portal painting one itself, forgets it.
+ * What each glass pane's frost canvas last showed (WorldBackdrop's `paintPanes` skips a repaint
+ * of the same); clearing a canvas, or a travel painting one itself, forgets it.
  */
 export const frostShown = new WeakMap<HTMLCanvasElement, string>();
 

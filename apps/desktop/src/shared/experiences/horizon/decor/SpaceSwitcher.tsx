@@ -1,6 +1,6 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Beacon poses are shared with the portal so a Space switch follows the
-// same arc. Keyboard focus and wheel scrolling bring distant beacons to its apex.
+// A Space switch glides every beacon along the arc to its new pose. Keyboard
+// focus and wheel scrolling bring distant beacons to its apex.
 
 import { AudioLines, Link2, Plus, RotateCcw } from "lucide-react";
 import {
