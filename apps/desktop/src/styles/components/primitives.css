@@ -1539,9 +1539,21 @@
 .hub-scope-surface.hub-part-header,
 .hub-scope-surface.hub-part-footer { color: var(--hub-text-secondary); }
 
-/* Stepper (6.44) */
+/* Stepper (6.44; test 0.0.1 #100): one row of dots that scrolls sideways in its viewport and never
+   wraps; only the current step's label shows, inline after its dot. */
+.hub-scope-stepper.hub-part-viewport {
+  min-width: 0;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.hub-scope-stepper.hub-part-viewport::-webkit-scrollbar { display: none; }
 .hub-scope-stepper.hub-part-root {
   display: flex;
+  flex-wrap: nowrap;
+  inline-size: max-content;
   align-items: center;
   gap: var(--hub-space-2);
   list-style: none;
@@ -1550,6 +1562,7 @@
 }
 .hub-scope-stepper.hub-part-step {
   position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1-5);
@@ -1929,8 +1942,17 @@
   min-inline-size: 0;
 }
 
+/* A section's chevron starts on the card's content edge, like every title and row label (#101). */
+.hub-scope-backdrop-picker.hub-part-root .hub-backdrop-section > .hub-scope-disclosure.hub-part-trigger {
+  padding-inline: 0;
+}
+
+/* The strip reaches past the content edges by its cards' own inset, so the first thumbnail starts
+   on the content edge (test 0.0.1 #101) and the selected ring still has room; it scrolls past the
+   end edge. */
 .hub-scope-backdrop-picker.hub-part-strip {
-  inline-size: 100%;
+  margin-inline: calc(-4px - var(--hub-space-1));
+  padding-inline: 4px;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
@@ -1946,7 +1968,7 @@
 
 .hub-scope-backdrop-picker.hub-part-card {
   position: absolute;
-  inset: 0 auto auto 4px;
+  inset: 0 auto auto 0;
   display: grid;
   gap: var(--hub-space-1);
   inline-size: 128px;

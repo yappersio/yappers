@@ -1142,7 +1142,7 @@
       "scrollOwner": null,
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["surface lifetime, focus, state and feature behavior"],
-      "coverage": [["scroll","src/styles/components/primitives.css","overflow-x:auto;",1]],
+      "coverage": [["scroll","src/styles/components/primitives.css","overflow-x:auto;",2]],
       "sourceMarkers": ["overflow-x:auto;"]
     },
     {

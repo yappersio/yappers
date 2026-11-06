@@ -1,5 +1,5 @@
 import { anatomyClass } from "../anatomy";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 export type HubStepperStatus = "done" | "current" | "upcoming";
 
@@ -14,75 +14,61 @@ export interface HubStepperProps {
   className?: string;
 }
 
-/** The steps wrapped onto a second line or overflowed their bar. */
-function overflows(root: HTMLElement): boolean {
-  if (root.scrollWidth > root.clientWidth + 1) return true;
-  const steps = [...root.children] as HTMLElement[];
-  const first = steps[0];
-  if (first === undefined) return false;
-  const line = first.offsetTop + first.offsetHeight / 2;
-  return steps.some((step) => step.offsetTop >= line);
-}
-
 /**
- * Onboarding progress (design-system 6.44). Skins draw the marker style
- * (Sky dots on a flight line, Night stations, Aperture f-stop ticks, Horizon
- * beacons, Pixel segments, Relay "01 // 04"); `label` is visually hidden by
- * the skin where markers carry the meaning alone, never removed from the DOM.
- * The bar never wraps (test 0.0.1 #32): when the labels do not fit on one line
- * at this width, only the current step keeps its visible label; the others
- * keep theirs for assistive technology alone.
+ * Onboarding progress (design-system 6.44; test 0.0.1 #100): one dot per step, styled per look,
+ * and only the current step's label, inline after its dot; the other steps carry their label for
+ * assistive technology alone. The row never wraps: it scrolls sideways inside its viewport, which
+ * keeps the current step and its label in view and glides there as the steps advance.
  */
 export function HubStepper({ steps, className }: HubStepperProps) {
-  const root = useRef<HTMLOListElement>(null);
-  const [width, setWidth] = useState(0);
-  const [compact, setCompact] = useState(false);
-  const labels = steps.map((step) => step.label).join("\u0000");
+  const viewport = useRef<HTMLDivElement>(null);
+  const currentIndex = steps.findIndex((step) => step.status === "current");
+  const first = useRef(true);
 
   useLayoutEffect(() => {
-    const element = root.current?.parentElement;
-    if (element === null || element === undefined) return;
-    const observer = new ResizeObserver(([entry]) => {
-      const next = Math.round(entry?.contentRect.width ?? 0);
-      setWidth((current) => (current === next ? current : next));
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  // A new width or new labels measure the full bar again first.
-  useLayoutEffect(() => {
-    setCompact(false);
-  }, [width, labels]);
-  useLayoutEffect(() => {
-    const element = root.current;
-    if (!compact && element !== null && overflows(element)) setCompact(true);
-  }, [compact, width, labels]);
+    const element = viewport.current;
+    const current = element?.querySelector<HTMLElement>('[data-part="step"][data-state="current"]');
+    if (element === null || element === undefined || current === null || current === undefined) return;
+    const box = element.getBoundingClientRect();
+    const step = current.getBoundingClientRect();
+    const start = step.left - box.left + element.scrollLeft;
+    const end = step.right - box.left + element.scrollLeft;
+    let left = element.scrollLeft;
+    if (end > left + element.clientWidth) left = end - element.clientWidth;
+    if (start < left) left = start;
+    const reduced = document.documentElement.dataset.hubMotion === "reduced" ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches;
+    element.scrollTo({ left, behavior: first.current || reduced ? "auto" : "smooth" });
+    first.current = false;
+  }, [currentIndex, steps.length]);
 
   return (
-    <ol ref={root}
-      className={anatomyClass("stepper", "root", ["hub-stepper", className].filter(Boolean).join(" "))}
-      role="list" data-scope="stepper" data-part="root" data-fit={compact ? "current" : undefined}
-      style={compact ? { flexWrap: "nowrap" } : undefined}
+    <div ref={viewport} data-scope="stepper" data-part="viewport"
+      className="hub-has-scope hub-scope-stepper hub-has-part hub-part-viewport"
     >
-      {steps.map((step) => (
-        <li
-          key={step.id}
-          aria-current={step.status === "current" ? "step" : undefined}
-          data-scope="stepper"
-          data-part="step"
-          data-state={step.status} className="hub-has-scope hub-scope-stepper hub-has-part hub-part-step"
-        >
-          <span data-scope="stepper" data-part="marker" aria-hidden="true" className="hub-has-scope hub-scope-stepper hub-has-part hub-part-marker" />
-          {compact && step.status !== "current" ? (
-            <span className="hub-visually-hidden">{step.label}</span>
-          ) : (
-            <span data-scope="stepper" data-part="label" data-type="caption" className="hub-has-scope hub-scope-stepper hub-has-part hub-part-label">
-              {step.label}
-            </span>
-          )}
-        </li>
-      ))}
-    </ol>
+      <ol
+        className={anatomyClass("stepper", "root", ["hub-stepper", className].filter(Boolean).join(" "))}
+        role="list" data-scope="stepper" data-part="root"
+      >
+        {steps.map((step) => (
+          <li
+            key={step.id}
+            aria-current={step.status === "current" ? "step" : undefined}
+            data-scope="stepper"
+            data-part="step"
+            data-state={step.status} className="hub-has-scope hub-scope-stepper hub-has-part hub-part-step"
+          >
+            <span data-scope="stepper" data-part="marker" aria-hidden="true" className="hub-has-scope hub-scope-stepper hub-has-part hub-part-marker" />
+            {step.status === "current" ? (
+              <span data-scope="stepper" data-part="label" data-type="caption" className="hub-has-scope hub-scope-stepper hub-has-part hub-part-label">
+                {step.label}
+              </span>
+            ) : (
+              <span className="hub-visually-hidden">{step.label}</span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }

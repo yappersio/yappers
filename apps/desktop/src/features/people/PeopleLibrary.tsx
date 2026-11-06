@@ -6,9 +6,7 @@ import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPre
 import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
-  acceptContact,
   commandErrorCode,
-  ignoreContact,
   prepareFriendInvite,
   type AppSnapshot,
   type ContactSnapshot,
@@ -18,7 +16,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { toast } from "../../shared/ui/overlay/toast";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   utilityStore,
@@ -38,6 +35,7 @@ import {
   usePeopleSessionStore,
   type RelationshipMutationSession,
 } from "./peopleSessionStore";
+import { respondToRequest } from "./respondToRequest";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "./removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "./unblockContact";
@@ -122,43 +120,6 @@ export function PeopleLibrary({
       setErrorCode(commandErrorCode(error));
     } finally {
       setPreparingInvite(false);
-    }
-  }
-
-  async function runRelationshipAction(contact: ContactSnapshot, action: "accept" | "ignore") {
-    const requestId = contact.requestId;
-    if (action === "accept" && (!contact.canAccept || requestId === null)) return;
-    if (action === "ignore" && (!contact.canIgnore || requestId === null)) return;
-    const session = peopleSessionStore.getState();
-    const generation = session.beginRelationship(accountId, contact.accountId, action, contact.state);
-    try {
-      let response: AppSnapshot | Awaited<ReturnType<typeof acceptContact>>;
-      switch (action) {
-        case "accept":
-          if (requestId === null) return;
-          response = await acceptContact(requestId);
-          break;
-        case "ignore":
-          if (requestId === null) return;
-          response = await ignoreContact(contact.accountId, requestId);
-          break;
-      }
-      const current = peopleSessionStore.getState();
-      if (!current.isRelationshipCurrent(accountId, contact.accountId, generation)) return;
-      const snapshot = "snapshot" in response ? response.snapshot : response;
-      current.settleRelationship(accountId, contact.accountId, generation);
-      onSnapshot(snapshot);
-      current.reconcileRelationship(accountId, snapshot.account.state === "ready" ? snapshot.account.contacts : []);
-    } catch (error) {
-      const code = commandErrorCode(error);
-      const current = peopleSessionStore.getState();
-      if (!current.isRelationshipCurrent(accountId, contact.accountId, generation)) return;
-      if (code === "friend_request_not_synced") {
-        current.completeRelationship(accountId, contact.accountId, generation);
-        toast.show({ tone: "info", title: messages.people.relationshipError(code) });
-      } else {
-        current.failRelationship(accountId, contact.accountId, generation, code);
-      }
     }
   }
 
@@ -252,7 +213,7 @@ export function PeopleLibrary({
         onHighlightChange={setHighlightedContactId}
         selectedContactId={selectedContactId}
         onSelect={selectContact}
-        onAction={(contact, action) => void runRelationshipAction(contact, action)}
+        onAction={(contact, action) => void respondToRequest(accountId, contact, action, onSnapshot, messages.people)}
         onBlock={openBlockContact}
         onUnblock={requestUnblock}
         onRemoveFriend={requestRemoveFriend}
@@ -269,7 +230,7 @@ export function PeopleLibrary({
           accountId={accountId}
           shown={shown}
           relationship={relationship}
-          onAction={(contact, action) => void runRelationshipAction(contact, action)}
+          onAction={(contact, action) => void respondToRequest(accountId, contact, action, onSnapshot, messages.people)}
           onBlock={openBlockContact}
           onUnblock={requestUnblock}
           onRemoveFriend={requestRemoveFriend}

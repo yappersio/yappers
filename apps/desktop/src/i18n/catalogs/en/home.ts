@@ -89,13 +89,11 @@ export const homeMessages = {
   attention: "Needs attention",
   recentTitle: "Recent",
   recentNew: "New",
-  reviewAction: "Review",
+  requestsTitle: "Friend requests",
+  requestsAll: (count: number) => `All (${count})`,
   settingsAction: "Settings",
   viewActivityAction: "View activity",
   retryAction: "Retry",
-  pendingRelationships: (count: string) =>
-    `${count} pending request${count === "1" ? "" : "s"}`,
-  pendingRelationshipsDetail: "Accept or ignore them in People.",
   contentStorageDegraded: "Storage needs attention.",
   contentStorageDegradedDetail: "Free up space or change limits in Settings.",
   refreshFailed: (_code: string) =>

@@ -42,7 +42,7 @@ export const commonMessages = {
   infoTips: {
     relay: {
       label: "What is a relay server?",
-      text: "When your device can't reach someone directly, a relay server passes the encrypted traffic along. It can't read anything.",
+      text: "When your device can't reach someone directly, a relay server passes the encrypted traffic along. It can't read anything. Anyone can run their own independent relay.",
     },
     spaceRelays: {
       label: "What are Space relay servers?",
@@ -50,7 +50,7 @@ export const commonMessages = {
     },
     mailbox: {
       label: "What is the mailbox?",
-      text: "Keeps encrypted messages for you while Yappers is closed and hands them over when you're back. It can't read them.",
+      text: "Keeps encrypted messages for you while Yappers is closed and hands them over when you're back. It can't read them. Anyone can run and use their own mailbox server.",
     },
     contribution: {
       label: "What are copies?",
@@ -58,16 +58,16 @@ export const commonMessages = {
     },
     privateMode: {
       label: "What is private mode?",
-      text: "Private mode sends everything through Yappers servers, so no one sees your IP address. Calls and screen shares may lose quality.",
+      text: "Private mode sends everything through relay servers, so no one sees your IP address. Calls and screen shares may lose quality. Anyone can run their own independent relay.",
     },
     trustedFriend: {
       label: "What is a trusted friend?",
-      text: "A trusted friend keeps an encrypted copy of your account backup, so you can get your account back if you lose your devices. They can't read your messages or the backup.",
+      text: "If you lose access to your devices, you can get back the backups your friend keeps, after signing in with your recovery words. Backups are updated regularly.",
     },
     trustedPending: {
       label: "What is it waiting for?",
       text: (name: string) =>
-        `Waiting for ${name} to make you a trusted friend too. Then you keep each other's encrypted account backups, so you can get your account back if you lose your devices. Neither of you can read them.`,
+        `Once ${name} makes you a trusted friend too, you can download your data from your friends if you lose access to your devices.`,
     },
     mirror: {
       label: "What is a mirror?",

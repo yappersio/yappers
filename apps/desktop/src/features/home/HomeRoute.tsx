@@ -188,7 +188,8 @@ export function HomeRoute({
         <div data-scope="home" data-part="panels"
           className="hub-has-scope hub-scope-home hub-has-part hub-part-panels"
         >
-          <HomeAttention accountId={accountId} items={attention} />
+          <HomeAttention accountId={accountId} items={attention}
+            requests={contacts.filter((contact) => contact.state === "pending" && contact.canAccept)} />
           <HomeRecent accountId={accountId} />
           <HomePanel
             id="home-code-title"

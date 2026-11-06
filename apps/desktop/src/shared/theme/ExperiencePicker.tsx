@@ -186,7 +186,7 @@ export function ExperiencePickerView({
   const schemeOptions = [
     { value: "light", label: copy.schemeLight },
     { value: "dark", label: copy.schemeDark },
-    { value: "system", label: mobile ? copy.schemeSystemDevice : copy.schemeSystem },
+    { value: "system", label: copy.schemeSystem },
   ];
 
   const cards: HubChoiceCardOption[] = EXPERIENCE_IDS.map((experience) => {

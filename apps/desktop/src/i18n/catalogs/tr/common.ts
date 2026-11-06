@@ -1,4 +1,5 @@
 import type { MessageCatalog } from "../../types";
+import { daDe } from "../../turkishHarmony";
 
 export const commonMessages: MessageCatalog["common"] = {
   appName: "Yappers",
@@ -44,7 +45,7 @@ export const commonMessages: MessageCatalog["common"] = {
   infoTips: {
     relay: {
       label: "Aktarma sunucusu nedir?",
-      text: "Cihazın birine doğrudan ulaşamadığında aktarma sunucusu şifreli trafiği iletir. Hiçbir şeyi okuyamaz.",
+      text: "Cihazın birine doğrudan ulaşamadığında aktarma sunucusu şifreli trafiği iletir. Hiçbir şeyi okuyamaz. Herkes kendi bağımsız aktarma sunucusunu kurabilir.",
     },
     spaceRelays: {
       label: "Space aktarma sunucuları nedir?",
@@ -52,7 +53,7 @@ export const commonMessages: MessageCatalog["common"] = {
     },
     mailbox: {
       label: "Posta kutusu nedir?",
-      text: "Yappers kapalıyken sana gelen şifreli mesajları saklar, döndüğünde teslim eder. Mesajları okuyamaz.",
+      text: "Yappers kapalıyken sana gelen şifreli mesajları saklar, döndüğünde teslim eder. Mesajları okuyamaz. Herkes kendi posta kutusu sunucusunu kurup kullanabilir.",
     },
     contribution: {
       label: "Kopya nedir?",
@@ -60,16 +61,16 @@ export const commonMessages: MessageCatalog["common"] = {
     },
     privateMode: {
       label: "Gizli mod nedir?",
-      text: "Gizli mod her şeyi Yappers sunucuları üzerinden geçirir; kimse IP adresini göremez. Arama ve ekran paylaşımının kalitesi düşebilir.",
+      text: "Gizli modda her şey aktarma sunucuları üzerinden geçer; kimse IP adresini göremez. Arama ve ekran paylaşımının kalitesi düşebilir. Herkes kendi bağımsız aktarma sunucusunu kurabilir.",
     },
     trustedFriend: {
       label: "Güvenilir arkadaş nedir?",
-      text: "Güvenilir arkadaş, hesap yedeğinin şifreli bir kopyasını saklar; cihazlarını kaybedersen hesabını geri alabilirsin. Mesajlarını da yedeğini de okuyamaz.",
+      text: "Cihazlarına erişimi kaybedersen, arkadaşının sakladığı yedeklerini kurtarma kelimelerinle giriş yaptıktan sonra geri alabilirsin. Yedekler periyodik olarak güncellenir.",
     },
     trustedPending: {
       label: "Ne bekleniyor?",
       text: (name: string) =>
-        `${name} seni de güvenilir arkadaş yapınca birbirinizin şifreli hesap yedeğini saklarsınız; cihazlarını kaybedersen hesabını geri alabilirsin. İkiniz de yedekleri okuyamazsınız.`,
+        `${name} ${daDe(name)} seni güvenilir arkadaş yapınca, cihazlarına erişimin kaybolursa verilerini arkadaşlarından indirebilirsin.`,
     },
     mirror: {
       label: "Ayna nedir?",

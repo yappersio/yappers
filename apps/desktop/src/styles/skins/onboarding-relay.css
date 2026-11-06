@@ -86,7 +86,6 @@
 
   /* ---- progress: the numbered tabs ---- */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
-    flex-wrap: wrap;
     gap: var(--hub-space-2);
   }
 

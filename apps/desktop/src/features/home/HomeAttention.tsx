@@ -1,4 +1,4 @@
-import { BellDot, HardDrive, RotateCw, Users, WifiOff } from "lucide-react";
+import { BellDot, HardDrive, RotateCw, WifiOff } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 
@@ -8,7 +8,6 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
-import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -16,7 +15,9 @@ import { HubScrollArea } from "../../shared/ui/overlay/HubScrollArea";
 import type { HomeAttention as HomeAttentionItem } from "./homeModel";
 import { HomePanel, HomePanelHeader } from "./HomePanel";
 import { HomeUnreadSpaces } from "./HomeUnreadSpaces";
+import { HomePendingRequests } from "./HomePendingRequests";
 import { HomeVoiceCard } from "./HomeVoiceCard";
+import type { ContactSnapshot } from "../../bridge/backend";
 import { useUnreadSpaces } from "./useUnreadSpaces";
 import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 
@@ -32,19 +33,24 @@ import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 export function HomeAttention({
   accountId,
   items,
+  requests,
 }: {
   accountId: string;
   items: readonly HomeAttentionItem[];
+  /** Incoming friend requests, newest first: shown as rows (test 0.0.1 #102). */
+  requests: readonly ContactSnapshot[];
 }) {
-  const { localeTag, messages } = useI18n();
+  const { messages } = useI18n();
   const text = messages.home;
-  const shown = items.filter((item) => item.kind !== "refreshing");
+  // Requests are rows of their own, never a callout; refreshing is the status pill's.
+  const shown = items.filter((item) => item.kind !== "refreshing" && item.kind !== "pending-relationships");
   const inVoice = useScopedVoiceStore((state) => state.voice?.channel != null);
   const unread = useUnreadSpaces(accountId).rows;
-  if (shown.length === 0 && unread.length === 0 && !inVoice) return null;
+  if (shown.length === 0 && unread.length === 0 && requests.length === 0 && !inVoice) return null;
   const splitHeadings = unread.length > 0 && (inVoice || shown.length > 0);
-  const attentionBadge = shown.length > 0
-    ? <HubBadge kind="attention" tone="warning" size="sm" value={shown.length} />
+  const count = shown.length + requests.length;
+  const attentionBadge = count > 0
+    ? <HubBadge kind="attention" tone="warning" size="sm" value={count} />
     : undefined;
 
   return (
@@ -61,7 +67,7 @@ export function HomeAttention({
         <div data-scope="home-attention" data-part="stack"
           className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-stack"
         >
-          {(inVoice || shown.length > 0) && (
+          {(inVoice || shown.length > 0 || requests.length > 0) && (
             <div data-scope="home-attention" data-part="now"
               className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-now"
             >
@@ -80,11 +86,12 @@ export function HomeAttention({
                         "hub-part-item"
                       }
                     >
-                      <AttentionCallout accountId={accountId} item={item} localeTag={localeTag} />
+                      <AttentionCallout accountId={accountId} item={item} />
                     </li>
                   ))}
                 </ul>
               )}
+              {requests.length > 0 && <HomePendingRequests accountId={accountId} requests={requests} />}
             </div>
           )}
           {unread.length > 0 && <HomeUnreadSpaces accountId={accountId} rows={unread} headerMeta={attentionBadge} />}
@@ -97,30 +104,13 @@ export function HomeAttention({
 function AttentionCallout({
   accountId,
   item,
-  localeTag,
 }: {
   accountId: string;
   item: HomeAttentionItem;
-  localeTag: string;
 }) {
   const { messages } = useI18n();
   const text = messages.home;
   switch (item.kind) {
-    case "pending-relationships":
-      return (
-        <HubCallout
-          tone="info"
-          icon={<Users aria-hidden="true" size={18} />}
-          title={text.pendingRelationships(formatNumber(item.count, localeTag, 0))}
-          actions={
-            <Link to={productRoutePaths.people} state={productLocationState(accountId)}>
-              {text.reviewAction}
-            </Link>
-          }
-        >
-          {text.pendingRelationshipsDetail}
-        </HubCallout>
-      );
     case "content-storage-degraded":
       return (
         <HubCallout
@@ -154,6 +144,7 @@ function AttentionCallout({
       );
     case "refresh-failed":
       return <RefreshFailedCallout code={item.code} />;
+    case "pending-relationships":
     case "refreshing":
       return null;
   }

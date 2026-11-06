@@ -135,7 +135,6 @@
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
-    flex-direction: column;
     align-items: center;
     gap: var(--hub-space-1-5);
     color: var(--hub-text-tertiary);
