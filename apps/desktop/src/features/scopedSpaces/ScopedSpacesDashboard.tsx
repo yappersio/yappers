@@ -1,9 +1,8 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileSpacesDashboard.css";
-import { MobileTabHeader } from "../../mobile/MobileTabHeader";
 import { useMobileCopy } from "../../mobile/mobileCopy";
-import { ArrowDownUp, ChevronRight, Link2, LogIn, Plus, RotateCcw, Volume2 } from "lucide-react";
+import { ChevronRight, Link2, Plus, RotateCcw, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useStore } from "zustand";
@@ -18,9 +17,8 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedDashboardChannel, ScopedDashboardParticipant } from "../../bridge/scopedSpacesDashboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
-import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
@@ -41,8 +39,8 @@ import { joinScopedVoiceChannel } from "./scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { ScopedPendingJoinsList } from "./ScopedPendingJoinsList";
+import { MobileSpacesHeader, SPACE_SORTS } from "./MobileSpacesHeader";
 
-const SORTS: readonly ScopedDashboardSort[] = ["activity", "name", "unread", "dock"];
 const SHOWN_RECENT_CHANNELS = 3;
 const SHOWN_VOICE_CHANNELS = 1;
 const SHOWN_PARTICIPANTS = 4;
@@ -122,8 +120,8 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   const sortLabels = { activity: text.dashboardSortActivity, name: text.dashboardSortName,
     unread: text.dashboardSortUnread, dock: text.dashboardSortDock };
   const sortControl = <HubSelect label={text.dashboardSort} labelVisibility="hidden" value={sort} onValueChange={(value) => {
-    if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
-  }} options={SORTS.map((value) => ({ value, label: sortLabels[value] }))}
+    if (SPACE_SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
+  }} options={SPACE_SORTS.map((value) => ({ value, label: sortLabels[value] }))}
     placeholder={text.dashboardSortActivity} size={mobile ? "md" : "sm"} />;
 
   return <>
@@ -148,19 +146,8 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
     </StageHeaderSlot>}
     <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
       aria-busy={loading || undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-root">
-      {mobile && <MobileTabHeader tab="spaces" search={{ value: query, onValueChange: setQuery, label: mobileCopy.searchSpaces,
-        clearLabel: messages.ui.searchField.clear }} action={<>
-        <HubMenu label={text.dashboardSort} items={[{ kind: "radio-group", id: "space-sort", label: text.dashboardSort, labelHidden: true, value: sort,
-          items: SORTS.map(value => ({ value, label: sortLabels[value] })),
-          onValueChange: value => { if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort); },
-        }]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={text.dashboardSort}
-          icon={<ArrowDownUp size={22} />} data-mobile-action="space-sort" /> }} />
-        <HubMenu label={mobileCopy.spaceActions} items={[
-          { id: "create", label: text.createSpace, icon: <Plus size={22} />, onSelect: onCreate },
-          { id: "join", label: text.joinWithLinkTitle, icon: <LogIn size={22} />, onSelect: onJoin },
-        ]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={mobileCopy.spaceActions}
-          icon={<Plus size={24} />} data-mobile-action="space-actions" /> }} />
-      </>} />}
+      {mobile && <MobileSpacesHeader query={query} onQueryChange={setQuery} sort={sort} onSortChange={setSort}
+        onCreate={onCreate} onJoin={onJoin} />}
       <ScopedPendingJoinsList />
       <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
