@@ -48,9 +48,10 @@ pub(super) fn encode_ticket(bytes: &mut Vec<u8>, ticket: &[u8]) {
 }
 
 /// The kept-codes file: the magic; the publisher's seed, if any; the friend
-/// entry, if any -- its ticket, label, permanent secret and short code; and
-/// the Space entries, each its kind, code secret, expiry, Space, invite or
-/// join link and ticket.
+/// entry, if any -- its ticket, label, permanent secret and short code; the
+/// Space entries, each its kind, code secret, expiry, Space, invite or join
+/// link and ticket; and the retirements waiting, each its code secret and
+/// the time past which it is no longer needed.
 pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
     let mut bytes = Zeroizing::new(BOOK_MAGIC.to_vec());
     match &book.publisher {
@@ -98,6 +99,15 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
         bytes.extend_from_slice(kept.room_id.as_bytes());
         bytes.extend_from_slice(kept.operation_id.as_bytes());
         encode_ticket(&mut bytes, &kept.ticket);
+    }
+    bytes.extend_from_slice(
+        &u16::try_from(book.retirements.len())
+            .unwrap_or(0)
+            .to_be_bytes(),
+    );
+    for retirement in &book.retirements {
+        bytes.extend_from_slice(&retirement.secret);
+        bytes.extend_from_slice(&retirement.until_ms.to_be_bytes());
     }
     bytes
 }
@@ -166,7 +176,21 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
             operation_id,
         });
     }
-    let has_codes = book.friend.is_some() || !book.space.is_empty();
+    let count = usize::from(u16::from_be_bytes(reader.array::<2>()?));
+    if count > MAX_PENDING_RETIREMENTS {
+        return None;
+    }
+    for _ in 0..count {
+        let secret = reader.array::<SHORT_CODE_SECRET_BYTES>()?;
+        let until_ms = u64::from_be_bytes(reader.array::<8>()?);
+        let publisher = book.publisher.as_ref()?.public_key();
+        book.retirements.push(Retirement {
+            code: PermanentCode::bind(&publisher, &secret),
+            secret,
+            until_ms,
+        });
+    }
+    let has_codes = book.friend.is_some() || !book.space.is_empty() || !book.retirements.is_empty();
     (reader.0.is_empty() && (book.publisher.is_some() || !has_codes)).then_some(book)
 }
 

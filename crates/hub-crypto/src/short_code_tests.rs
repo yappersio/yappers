@@ -416,9 +416,10 @@ fn a_lookup_ticket_must_expire_within_the_lifetime_and_skew() {
             "{expiry:?}"
         );
     }
-    // A publisher whose clock runs behind or ahead within the skew.
-    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
-    for publisher_now in [NOW_MS - skew / 2, NOW_MS + skew / 2, NOW_MS + skew] {
+    // A publisher whose clock runs behind, or ahead by hours, within the
+    // tolerance (security review N1).
+    let tolerance = LOOKUP_TICKET_CLOCK_TOLERANCE_MS;
+    for publisher_now in [NOW_MS - HOUR_MS, NOW_MS + 2 * HOUR_MS, NOW_MS + tolerance] {
         let expiry = publisher_now + LOOKUP_TICKET_LIFETIME_MS;
         let chunks = seal_permanent_ticket(
             &code,
@@ -431,8 +432,8 @@ fn a_lookup_ticket_must_expire_within_the_lifetime_and_skew() {
         .unwrap();
         assert!(open_permanent_ticket(&code, &chunks, NOW_MS).is_ok());
     }
-    // Past the skew it does not.
-    let ahead = NOW_MS + skew + 1;
+    // Past the tolerance it does not.
+    let ahead = NOW_MS + tolerance + 1;
     let chunks = seal_permanent_ticket(
         &code,
         &secret,

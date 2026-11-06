@@ -137,7 +137,10 @@ mod book;
 mod error;
 mod lifecycle;
 pub use error::ShortCodeUseError;
-use lifecycle::{Lifecycle, PERMANENT_HELD_FOR_MS, Retirement, space_ticket_expiry};
+use lifecycle::{
+    Lifecycle, MAX_PENDING_RETIREMENTS, PERMANENT_HELD_FOR_MS, Retirement, publish_retirement,
+    queue_retirements, space_ticket_expiry,
+};
 mod payload;
 use payload::{discovery_invite, invite_body_error, ticket_binary, ticket_text};
 mod republisher;
@@ -196,7 +199,9 @@ const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
     + (1 + KEPT_SHORT_BYTES)
     + 1
     + MAX_SPACE_CODES
-        * (1 + SHORT_CODE_SECRET_BYTES + 1 + 8 + 32 + 32 + 2 + SHORT_CODE_MAX_TICKET_BYTES);
+        * (1 + SHORT_CODE_SECRET_BYTES + 1 + 8 + 32 + 32 + 2 + SHORT_CODE_MAX_TICKET_BYTES)
+    + 2
+    + MAX_PENDING_RETIREMENTS * (SHORT_CODE_SECRET_BYTES + 8);
 
 /// One short code this device shares: the code, the secret it was bound
 /// with, and when it expires. Its `Debug` hides the code and the secret.
@@ -301,6 +306,9 @@ struct ShortCodeBook {
     publisher: Option<ShortCodePublisher>,
     friend: Option<FriendCodes>,
     space: Vec<KeptSpaceCode>,
+    /// Codes that left the book, their retirement still to be written
+    /// (`lifecycle`).
+    retirements: Vec<Retirement>,
 }
 
 /// One of the two friend codes.
@@ -505,14 +513,15 @@ impl<'app> ShortCodes<'app> {
         now_ms: u64,
     ) -> Result<PermanentCode, ShortCodeUseError> {
         let _friend = self.app.short_code_state().friend.lock().await;
+        let ticket_now = self.ticket_now(now_ms);
         let retired = {
             let book = self.book()?;
             book.as_ref().and_then(|book| {
-                let secret = book.friend.as_ref()?.permanent?;
-                Some(Retirement {
-                    code: permanent_code(book.publisher.as_ref()?, book.friend.as_ref()?)?,
-                    secret,
-                })
+                Some(Retirement::new(
+                    book.publisher.as_ref()?,
+                    book.friend.as_ref()?.permanent?,
+                    space_ticket_expiry(ticket_now),
+                ))
             })
         };
         let (friend, publisher) = self
@@ -528,11 +537,13 @@ impl<'app> ShortCodes<'app> {
             )
             .await?;
         let rotated = permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)?;
-        if let Some(retired) = retired.filter(|retired| retired.code != rotated) {
-            self.app.short_code_state().lifecycle.retire([retired]);
-            if let Err(error) = self.retire_pending(registry, now_ms).await {
-                tracing::warn!(?error, "short codes: the rotated code was not retired yet");
-            }
+        // Only the rotated code is retired here, under the friend lock; the
+        // rest of the queue waits for the pass.
+        if let Some(retired) = retired.filter(|retired| retired.code != rotated)
+            && let Err(error) = publish_retirement(registry, &publisher, &retired, ticket_now).await
+        {
+            tracing::warn!(?error, "short codes: the rotated code was not retired yet");
+            self.update(|book| queue_retirements(book, [retired]))?;
         }
         Ok(rotated)
     }
@@ -763,13 +774,26 @@ impl<'app> ShortCodes<'app> {
                 && now_ms - held.published_at_ms < held_for_ms
         });
         if held {
+            // The very ticket sealed last must answer: its signed expiry and
+            // its content; one this run did not seal is sealed anew.
             let overwritten = read_back
                 && form == FriendCodeForm::Permanent
                 && match permanent_code(publisher, friend) {
                     Some(code) => {
-                        !self
-                            .reads_back(registry, &code, ShortTicketKind::FriendInvite, now_ms)
-                            .await
+                        match self.app.short_code_state().lifecycle.friend_sealed(&code) {
+                            Some(sealed) => {
+                                !self
+                                    .reads_back(registry, &code, now_ms, |opened| {
+                                        opened.kind == ShortTicketKind::FriendInvite
+                                            && opened.expires_at_ms == Some(sealed)
+                                            && opened.ticket == friend.ticket
+                                            && opened.label == friend.label
+                                            && opened.friend_request_work_bits == work_bits
+                                    })
+                                    .await
+                            }
+                            None => true,
+                        }
                     }
                     None => false,
                 };
@@ -809,8 +833,9 @@ impl<'app> ShortCodes<'app> {
                     return Ok(false);
                 };
                 let ticket_now = self.ticket_now(now_ms);
+                let expiry = ticket_now.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
                 let ticket = ShortTicket {
-                    expires_at_ms: Some(ticket_now.saturating_add(LOOKUP_TICKET_LIFETIME_MS)),
+                    expires_at_ms: Some(expiry),
                     ..ticket
                 };
                 let chunks = seal_permanent_ticket(
@@ -822,6 +847,10 @@ impl<'app> ShortCodes<'app> {
                     &mut OsEntropy,
                 )?;
                 publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
+                self.app
+                    .short_code_state()
+                    .lifecycle
+                    .note_friend_sealed(code, expiry);
             }
         }
         self.note_held(
@@ -936,12 +965,22 @@ impl<'app> ShortCodes<'app> {
         let same = |kept: &KeptSpaceCode| {
             kept.kind == kind && kept.room_id == room_id && kept.operation_id == operation_id
         };
-        let existing = self.book()?.as_ref().and_then(|book| {
-            book.space
-                .iter()
-                .find(|kept| same(kept) && kept.is_live(now_ms))
-                .cloned()
-        });
+        let lifecycle = &self.app.short_code_state().lifecycle;
+        // The forget log is read under the same book lock as the kept code,
+        // so no forget slips between the two.
+        let (existing, live, forget_seq) = {
+            let book = self.book()?;
+            let forget_seq = lifecycle.forget_seq();
+            let space = book.as_ref().map_or(&[][..], |book| &book.space[..]);
+            (
+                space
+                    .iter()
+                    .find(|kept| same(kept) && kept.is_live(now_ms))
+                    .cloned(),
+                space.iter().filter(|kept| kept.is_live(now_ms)).count(),
+                forget_seq,
+            )
+        };
         let kept = match existing {
             Some(kept) => KeptSpaceCode {
                 ticket,
@@ -949,12 +988,6 @@ impl<'app> ShortCodes<'app> {
                 ..kept
             },
             None => {
-                let live = self.book()?.as_ref().map_or(0, |book| {
-                    book.space
-                        .iter()
-                        .filter(|kept| kept.is_live(now_ms))
-                        .count()
-                });
                 if live >= MAX_SPACE_CODES {
                     return Err(ShortCodeUseError::TooManyCodes);
                 }
@@ -970,17 +1003,19 @@ impl<'app> ShortCodes<'app> {
                 }
             }
         };
-        let lifecycle = &self.app.short_code_state().lifecycle;
-        let forget_seq = lifecycle.forget_seq();
         let ticket_now = self.ticket_now(now_ms);
         publish_space(registry, &publisher, &kept, ticket_now).await?;
-        lifecycle.note_sealed(kept.code, space_ticket_expiry(&kept, ticket_now));
+        lifecycle.note_sealed(kept.code, space_ticket_expiry(ticket_now));
         let shared = space_short_code(&kept);
         let mut revoked = false;
         let keep = kept.clone();
         self.update(|book| {
             if lifecycle.forgotten_since(forget_seq, room_id, operation_id) {
                 revoked = true;
+                queue_retirements(
+                    book,
+                    [Retirement::of_space(&keep, space_ticket_expiry(ticket_now))],
+                );
                 return;
             }
             book.space
@@ -989,7 +1024,6 @@ impl<'app> ShortCodes<'app> {
         })?;
         if revoked {
             lifecycle.drop_sealed(&kept.code);
-            lifecycle.retire([Retirement::of_space(&kept)]);
             if let Err(error) = self.retire_pending(registry, now_ms).await {
                 tracing::warn!(?error, "short codes: a revoked code was not retired yet");
             }
@@ -1048,6 +1082,7 @@ impl<'app> ShortCodes<'app> {
         also: Option<(RoomId, RoomOperationId)>,
     ) -> Result<bool, ShortCodeUseError> {
         let lifecycle = &self.app.short_code_state().lifecycle;
+        let ticket_now = self.ticket_now(hub_core::time::unix_now_ms_saturating());
         let mut gone = Vec::new();
         self.update(|book| {
             book.space.retain(|kept| {
@@ -1063,20 +1098,29 @@ impl<'app> ShortCodes<'app> {
             if let Some((room_id, operation_id)) = also {
                 lifecycle.note_forgotten(room_id, operation_id);
             }
+            queue_retirements(
+                book,
+                gone.iter().map(|kept| {
+                    Retirement::of_space(
+                        kept,
+                        lifecycle
+                            .sealed(&kept.code)
+                            .unwrap_or_else(|| space_ticket_expiry(ticket_now)),
+                    )
+                }),
+            );
         })?;
         for kept in &gone {
             lifecycle.drop_sealed(&kept.code);
         }
-        lifecycle.retire(gone.iter().map(Retirement::of_space));
         Ok(!gone.is_empty())
     }
 
     /// Whether this device keeps any code to republish.
     pub fn has_codes(&self) -> Result<bool, ShortCodeUseError> {
-        Ok(self
-            .book()?
-            .as_ref()
-            .is_some_and(|book| book.friend.is_some() || !book.space.is_empty()))
+        Ok(self.book()?.as_ref().is_some_and(|book| {
+            book.friend.is_some() || !book.space.is_empty() || !book.retirements.is_empty()
+        }))
     }
 
     /// Backlog item 7h: whether the work the friend codes ask of strangers
@@ -1262,6 +1306,7 @@ impl<'app> ShortCodes<'app> {
             .collect();
         let closed_links = self.closed_join_links(now_ms)?;
         let lifecycle = &self.app.short_code_state().lifecycle;
+        let ticket_now = self.ticket_now(now_ms);
         let mut pruned = Vec::new();
         self.update(|book| {
             book.space.retain(|kept| {
@@ -1276,12 +1321,22 @@ impl<'app> ShortCodes<'app> {
             for kept in &pruned {
                 lifecycle.note_forgotten(kept.room_id, kept.operation_id);
             }
+            queue_retirements(
+                book,
+                pruned.iter().map(|kept| {
+                    Retirement::of_space(
+                        kept,
+                        lifecycle
+                            .sealed(&kept.code)
+                            .unwrap_or_else(|| space_ticket_expiry(ticket_now)),
+                    )
+                }),
+            );
         })?;
         report.expired = pruned.len();
         for kept in &pruned {
             lifecycle.drop_sealed(&kept.code);
         }
-        lifecycle.retire(pruned.iter().map(Retirement::of_space));
         if let Err(error) = self.retire_pending(registry, now_ms).await {
             tracing::warn!(?error, "short codes: retiring codes failed");
         }
@@ -1594,8 +1649,9 @@ fn write_held(
 }
 
 /// Publishes the Space code `kept`, sealed afresh by `publisher` as of the
-/// network-adjusted `ticket_now`: its ticket expires with the code, and at
-/// most [`LOOKUP_TICKET_LIFETIME_MS`] from now (see `hub_crypto::short_code`).
+/// network-adjusted `ticket_now`: its ticket expires
+/// [`LOOKUP_TICKET_LIFETIME_MS`] from now (see `hub_crypto::short_code`); a
+/// code that expires earlier ends by its retirement (`lifecycle`).
 async fn publish_space(
     registry: &dyn ShortCodeRegistry,
     publisher: &ShortCodePublisher,
@@ -1606,7 +1662,7 @@ async fn publish_space(
         kind: kept.kind,
         ticket: &kept.ticket,
         label: None,
-        expires_at_ms: Some(space_ticket_expiry(kept, ticket_now)),
+        expires_at_ms: Some(space_ticket_expiry(ticket_now)),
         friend_request_work_bits: 0,
     };
     let chunks = seal_permanent_ticket(

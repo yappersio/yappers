@@ -73,18 +73,22 @@
 //! that takes the publisher's signing key. So:
 //! - every lookup ticket carries a signed expiry at most
 //!   [`LOOKUP_TICKET_LIFETIME_MS`] past the publisher's clock, which
-//!   [`open_permanent_ticket`] enforces (with `ALLOWED_CLOCK_SKEW_MS` for the
-//!   publisher's clock); the publisher reseals well inside that window, so a
+//!   [`open_permanent_ticket`] enforces, allowing
+//!   [`LOOKUP_TICKET_CLOCK_TOLERANCE_MS`] for a publisher whose clock runs
+//!   ahead (a clock hours off is what the network-adjusted message clock
+//!   exists for); the publisher reseals well inside that window, so a
 //!   replayed ticket of a rotated or revoked code stops opening within it;
 //! - a retired code gets a [`ShortTicketKind::Retired`] ticket over its record
 //!   0 ([`seal_retirement`]): sealed and signed like any ticket, so only the
 //!   publisher can retire a code. It carries the code's secret, as every
 //!   ticket does: a holder already reads that secret in every ticket, and it
 //!   lets nobody sign;
-//! - a resolver takes, among the records the relays hold, the ticket that opens
-//!   and was signed last (the latest signed expiry), never an unopened record
-//!   or a packet dated past its own clock and skew, so a holder's garbage or
-//!   replay never hides a valid ticket or a retirement.
+//! - a resolver takes, among the records the relays hold, a retirement that
+//!   opens over any other ticket, else the ticket that opens and was signed
+//!   last (the latest signed expiry), never a record that does not open, so a
+//!   holder's garbage or replay never hides a valid ticket or a retirement.
+//!   The packet time, which any holder (and any wrong clock) sets, only breaks
+//!   a tie between two tickets that open with the same expiry.
 //!
 //! A holder who writes garbage to every relay can still withhold a code until
 //! its publisher rewrites the records: the publisher reads its codes back each
@@ -181,6 +185,9 @@ pub const SHORT_CODE_MAX_LIFETIME_MS: u64 = 7 * DAY_MS;
 /// ticket somebody captured and replays stops opening at most this long after
 /// its code was rotated or revoked.
 pub const LOOKUP_TICKET_LIFETIME_MS: u64 = 7 * DAY_MS;
+/// How far ahead of a resolver's clock a publisher's may run and its lookup
+/// tickets still open: a day, the largest offset the message clock corrects.
+pub const LOOKUP_TICKET_CLOCK_TOLERANCE_MS: u64 = DAY_MS;
 /// What a retirement ticket ([`ShortTicketKind::Retired`]) carries.
 const RETIRED_TICKET: &[u8] = b"retired";
 
@@ -664,7 +671,7 @@ pub fn open_permanent_ticket(
     let expiry = opened.ticket.expires_at_ms.ok_or(ShortCodeError::Unbound)?;
     let latest = now_ms
         .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
-        .saturating_add(ALLOWED_CLOCK_SKEW_MS);
+        .saturating_add(LOOKUP_TICKET_CLOCK_TOLERANCE_MS);
     if expiry > latest {
         return Err(ShortCodeError::Unbound);
     }

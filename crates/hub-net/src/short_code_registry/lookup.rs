@@ -2,12 +2,12 @@
 //!
 //! Anyone holding a code can write its records (`hub_crypto::short_code`, "Replay,
 //! retirement and who may write a code's records"), so the records a relay hands back are
-//! ranked by what they prove, not by their packet time: a ticket that opens beats any that
-//! does not, and among those that open the one signed last (the latest signed expiry) wins.
-//! A packet dated past the reader's clock and the allowed skew is ignored. A retirement
-//! ([`ShortTicketKind::Retired`]) that wins reads as no record.
+//! ranked by what they prove, not by their packet time, which any holder and any wrong clock
+//! sets: a retirement ([`ShortTicketKind::Retired`]) that opens beats any other ticket and
+//! reads as no record; else a ticket that opens beats any that does not, and among those
+//! that open the one signed last (the latest signed expiry) wins. The packet time only
+//! breaks a tie, so a packet dated in the future wins nothing unless it opens.
 use super::*;
-use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
 use hub_crypto::{
     OpenedShortTicket, PermanentCode, SHORT_CODE_MAX_CHUNKS, ShortCode, ShortCodeError,
     ShortTicketKind, open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
@@ -83,12 +83,6 @@ fn settle(
     }
 }
 
-/// Whether `packet` is dated past `now_ms` and the allowed clock skew: a
-/// holder's forged packet, which no relay answer may let win.
-fn future_dated(packet: &SignedPacket, now_ms: u64) -> bool {
-    packet.timestamp().as_micros() / 1_000 > now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
-}
-
 struct Candidate {
     head: SignedPacket,
     ticket: Result<OpenedShortTicket, ShortCodeLookupError>,
@@ -132,14 +126,17 @@ fn consider(
     }
 }
 
-/// Whether `next` outranks `old` (see the module doc): an opened ticket beats
-/// one that did not open; between two opened ones the later signed expiry
+/// Whether `next` outranks `old` (see the module doc): an opened retirement
+/// beats any other opened ticket; an opened ticket beats one that did not
+/// open; between two opened ones of the same rank the later signed expiry
 /// wins, the newer packet on a tie; between two that did not open, the newer
 /// packet.
 fn beats(next: &Candidate, old: &Candidate) -> bool {
+    let retired = |ticket: &OpenedShortTicket| ticket.kind == ShortTicketKind::Retired;
     match (&next.ticket, &old.ticket) {
         (Ok(_), Err(_)) => true,
         (Err(_), Ok(_)) => false,
+        (Ok(new), Ok(kept)) if retired(new) != retired(kept) => retired(new),
         (Ok(new), Ok(kept)) => match new.expires_at_ms.cmp(&kept.expires_at_ms) {
             std::cmp::Ordering::Greater => true,
             std::cmp::Ordering::Less => false,
@@ -149,7 +146,6 @@ fn beats(next: &Candidate, old: &Candidate) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn record(
     packets: &mut [Vec<Option<SignedPacket>>],
     required: &mut usize,
@@ -157,16 +153,12 @@ fn record(
     index: usize,
     key: iroh::PublicKey,
     answer: Result<Option<SignedPacket>, ShortCodeRegistryError>,
-    now: u64,
 ) -> Result<bool, ShortCodeLookupError> {
     let Some(packet) = answer? else {
         return Ok(false);
     };
     if packet.public_key() != key {
         return Err(ShortCodeRegistryError::Corrupt.into());
-    }
-    if future_dated(&packet, now) {
-        return Ok(false);
     }
     let payload = short_code_payload(&packet)?;
     if index == 0 {
@@ -220,7 +212,7 @@ pub(super) async fn replicas(
             }
         };
         let (source, index, key, answer) = answer;
-        match record(&mut packets, &mut required, source, index, key, answer, now) {
+        match record(&mut packets, &mut required, source, index, key, answer) {
             Ok(false) => continue,
             Ok(true) => {}
             Err(error) => {

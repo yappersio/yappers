@@ -1556,17 +1556,46 @@ mod tests {
         let opened = registry.resolve_ticket(lookup(), now).await.unwrap();
         assert_eq!(opened.kind, ShortTicketKind::FriendInvite);
 
-        // A future-dated packet is ignored, even one carrying the valid ticket.
+        // A future-dated packet that does not open loses to the valid ticket.
         let far = iroh_dns::pkarr::Timestamp::from_micros((now + 365 * 86_400_000) * 1_000);
-        let forged = forged_packet(&seed, &chunks[0], far);
+        let forged = forged_packet(&seed, &[1, 9, 9], far);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
+        theirs.store(&forged);
+        assert_eq!(
+            registry.resolve_ticket(lookup(), now).await.unwrap().kind,
+            ShortTicketKind::FriendInvite
+        );
+
+        // N1: a publisher whose raw clock is two hours fast: its packet is
+        // dated two hours ahead and its ticket expires two hours late, and it
+        // still resolves at once for a resolver on time.
+        let fast = now + 2 * 60 * 60 * 1_000;
+        let fast_chunks = seal_permanent_ticket(
+            &code,
+            &secret,
+            &publisher,
+            &ShortTicket {
+                kind: ShortTicketKind::FriendInvite,
+                ticket: b"invite",
+                label: None,
+                expires_at_ms: Some(fast + LOOKUP_TICKET_LIFETIME_MS),
+                friend_request_work_bits: 0,
+            },
+            fast,
+            &mut OsEntropy,
+        )
+        .unwrap();
+        let fast_packet = forged_packet(
+            &seed,
+            &fast_chunks[0],
+            iroh_dns::pkarr::Timestamp::from_micros(fast * 1_000),
+        );
         let empty = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
         let registry = PkarrShortCodeRegistry::over_simulated(&[&empty, &theirs]);
-        theirs.store(&forged);
-        assert_eq!(
-            registry.resolve_ticket(lookup(), now).await.unwrap_err(),
-            ShortCodeLookupError::NotFound
-        );
+        theirs.store(&fast_packet);
+        assert!(registry.resolve_ticket(lookup(), now).await.is_ok());
 
         // An unsigned retirement (the old one-byte record) is ignored.
         let unsigned = short_code_packet(&seed, &[0]).unwrap();
@@ -1575,12 +1604,18 @@ mod tests {
         theirs.store(&unsigned);
         assert!(registry.resolve_ticket(lookup(), now).await.is_ok());
 
-        // A signed retirement wins over the older ticket, whichever relay
-        // holds which, and reads as no record.
+        // N2: a signed retirement wins over any ticket, whichever relay holds
+        // which and even one that expires later (the fast publisher's), and
+        // reads as no record.
         let retirement =
             seal_retirement(&code, &secret, &publisher, now + 1, &mut OsEntropy).unwrap();
         let retired = short_code_packet(&seed, &retirement[0]).unwrap();
-        for (first, second) in [(&ticket, &retired), (&retired, &ticket)] {
+        for (first, second) in [
+            (&ticket, &retired),
+            (&retired, &ticket),
+            (&fast_packet, &retired),
+            (&retired, &fast_packet),
+        ] {
             let ours = FakeRelay::new(Health::Up);
             let theirs = FakeRelay::new(Health::Up);
             let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);

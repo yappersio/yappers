@@ -780,10 +780,10 @@ async fn the_permanent_friend_code_round_trips_and_rotates() {
     );
 }
 
-/// Plan slice FF1: a Space code stands for its join link until it expires:
-/// another app resolves it to the very link text, and after the expiry to
-/// `Expired`. Revoking it stops its republishing, so once the relay lets the
-/// records lapse, it is gone. A link without an expiry keeps one code.
+/// Plan slice FF1: a Space code stands for its join link until it is revoked
+/// or expires: another app resolves it to the very link text; revoking it, or
+/// the pass after its expiry, retires it, so it reads as no record. A link
+/// without an expiry keeps one code.
 #[tokio::test]
 async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
     let alice = local_account(ALICE_WORDS, "ff1-space-alice", 13).await;
@@ -817,14 +817,6 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
             .await,
         Ok(ResolvedShortCode::SpaceJoin { link_text: link })
     );
-    assert_eq!(
-        bob.app
-            .short_codes()
-            .resolve(&registry, &display, NOW_MS + DAY_MS)
-            .await,
-        Err(ShortCodeUseError::Expired)
-    );
-
     assert!(
         alice
             .app
@@ -844,6 +836,33 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
         bob.app
             .short_codes()
             .resolve(&registry, &display, NOW_MS)
+            .await,
+        Err(ShortCodeUseError::NotFound)
+    );
+
+    // A code that expires is forgotten by the pass after and retired.
+    let brief = alice
+        .app
+        .short_codes()
+        .create_space_code(
+            &registry,
+            &join_link_text(0x16),
+            Some(NOW_MS + DAY_MS),
+            NOW_MS,
+        )
+        .await
+        .unwrap();
+    let report = alice
+        .app
+        .short_codes()
+        .republish(&registry, NOW_MS + DAY_MS)
+        .await
+        .unwrap();
+    assert_eq!(report.expired, 1);
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &brief.code.encode(), NOW_MS + DAY_MS)
             .await,
         Err(ShortCodeUseError::NotFound)
     );

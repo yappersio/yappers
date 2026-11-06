@@ -293,3 +293,72 @@ async fn a_pass_reseals_only_a_stale_or_overwritten_space_code() {
         .unwrap();
     assert_eq!(report.published, 1);
 }
+
+/// N1: a publisher whose raw clock runs two hours fast: its codes resolve at
+/// once for a resolver on time, and its own pass reads them back as its own
+/// and writes nothing.
+#[tokio::test]
+async fn a_fast_publisher_clock_keeps_its_codes_resolvable() {
+    let alice = local_account(ALICE_WORDS, "n1-fast-clock", 113).await;
+    let bob = local_account(BOB_WORDS, "n1-fast-clock-bob", 115).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let fast = NOW_MS + 2 * 60 * 60 * 1_000;
+    let codes = alice.app.short_codes();
+    let permanent = codes
+        .permanent_friend_code(&registry, &alice.published_invite(), fast)
+        .await
+        .unwrap();
+    let space = codes
+        .create_space_code(&registry, &join_link_text(0x55), None, fast)
+        .await
+        .unwrap();
+    for code in [permanent, space.code] {
+        assert!(
+            bob.app
+                .short_codes()
+                .resolve(&registry, &code.encode(), NOW_MS)
+                .await
+                .is_ok()
+        );
+    }
+    let held = u64::try_from(crate::short_codes::SHORT_CODE_REPUBLISH_EVERY.as_millis()).unwrap();
+    let (report, _) = codes
+        .republish_selected(&registry, fast + 60_000, None, held)
+        .await
+        .unwrap();
+    assert_eq!(
+        report.published, 0,
+        "its own fresh tickets read back as its own"
+    );
+}
+
+/// N6: a retirement waiting when the app stops is kept in the book and
+/// written after the next start.
+#[tokio::test]
+async fn a_pending_retirement_survives_a_restart() {
+    let alice = local_account(ALICE_WORDS, "n6-restart", 117).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let shared = alice
+        .app
+        .short_codes()
+        .create_space_code(&registry, &join_link_text(0x56), None, NOW_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        alice.app.short_codes().revoke_space_code(&shared.code),
+        Ok(true)
+    );
+    let LocalAccount { directory, app, .. } = alice;
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let codes = reopened.short_codes();
+    assert!(codes.has_codes().unwrap());
+    assert_eq!(codes.retire_pending(&registry, NOW_MS + 1).await, Ok(1));
+    assert_eq!(
+        codes
+            .resolve(&registry, &shared.code.encode(), NOW_MS + 2)
+            .await,
+        Err(ShortCodeUseError::NotFound)
+    );
+    assert_eq!(codes.retire_pending(&registry, NOW_MS + 3).await, Ok(0));
+}
