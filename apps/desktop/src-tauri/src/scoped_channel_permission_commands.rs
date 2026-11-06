@@ -8,8 +8,8 @@ use tauri::State;
 
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedChannelPermissionsResponse, ScopedOperationResponse,
-    ScopedPermissionTargetInput,
+    DesktopState, ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
+    ScopedOperationResponse, ScopedPermissionTargetInput,
 };
 
 #[tauri::command]
@@ -35,6 +35,58 @@ pub async fn scoped_set_channel_permission_override(
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_channel_permission_override(space_id, channel_id, target, allow, deny)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0061: a category's permission overrides.
+#[tauri::command]
+pub async fn scoped_category_permissions(
+    space_id: String,
+    category_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedCategoryPermissionsResponse, CommandError> {
+    state
+        .scoped_category_permissions(space_id, category_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_category_permission_override(
+    space_id: String,
+    category_id: String,
+    target: ScopedPermissionTargetInput,
+    allow: Vec<String>,
+    deny: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_category_permission_override(space_id, category_id, target, allow, deny)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_sync_channel_permissions(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_sync_channel_permissions(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_keep_own_channel_permissions(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_keep_own_channel_permissions(space_id, channel_id)
         .await
         .map_err(Into::into)
 }

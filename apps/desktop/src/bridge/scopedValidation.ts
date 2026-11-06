@@ -52,6 +52,7 @@ export type ScopedErrorCode =
   | "scoped_newcomer_probation"
   | "scoped_attachment_newcomer_held"
   | "scoped_mirror_not_permitted"
+  | "scoped_report_target_staff"
   | "scoped_busy"
   | "scoped_internal";
 

@@ -24,9 +24,9 @@ use super::{ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, governan
 /// What the local account may do about one Space's membership (ADR 0055
 /// plan slice S36a), read from its current permission mask: `can_kick`,
 /// `can_ban` and `can_unban` are its own `kick`, `ban` and `unban` bits (the
-/// owner holds every bit), and every member but the owner may leave. `bans`
-/// lists the Space's effective bans, in ascending account order, only for an
-/// account that may lift them; it is empty for everyone else.
+/// owner holds every bit), and every member but the owner may leave. The
+/// bans themselves are read on their own page only ([`ScopedRoomUseCases::
+/// space_bans`], #93), never with the member list.
 ///
 /// P-MODERATION-SCALE: `can_purge` is its `delete_others_messages` bit,
 /// `can_prune` that and `manage_channels`, and `can_set_new_member_wait`
@@ -42,7 +42,6 @@ pub struct ScopedSpaceModeration {
     pub can_prune: bool,
     pub can_set_new_member_wait: bool,
     pub new_member_wait_minutes: u16,
-    pub bans: Vec<ScopedSpaceBan>,
 }
 
 /// One banned account and every effective ban of it, in ascending operation
@@ -52,6 +51,9 @@ pub struct ScopedSpaceModeration {
 pub struct ScopedSpaceBan {
     pub account_id: AccountId,
     pub ban_operation_ids: Vec<RoomOperationId>,
+    /// #93: when the earliest of them was signed, and by whom.
+    pub banned_at_ms: Option<u64>,
+    pub banned_by: Option<AccountId>,
 }
 
 impl ScopedRoomUseCases {
@@ -75,11 +77,6 @@ impl ScopedRoomUseCases {
             .into());
         };
         let can_unban = held.contains(RoomPermissions::UNBAN);
-        let bans = if can_unban {
-            effective_bans(&state)
-        } else {
-            Vec::new()
-        };
         let can_purge = held.contains(RoomPermissions::DELETE_OTHERS_MESSAGES);
         Ok(ScopedSpaceModeration {
             can_kick: held.contains(RoomPermissions::KICK),
@@ -90,8 +87,33 @@ impl ScopedRoomUseCases {
             can_prune: can_purge && held.contains(RoomPermissions::MANAGE_CHANNELS),
             can_set_new_member_wait: held.contains(RoomPermissions::MANAGE_SPACE),
             new_member_wait_minutes: state.moderation().new_member_wait_minutes(),
-            bans,
         })
+    }
+
+    /// #93: the Space's effective bans, by banned account in ascending
+    /// order, for the bans page of Space settings. Needs `ban` or `unban`
+    /// ([`ScopedRoomError::Rejected`] with `UnbanPermissionDenied`) and
+    /// membership. One row per banned account; nothing per member.
+    pub fn space_bans(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedSpaceBan>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        let Some(held) = state.permission_of(local_account_id) else {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        };
+        if !held.contains(RoomPermissions::UNBAN) && !held.contains(RoomPermissions::BAN) {
+            return Err(ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::UnbanPermissionDenied,
+            )
+            .into());
+        }
+        Ok(effective_bans(&state))
     }
 }
 
@@ -100,9 +122,21 @@ impl ScopedRoomUseCases {
 fn effective_bans(state: &GovernanceState) -> Vec<ScopedSpaceBan> {
     state
         .banned_accounts()
-        .map(|account_id| ScopedSpaceBan {
-            account_id,
-            ban_operation_ids: state.effective_bans(account_id).collect(),
+        .map(|account_id| {
+            let ban_operation_ids: Vec<RoomOperationId> =
+                state.effective_bans(account_id).collect();
+            let first = ban_operation_ids
+                .iter()
+                .filter_map(|id| state.created_at(*id).map(|at| (at, *id)))
+                .min();
+            ScopedSpaceBan {
+                account_id,
+                banned_at_ms: first.map(|(at, _)| at),
+                banned_by: first
+                    .and_then(|(_, id)| state.denial(id))
+                    .map(|denial| denial.issuer_account_id),
+                ban_operation_ids,
+            }
         })
         .collect()
 }
@@ -248,7 +282,6 @@ mod tests {
                 can_prune: true,
                 can_set_new_member_wait: true,
                 new_member_wait_minutes: 0,
-                bans: Vec::new(),
             }
         );
         assert_eq!(
@@ -262,7 +295,6 @@ mod tests {
                 can_prune: false,
                 can_set_new_member_wait: false,
                 new_member_wait_minutes: 0,
-                bans: Vec::new(),
             }
         );
     }
@@ -284,24 +316,29 @@ mod tests {
         let stranger_ban = use_cases
             .ban_member(owner.device(), room_id, stranger, None, 2_010)
             .expect("owner bans an account that never joined");
+        let owner_account = owner.account_id();
         let stranger_bans = ScopedSpaceBan {
             account_id: stranger,
             ban_operation_ids: vec![stranger_ban],
+            banned_at_ms: Some(2_010),
+            banned_by: Some(owner_account),
         };
         let mut expected = vec![
             ScopedSpaceBan {
                 account_id: member_account,
                 ban_operation_ids: vec![member_ban],
+                banned_at_ms: Some(2_000),
+                banned_by: Some(owner_account),
             },
             stranger_bans.clone(),
         ];
         expected.sort_by_key(|ban| ban.account_id);
-        assert_eq!(owner.moderation(room_id).bans, expected);
+        assert_eq!(use_cases.space_bans(room_id).unwrap(), expected);
 
         use_cases
             .unban_member(owner.device(), room_id, member_account, 2_020)
             .expect("owner unbans the member");
-        assert_eq!(owner.moderation(room_id).bans, vec![stranger_bans]);
+        assert_eq!(use_cases.space_bans(room_id).unwrap(), vec![stranger_bans]);
     }
 
     /// A member without `unban` is shown no bans, even one its own governance
@@ -324,7 +361,7 @@ mod tests {
         assert!(member_state.is_banned(stranger));
         let moderation = member.moderation(room_id);
         assert!(!moderation.can_unban);
-        assert!(moderation.bans.is_empty());
+        assert!(member.app.scoped_rooms().space_bans(room_id).is_err());
     }
 
     /// Only a current member may read it: an account holding no membership of

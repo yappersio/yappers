@@ -599,7 +599,7 @@
     background: repeating-linear-gradient(90deg, var(--hub-text-tertiary) 0 3px, transparent 3px 6px);
   }
 
-  .hub-scope-space-members.hub-part-head-glyph:is([data-section="offline"], [data-section="banned"]) {
+  .hub-scope-space-members.hub-part-head-glyph:is([data-section="offline"]) {
     background: var(--hub-text-disabled);
   }
 

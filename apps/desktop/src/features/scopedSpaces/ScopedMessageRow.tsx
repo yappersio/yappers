@@ -5,6 +5,7 @@ import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorks
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
 import { Copy, Flag, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
+import { useReportStaff } from "../reporting/useReportStaff";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 import {
   memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode,
@@ -129,6 +130,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   const [menu, setMenu] = useState<{ position: ContextMenuPosition; anchor: HTMLElement | null } | null>(null);
   const pending = useScopedPendingStatus(pendingId);
   const own = message.authorAccountId === localAccountId;
+  const staff = useReportStaff(spaceId);
   const mutable = scopedMessageMutable(message, localAccountId);
   const deletable = message.content.kind !== "deleted" && (own || canDeleteOthers);
   const copyable =
@@ -394,7 +396,9 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       onSelect: () => void setPinned(!message.pinned),
     });
   }
-  const reportable = !own && live && pendingId === null && canReportSpace(spaceId);
+  // The Space's owner, Admins and moderators cannot be reported (0.0.1 test #49).
+  const reportable =
+    !own && live && pendingId === null && canReportSpace(spaceId) && !staff.has(message.authorAccountId);
   if ((deletable || reportable) && menuItems.length > 0) {
     menuItems.push({ kind: "separator", id: "danger" });
   }

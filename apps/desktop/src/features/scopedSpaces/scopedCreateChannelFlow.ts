@@ -13,7 +13,7 @@ import type {
 } from "../../bridge/scopedSpacesBridge";
 import type { MessageCatalog } from "../../i18n/types";
 
-import { moveScopedChannelAction } from "./scopedCategoryActions";
+import { moveAndSyncScopedChannelAction, moveScopedChannelAction } from "./scopedCategoryActions";
 import { scopedChannelAccessChoice, scopedGranteeKey } from "./scopedChannelAccessModel";
 import { scopedChannelMoveToCategoryNeighbors } from "./scopedChannelOrder";
 import { createScopedChannelAction } from "./scopedSpaceActions";
@@ -159,7 +159,13 @@ export type CreateChannelAttempt =
   /** No channel was made: the dialog's feedback line. */
   | { kind: "failed"; message: string }
   /** The channel exists; a failed category move carries the words for the feedback line. */
-  | { kind: "created"; channelId: string; categoryError: string | null };
+  | {
+      kind: "created";
+      channelId: string;
+      categoryError: string | null;
+      /** The channel was moved into its category but did not take the category's permissions, though they were asked for. */
+      unsynced: boolean;
+    };
 
 /** The ids of `categoryId`'s channels, in the order the cached channel list shows them. */
 function categoryChannelIds(spaceId: string, categoryId: string): string[] {
@@ -172,12 +178,16 @@ function categoryChannelIds(spaceId: string, categoryId: string): string[] {
 
 /**
  * Makes the channel when it does not exist yet, then moves it to the end of
- * the chosen category, when one is chosen.
+ * the chosen category, when one is chosen. A creator who manages roles
+ * (`syncWithCategory`) has the channel follow that category at once, so a
+ * channel made in a category starts synced with it (0.0.1 test #39), moved and
+ * synced in one batch so it never exists in the category without its rules.
  */
 export async function attemptCreateChannel(
   state: CreateChannelState,
   spaceId: string,
   messages: MessageCatalog,
+  syncWithCategory: boolean,
 ): Promise<CreateChannelAttempt> {
   const text = messages.scopedSpaces;
   let channelId = state.createdChannelId;
@@ -195,17 +205,18 @@ export async function attemptCreateChannel(
     if (!made.ok) return { kind: "failed", message: text.errorMessage(made.errorCode) };
     channelId = made.channelId;
   }
-  if (state.categoryId === null) return { kind: "created", channelId, categoryError: null };
-  const moved = await moveScopedChannelAction(
-    scopedSpaceQueryStore,
-    spaceId,
+  if (state.categoryId === null) return { kind: "created", channelId, categoryError: null, unsynced: false };
+  const neighbors = scopedChannelMoveToCategoryNeighbors(
+    categoryChannelIds(spaceId, state.categoryId),
     channelId,
-    state.categoryId,
-    scopedChannelMoveToCategoryNeighbors(categoryChannelIds(spaceId, state.categoryId), channelId),
   );
+  const moved = syncWithCategory
+    ? await moveAndSyncScopedChannelAction(scopedSpaceQueryStore, spaceId, channelId, state.categoryId, neighbors)
+    : await moveScopedChannelAction(scopedSpaceQueryStore, spaceId, channelId, state.categoryId, neighbors);
   return {
     kind: "created",
     channelId,
+    unsynced: syncWithCategory && moved.ok && "synced" in moved && !moved.synced,
     categoryError: moved.ok
       ? null
       : messages.createForms.categorySaveFailed(text.errorMessage(moved.errorCode)),

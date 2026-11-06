@@ -104,7 +104,7 @@ export const wordFilterMessages = {
     saveChanged: "The word filter changed while you were deciding. Nothing was saved.",
 
     // The queue of held messages.
-    queueTitle: "Held for review",
+    queueTitle: "Held messages",
     queueLead:
       "Held messages wait here, visible only to the author and moderators.",
     queueEmpty: "Nothing is waiting for review.",
@@ -131,6 +131,22 @@ export const wordFilterMessages = {
     deleteGone: "That message is gone already.",
     approved: "Message approved.",
     deleted: "Message deleted.",
+    selectAll: "Select all",
+    selectRow: (author: string): string => `Select the message from ${author}`,
+    selectedCount: (count: number): string => `${count} selected`,
+    approveSelected: "Approve selected",
+    deleteSelected: "Delete selected",
+    approvedMany: (count: number): string => (count === 1 ? "1 message approved." : `${count} messages approved.`),
+    approveManyPartial: (done: number, failed: number): string =>
+      `${done} approved, ${failed} couldn't be approved.`,
+    deletedMany: (count: number): string => (count === 1 ? "1 message deleted." : `${count} messages deleted.`),
+    deleteManyPartial: (done: number, failed: number): string =>
+      `${done} deleted, ${failed} couldn't be deleted.`,
+    deleteManyConfirmTitle: (count: number): string => `Delete ${count} held messages?`,
+    deleteManyConfirmAction: (count: number): string => `Delete ${count} messages`,
+    heldNotice: (count: number): string => (count === 1 ? "1 held message" : `${count} held messages`),
+    heldNoticeReview: "Review",
+    heldMenuEntry: (count: number): string => `Held messages (${count})`,
 
     timeLeft: (unit: "days" | "hours" | "minutes" | "soon" | "expired", count: number): string => {
       switch (unit) {

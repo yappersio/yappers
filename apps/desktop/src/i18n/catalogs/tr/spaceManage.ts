@@ -46,6 +46,17 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
   createCategoryTitle: "Bir kategori oluştur",
   channelListActions: "Kanal listesi işlemleri",
 
+  categoryActions: (name: string) => `${name} işlemleri`,
+  renameCategory: "Kategoriyi yeniden adlandır…",
+  createChannelHere: "Burada kanal oluştur",
+  deleteCategory: "Kategoriyi sil…",
+  collapseCategory: "Daralt",
+  expandCategory: "Genişlet",
+  categoryPermissions: "İzinler…",
+  deleteCategoryTitle: (name: string) => `${name} kategorisi silinsin mi?`,
+  deleteCategoryDetail: "Kanalları silinmez, kategorisiz kalır.",
+  deleteCategoryConfirm: "Kategoriyi sil",
+
   channelTopicShow: "Konunun tamamını göster",
   channelTopicPanelTitle: (channelName: string) => `#${channelName} konusu`,
 

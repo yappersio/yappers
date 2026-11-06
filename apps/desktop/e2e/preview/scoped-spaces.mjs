@@ -109,7 +109,7 @@ export function spaceHandlers(context) {
     };
   }
 
-  return {
+  const handlers = {
     scoped_choose_join_history(args) {
       if (!['last_7_days','last_30_days','all'].includes(args.history)) refuse('scoped_invalid_input');
       state.joinHistoryChoices ??= new Map();
@@ -421,6 +421,22 @@ export function spaceHandlers(context) {
       }
       space.channels.splice(index, 0, moved);
       return operation("move", scope.space(space.spaceId));
+    },
+    // The move into a category, and in the same batch the channel follows it (needs `manage_roles`).
+    scoped_move_channel_and_sync(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (args.categoryId === null) refuse("scoped_invalid_input");
+      handlers.scoped_move_channel(args);
+      const held = permissionsOf(space, context.localAccountId());
+      let synced = false;
+      if (held.includes("manage_roles")) {
+        synced = true;
+        const channel = context.channel(space, args.channelId);
+        const target = category(space, args.categoryId);
+        channel.permissionSource = { categoryId: target.categoryId, name: target.name };
+        channel.permissionOverrides = [];
+      }
+      return { ...operation("move", scope.space(space.spaceId)), synced };
     },
     scoped_set_space_avatar(args) {
       const space = context.memberSpace(args.spaceId);
@@ -779,4 +795,5 @@ export function spaceHandlers(context) {
       return { removed };
     },
   };
+  return handlers;
 }

@@ -24,8 +24,11 @@ pub(super) async fn governance(exec: &Exec) -> Result<(), String> {
     })
     .await?;
     permissions(exec, owner, member, &space, &channel, &bid).await?;
+    categories(exec, owner, member, &space).await?;
     pins(exec, &a, &b, &space, &channel).await?;
     moderation(exec, owner, member, &space, &channel).await?;
+    approve_held(exec, owner, member, &space, &channel).await?;
+    staff_report(exec, member, &space, &aid).await?;
     let incarnation = membership(exec, &space).await?;
     hidden::hidden(exec, &space, &incarnation).await
 }
@@ -248,4 +251,167 @@ async fn membership(exec: &Exec, space: &Value) -> Result<Value, String> {
     let input = json!({"spaceId":space,"accountId":aid});
     poll(exec, member, "transfer_owner", input, |_| true).await?;
     Ok(incarnation)
+}
+
+/// ADR 0061 (0.0.1 test #39): a category's override reaches a channel only
+/// while its latest sync names that category; a move alone never changes a
+/// channel's permissions; a sync does; keeping its own changes nothing for
+/// members. Each step is read on the member's device, over the network.
+async fn categories(exec: &Exec, owner: &str, member: &str, space: &Value) -> Result<(), String> {
+    let new_category = |name: &'static str| {
+        let input = json!({"spaceId":space,"name":name});
+        async move {
+            call(exec, owner, "create_category", input)
+                .await
+                .map(|v| v["categoryId"].clone())
+        }
+    };
+    let category = new_category("coverage-category").await?;
+    let other = new_category("coverage-other").await?;
+    let mut channels = Vec::new();
+    // A channel created in a category starts synced: its creator's move
+    // carries the sync in the same batch. The second is only moved.
+    for (name, command) in [
+        ("cat-synced", "move_channel_and_sync"),
+        ("cat-own", "move_channel"),
+    ] {
+        let input = json!({"spaceId":space,"name":name});
+        let channel = call(exec, owner, "create_channel", input).await?["channelId"].clone();
+        let input = json!({"spaceId":space,"channelId":channel,"categoryId":category});
+        call(exec, owner, command, input).await?;
+        channels.push(channel);
+    }
+    let (synced, own) = (&channels[0], &channels[1]);
+    let held = |v: &Value, name: &str| {
+        v["permissions"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|x| x == name))
+    };
+    let read = |channel: &Value| json!({"spaceId":space,"channelId":channel});
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        v["synced"] == true && v["source"]["categoryId"] == category
+    })
+    .await?;
+    // Without a sync the channel keeps its own, wherever it sits.
+    poll(exec, member, "channel_permissions", read(own), |v| {
+        v["synced"] == false && v["source"].is_null() && v["categoryId"] == category
+    })
+    .await?;
+    let input = json!({"spaceId":space,"channelId":own,
+        "target":{"kind":"everyone"},"allow":[],"deny":["add_reactions"]});
+    call(exec, owner, "set_channel_override", input).await?;
+    let input = json!({"spaceId":space,"categoryId":category,
+        "target":{"kind":"everyone"},"allow":[],"deny":["attach_files"]});
+    call(exec, owner, "set_category_override", input).await?;
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        !held(v, "attach_files") && held(v, "add_reactions")
+    })
+    .await?;
+    poll(exec, member, "channel_permissions", read(own), |v| {
+        held(v, "attach_files") && !held(v, "add_reactions")
+    })
+    .await?;
+    // A plain member changes no category.
+    let input = json!({"spaceId":space,"categoryId":category,
+        "target":{"kind":"everyone"},"allow":["attach_files"],"deny":[]});
+    if call(exec, member, "set_category_override", input)
+        .await
+        .is_ok()
+    {
+        return Err("plain member changed a category's permissions".into());
+    }
+    // A move alone changes nothing: the moved channel still follows its
+    // first category.
+    let input = json!({"spaceId":space,"channelId":synced,"categoryId":other});
+    call(exec, owner, "move_channel", input).await?;
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        v["categoryId"] == other
+            && v["synced"] == false
+            && v["source"]["categoryId"] == category
+            && !held(v, "attach_files")
+    })
+    .await?;
+    // A sync to the new category does change it.
+    call(exec, owner, "sync_channel", read(synced)).await?;
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        v["synced"] == true && v["source"]["categoryId"] == other && held(v, "attach_files")
+    })
+    .await?;
+    // Sync sets the channel's own overrides aside for the category's.
+    call(exec, owner, "sync_channel", read(own)).await?;
+    poll(exec, member, "channel_permissions", read(own), |v| {
+        v["synced"] == true && !held(v, "attach_files") && held(v, "add_reactions")
+    })
+    .await?;
+    // Keeping its own copies what applies: members see no change.
+    call(exec, owner, "keep_own_channel", read(own)).await?;
+    poll(exec, member, "channel_permissions", read(own), |v| {
+        v["source"].is_null() && !held(v, "attach_files") && held(v, "add_reactions")
+    })
+    .await?;
+    Ok(())
+}
+
+/// #49: the owner (and every moderator) cannot be reported as a member.
+async fn staff_report(exec: &Exec, member: &str, space: &Value, aid: &str) -> Result<(), String> {
+    let refused = call(
+        exec,
+        member,
+        "report_submit",
+        json!({"spaceId":space,
+        "nonce":"49494949494949494949494949494949",
+        "createdAtMs":crate::now_ms(),
+        "targetKind":2,
+        "targetAccount":aid,
+        "reason":1,
+        "note":"coverage staff report",
+        "evidence":[]}),
+    )
+    .await;
+    match refused {
+        Err(code) if code == "scoped_report_target_staff" => Ok(()),
+        other => Err(format!(
+            "report of the owner was not refused as staff: {other:?}"
+        )),
+    }
+}
+
+/// #51: a held message stays hidden from a member until a moderator
+/// approves it from the queue, then shows.
+async fn approve_held(
+    exec: &Exec,
+    owner: &str,
+    member: &str,
+    space: &Value,
+    channel: &Value,
+) -> Result<(), String> {
+    let input = json!({"spaceId":space,"channelId":channel,"text":"coverageheld approve-probe"});
+    call(exec, owner, "mod_send", input).await?;
+    let input = json!({"spaceId":space});
+    poll(exec, owner, "held_messages", input, |v| {
+        v.to_string().contains("approve-probe")
+    })
+    .await?;
+    let input = json!({"spaceId":space,"markers":["approve-probe"]});
+    let before = call(exec, member, "mod_find", input.clone()).await?;
+    if before["found"]["approve-probe"]
+        .to_string()
+        .contains("coverageheld approve-probe")
+    {
+        return Err("member read a held message before approval".into());
+    }
+    let approve = json!({"spaceId":space,"marker":"approve-probe"});
+    call(exec, owner, "approve_held", approve).await?;
+    poll(exec, member, "mod_find", input, |v| {
+        v["found"]["approve-probe"]
+            .to_string()
+            .contains("coverageheld approve-probe")
+    })
+    .await?;
+    let input = json!({"spaceId":space});
+    poll(exec, owner, "held_messages", input, |v| {
+        !v.to_string().contains("approve-probe")
+    })
+    .await?;
+    Ok(())
 }

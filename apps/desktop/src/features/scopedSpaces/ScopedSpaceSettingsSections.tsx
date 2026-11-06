@@ -137,6 +137,7 @@ export function ScopedSpaceSettingsSections({
   requestsEntry,
   rolesEntry,
   membersEntry,
+  initialSection,
   mobilePage = null,
   onMobilePage,
 }: {
@@ -151,6 +152,8 @@ export function ScopedSpaceSettingsSections({
   requestsEntry: ScopedQueryEntry | null;
   rolesEntry: ScopedQueryEntry | null;
   membersEntry: ScopedQueryEntry | null;
+  /** The desktop accordion opens this section instead of the Space's own. */
+  initialSection?: Exclude<SpaceSettingsSectionId, "space">;
   /** The phone's page (the panel's own state), or null for its index. */
   mobilePage?: MobileSpaceSettingsPage | null;
   onMobilePage?(page: MobileSpaceSettingsPage | null): void;
@@ -159,7 +162,7 @@ export function ScopedSpaceSettingsSections({
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
   const can = scopedSpaceCapabilities({ isOwner, permissions });
-  const [open, setOpen] = useState<readonly string[]>(["space"]);
+  const [open, setOpen] = useState<readonly string[]>([initialSection ?? "space"]);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
   const [shortSetting, setShortSetting] = useState<"name" | "history" | "joining" | null>(null);

@@ -182,6 +182,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
 
   /** An account that manages channels: drag, menus and "+" appear for it. */
   const MANAGER: ScopedChannelListActions = {
+    canManageRoles: false,
     openSettings: () => {},
     createChannel: () => {},
     createCategory: () => {},

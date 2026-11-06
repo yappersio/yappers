@@ -44,6 +44,7 @@ import {
   type ScopedTimelineGroup,
 } from "./scopedTimelineAdapter";
 import { openPersonProfile } from "../profile/PersonProfileModal";
+import { ScopedMemberContextMenu, type MemberMenuTarget } from "./ScopedMemberContextMenu";
 
 export interface ScopedChannelTimelineProps {
   spaceId: string;
@@ -145,6 +146,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const { localeTag, messages } = useI18n();
   const workspaceProfile = useWorkspaceOpenProfile();
   const openAuthor = workspaceProfile ?? openPersonProfile;
+  // The member menu of an author's name or avatar (0.0.1 test #98), the members panel's own.
+  const [authorMenu, setAuthorMenu] = useState<MemberMenuTarget | null>(null);
   const text = messages.scopedSpaces;
   // Who is blocked comes from the contacts, current after a Block or an Unblock (cached pages
   // keep the flag they were read with).
@@ -238,6 +241,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
             onOpenAuthor={() => openAuthor(group.author)}
+            onAuthorMenu={(position, anchor) => setAuthorMenu({ accountId: group.author, position, anchor })}
           >
             {group.messages.map((message) => (
               <TimelineRow
@@ -279,6 +283,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       metaPlacement,
       naming,
       openAuthor,
+      setAuthorMenu,
       onEdit,
       ownerAccountId,
       personColor,
@@ -361,6 +366,9 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         onReaderRow={onReaderRow}
         followToken={followToken}
       />
+      {authorMenu !== null && (
+        <ScopedMemberContextMenu spaceId={spaceId} target={authorMenu} onClose={() => setAuthorMenu(null)} />
+      )}
     </MentionEnvironmentProvider>
   );
 });

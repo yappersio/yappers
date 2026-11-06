@@ -160,6 +160,15 @@ pub async fn scoped_leave_space(
     state.scoped_leave_space(space_id).await.map_err(Into::into)
 }
 
+/// #93: the Space's bans, for the bans page of Space settings only.
+#[tauri::command]
+pub async fn scoped_space_bans(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::ScopedSpaceBansResponse, CommandError> {
+    state.scoped_space_bans(space_id).await.map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_space_moderation(
     space_id: String,

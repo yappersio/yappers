@@ -123,7 +123,11 @@ fn reporting_successful_relay_is_not_offered_back() {
 
 #[test]
 fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
-    let (owner, member, room) = moderators();
+    // #49: staff cannot be reported, so the accused is reported first and
+    // made an Admin after.
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
     let at = now().unwrap();
     let mut report = statement(&owner, room, member.id);
     report.created_at_ms = at;
@@ -132,6 +136,12 @@ fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
         .scoped_rooms()
         .submit_report(owner.device(), report, at)
         .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, member.id, at)
+        .unwrap();
+    exchange(&owner, &member, room);
     owner
         .app
         .scoped_rooms()

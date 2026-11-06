@@ -116,6 +116,8 @@ pub(crate) enum ScopedErrorKind {
     /// applied, a record it waits for. The same action succeeds shortly; the
     /// Space send queue tries it again by itself.
     Busy,
+    /// #49: the owner, Admins and moderators cannot be reported.
+    ReportTargetStaff,
     Internal,
 }
 
@@ -160,6 +162,7 @@ impl ScopedErrorKind {
             Self::NewcomerProbation => "scoped_newcomer_probation",
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
             Self::Busy => "scoped_busy",
+            Self::ReportTargetStaff => "scoped_report_target_staff",
             Self::Internal => "scoped_internal",
         }
     }

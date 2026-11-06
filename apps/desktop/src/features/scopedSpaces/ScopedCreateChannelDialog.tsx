@@ -6,6 +6,7 @@ import { buildSpaceChannelRoute, productLocationState } from "../../app/router/r
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedCategorySummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
@@ -26,7 +27,13 @@ import {
   type ScopedChannelKind,
 } from "./scopedCreateChannelFlow";
 import { fetchScopedSpaceMembers, fetchScopedSpaceRoles } from "./scopedSpaceQueries";
-import { scopedChannelsKey, scopedMembersKey, scopedRolesKey } from "./scopedSpaceQueryRuntime";
+import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  scopedChannelsKey,
+  scopedMembersKey,
+  scopedRolesKey,
+} from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 
 const NO_CATEGORIES: readonly ScopedCategorySummary[] = [];
@@ -70,6 +77,11 @@ export function ScopedCreateChannelDialog({
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
+  // A channel made in a category follows it from the start when its creator may set permissions.
+  const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const canManageRoles = scopedSpaceCapabilities(
+    listEntry?.kind === "spaceList" ? (listEntry.spaces.find((space) => space.spaceId === spaceId) ?? null) : null,
+  ).manageRoles;
   const members = membersEntry?.kind === "members" ? membersEntry.members : [];
   const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : [];
   const categories = channelsEntry?.kind === "channels" ? channelsEntry.categories : NO_CATEGORIES;
@@ -119,6 +131,7 @@ export function ScopedCreateChannelDialog({
       onChannelTypeChange={(value) => dispatch({ kind: "type", value })}
       onIconChange={(value) => dispatch({ kind: "icon", value })}
       onCategoryChange={(value) => dispatch({ kind: "category", value })}
+      categoryNote={!canManageRoles}
       onPrivateChange={(value) => dispatch({ kind: "private", value })}
       onToggle={(grantee, checked) => dispatch({ kind: "grantee", grantee, checked })}
       onClose={() =>
@@ -129,6 +142,7 @@ export function ScopedCreateChannelDialog({
           { ...state, categoryId: listedCategoryId(categories, state.categoryId) },
           spaceId,
           messages,
+          canManageRoles,
         );
         switch (attempt.kind) {
           case "nameError":
@@ -140,6 +154,7 @@ export function ScopedCreateChannelDialog({
           case "created":
             dispatch({ kind: "created", channelId: attempt.channelId });
             if (attempt.categoryError === null) {
+              if (attempt.unsynced) toast.show({ tone: "info", title: messages.createForms.channelNotSyncedToast });
               finish(attempt.channelId);
               return { ok: true };
             }
@@ -169,6 +184,7 @@ export function ScopedCreateChannelDialogView({
   onChannelTypeChange,
   onIconChange,
   onCategoryChange,
+  categoryNote = false,
   onPrivateChange,
   onToggle,
   onSubmit,
@@ -188,6 +204,8 @@ export function ScopedCreateChannelDialogView({
   onChannelTypeChange(kind: ScopedChannelKind): void;
   onIconChange(icon: string | null): void;
   onCategoryChange(categoryId: string | null): void;
+  /** The creator may not set permissions: a chosen category's permissions will not reach the new channel yet. */
+  categoryNote?: boolean;
   onPrivateChange(isPrivate: boolean): void;
   onToggle(grantee: ScopedChannelGrantee, checked: boolean): void;
   onSubmit(): Promise<FormSubmitResult>;
@@ -225,6 +243,7 @@ export function ScopedCreateChannelDialogView({
         onChannelTypeChange={onChannelTypeChange}
         onIconChange={onIconChange}
         onCategoryChange={onCategoryChange}
+        categoryNote={categoryNote}
         onPrivateChange={onPrivateChange}
         onToggle={onToggle}
       />
@@ -251,6 +270,7 @@ export function ScopedCreateChannelFields({
   onChannelTypeChange,
   onIconChange,
   onCategoryChange,
+  categoryNote = false,
   onPrivateChange,
   onToggle,
 }: {
@@ -265,6 +285,8 @@ export function ScopedCreateChannelFields({
   onChannelTypeChange(kind: ScopedChannelKind): void;
   onIconChange(icon: string | null): void;
   onCategoryChange(categoryId: string | null): void;
+  /** The creator may not set permissions: a chosen category's permissions will not reach the new channel yet. */
+  categoryNote?: boolean;
   onPrivateChange(isPrivate: boolean): void;
   onToggle(grantee: ScopedChannelGrantee, checked: boolean): void;
 }) {
@@ -324,7 +346,11 @@ export function ScopedCreateChannelFields({
         />
       </HubField>
       {categories.length > 0 && (
-        <HubField label={messages.createForms.categoryLabel} messageLines={1}>
+        <HubField
+          label={messages.createForms.categoryLabel}
+          description={categoryNote && state.categoryId !== null ? messages.createForms.categoryNotSyncedNote : undefined}
+          messageLines={categoryNote && state.categoryId !== null ? 2 : 1}
+        >
           <ScopedCategorySelect
             categories={categories}
             categoryId={state.categoryId}

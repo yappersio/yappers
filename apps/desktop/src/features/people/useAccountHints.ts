@@ -6,7 +6,6 @@ import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedMembersKey,
-  scopedModerationKey,
 } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import {
@@ -59,9 +58,6 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
       : NO_CONTACTS,
   );
   const spaceList = useStore(scopedSpaceQueryStore, (state) => state.entries[SCOPED_SPACE_LIST_KEY]);
-  const moderation = useStore(scopedSpaceQueryStore, (state) =>
-    spaceId === null ? undefined : state.entries[scopedModerationKey(spaceId)],
-  );
   const members = useStore(scopedSpaceQueryStore, (state) =>
     spaceId === null || claimedName === null ? undefined : state.entries[scopedMembersKey(spaceId)],
   );
@@ -86,7 +82,6 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
     if (localAccountId === null) return [];
     const known: KnownSpace[] = (spaces ?? []).map((space) => ({ spaceId: space.spaceId, name: space.name }));
     const creator = linkOperationId === null ? undefined : links?.value[linkOperationId];
-    const bans = moderation?.kind === "moderation" ? (moderation.moderation?.bans ?? []) : [];
     const memberNames = members?.kind === "members" ? memberNameIndex(members.members) : null;
     return accountHints({
       accountId,
@@ -94,7 +89,6 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
       contact: contacts.find((contact) => contact.accountId === accountId) ?? null,
       sharedSpaces: sharedSpacesOf(membership?.spacesKey === spacesKey ? membership.value : null, known),
       spaceId,
-      banned: bans.some((ban) => ban.accountId === accountId),
       history: history === undefined ? NO_HISTORY : spaceHistoryOf(history.value, accountId),
       link:
         creator === undefined
@@ -105,7 +99,7 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
     });
   }, [
     accountId, claimedName, contacts, history, linkOperationId, links, localAccountId, members, membership,
-    moderation, spaceId, spaces, spacesKey,
+    spaceId, spaces, spacesKey,
   ]);
 }
 

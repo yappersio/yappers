@@ -79,7 +79,8 @@ pub use crate::state::{
     AppSnapshot, DesktopShutdownOutcome, DesktopState, DesktopStateError, DmAttachmentSelectionRef,
     DmExportAttachmentResponse, FriendRequestSourcesDto, ProfileAvatarInput, ProfileBannerInput,
     RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
-    ScopedExportAttachmentResponse, ScopedWordFilterEntryInput, ScopedWordFilterPresetInput,
+    ScopedExportAttachmentResponse, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
+    ScopedWordFilterPresetInput,
 };
 
 use crate::invalidation::{

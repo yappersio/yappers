@@ -53,6 +53,18 @@ export const spaceManageMessages = {
   createCategoryTitle: "Create a category",
   channelListActions: "Channel list actions",
 
+  // A category header's actions menu (right click, long press): rename, create here, delete.
+  categoryActions: (name: string) => `Actions for ${name}`,
+  renameCategory: "Rename category…",
+  createChannelHere: "Create channel here",
+  deleteCategory: "Delete category…",
+  collapseCategory: "Collapse",
+  expandCategory: "Expand",
+  categoryPermissions: "Permissions…",
+  deleteCategoryTitle: (name: string) => `Delete category ${name}?`,
+  deleteCategoryDetail: "Its channels stay and move to no category.",
+  deleteCategoryConfirm: "Delete category",
+
   // The channel header's topic.
   channelTopicShow: "Show the full topic",
   channelTopicPanelTitle: (channelName: string) => `Topic of #${channelName}`,

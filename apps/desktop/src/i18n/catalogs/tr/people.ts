@@ -108,7 +108,6 @@ export const peopleMessages: MessageCatalog["people"] = {
     memberLink: "Davet bağlantısı:",
     unnamedLink: "Bir üyenin davet bağlantısı",
     sharedSpaces: (count: number) => (count === 1 ? "Ortak Space" : "Ortak Space'ler"),
-    banned: "Burada yasaklı",
     bannedBefore: "Daha önce burada yasaklandı",
     removedBefore: "Daha önce buradan çıkarıldı",
     noteLabel: "Notu",

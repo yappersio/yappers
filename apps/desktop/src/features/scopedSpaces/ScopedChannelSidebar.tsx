@@ -1,6 +1,7 @@
 import { FolderPlus, Hash, LayoutGrid, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -42,17 +43,34 @@ import { SKELETON_DELAY_MS, useDelayed } from "./ScopedChannelView";
 import { ScopedUnreadCount } from "./ScopedUnreadCount";
 import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
 import { channelRowSign } from "./channelGlyphModel";
-import { isChannelListEmptySpace, scopedChannelMenuEntries } from "./scopedChannelMenu";
+import {
+  isChannelListEmptySpace,
+  scopedCategoryMenuEntries,
+  scopedChannelMenuEntries,
+} from "./scopedChannelMenu";
+import { scopedChannelMaySyncToCategory } from "./scopedChannelPermissionsModel";
+import { fetchScopedChannelPermissions } from "./scopedChannelPermissionsQuery";
 import type { ScopedChannelDropTarget } from "./scopedChannelOrder";
+import { createRowLongPress, swallowNextClick } from "./scopedRowLongPress";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
-import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import { scopedChannelPermissionsKey } from "./scopedSpaceQueryRuntime";
+import {
+  scopedSpaceQueryStore,
+  useScopedSpaceQuery,
+  type ScopedQueryEntry,
+} from "./scopedSpaceQueryStore";
 import {
   groupScopedChannels,
   scopedGroupUnreadCount,
   scopedListPhase,
   type ScopedChannelGroup,
 } from "./scopedSpaceViewModel";
+import {
+  useScopedCategoryManagement,
+  type ScopedCategoryManagement,
+} from "./useScopedCategoryManagement";
 import { useScopedChannelManagement } from "./useScopedChannelManagement";
+import { useScopedChannelPermissionChanges } from "./useScopedSyncChannelPermissions";
 import { useScopedSidebarVoice } from "./useScopedSidebarVoice";
 import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { channelMuteEntries } from "../../app/notifications/muteMenu";
@@ -108,6 +126,8 @@ const SPACE_ACCENT = "var(--space-accent, var(--hub-accent))";
  * which then sees the list as anyone reads it: no drag, no menus, no "+".
  */
 export interface ScopedChannelListActions {
+  /** The reader also holds `manage_roles`: a category's Permissions and a channel's Sync with category. */
+  canManageRoles: boolean;
   openSettings(channelId: string): void;
   /** Opens Create channel, with `categoryId` chosen when given. */
   createChannel(categoryId: string | null): void;
@@ -133,6 +153,7 @@ export interface ScopedChannelSidebarProps {
  * list owns once (`useScopedChannelManagement`).
  */
 interface RowManage {
+  canManageRoles: boolean;
   openSettings(channelId: string): void;
   edit(channel: ScopedChannelSummary): void;
   remove(channel: ScopedChannelSummary): void;
@@ -227,7 +248,12 @@ export function ScopedChannelSidebar({
   const channels = useMemo(() => data?.channels ?? [], [data]);
   const categories = useMemo(() => data?.categories ?? [], [data]);
   const phase = scopedListPhase(entry, channels.length);
-  const groups = useMemo(() => groupScopedChannels(channels, categories), [categories, channels]);
+  // An empty category is drawn for a reader who manages channels (#38), who creates and drops
+  // channels there; nobody else sees one.
+  const groups = useMemo(
+    () => groupScopedChannels(channels, categories, actions !== null),
+    [actions, categories, channels],
+  );
   const voice = useScopedSidebarVoice(accountId, spaceId, channels);
   const skeletons = useDelayed(phase === "loading", SKELETON_DELAY_MS);
   const management = useScopedChannelManagement({
@@ -237,11 +263,17 @@ export function ScopedChannelSidebar({
     channelsSettled: phase === "ready" || phase === "empty",
     activeChannelId,
   });
+  const categoryManagement = useScopedCategoryManagement({ accountId, spaceId, categories });
   const manage = useMemo<RowManage | null>(
     () =>
       actions === null
         ? null
-        : { openSettings: actions.openSettings, edit: management.edit, remove: management.remove },
+        : {
+            canManageRoles: actions.canManageRoles,
+            openSettings: actions.openSettings,
+            edit: management.edit,
+            remove: management.remove,
+          },
     [actions, management.edit, management.remove],
   );
 
@@ -368,86 +400,33 @@ export function ScopedChannelSidebar({
       {/* No channels: the stage beside it shows the designed empty state and its Create button
           (ScopedSpacesEmpty), so the list says it once, quietly, instead of a second copy of the
           same art, sentence and button (THEME2). */}
-      {phase === "empty" && (
+      {phase === "empty" && groups.length === 0 && (
         <p data-scope="channel-list" data-part="empty" data-type="caption" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-empty">
           {text.noChannelsTitle}
         </p>
       )}
 
-      {phase === "ready" &&
-        groups.map((group, index) => {
-          const key = categoryKey(spaceId, group.category);
-          const open = !closedCategories.has(key);
-          const name = group.category?.name ?? text.uncategorisedChannels;
-          const hiddenUnread = open ? 0 : scopedGroupUnreadCount(group.channels, activeChannelId);
-          const dropTarget = drag?.target ?? null;
-          const dropHere =
-            dropTarget !== null && dropTarget.categoryId === (group.category?.categoryId ?? null);
-          return (
-            <section
-              key={key}
-              data-scope="channel-list"
-              data-part="category"
-              data-category-id={group.category?.categoryId}
-              data-uncategorised={group.category === null ? "" : undefined}
-              data-drop-target={dropHere ? "" : undefined} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category"
-            >
-              <HubDisclosure
-                open={open}
-                onOpenChange={(next) => {
-                  setCategoryClosed(key, !next);
-                  setVersion((value) => value + 1);
-                }}
-                trigger={
-                  <span data-scope="channel-list" data-part="category-label" data-type="section-label" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-label">
-                    <span data-scope="channel-list" data-part="category-name" data-user-text="" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-name">
-                      {name}
-                    </span>
-                    {hiddenUnread > 0 && (
-                      <span data-scope="channel-list" data-part="category-unread" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-unread">
-                        <ScopedUnreadCount count={hiddenUnread} describe={manageText.unreadInCategory} />
-                      </span>
-                    )}
-                  </span>
-                }
-              >
-                <ChannelCategoryRows
-                  accountId={accountId}
-                  spaceId={spaceId}
-                  manage={manage}
-                  drag={listDrag}
-                  draggingId={drag?.channelId ?? null}
-                  group={group}
-                  categories={categories}
-                  groups={groups}
-                  activeChannelId={activeChannelId}
-                  channelSettingsChannelId={channelSettingsChannelId}
-                  onOpenStage={onOpenStage}
-                  voice={voice}
-                />
-              </HubDisclosure>
-              {dropHere && dropTarget.lineTop !== null && (
-                <span
-                  data-scope="channel-list"
-                  data-part="drop-line"
-                  aria-hidden="true"
-                  style={{ insetBlockStart: dropTarget.lineTop }}
-                  className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-drop-line"
-                />
-              )}
-              {actions !== null && (
-                <span data-scope="channel-list" data-part="category-tool" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-tool">
-                  <HubIconButton
-                    label={manageText.createChannelIn(name)}
-                    size="xs"
-                    icon={<Plus aria-hidden="true" />}
-                    onClick={() => actions.createChannel(group.category?.categoryId ?? null)}
-                  />
-                </span>
-              )}
-            </section>
-          );
-        })}
+      {(phase === "ready" || (phase === "empty" && groups.length > 0)) &&
+        groups.map((group) => (
+          <CategorySection
+            key={categoryKey(spaceId, group.category)}
+            accountId={accountId}
+            spaceId={spaceId}
+            group={group}
+            groups={groups}
+            categories={categories}
+            actions={actions}
+            categoryManagement={categoryManagement}
+            manage={manage}
+            drag={listDrag}
+            dragView={drag}
+            activeChannelId={activeChannelId}
+            channelSettingsChannelId={channelSettingsChannelId}
+            onOpenStage={onOpenStage}
+            voice={voice}
+            onToggled={() => setVersion((value) => value + 1)}
+          />
+        ))}
 
       {listMenu !== null && listEntries.length > 0 && (
         <HubContextMenuLayer
@@ -458,7 +437,211 @@ export function ScopedChannelSidebar({
         />
       )}
       {management.dialog}
+      {categoryManagement.dialog}
     </div>
+  );
+}
+
+/**
+ * One category of the list: its header (a disclosure, the "+" that creates a channel in it) and its
+ * rows. For a reader who manages channels the header has a menu (0.0.1 test #38): a right click, the
+ * context-menu key, or a long press on a touch screen opens Rename, Create channel here, Collapse
+ * or Expand, Permissions and Delete. The uncategorised group has no header menu.
+ */
+function CategorySection({
+  accountId,
+  spaceId,
+  group,
+  groups,
+  categories,
+  actions,
+  categoryManagement,
+  manage,
+  drag,
+  dragView,
+  activeChannelId,
+  channelSettingsChannelId,
+  onOpenStage,
+  voice,
+  onToggled,
+}: {
+  accountId: string;
+  spaceId: string;
+  group: ScopedChannelGroup;
+  groups: readonly ScopedChannelGroup[];
+  categories: readonly ScopedCategorySummary[];
+  actions: ScopedChannelListActions | null;
+  categoryManagement: ScopedCategoryManagement;
+  manage: RowManage | null;
+  drag: ListDrag | null;
+  dragView: DragView | null;
+  activeChannelId: string | null;
+  channelSettingsChannelId: string | null;
+  onOpenStage(channelId: string): void;
+  voice: ScopedSidebarVoice;
+  onToggled(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const manageText = messages.spaceManage;
+  const key = categoryKey(spaceId, group.category);
+  const open = !closedCategories.has(key);
+  const category = group.category;
+  const name = category?.name ?? text.uncategorisedChannels;
+  const hiddenUnread = open ? 0 : scopedGroupUnreadCount(group.channels, activeChannelId);
+  const dropTarget = dragView?.target ?? null;
+  const dropHere = dropTarget !== null && dropTarget.categoryId === (category?.categoryId ?? null);
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setCategoryClosed(key, !next);
+      onToggled();
+    },
+    [key, onToggled],
+  );
+
+  const [menu, setMenu] = useState<MenuState>(null);
+  const entries = useMemo<HubMenuEntry[]>(
+    () =>
+      actions === null || category === null
+        ? []
+        : scopedCategoryMenuEntries({
+            labels: {
+              rename: manageText.renameCategory,
+              createHere: manageText.createChannelHere,
+              collapse: manageText.collapseCategory,
+              expand: manageText.expandCategory,
+              permissions: manageText.categoryPermissions,
+              remove: manageText.deleteCategory,
+            },
+            open,
+            canManageRoles: actions.canManageRoles,
+            rename: () => categoryManagement.rename(category),
+            createHere: () => actions.createChannel(category.categoryId),
+            toggle: () => setOpen(!open),
+            openPermissions: () => categoryManagement.permissions(category),
+            remove: () => categoryManagement.remove(category),
+          }),
+    [actions, category, categoryManagement, manageText, open, setOpen],
+  );
+  // The permission taken while the menu is open closes it.
+  useEffect(() => {
+    if (entries.length === 0) setMenu(null);
+  }, [entries.length]);
+
+  // Whether an event came from this category's own header (its toggle or its "+"), not a row.
+  const inHeader = (target: EventTarget | null, section: HTMLElement): boolean =>
+    target instanceof Element &&
+    target.closest(
+      '[data-scope="disclosure"][data-part="trigger"], [data-scope="channel-list"][data-part="category-tool"]',
+    ) !== null &&
+    target.closest('[data-scope="channel-list"][data-part="category"]') === section;
+
+  // A long press on a touch screen opens the same menu as a right click.
+  const press = useRef<ReturnType<typeof createRowLongPress> | null>(null);
+  const pressPoint = useRef({ x: 0, y: 0 });
+  useEffect(() => () => press.current?.end(), []);
+  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
+    if (entries.length === 0 || event.pointerType !== "touch") return;
+    if (!inHeader(event.target, event.currentTarget)) return;
+    pressPoint.current = { x: event.clientX, y: event.clientY };
+    press.current?.end();
+    press.current = createRowLongPress(() => {
+      swallowNextClick(window);
+      navigator.vibrate?.(12);
+      setMenu({ position: pressPoint.current, anchor: null });
+    });
+    press.current.down(pressPoint.current);
+  };
+  const onPointerMove = (event: PointerEvent<HTMLElement>) =>
+    press.current?.move({ x: event.clientX, y: event.clientY });
+  const onPointerEnd = () => press.current?.end();
+
+  return (
+    <section
+      data-scope="channel-list"
+      data-part="category"
+      data-category-id={category?.categoryId}
+      data-uncategorised={category === null ? "" : undefined}
+      data-drop-target={dropHere ? "" : undefined}
+      onContextMenu={(event: MouseEvent<HTMLElement>) => {
+        if (entries.length === 0 || !inHeader(event.target, event.currentTarget)) return;
+        event.preventDefault();
+        setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
+      }}
+      onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
+        if (entries.length === 0 || !inHeader(event.target, event.currentTarget)) return;
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const anchor = event.target as HTMLElement;
+        const rect = anchor.getBoundingClientRect();
+        setMenu({ position: { x: rect.left, y: rect.bottom }, anchor });
+      }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category"
+    >
+      <HubDisclosure
+        open={open}
+        onOpenChange={setOpen}
+        trigger={
+          <span data-scope="channel-list" data-part="category-label" data-type="section-label" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-label">
+            <span data-scope="channel-list" data-part="category-name" data-user-text="" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-name">
+              {name}
+            </span>
+            {hiddenUnread > 0 && (
+              <span data-scope="channel-list" data-part="category-unread" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-unread">
+                <ScopedUnreadCount count={hiddenUnread} describe={manageText.unreadInCategory} />
+              </span>
+            )}
+          </span>
+        }
+      >
+        <ChannelCategoryRows
+          accountId={accountId}
+          spaceId={spaceId}
+          manage={manage}
+          drag={drag}
+          draggingId={dragView?.channelId ?? null}
+          group={group}
+          categories={categories}
+          groups={groups}
+          activeChannelId={activeChannelId}
+          channelSettingsChannelId={channelSettingsChannelId}
+          onOpenStage={onOpenStage}
+          voice={voice}
+        />
+      </HubDisclosure>
+      {dropHere && dropTarget.lineTop !== null && (
+        <span
+          data-scope="channel-list"
+          data-part="drop-line"
+          aria-hidden="true"
+          style={{ insetBlockStart: dropTarget.lineTop }}
+          className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-drop-line"
+        />
+      )}
+      {actions !== null && (
+        <span data-scope="channel-list" data-part="category-tool" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-tool">
+          <HubIconButton
+            label={manageText.createChannelIn(name)}
+            size="xs"
+            icon={<Plus aria-hidden="true" />}
+            onClick={() => actions.createChannel(category?.categoryId ?? null)}
+          />
+        </span>
+      )}
+      {menu !== null && entries.length > 0 && category !== null && (
+        <HubContextMenuLayer
+          label={manageText.categoryActions(category.name)}
+          items={entries}
+          position={menu.position}
+          anchor={menu.anchor}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </section>
   );
 }
 
@@ -558,16 +741,33 @@ type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } |
 function useRowMenuEntries(
   manage: RowManage | null,
   channel: ScopedChannelSummary,
+  categories: readonly ScopedCategorySummary[],
   moves: ScopedChannelMoves,
   accountId: string,
   spaceId: string,
-): HubMenuEntry[] {
+): { entries: HubMenuEntry[]; prepare(): void } {
   const { locale, messages } = useI18n();
   const navigate = useNavigate();
   const text = messages.scopedSpaces;
   const copy = messages.spaceManage;
   const preferences = useNotificationPreferences((state) => state.preferences);
-  return useMemo(
+  // "Sync with category" (#39) is offered for a channel in a category that keeps rules of its own,
+  // to a reader who manages roles; whether it does is read when the menu is asked for.
+  const categoryName =
+    categories.find((category) => category.categoryId === channel.categoryId)?.name ?? null;
+  const wantsSync = manage?.canManageRoles === true && categoryName !== null;
+  const permissionsEntry = useScopedSpaceQuery(
+    accountId,
+    scopedChannelPermissionsKey(spaceId, channel.channelId),
+  );
+  const own = scopedChannelMaySyncToCategory(
+    permissionsEntry?.kind === "channelPermissions" ? permissionsEntry.permissions : null,
+  );
+  const { sync: askSync } = useScopedChannelPermissionChanges(spaceId);
+  const prepare = useCallback(() => {
+    if (wantsSync) void fetchScopedChannelPermissions(scopedSpaceQueryStore, spaceId, channel.channelId);
+  }, [channel.channelId, spaceId, wantsSync]);
+  const entries = useMemo(
     () => {
       // A text channel can be muted for a while; the entry follows the mute through `preferences`.
       const mute = channel.channelType === "voice" ? [] : channelMuteEntries(spaceId, channel.channelId, {
@@ -580,6 +780,13 @@ function useRowMenuEntries(
             edit: () => manage.edit(channel),
             openSettings: () => manage.openSettings(channel.channelId),
             remove: () => manage.remove(channel),
+            sync:
+              wantsSync && own && categoryName !== null
+                ? {
+                    label: text.syncWithCategory,
+                    run: () => askSync(channel.channelId, channel.name, categoryName),
+                  }
+                : null,
             moves: moves.menuEntries,
           });
       const rows = mute.length ? [{ kind: "separator" as const, id: "mute-separator" }, ...mute] : [];
@@ -588,8 +795,9 @@ function useRowMenuEntries(
         onSelect: () => { openWorkspaceSource({ accountId, source: { kind: channel.channelType === "voice" ? "voice" : "channel", spaceId, channelId: channel.channelId }, title: channel.name, locale, navigate }); } };
       return [workspace, ...rows, ...(management.length ? [{ kind: "separator" as const, id: "workspace-management-separator" }, ...management] : [])];
     },
-    [accountId, channel, copy, locale, manage, messages.notifications.mute, moves.menuEntries, navigate, preferences, spaceId, text],
+    [accountId, askSync, categoryName, channel, copy, locale, manage, messages.notifications.mute, moves.menuEntries, navigate, own, preferences, spaceId, text, wantsSync],
   );
+  return { entries, prepare };
 }
 
 /**
@@ -629,7 +837,7 @@ const TextRow = memo(function TextRow({
   const Icon = glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : Hash;
   // The open channel is being read: its count is not shown, and the view marks it read.
   const unread = !active && channel.unreadCount > 0;
-  const entries = useRowMenuEntries(manage, channel, moves, accountId, spaceId);
+  const { entries, prepare } = useRowMenuEntries(manage, channel, categories, moves, accountId, spaceId);
   // The permission taken while the menu is open closes it.
   useEffect(() => {
     if (entries.length === 0) setMenu(null);
@@ -650,12 +858,14 @@ const TextRow = memo(function TextRow({
           // A long press on a touch screen drags the row, or opens this menu once the finger
           // lifts (`startRowDrag`); the browser's own long-press menu event comes too early.
           if (isTouchContextMenu(event)) return;
+          prepare();
           setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
         }}
         onKeyDown={(event: KeyboardEvent<HTMLAnchorElement>) => {
           if (entries.length === 0) return;
           if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
           event.preventDefault();
+          prepare();
           const rect = event.currentTarget.getBoundingClientRect();
           setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
         }} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-link"
@@ -766,7 +976,7 @@ function VoiceRow({
 }) {
   const moves = useScopedChannelMoves(spaceId, channel, categories, groups);
   const connected = voice.connectedChannelId === channel.channelId;
-  const entries = useRowMenuEntries(manage, channel, moves, accountId, spaceId);
+  const { entries, prepare } = useRowMenuEntries(manage, channel, categories, moves, accountId, spaceId);
 
   const content = (
     <>
@@ -797,6 +1007,7 @@ function VoiceRow({
       onPointerDown={(event) => drag.press(event, channel, moves)}
       onDragStart={preventNativeDrag}
       onKeyDown={(event) => handleChannelMoveKeyDown(event, moves)}
+      onContextMenuCapture={prepare}
       data-scope="channel-row"
       data-part="root"
       data-kind="voice"
@@ -810,6 +1021,7 @@ function VoiceRow({
     </li>
   ) : (
     <li
+      onContextMenuCapture={prepare}
       data-scope="channel-row"
       data-part="root"
       data-kind="voice"

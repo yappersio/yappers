@@ -90,6 +90,7 @@ import {
   scopedBanMember,
   scopedKickMember,
   scopedLeaveSpace,
+  scopedSpaceBans,
   scopedSpaceModeration,
   scopedUnbanMember,
 } from "../bridge/scopedModerationBridge";
@@ -660,8 +661,8 @@ describe("preview scoped backend writes", () => {
     await scopedRevokeChannelAccess(TOKYO, TOKYO_GENERAL, grant.operationId);
 
     await scopedBanMember(TOKYO, noah.accountId, null);
+    expect((await scopedSpaceBans(TOKYO)).map((ban) => ban.accountId)).toContain(noah.accountId);
     let moderation = await scopedSpaceModeration(TOKYO);
-    expect(moderation.bans.map((ban) => ban.accountId)).toContain(noah.accountId);
     await scopedUnbanMember(TOKYO, noah.accountId);
     await scopedKickMember(TOKYO, previewIds.account("mert"));
     const members = (await scopedSpaceMembersPage(TOKYO, null, 500)).members.map((member) => member.accountId);

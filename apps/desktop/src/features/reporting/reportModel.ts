@@ -88,11 +88,12 @@ export const REPORT_PAGE_SIZE = 50;
 export const REPORT_MAX_PAGES = Math.ceil(4096 / REPORT_PAGE_SIZE);
 export function reportErrorMessage(
   error: unknown,
-  text: { spaceFull: string; paced: string; error: string },
+  text: { spaceFull: string; paced: string; staff: string; error: string },
 ) {
   const code = commandErrorCode(error);
   return code === "scoped_space_full" ? text.spaceFull
     : code === "scoped_send_paced" ? text.paced
+    : code === "scoped_report_target_staff" ? text.staff
     : text.error;
 }
 

@@ -60,12 +60,14 @@ export interface ScopedChannelGroup {
  * first"). A channel whose `categoryId` does not match any returned
  * category (which the backend should never send, but this is untrusted
  * wire data) still appears, folded into the uncategorised group, rather
- * than silently disappearing. Category groups with no channels in them are
- * omitted.
+ * than silently disappearing. A category with no channels in it is drawn only for
+ * a reader who manages channels (`showEmptyCategories`, 0.0.1 test #38), who
+ * creates or drops channels there; anyone else sees no empty category.
  */
 export function groupScopedChannels(
   channels: readonly ScopedChannelSummary[],
   categories: readonly ScopedCategorySummary[],
+  showEmptyCategories = false,
 ): ScopedChannelGroup[] {
   const placed = new Set<string>();
   const uncategorised = channels.filter((channel) => {
@@ -86,7 +88,7 @@ export function groupScopedChannels(
   const leading = [...uncategorised, ...orphaned];
   if (leading.length > 0) groups.push({ category: null, channels: leading });
   for (const group of categoryGroups) {
-    if (group.channels.length > 0) groups.push(group);
+    if (group.channels.length > 0 || showEmptyCategories) groups.push(group);
   }
   return groups;
 }

@@ -271,3 +271,90 @@ describe("deleting", () => {
     await first;
   });
 });
+
+describe("approving and deleting several", () => {
+  const ONE_KEY = ONE.message.createOperationId;
+  const TWO_KEY = TWO.message.createOperationId;
+
+  it("approves each picked message and says so once", async () => {
+    const { queue, deps, toasts } = setup();
+    await ready(queue);
+    await queue.approveMany([ONE_KEY, TWO_KEY]);
+    expect(deps.approve).toHaveBeenCalledTimes(2);
+    expect(toasts).toEqual([{ tone: "positive", title: "2 messages approved." }]);
+    expect(queue.getState().busy).toEqual({});
+    await vi.waitFor(() => expect(deps.list).toHaveBeenCalledTimes(2));
+  });
+
+  it("marks every picked row busy while the backend works through them", async () => {
+    const answer = deferred<{ ok: true }>();
+    const { queue } = setup({ approve: vi.fn(() => answer.promise) });
+    await ready(queue);
+    const running = queue.approveMany([ONE_KEY, TWO_KEY]);
+    expect(queue.getState().busy).toEqual({ [ONE_KEY]: "approving", [TWO_KEY]: "approving" });
+    answer.resolve({ ok: true });
+    await running;
+  });
+
+  it("counts a message that no longer waits as handled and reports the ones that failed", async () => {
+    const approve = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false as const, errorCode: "scoped_not_found" })
+      .mockResolvedValueOnce({ ok: false as const, errorCode: "scoped_rejected" });
+    const { queue, toasts } = setup({ approve });
+    await ready(queue);
+    await queue.approveMany([ONE_KEY, TWO_KEY]);
+    expect(toasts).toEqual([
+      { tone: "danger", title: "1 approved, 1 couldn't be approved.", dedupeKey: "held-approve-many" },
+    ]);
+  });
+
+  it("skips a message that left the queue or has an action out", async () => {
+    const { queue, deps } = setup();
+    await ready(queue);
+    await queue.approveMany(["f".repeat(64)]);
+    expect(deps.approve).not.toHaveBeenCalled();
+  });
+
+  it("asks once, naming how many, then deletes each and says so once", async () => {
+    const { queue, deps, toasts, questions } = setup();
+    await ready(queue);
+    await queue.removeMany([ONE_KEY, TWO_KEY]);
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toMatchObject({
+      title: "Delete 2 held messages?",
+      confirmLabel: "Delete 2 messages",
+      tone: "danger",
+    });
+    expect(deps.remove).toHaveBeenCalledTimes(2);
+    expect(toasts).toEqual([{ tone: "positive", title: "2 messages deleted." }]);
+  });
+
+  it("deletes nothing when the question is declined, or when a picked message left meanwhile", async () => {
+    const declined = setup({}, "cancelled");
+    await ready(declined.queue);
+    await declined.queue.removeMany([ONE_KEY, TWO_KEY]);
+    expect(declined.deps.remove).not.toHaveBeenCalled();
+
+    const { queue, deps, questions } = setup();
+    await ready(queue);
+    vi.mocked(deps.list).mockResolvedValue([TWO]);
+    const opening = queue.removeMany([ONE_KEY, TWO_KEY]);
+    await queue.read();
+    await opening;
+    expect(questions[0]?.target?.isCurrent()).toBe(false);
+  });
+
+  it("reports how many could not be deleted", async () => {
+    const remove = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true as const })
+      .mockResolvedValueOnce({ ok: false as const, errorCode: "scoped_rejected" });
+    const { queue, toasts } = setup({ remove });
+    await ready(queue);
+    await queue.removeMany([ONE_KEY, TWO_KEY]);
+    expect(toasts).toEqual([
+      { tone: "danger", title: "1 deleted, 1 couldn't be deleted.", dedupeKey: "held-delete-many" },
+    ]);
+  });
+});

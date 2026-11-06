@@ -232,11 +232,12 @@ pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };
 pub use scoped_channel_permissions::{
-    ScopedChannelPermissionsResponse, ScopedPermissionTargetInput,
+    ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
+    ScopedPermissionTargetInput,
 };
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
-    ScopedSpaceModerationResponse,
+    ScopedSpaceBansResponse, ScopedSpaceModerationResponse,
 };
 pub use scoped_roles::{
     ScopedDefineRoleResponse, ScopedOperationsResponse, ScopedSpaceRolesResponse,
@@ -245,9 +246,9 @@ pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinGuardResponse,
     ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
-    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
-    ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse, ScopedRedeemJoinLinkResponse,
-    ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
+    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedMoveAndSyncResponse,
+    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
+    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{

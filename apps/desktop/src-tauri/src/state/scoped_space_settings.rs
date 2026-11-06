@@ -70,6 +70,16 @@ const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";
 // `Serialize`, the same way every `scoped_spaces.rs` response already
 // works).
 
+/// ADR 0061 (review G4): a move into a category and whether its sync was
+/// made with it; `synced` is false when the mover lacks `manage_roles` or
+/// the Space's rules refuse the sync, and the move stands alone.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMoveAndSyncResponse {
+    operation_id: String,
+    synced: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedCreateCategoryResponse {
@@ -360,7 +370,7 @@ fn scoped_space_avatar_image_dto(image: ScopedSpaceAvatarImage) -> ScopedSpaceAv
 
 /// The category id counterpart of `scoped_spaces.rs`'s own id parsers, on
 /// the same lowercase-hex, 32-byte encoding.
-fn parse_scoped_category_id(value: &str) -> Result<RoomCategoryId, DesktopStateError> {
+pub(super) fn parse_scoped_category_id(value: &str) -> Result<RoomCategoryId, DesktopStateError> {
     decode_hex_32(value)
         .map(RoomCategoryId::from_bytes)
         .ok_or_else(scoped_invalid_input)
@@ -805,6 +815,48 @@ impl DesktopState {
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0061: [`Self::scoped_move_channel`] into `category_id` with a
+    /// sync of the channel's permissions to it in the same batch when the
+    /// local account holds `manage_roles` -- what creating a channel in a
+    /// category does, so it starts synced with no gap.
+    pub async fn scoped_move_channel_and_sync(
+        &self,
+        space_id: String,
+        channel_id: String,
+        category_id: String,
+        after_channel_id: Option<String>,
+        before_channel_id: Option<String>,
+    ) -> Result<ScopedMoveAndSyncResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let category_id = parse_scoped_category_id(&category_id)?;
+        let after = after_channel_id
+            .as_deref()
+            .map(parse_scoped_channel_id)
+            .transpose()?;
+        let before = before_channel_id
+            .as_deref()
+            .map(parse_scoped_channel_id)
+            .transpose()?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = self.app.scoped_rooms().move_channel_and_sync(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            category_id,
+            ScopedChannelNeighbors { after, before },
+            now,
+        );
+        let (operation_id, synced) = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedMoveAndSyncResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+            synced,
         })
     }
 

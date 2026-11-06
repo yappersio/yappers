@@ -235,6 +235,16 @@ fn draft_writes(
             channel_id: in_channel()?,
             target: action.target,
         }],
+        Action::CategoryPermissionOverrideSet(action) => {
+            vec![SubjectKey::CategoryPermissionOverride {
+                category_id: action.category_id,
+                target: action.target,
+            }]
+        }
+        Action::ChannelPermissionSyncSet(_) => vec![SubjectKey::ChannelField {
+            channel_id: in_channel()?,
+            field: ChannelField::PermissionSync,
+        }],
         Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
         Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![SubjectKey::ChannelField {
@@ -496,6 +506,12 @@ fn draft_reads(
             }
             _ => Vec::new(),
         },
+        Action::CategoryPermissionOverrideSet(action) => match action.target {
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => {
+                vec![SubjectKey::Role(role_id)]
+            }
+            _ => Vec::new(),
+        },
         Action::RoleAssigned(assignment) => vec![
             SubjectKey::Role(assignment.role_id),
             SubjectKey::Admin(assignment.subject_membership_operation_id),
@@ -708,28 +724,62 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         authority.extend(grants.into_iter().map(|(_, grant)| grant));
     }
     if let Some(channel) = draft.scope.channel_id {
-        let targets = std::iter::once(
-            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone,
-        )
-        .chain(roles.iter().map(|(role_id, _)| {
-            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
-                role_id: *role_id,
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        // ADR 0061: the override versions that apply to the author's
+        // targets -- the category's while the channel follows one.
+        let mut subjects: Vec<SubjectId> = std::iter::once(Target::Everyone)
+            .chain(
+                roles
+                    .iter()
+                    .map(|(role_id, _)| Target::Role { role_id: *role_id }),
+            )
+            .map(|target| ctx.effective_override_subject(channel, target))
+            .collect();
+        match draft.action {
+            // An override names what applies to its own target, so a copy
+            // of it adds nothing the author must hold.
+            Action::ChannelPermissionOverrideSet(action) => {
+                subjects.push(ctx.effective_override_subject(channel, action.target));
             }
-        }));
-        for target in targets {
-            let versions = ctx.override_versions(channel, target);
+            // A sync names both layers, so what it newly allows is read off
+            // the records it saw.
+            Action::ChannelPermissionSyncSet(sync) => {
+                let current = super::state::inherited_category(ctx, channel);
+                for source in [current, sync.category_id] {
+                    let bucket = match source {
+                        Some(category) => Watch::CategoryOverridesOf(category),
+                        None => Watch::OverridesOf(channel),
+                    };
+                    let targets: std::collections::BTreeSet<Target> = ctx
+                        .bucket(bucket)
+                        .iter()
+                        .filter_map(|node| {
+                            super::rules::override_pair(&graph.nodes[*node].action)
+                                .map(|(target, _, _)| target)
+                        })
+                        .collect();
+                    subjects.extend(targets.into_iter().map(|target| match source {
+                        Some(category) => SubjectId::CategoryOverride(category, target),
+                        None => SubjectId::Override(channel, target),
+                    }));
+                }
+            }
+            _ => {}
+        }
+        // The channel's latest sync, as a hint: judging finds it in the
+        // record's past at the first step.
+        if let Some(sync) = super::state::permission_sync(ctx, channel) {
+            authority.push(graph.nodes[sync].id());
+        }
+        for subject in subjects {
+            let versions = ctx.override_versions_of(subject);
             authority.extend(
                 versions
                     .iter()
                     .filter(|node| {
-                        !versions.iter().any(|other| {
-                            other != *node
-                                && ctx.dominates(
-                                    *other,
-                                    SubjectId::Override(channel, target),
-                                    **node,
-                                )
-                        })
+                        !versions
+                            .iter()
+                            .any(|other| other != *node && ctx.dominates(*other, subject, **node))
                     })
                     .map(|node| graph.nodes[*node].id()),
             );

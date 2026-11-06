@@ -33,7 +33,6 @@ function facts(overrides: Partial<AccountFacts> = {}): AccountFacts {
     contact: null,
     sharedSpaces: null,
     spaceId: null,
-    banned: false,
     history: NO_HISTORY,
     link: null,
     impersonates: null,
@@ -98,9 +97,9 @@ describe("accountHints", () => {
     ]);
   });
 
-  it("warns of a ban now over an earlier one, and of a removal", () => {
-    const now = accountHints(facts({ banned: true, history: { removed: false, banned: true } }));
-    expect(now).toEqual([{ kind: "banned" }]);
+  it("warns of an earlier ban, and of a removal", () => {
+    const now = accountHints(facts({ history: { removed: false, banned: true } }));
+    expect(now).toEqual([{ kind: "bannedBefore" }]);
     expect(accountHints(facts({ history: { removed: true, banned: true } }))).toEqual([
       { kind: "bannedBefore" },
       { kind: "removedBefore" },
@@ -140,7 +139,7 @@ describe("accountHints", () => {
   });
 
   it("has nothing to say about the reader's own account", () => {
-    expect(accountHints(facts({ accountId: LOCAL, sharedSpaces: [DEV], banned: true }))).toEqual([]);
+    expect(accountHints(facts({ accountId: LOCAL, sharedSpaces: [DEV] }))).toEqual([]);
   });
 });
 

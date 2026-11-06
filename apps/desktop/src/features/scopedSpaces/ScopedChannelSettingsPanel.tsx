@@ -25,6 +25,7 @@ export function ScopedChannelSettingsPanel({
   channelId,
   channelName,
   channelIcon,
+  categoryName,
   accessEntry,
   permissionsEntry,
   canEditPermissions,
@@ -37,6 +38,8 @@ export function ScopedChannelSettingsPanel({
   channelName: string;
   /** The channel's icon (a library id) now, or `null`. */
   channelIcon: string | null;
+  /** The name of the category the channel sits in, if any. */
+  categoryName: string | null;
   accessEntry: ScopedQueryEntry | null;
   /** What the account may do in the channel, with the channel's permission rules. */
   permissionsEntry: ScopedQueryEntry | null;
@@ -60,7 +63,7 @@ export function ScopedChannelSettingsPanel({
     { id: "access", label: text.channelAccessHeading,
       content: <ScopedChannelAccessSection spaceId={spaceId} channelId={channelId} entry={accessEntry} members={members} roles={roles} /> },
     ...(canEditPermissions ? [{ id: "permissions", label: text.channelPermissionsHeading,
-      content: <ScopedChannelPermissionsSection spaceId={spaceId} channelId={channelId} entry={permissionsEntry} roles={roles} /> }] : []),
+      content: <ScopedChannelPermissionsSection spaceId={spaceId} channelId={channelId} channelName={channelName} categoryName={categoryName} entry={permissionsEntry} roles={roles} /> }] : []),
   ];
 
   return (

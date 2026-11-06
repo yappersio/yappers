@@ -220,7 +220,6 @@ function hintTone(hint: AccountHint): "trusted" | "warning" | "neutral" {
     case "notFriend":
     case "sameNameMember":
     case "blocked":
-    case "banned":
     case "bannedBefore":
     case "removedBefore":
       return "warning";
@@ -244,7 +243,6 @@ function hintIcon(hint: AccountHint): ReactNode {
       return <Link2 {...props} />;
     case "sharedSpaces":
       return <UsersRound {...props} />;
-    case "banned":
     case "bannedBefore":
       return <Ban {...props} />;
     case "removedBefore":
@@ -278,8 +276,6 @@ function hintWords(hint: AccountHint, text: IdentityText): ReactNode {
           {hint.spaces.length > 1 && <span data-numeric=""> +{hint.spaces.length - 1}</span>}
         </>
       );
-    case "banned":
-      return text.banned;
     case "bannedBefore":
       return text.bannedBefore;
     case "removedBefore":

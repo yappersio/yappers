@@ -147,7 +147,6 @@ const ownerStanding: ScopedSpaceModeration = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
-  bans: [{ accountId: BANNED_ACCOUNT_ID, banOperationIds: ["f".repeat(64)] }],
 };
 
 const memberStanding: ScopedSpaceModeration = {
@@ -159,7 +158,6 @@ const memberStanding: ScopedSpaceModeration = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
-  bans: [],
 };
 
 function moderationEntry(moderation: ScopedSpaceModeration): ScopedSpaceModerationEntry {
@@ -347,21 +345,10 @@ describe("ScopedMemberPanel moderation", () => {
     expect(html).toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
   });
 
-  it("shows who is banned, with Unban, only to an account that may unban", () => {
+  it("keeps the banned list out of the member list, whoever the reader is (0.0.1 test #93)", () => {
     const owner = render(true, ownerViewEntry, moderationEntry(ownerStanding));
-    expect(owner).toContain(">Banned<");
-    // An account this device holds no name of is told apart by its account code.
-    expect(owner).toContain(`aria-label="Account code ${accountFingerprint(BANNED_ACCOUNT_ID)}, copy the full code"`);
-    expect(owner).toContain(`aria-label="Unban ${accountFingerprint(BANNED_ACCOUNT_ID)}"`);
-
-    const member = render(false, readyEntry, moderationEntry(memberStanding));
-    expect(member).not.toContain(">Banned<");
-    expect(member).not.toContain("Unban");
-  });
-
-  it("leaves the banned group out while no one is banned", () => {
-    const html = render(true, ownerViewEntry, moderationEntry({ ...ownerStanding, bans: [] }));
-    expect(html).not.toContain(">Banned<");
+    expect(owner).not.toContain(">Banned<");
+    expect(owner).not.toContain("Unban");
   });
 
   it("shows the standing's own error in the panel's notice when it could not be read", () => {
@@ -452,7 +439,6 @@ describe("ScopedMemberPanel roles and Admins", () => {
     canPrune: false,
     canSetNewMemberWait: false,
     newMemberWaitMinutes: 0,
-    bans: [],
   };
 
   it("tags an Admin, and a member by the first role they hold", () => {

@@ -27,8 +27,21 @@
 //! whole layer: both lists empty is the same as no override, and an override
 //! set that way stays listed with both lists empty. The owner and the Admins
 //! hold every permission in every channel whatever the overrides say.
+//!
+//! # Categories (ADR 0061)
+//!
+//! A category has overrides of its own, written once per change and read by
+//! every channel synced with it. The channel read says whether the channel
+//! is `synced` and names its live `categoryId`; its `overrides` are the ones
+//! that apply, the category's while synced. `scoped_category_permissions`
+//! reads a category's overrides (with the local account's Space-wide
+//! permissions), `scoped_set_category_permission_override` writes one, and
+//! `scoped_sync_channel_permissions` makes a channel follow its category
+//! again. Editing a synced channel's override makes it keep its own.
 
-use hub_app::ScopedChannelPermissions;
+use hub_app::{
+    ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
+};
 use hub_core::{
     room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
 };
@@ -36,6 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use super::scoped_roles::{parse_scoped_permissions, scoped_permission_names};
 use super::scoped_space_settings::ScopedOperationResponse;
+use super::scoped_space_settings::parse_scoped_category_id;
 use super::scoped_spaces::{
     map_scoped_room_error, parse_scoped_channel_id, parse_scoped_operation_id,
     parse_scoped_room_id, scoped_invalid_input,
@@ -98,6 +112,31 @@ pub struct ScopedChannelPermissionsResponse {
     permissions: Vec<&'static str>,
     everyone: Vec<&'static str>,
     overrides: Vec<ScopedChannelPermissionOverrideDto>,
+    /// ADR 0061: whether the channel follows its category's overrides.
+    synced: bool,
+    /// The live category the channel sits in.
+    category_id: Option<String>,
+    /// ADR 0061: the category whose overrides apply, wherever the channel
+    /// sits (another one, or a deleted one, until it is synced again).
+    source: Option<ScopedPermissionSourceDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedPermissionSourceDto {
+    category_id: String,
+    name: String,
+    archived: bool,
+}
+
+/// ADR 0061: a category's overrides, with the local account's Space-wide
+/// permissions.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedCategoryPermissionsResponse {
+    permissions: Vec<&'static str>,
+    everyone: Vec<&'static str>,
+    overrides: Vec<ScopedChannelPermissionOverrideDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -125,28 +164,50 @@ fn scoped_channel_permissions_response(
     ScopedChannelPermissionsResponse {
         permissions: scoped_permission_names(held.permissions),
         everyone: scoped_permission_names(held.everyone),
-        overrides: held
-            .overrides
-            .into_iter()
-            .filter_map(|layer| {
-                let target = match layer.target {
-                    RoomPermissionOverrideTarget::Everyone => ScopedPermissionTargetDto::Everyone,
-                    RoomPermissionOverrideTarget::Role { role_id } => {
-                        ScopedPermissionTargetDto::Role {
-                            role_id: encode_id(role_id.as_bytes()),
-                        }
-                    }
-                    // A future target is never active, so never listed.
-                    RoomPermissionOverrideTarget::Unknown { .. } => return None,
-                };
-                Some(ScopedChannelPermissionOverrideDto {
-                    target,
-                    allow: scoped_permission_names(layer.allow),
-                    deny: scoped_permission_names(layer.deny),
-                })
-            })
-            .collect(),
+        overrides: override_dtos(held.overrides),
+        synced: held.synced,
+        category_id: held
+            .category_id
+            .map(|category_id| encode_id(category_id.as_bytes())),
+        source: held.source.map(|source| ScopedPermissionSourceDto {
+            category_id: encode_id(source.category_id.as_bytes()),
+            name: source.name,
+            archived: source.archived,
+        }),
     }
+}
+
+fn scoped_category_permissions_response(
+    held: ScopedCategoryPermissions,
+) -> ScopedCategoryPermissionsResponse {
+    ScopedCategoryPermissionsResponse {
+        permissions: scoped_permission_names(held.permissions),
+        everyone: scoped_permission_names(held.everyone),
+        overrides: override_dtos(held.overrides),
+    }
+}
+
+fn override_dtos(
+    overrides: Vec<ScopedChannelPermissionOverride>,
+) -> Vec<ScopedChannelPermissionOverrideDto> {
+    overrides
+        .into_iter()
+        .filter_map(|layer| {
+            let target = match layer.target {
+                RoomPermissionOverrideTarget::Everyone => ScopedPermissionTargetDto::Everyone,
+                RoomPermissionOverrideTarget::Role { role_id } => ScopedPermissionTargetDto::Role {
+                    role_id: encode_id(role_id.as_bytes()),
+                },
+                // A future target is never active, so never listed.
+                RoomPermissionOverrideTarget::Unknown { .. } => return None,
+            };
+            Some(ScopedChannelPermissionOverrideDto {
+                target,
+                allow: scoped_permission_names(layer.allow),
+                deny: scoped_permission_names(layer.deny),
+            })
+        })
+        .collect()
 }
 
 impl DesktopState {
@@ -193,6 +254,91 @@ impl DesktopState {
             scoped.set_channel_permission_override(
                 device, room_id, channel_id, target, allow, deny, now,
             )
+        })
+        .await
+        .map(ScopedOperationResponse::new)
+    }
+
+    /// ADR 0061: a category's overrides. Signs nothing. Needs a Space member.
+    pub async fn scoped_category_permissions(
+        &self,
+        space_id: String,
+        category_id: String,
+    ) -> Result<ScopedCategoryPermissionsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let category_id = parse_scoped_category_id(&category_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .current_category_permissions(room_id, category_id)
+            .map(scoped_category_permissions_response)
+            .map_err(map_scoped_room_error)
+    }
+
+    /// ADR 0061: replaces one target's override of a category; both lists
+    /// empty clears it. Needs `manage_roles` and every permission named.
+    pub async fn scoped_set_category_permission_override(
+        &self,
+        space_id: String,
+        category_id: String,
+        target: ScopedPermissionTargetInput,
+        allow: Vec<String>,
+        deny: Vec<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let category_id = parse_scoped_category_id(&category_id)?;
+        let target = parse_scoped_permission_target(&target)?;
+        let allow = parse_scoped_overridable_permissions(&allow)?;
+        let deny = parse_scoped_overridable_permissions(&deny)?;
+        if allow.intersection(deny) != RoomPermissions::NONE {
+            return Err(scoped_invalid_input());
+        }
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.set_category_permission_override(
+                device,
+                room_id,
+                category_id,
+                target,
+                allow,
+                deny,
+                now,
+            )
+        })
+        .await
+        .map(ScopedOperationResponse::new)
+    }
+
+    /// ADR 0061: "sync with category". Needs `manage_roles` and a channel
+    /// in a live category.
+    pub async fn scoped_sync_channel_permissions(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.sync_channel_permissions(device, room_id, channel_id, now)
+        })
+        .await
+        .map(ScopedOperationResponse::new)
+    }
+
+    /// ADR 0061: a channel following a category keeps what applies now as
+    /// its own. Needs `manage_roles`.
+    pub async fn scoped_keep_own_channel_permissions(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.keep_own_channel_permissions(device, room_id, channel_id, now)
         })
         .await
         .map(ScopedOperationResponse::new)

@@ -66,6 +66,8 @@ pub enum DecodedRoomScopedControlAction {
     GovernanceCheckpoint(RoomGovernanceCheckpointAction),
     SpaceEveryonePermissionsSet(RoomSpaceEveryonePermissionsSetAction),
     ChannelPermissionOverrideSet(RoomChannelPermissionOverrideSetAction),
+    CategoryPermissionOverrideSet(RoomCategoryPermissionOverrideSetAction),
+    ChannelPermissionSyncSet(RoomChannelPermissionSyncSetAction),
     MemberPurged(RoomMemberPurgedAction),
     ContentPruned(RoomContentPrunedAction),
     ChannelSlowModeSet(RoomChannelSlowModeSetAction),
@@ -210,6 +212,19 @@ impl RoomScopedControlAction {
         body: &RoomChannelPermissionOverrideSetAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_PERMISSION_OVERRIDE_SET, body)
+    }
+    pub fn category_permission_override_set(
+        body: &RoomCategoryPermissionOverrideSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(
+            RoomScopedControlKind::CATEGORY_PERMISSION_OVERRIDE_SET,
+            body,
+        )
+    }
+    pub fn channel_permission_sync_set(
+        body: &RoomChannelPermissionSyncSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_PERMISSION_SYNC_SET, body)
     }
     pub fn member_purged(body: &RoomMemberPurgedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MEMBER_PURGED, body)
@@ -534,6 +549,14 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelPermissionOverrideSet)
             }
+            RoomScopedControlKind::CATEGORY_PERMISSION_OVERRIDE_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::CategoryPermissionOverrideSet)
+            }
+            RoomScopedControlKind::CHANNEL_PERMISSION_SYNC_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelPermissionSyncSet)
+            }
             RoomScopedControlKind::MEMBER_PURGED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MemberPurged),
             RoomScopedControlKind::CONTENT_PRUNED => decode_canonical_body(self.body.as_slice())
@@ -648,6 +671,11 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
         | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_) => public,
         DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => channel,
+        // ADR 0061: a category is Space-wide organisation, so its overrides
+        // are too; a channel's sync is part of that channel's own authority,
+        // beside its placement.
+        DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_) => public,
+        DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_) => channel,
         // ADR 0055 plan slice S41a: a channel's name, topic, deletion and
         // pins reach only its readers, and the Space scope never names a
         // channel; the Space's own name and deletion are Space-wide

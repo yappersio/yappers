@@ -132,6 +132,7 @@ it("gives a full report book its own short EN/TR copy", () => {
   for (const text of [en, tr]) {
     expect(reportErrorMessage({ code: "scoped_space_full" }, text)).toBe(text.spaceFull);
     expect(reportErrorMessage({ code: "scoped_send_paced" }, text)).toBe(text.paced);
+    expect(reportErrorMessage({ code: "scoped_report_target_staff" }, text)).toBe(text.staff);
     expect(reportErrorMessage({ code: "scoped_rejected" }, text)).toBe(text.error);
     expect(text.spaceFull).not.toBe(text.error);
   }

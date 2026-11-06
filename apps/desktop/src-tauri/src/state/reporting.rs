@@ -95,6 +95,7 @@ fn mapped(error: hub_app::ReportError) -> DesktopStateError {
     }
     DesktopStateError::Scoped(match error {
         E::Denied => ScopedErrorKind::Rejected,
+        E::TargetIsStaff => ScopedErrorKind::ReportTargetStaff,
         E::Store(hub_store::reporting::ReportStoreError::RateLimited) => ScopedErrorKind::SendPaced,
         E::Store(hub_store::reporting::ReportStoreError::Full) => ScopedErrorKind::SpaceFull,
         E::Codec(_) | E::Store(hub_store::reporting::ReportStoreError::Invalid) => {
