@@ -202,6 +202,11 @@
     background: var(--hub-terminal-ink);
     border: var(--hub-line-width) solid var(--hub-terminal-muted); }
   .hub-scope-voice-stage.hub-part-root { background: var(--hub-bg-window); }
+  /* A speaker in the call strip wears the stage's frame (0.0.1 test #132 follow-up): an ink
+     gap, then a 2 px paper square, the inverted edge every Threshold speaker wears. */
+  .call-strip-people > span[data-speaking] {
+    border-color: var(--hub-bg-window);
+    box-shadow: 0 0 0 var(--hub-voice-speaking-width-stage) var(--hub-voice-speaking); }
   .hub-scope-voice-stage.hub-part-top { display: none; }
   .hub-scope-voice-stage[data-crowd="few"] .hub-part-tiles {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));

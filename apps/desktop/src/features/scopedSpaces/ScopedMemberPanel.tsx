@@ -77,8 +77,6 @@ import { useMemberSearch } from "./useMemberSearch";
 import { useScopedMemberPaging } from "./scopedMemberPaging";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
-// The role line contains 48px touch controls; the virtualized row geometry must reserve it.
-const MOBILE_MEMBER_METRICS = { row: 80, head: 40, gap: 8, avatar: 32 } as const;
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
 /** Skeleton rows while the member list loads. */
 const SKELETON_ROWS = 6;
@@ -155,7 +153,7 @@ export function ScopedMemberPanel({
   const experience = effective.experience;
   const mobile = isMobileRuntime();
   const dialect = MEMBER_DIALECTS[experience];
-  const metrics = isMobileRuntime() ? MOBILE_MEMBER_METRICS : MEMBER_METRICS[experience];
+  const metrics = MEMBER_METRICS[experience];
   const accountId = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.accountId

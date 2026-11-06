@@ -2,8 +2,6 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 export type { MemberRowContext } from "./memberRowActions";
 import { personPresenceLabel, shortLastSeen } from "../../shared/presence/personPresence";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { MobileMemberRoles } from "../../mobile/MobileMemberRoles";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { useNotFriendMark } from "../../shared/ui/identity/AccountIdentity";
@@ -173,7 +171,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               />
             )}
             {(tag !== null || view.roles.length > 0 || view.mirror === true) && (
-              <MobileMemberRoles data-scope="space-members" data-part="role-chips" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
+              <span data-scope="space-members" data-part="role-chips" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
                 {tag !== null && (
                   <span data-scope="space-members" data-part="role-chip" data-role={tag.kind} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
                     {tag.label}
@@ -184,7 +182,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                     {text.mirrorBadge}
                   </span></HubTooltip>
                 )}
-                {(isMobileRuntime() ? view.roles : view.roles.slice(0, 1)).map((role) => (
+                {view.roles.slice(0, 1).map((role) => (
                   <span
                     key={role.roleId}
                     data-scope="space-members"
@@ -196,7 +194,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                     {role.name}
                   </span>
                 ))}
-                {(isMobileRuntime() ? view.roles.length > 0 : view.roles.length > 1) && (
+                {view.roles.length > 1 && (
                   <button
                     type="button"
                     data-scope="space-members"
@@ -205,10 +203,10 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                     tabIndex={tabIndex}
                     onClick={() => setRolesShown(true)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-more"
                   >
-                    +{isMobileRuntime() ? view.roles.length : view.roles.length - 1}
+                    +{view.roles.length - 1}
                   </button>
                 )}
-              </MobileMemberRoles>
+              </span>
             )}
           </span>
           <HubTooltip kind="description" content={[
