@@ -35,7 +35,7 @@ use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
-        RoomOperationId, RoomScopeId,
+        RoomOperationId,
     },
     limits::ROOM_WORD_FILTER_PAGES,
     room_category::derive_room_category_id,
@@ -130,7 +130,7 @@ enum Contribution {
     Epoch(RoomChannelId, Box<ScopedChannelKeyEpoch>),
     Denial(GovernanceDenial),
     /// ADR 0062 R3: a fix of a removed device's past.
-    DeviceFix(AccountId, DeviceId, u32, BTreeMap<RoomScopeId, u64>),
+    DeviceFix(AccountId, DeviceId, u32, super::DeviceFixRecord),
     LossRecord(RecordKey, ScopedChainCutoffs),
     Statement(RecordKey, ScopedChainCutoffs),
     Role(ScopedSpaceRole),
@@ -1418,15 +1418,30 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             }
         }
         (Action::DevicePastFixed(fix), _) if effective => {
+            let subject = super::super::subject::SubjectId::DevicePast(
+                fix.subject_account_id,
+                fix.device_id,
+                fix.device_generation,
+            );
+            let first = !ctx
+                .subject(subject)
+                .iter()
+                .any(|other| *other != node && graph.reaches(node, *other));
+            let body = graph.nodes[node].body();
             given.push(Contribution::DeviceFix(
                 fix.subject_account_id,
                 fix.device_id,
                 fix.device_generation,
-                fix.tops
-                    .as_slice()
-                    .iter()
-                    .map(|top| (top.scope_id, top.author_seq))
-                    .collect(),
+                super::DeviceFixRecord {
+                    author: (body.author_device_id, body.author_device_generation),
+                    first,
+                    tops: fix
+                        .tops
+                        .as_slice()
+                        .iter()
+                        .map(|top| (top.scope_id, (top.author_seq, top.operation_id)))
+                        .collect(),
+                },
             ));
         }
         (Action::Denial(denial), _) if effective => {

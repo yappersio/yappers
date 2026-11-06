@@ -683,10 +683,12 @@ type SpaceChain = (AccountId, DeviceId, u32);
 
 /// One effective sibling fix of a removed device's past (ADR 0062 R3): the
 /// device's Space-scope operations in its causal past, and the top it names
-/// for each of the device's chains in channel scopes, by scope id.
+/// for each of the device's chains (the Space's included), by scope id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ScopedDeviceFix {
-    space_past: BTreeSet<RoomOperationId>,
+    /// The other fixes of the same device in this fix's causal past: a fix
+    /// that had seen one keeps nothing new (C1).
+    past_fixes: BTreeSet<RoomOperationId>,
     tops: BTreeMap<hub_core::ids::RoomScopeId, RoomOperationId>,
 }
 
@@ -1383,14 +1385,21 @@ impl ScopedSpaceState {
         Err(unowned)
     }
 
-    /// Whether the denial at `place` faces `account` as the Space's owner
+    /// Whether the record at `place` faces `account` as the Space's owner
     /// (ADR 0055 plan slice S38), judged against the chain the fold knows:
-    /// `account` owns the latest link the denial had seen, or a later one
-    /// that had not seen the denial under an incarnation the denial had seen
-    /// -- a denial from a chain that never saw a transfer to its subject
-    /// meets the new owner all the same, while one that had not seen the new
-    /// owner's incarnation races it as it races any join.
-    fn owner_facing(&self, place: &ScopedSpacePlace, account: AccountId) -> bool {
+    /// `account` owns the latest link the record had seen, or a later one
+    /// that had not seen the record -- a record from a chain that never saw
+    /// a transfer to its subject meets the new owner all the same -- unless
+    /// the record is a denial by `denier` racing that link's handover: one
+    /// that had not seen the new owner's incarnation, signed no later than
+    /// it and not by the transfer's own author, races that incarnation as
+    /// it races any join (the subject model's `races_handover`).
+    fn owner_facing(
+        &self,
+        place: &ScopedSpacePlace,
+        account: AccountId,
+        denier: Option<AccountId>,
+    ) -> bool {
         let chain = self.ownership_chain(self.known_transfers());
         let seen = chain
             .iter()
@@ -1410,14 +1419,19 @@ impl ScopedSpaceState {
                         .is_none_or(|link_place| !link_place.has_seen(place))
             })
             .any(|(index, link)| {
-                link.owner == account
-                    && (index == seen
-                        || self
-                            .admitted
-                            .get(&link.membership_operation_id)
-                            .is_some_and(|membership| {
-                                place.has_seen_operation(&membership.unsigned.id_body)
-                            }))
+                let races = |denier: AccountId| {
+                    let (Some(membership), Some(transfer)) = (
+                        self.admitted.get(&link.membership_operation_id),
+                        self.admitted.get(&link.record),
+                    ) else {
+                        return false;
+                    };
+                    let membership = &membership.unsigned.id_body;
+                    denier != transfer.unsigned.id_body.author_account_id
+                        && !place.has_seen_operation(membership)
+                        && place.created_at_ms <= membership.created_at_ms
+                };
+                link.owner == account && (index == seen || !denier.is_some_and(races))
             })
     }
 
@@ -3269,7 +3283,6 @@ pub fn authorize_scoped_operation(
         .causal_parents
         .as_slice()
         .iter()
-        .chain(body.previous_operation_id.as_ref())
         .filter_map(|parent| state.admitted.get(parent))
         .any(|parent| parent.unsigned.id_body.created_at_ms > floor);
     if dated_before_parent {
@@ -3307,36 +3320,44 @@ fn device_past(
         return None;
     }
     let device = space_chain(body);
-    let fixes: Vec<&ScopedDeviceFix> = state
+    let fixes: BTreeMap<RoomOperationId, &ScopedDeviceFix> = state
         .device_fixes
         .get(&device)
         .into_iter()
         .chain(state.enforced.device_fixes.get(&device))
-        .flat_map(BTreeMap::values)
+        .flat_map(|fixes| fixes.iter().map(|(id, fix)| (*id, fix)))
         .collect();
     if fixes.is_empty() {
         return None;
     }
-    let operation_id = operation.unsigned.operation_id;
-    let kept = if body.scope.channel_id.is_none() {
-        fixes
-            .iter()
-            .any(|fix| fix.space_past.contains(&operation_id))
-    } else {
-        let scope_id = hub_core::room_scope::derive_room_scope_id(&body.scope).ok()?;
-        fixes.iter().any(|fix| {
-            fix.tops.get(&scope_id).is_some_and(|top| {
-                *top == operation_id
-                    || state
-                        .admitted
-                        .get(top)
-                        .is_some_and(|top| causal_past(state, top).contains(&operation_id))
-            })
-        })
+    let cut = ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked);
+    let Ok(scope_id) = hub_core::room_scope::derive_room_scope_id(&body.scope) else {
+        return Some(cut);
     };
-    (!kept).then_some(ScopedAuthorization::NoEffect(
-        ScopedRejectReason::DeviceRevoked,
-    ))
+    let operation_id = operation.unsigned.operation_id;
+    let kept = fixes
+        .values()
+        .filter(|fix| !fix.past_fixes.iter().any(|seen| fixes.contains_key(seen)))
+        .any(|fix| {
+            fix.tops.get(&scope_id).is_some_and(|top| {
+                let mut current = state.admitted.get(top);
+                while let Some(at) = current {
+                    if at.unsigned.operation_id == operation_id {
+                        return true;
+                    }
+                    if at.unsigned.id_body.author_seq <= body.author_seq {
+                        return false;
+                    }
+                    current = at
+                        .unsigned
+                        .id_body
+                        .previous_operation_id
+                        .and_then(|previous| state.admitted.get(&previous));
+                }
+                *top == operation_id
+            })
+        });
+    (!kept).then_some(cut)
 }
 
 fn authorize_governance(
@@ -3388,10 +3409,28 @@ fn authorize_governance(
     }
     match decoded {
         DecodedRoomScopedControlAction::DevicePastFixed(_) => {
-            if validate_device_past_fixed_context(operation).is_ok() {
-                ScopedAuthorization::Admit
+            if validate_device_past_fixed_context(operation).is_err() {
+                return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDevicePastFix);
+            }
+            // H1: a fix authored by a device a fix in its causal past
+            // fixed -- a removed device -- has no effect.
+            let author = space_chain(&operation.unsigned.id_body);
+            let past = causal_past(state, operation);
+            let author_removed = state.admitted.values().any(|other| {
+                other.unsigned.operation_id != operation.unsigned.operation_id
+                    && past.contains(&other.unsigned.operation_id)
+                    && matches!(
+                        decode_room_scoped_control_action(other),
+                        Ok(DecodedRoomScopedControlAction::DevicePastFixed(fix))
+                            if (fix.subject_account_id, fix.device_id, fix.device_generation)
+                                == author
+                    )
+                    && validate_device_past_fixed_context(other).is_ok()
+            });
+            if author_removed {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked)
             } else {
-                ScopedAuthorization::Reject(ScopedRejectReason::InvalidDevicePastFix)
+                ScopedAuthorization::Admit
             }
         }
         DecodedRoomScopedControlAction::SpaceCreated(_) => {
@@ -4791,7 +4830,7 @@ fn authorize_member_purged(
         return verdict;
     }
     let place = ScopedSpacePlace::of(state, operation);
-    if state.owner_facing(&place, action.subject_account_id) {
+    if state.owner_facing(&place, action.subject_account_id, None) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBePurged);
     }
     let by_owner = state.owned_link(operation).is_ok();
@@ -6744,7 +6783,11 @@ fn authorize_denial(
     let owner = if action.kind == RoomScopedDenialKind::MEMBER_LEFT {
         state.owner_seen_at(&place) == Some(action.subject_account_id)
     } else {
-        state.owner_facing(&place, action.subject_account_id)
+        state.owner_facing(
+            &place,
+            action.subject_account_id,
+            Some(body.author_account_id),
+        )
     };
     if owner {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeDenied);
@@ -6969,7 +7012,7 @@ fn authorize_role_assigned(
         return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
     }
     let by_owner = state.owned_link(operation).is_ok();
-    if !by_owner && state.owner_facing(&place, subject) {
+    if !by_owner && state.owner_facing(&place, subject, None) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     if !by_owner && !author_is_admin(state, operation) && admin_seen_at(state, &place, subject) {
@@ -7013,7 +7056,7 @@ fn authorize_role_unassigned(
     let by_owner = state.owned_link(operation).is_ok();
     if verdict == ScopedAuthorization::Admit
         && !by_owner
-        && (state.owner_facing(&place, grant.account_id)
+        && (state.owner_facing(&place, grant.account_id, None)
             || (!author_is_admin(state, operation)
                 && admin_seen_at(state, &place, grant.account_id)))
     {
@@ -7989,15 +8032,12 @@ fn apply_admitted_governance(
     match decoded {
         DecodedRoomScopedControlAction::DevicePastFixed(fix) => {
             let device = (fix.subject_account_id, fix.device_id, fix.device_generation);
-            let space_past = causal_past(state, operation)
-                .into_iter()
-                .filter(|ancestor_id| {
-                    state.admitted.get(ancestor_id).is_some_and(|ancestor| {
-                        let ancestor = &ancestor.unsigned.id_body;
-                        ancestor.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
-                            && space_chain(ancestor) == device
-                    })
-                })
+            let known = state.device_fixes.get(&device).cloned().unwrap_or_default();
+            let past = causal_past(state, operation);
+            let past_fixes = known
+                .keys()
+                .filter(|other| past.contains(*other))
+                .copied()
                 .collect();
             let tops = fix
                 .tops
@@ -8009,7 +8049,7 @@ fn apply_admitted_governance(
                 .device_fixes
                 .entry(device)
                 .or_default()
-                .insert(operation_id, ScopedDeviceFix { space_past, tops });
+                .insert(operation_id, ScopedDeviceFix { past_fixes, tops });
         }
         DecodedRoomScopedControlAction::JoinLinkCreated(link) => {
             state

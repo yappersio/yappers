@@ -30,7 +30,7 @@ use hub_core::{
 
 use super::{
     FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait, checkpoint,
-    cuts::{Cuts, Precedence, named_precedence, ownership_of},
+    cuts::{Cuts, Precedence, named_precedence, ownership_of, races_handover},
     graph::{Derived, Graph, Node, NodeId, Presence, Watch},
     member_count::{
         EndedIncarnations, Incarnation, MemberBranch, MemberFrontierView, MemberSummary,
@@ -1580,15 +1580,17 @@ impl<'a> Ctx<'a> {
     /// Whether `node`, a denial, faces `account` as the Space's owner (plan
     /// slice S38), judged against the ownership chain: `account` owns the
     /// latest link the denial had seen, or a later one whose frontier does
-    /// not hold the denial and whose incarnation the denial had seen -- a
-    /// denial from a chain that never saw a transfer to its subject meets
-    /// the new owner all the same, while one a later transfer had seen was
-    /// judged by that transfer. A denial that had not seen the incarnation a
-    /// transfer hands the Space over under races that incarnation as it
-    /// races any join (see [`Ctx::join_standing`]), and the transfer rests
-    /// on it: judging the denial by that transfer would let the transfer
-    /// keep alive the very incarnation it rests on, a cycle two devices may
-    /// settle apart.
+    /// not hold the denial and whose handover the denial does not race (see
+    /// [`races_handover`]) -- a denial from a chain that never saw a
+    /// transfer to its subject meets the new owner all the same, while one a
+    /// later transfer had seen was judged by that transfer. A denial racing
+    /// the handover races the incarnation it rests on as it races any join
+    /// (see [`Ctx::join_standing`]) and cuts the transfer instead; judging it
+    /// by that transfer would let the transfer keep alive the very
+    /// incarnation it rests on, a cycle two devices may settle apart. Any
+    /// other denial is kept from that incarnation instead (see
+    /// [`Ctx::handover_shields`]), so neither a later-signed denial nor one
+    /// by the transfer's own author, the ex-owner, voids a handover.
     fn owner_facing(&self, node: NodeId, account: AccountId) -> bool {
         let chain = self.ownership_chain();
         let seen = chain
@@ -1605,11 +1607,12 @@ impl<'a> Ctx<'a> {
             .take_while(|(index, link)| *index == seen || !self.frontier_contains(**link, node))
             .any(|(index, link)| {
                 ownership_of(self.graph, *link).is_some_and(|(owner, membership)| {
+                    // The incarnation's arrival changes whether the
+                    // denial races the handover.
                     owner == account
                         && (index == seen
-                            || self
-                                .lookup(membership)
-                                .is_some_and(|membership| self.seen_by(node, membership)))
+                            || (self.lookup(membership).is_some()
+                                && !races_handover(self.graph, node, *link)))
                 })
             })
     }
@@ -2806,11 +2809,20 @@ impl<'a> Ctx<'a> {
         // ADR 0062 R4: a record is never dated before a parent it names, beyond
         // the future-dated slack: a backdated record cannot name what came
         // after its claimed time.
+        // The author's own previous operation is exempt (H4): a clock that
+        // stepped back never wedges its own chain.
         let floor = record.body().created_at_ms.saturating_add(FUTURE_DATED_MS);
-        if record.parents().into_iter().any(|parent| {
-            self.lookup(parent)
-                .is_some_and(|parent| self.record(parent).body().created_at_ms > floor)
-        }) {
+        if record
+            .body()
+            .causal_parents
+            .as_slice()
+            .iter()
+            .copied()
+            .any(|parent| {
+                self.lookup(parent)
+                    .is_some_and(|parent| self.record(parent).body().created_at_ms > floor)
+            })
+        {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
         }
         // A held parent is stored, and its record in a channel may itself
@@ -2890,17 +2902,30 @@ impl<'a> Ctx<'a> {
 
     /// How the fixes of a removed author device's past judge a record that
     /// would otherwise be effective (ADR 0062 R3): `None` while no fix of its
-    /// device has effect, or one keeps it. In the Space scope a fix keeps
-    /// what its own causal past holds (a fix is no loss: it takes nothing
-    /// from its account, and has no frontier); in a channel's scope, what the top it
-    /// names for that scope is or rests on. Never held: a record no fix keeps
-    /// has no effect, so nothing waits on a statement.
+    /// device has effect, or one keeps it. A fix keeps, in each scope, the
+    /// top it names there and that top's predecessors on the device's own
+    /// chain; a scope it names no top for keeps nothing (fail-closed). Only a
+    /// device's first fixes count: one that had seen another fix of the same
+    /// device keeps nothing new (C1). A fix whose own author device a fix in
+    /// its causal past fixed -- a removed device -- has no effect (H1). Never
+    /// held.
     fn device_past(&self, node: NodeId) -> Option<GovernanceVerdict> {
         let record = self.record(node);
-        if matches!(record.action, Action::DevicePastFixed(_)) {
-            return None;
-        }
         let body = record.body();
+        let cut = no_effect(ScopedRejectReason::DeviceRevoked);
+        if matches!(record.action, Action::DevicePastFixed(_)) {
+            let author = SubjectId::DevicePast(
+                body.author_account_id,
+                body.author_device_id,
+                body.author_device_generation,
+            );
+            let author_removed = self.subject(author).iter().any(|other| {
+                *other != node
+                    && self.graph.reaches(node, *other)
+                    && validate_device_past_fixed_context(&self.record(*other).operation).is_ok()
+            });
+            return author_removed.then_some(cut);
+        }
         let subject = SubjectId::DevicePast(
             body.author_account_id,
             body.author_device_id,
@@ -2913,24 +2938,45 @@ impl<'a> Ctx<'a> {
         if fixes.is_empty() {
             return None;
         }
-        let kept = if record.channel().is_none() {
-            fixes.iter().any(|fix| self.graph.reaches(*fix, node))
-        } else {
-            let scope_id = derive_room_scope_id(&body.scope).ok()?;
-            fixes.iter().any(|fix| {
+        let Ok(scope_id) = derive_room_scope_id(&body.scope) else {
+            return Some(cut);
+        };
+        let kept = fixes
+            .iter()
+            .filter(|fix| {
+                !fixes
+                    .iter()
+                    .any(|other| other != *fix && self.graph.reaches(**fix, *other))
+            })
+            .any(|fix| {
                 let Action::DevicePastFixed(action) = &self.record(*fix).action else {
                     return false;
                 };
-                let Some(top) = action.top(scope_id) else {
-                    return false;
-                };
-                top.operation_id == record.id()
-                    || self
-                        .lookup(top.operation_id)
-                        .is_some_and(|top| self.graph.reaches(top, node))
-            })
-        };
-        (!kept).then(|| no_effect(ScopedRejectReason::DeviceRevoked))
+                action.top(scope_id).is_some_and(|top| {
+                    top.operation_id == record.id() || self.on_chain_below(top.operation_id, node)
+                })
+            });
+        (!kept).then_some(cut)
+    }
+
+    /// Whether `node` lies on the device chain below the record `top`,
+    /// walking `previous_operation_id` links down to `node`'s position.
+    fn on_chain_below(&self, top: RoomOperationId, node: NodeId) -> bool {
+        let seq = self.record(node).body().author_seq;
+        let mut current = self.lookup(top);
+        while let Some(at) = current {
+            if at == node {
+                return true;
+            }
+            let body = self.record(at).body();
+            if body.author_seq <= seq {
+                return false;
+            }
+            current = body
+                .previous_operation_id
+                .and_then(|previous| self.lookup(previous));
+        }
+        false
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -3559,7 +3605,8 @@ impl<'a> Ctx<'a> {
         let subject = SubjectId::Member(account);
         let (mut stale, mut banned) = (false, false);
         for denial in self.denials_of(account) {
-            if self.frontier_contains(denial, node) {
+            if self.frontier_contains(denial, node) || self.handover_shields(node, account, denial)
+            {
                 continue;
             }
             if !self.dominates(invite, subject, denial) {
@@ -3587,6 +3634,27 @@ impl<'a> Ctx<'a> {
             return Err(no_effect(ScopedRejectReason::StaleInviteAfterDenial));
         }
         Ok(())
+    }
+
+    /// Whether a transfer to `account` under `node`, its acceptance, keeps
+    /// `denial` from judging `node` (plan slice S38): a transfer claiming
+    /// the ownership that had not seen the denial, which the denial does not
+    /// race (see [`races_handover`]). Such a denial meets the transfer's new
+    /// owner instead (see [`Ctx::owner_facing`]), so it never voids the
+    /// incarnation the handover rests on -- the two judged apart would let
+    /// either keep the other alive. It reads no verdict.
+    fn handover_shields(&self, node: NodeId, account: AccountId, denial: NodeId) -> bool {
+        let node_id = self.record(node).id();
+        self.subject(OWNER).iter().any(|transfer| {
+            matches!(
+                &self.record(*transfer).action,
+                Action::OwnershipTransferred(handover)
+                    if handover.new_owner_account_id == account
+                        && handover.new_owner_membership_operation_id == node_id
+            ) && self.claims_ownership(*transfer)
+                && !self.frontier_contains(*transfer, denial)
+                && !races_handover(self.graph, denial, *transfer)
+        })
     }
 
     /// A record's place in the conflict order (ADR 0055 design section 3.1.4):

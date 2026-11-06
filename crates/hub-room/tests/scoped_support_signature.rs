@@ -312,3 +312,61 @@ fn forged_historical_manifest_cannot_enter_accepted_authority() {
         .is_err()
     );
 }
+
+/// A fix of `fixed`'s past signed by `key` under `manifest`, a governance record with an empty
+/// header.
+fn device_past_fix(
+    f: &Fixture,
+    key: &DeviceKeyBundle,
+    manifest: ManifestId,
+    fixed: &DeviceKeyBundle,
+) -> SignedRoomScopedOperation {
+    use hub_core::{
+        codec::encode_canonical_body,
+        room_scoped_control::{RoomDevicePastFixedAction, RoomScopedControlAction},
+        room_scoped_governance::{GovernanceHeader, GovernanceRecord},
+    };
+    let action = RoomDevicePastFixedAction {
+        version: WireVersion::new(),
+        subject_account_id: f.root.account_id(),
+        device_id: fixed.device_id(),
+        device_generation: fixed.generation(),
+        tops: BoundedVec::new(vec![]).unwrap(),
+        ext: Default::default(),
+    };
+    let record = GovernanceRecord {
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![]).unwrap(),
+        },
+        action: RoomScopedControlAction::device_past_fixed(&action).unwrap(),
+    };
+    f.signed(
+        key,
+        manifest,
+        encode_canonical_body(&record).unwrap(),
+        1_000,
+    )
+}
+
+/// ADR 0062 H1: a fix of a removed device's past passes provenance only when its own author
+/// device is not removed, so a removed device never covers another.
+#[test]
+fn a_removed_device_never_fixes_a_past() {
+    let f = Fixture::removed_at(5_000);
+    let authority = f.authority(ROOM, true);
+    let sibling = device(6, 1);
+    let honest = device_past_fix(&f, &sibling, f.current.manifest_id, &f.first);
+    hub_room::verify_device_past_fix_provenance(&honest, &authority).unwrap();
+    let cover = device_past_fix(&f, &f.first, f.historical.manifest_id, &f.first);
+    assert_eq!(
+        hub_room::verify_device_past_fix_provenance(&cover, &authority),
+        Err(ScopedSupportSignatureError::DevicePastFixByRemovedDevice)
+    );
+    let active = device_past_fix(&f, &f.first, f.historical.manifest_id, &sibling);
+    assert_eq!(
+        hub_room::verify_device_past_fix_provenance(&active, &authority),
+        Err(ScopedSupportSignatureError::DevicePastFixOfActiveDevice)
+    );
+}

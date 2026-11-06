@@ -4350,24 +4350,101 @@ fn a_kick_racing_a_rejoin_voids_the_transfer_under_it_in_every_order() {
 }
 
 /// The same race with the kick signed by the owner's other device while
-/// members cannot kick: the transfer takes the kick's ownership, and the
-/// kick, through the rejoin, the transfer's incarnation -- a cycle of cuts
-/// ranking settles in every order, voiding both at the owner's precedence,
-/// so the rejoin stands and the founder keeps the Space.
+/// members cannot kick: the transfer takes the kick's ownership, so the
+/// kick races no handover (security review r2, H3). The transfer keeps the
+/// rejoin it rests on from the kick, which meets the new owner instead, in
+/// every order -- no cycle of cuts forms, and the ex-owner cannot keep the
+/// Space by a concurrent kick.
 #[test]
-fn an_owner_kick_racing_its_own_transfer_under_a_rejoin_is_ranked() {
+fn an_owner_kick_racing_its_own_transfer_under_a_rejoin_meets_the_new_owner() {
     let cast = cast();
     let bits = member_bits().difference(RoomPermissions::KICK);
     let mut story = Story::new(&cast, 48, bits);
     let (kick, rejoin, transfer) = kick_racing_a_transfer_under_a_rejoin(&mut story, 1);
     let evaluator = assert_order_independent(&story, 48);
     assert_late_arrivals_settle_alike(&story, &[kick, transfer]);
-    assert_eq!(evaluator.cut_component_size(kick), 2);
-    assert_eq!(evaluator.cut_component_size(transfer), 2);
-    assert!(!verdict(&evaluator, kick).is_effective());
-    assert!(!verdict(&evaluator, transfer).is_effective());
+    assert_eq!(evaluator.cut_component_size(kick), 1);
+    assert_eq!(evaluator.cut_component_size(transfer), 1);
+    assert_eq!(
+        verdict(&evaluator, kick),
+        no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+    );
     assert_eq!(verdict(&evaluator, rejoin), GovernanceVerdict::Effective);
-    assert_eq!(evaluator.owner(), Some(OWNER));
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+}
+
+/// Security review r2, H3: once the Space is handed to MEMBER, the old
+/// owner's other device signs a ban of MEMBER naming only the genesis --
+/// from before MEMBER's incarnation -- and dated after the transfer. It
+/// races no handover: the ex-owner's ownership is the one the transfer
+/// took, and it is signed after the incarnation. So it meets the new
+/// owner, and the transfer stands, in every order.
+#[test]
+fn the_ex_owner_cannot_reclaim_the_space_by_a_backdated_denial() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 49, member_bits());
+    let (member, third) = join_both(&mut story);
+    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let genesis = story.genesis;
+    let ban = story.deny(
+        1,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        MEMBER,
+        None,
+        vec![genesis],
+    );
+    let evaluator = assert_order_independent(&story, 49);
+    assert_late_arrivals_settle_alike(&story, &[ban, transfer]);
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, ban),
+        no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+    );
+    assert_eq!(verdict(&evaluator, member), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.cut_component_size(transfer), 1);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
+}
+
+/// Security review r2, H3: an Admin cannot void a settled transfer either.
+/// THIRD, appointed before MEMBER joins, bans MEMBER naming only its own
+/// appointment -- from before MEMBER's incarnation -- signed after MEMBER's
+/// acceptance. Signed later, it raced neither the join nor the handover:
+/// the transfer keeps the incarnation from it, and it meets the new owner.
+#[test]
+fn an_admin_cannot_void_a_settled_transfer_by_a_backdated_denial() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 50, member_bits());
+    let genesis = story.genesis;
+    let invite_third = story.invite(0, THIRD, vec![genesis]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+    let appointment = story.appoint(0, THIRD, third, vec![third]);
+    let invite_member = story.invite(0, MEMBER, vec![appointment]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let transfer = story.transfer(0, MEMBER, member, vec![member]);
+    let ban = story.deny(
+        4,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        MEMBER,
+        None,
+        vec![appointment],
+    );
+    let evaluator = assert_order_independent(&story, 50);
+    assert_late_arrivals_settle_alike(&story, &[ban, transfer]);
+    assert_eq!(
+        verdict(&evaluator, appointment),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, ban),
+        no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+    );
+    assert_eq!(verdict(&evaluator, member), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.cut_component_size(transfer), 1);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
 }
 
 /// The random owners history of seed 10, where a kick raced a transfer

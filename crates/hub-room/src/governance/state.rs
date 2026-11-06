@@ -112,6 +112,16 @@ impl Member {
 /// A fix of a removed device's past: the device, its generation and the fix's own id.
 type DeviceFixKey = (DeviceId, u32, RoomOperationId);
 
+/// One effective fix of a removed device's past (ADR 0062 R3): the device that authored it,
+/// whether it is a first fix -- one that had seen no other fix of the device, the only kind that
+/// keeps anything (C1) -- and the top it names per chain scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DeviceFixRecord {
+    pub(super) author: (DeviceId, u32),
+    pub(super) first: bool,
+    pub(super) tops: BTreeMap<RoomScopeId, (u64, RoomOperationId)>,
+}
+
 /// One channel's effective records of one loss for one subject: their ids
 /// and their cutoffs, intersected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +289,7 @@ pub struct GovernanceState {
     account_denials: Sharded<AccountId, BTreeSet<RoomOperationId>>,
     /// ADR 0062 R3: each account's effective fixes of its removed devices' pasts, by (device,
     /// generation, fix) to the position each names per chain scope.
-    device_fixes: Sharded<AccountId, BTreeMap<DeviceFixKey, BTreeMap<RoomScopeId, u64>>>,
+    device_fixes: Sharded<AccountId, BTreeMap<DeviceFixKey, DeviceFixRecord>>,
     records: Sharded<(RoomOperationId, RoomChannelId, AccountId), LossRecords>,
     roles: Sharded<RoomOperationId, ScopedSpaceRole>,
     /// Each effective epoch, to its effective announcements.
@@ -698,14 +708,20 @@ impl GovernanceState {
             );
         }
         for (account_id, fixes) in self.device_fixes.iter() {
-            for ((device_id, generation, fix_id), tops) in fixes {
+            for ((device_id, generation, fix_id), fix) in fixes {
                 let mut entry = CheckpointEntry::new(row::DEVICE_FIX)
                     .id(fix_id.as_bytes())
                     .id(account_id.as_bytes())
                     .id(device_id.as_bytes())
-                    .u32(*generation);
-                for (scope_id, seq) in tops {
-                    entry = entry.bytes(scope_id.as_bytes()).u64(*seq);
+                    .u32(*generation)
+                    .id(fix.author.0.as_bytes())
+                    .u32(fix.author.1)
+                    .u32(u32::from(fix.first));
+                for (scope_id, (seq, top)) in &fix.tops {
+                    entry = entry
+                        .bytes(scope_id.as_bytes())
+                        .u64(*seq)
+                        .id(top.as_bytes());
                 }
                 push(entry);
             }
@@ -1363,10 +1379,10 @@ impl GovernanceState {
         self.bans.get(&account_id).into_iter().flatten().copied()
     }
 
-    /// ADR 0062 R3: the highest position any effective fix of the past of `account_id`'s
+    /// ADR 0062 R3: the highest position any effective first fix of the past of `account_id`'s
     /// removed `device_id` at `device_generation` names for its chain in `scope_id`: `None`
     /// while no fix of that device has effect, `Some(0)` when fixes have effect but none names
-    /// the chain.
+    /// the chain (fail-closed). A later fix keeps nothing new (C1).
     #[must_use]
     pub fn device_fixed_top(
         &self,
@@ -1378,14 +1394,55 @@ impl GovernanceState {
         let fixes = self.device_fixes.get(&account_id)?;
         let mut fixed = false;
         let mut top = 0;
-        for ((device, generation, _), tops) in fixes {
+        for ((device, generation, _), fix) in fixes {
             if (*device, *generation) != (device_id, device_generation) {
                 continue;
             }
             fixed = true;
-            top = top.max(tops.get(&scope_id).copied().unwrap_or(0));
+            if fix.first {
+                top = top.max(fix.tops.get(&scope_id).map_or(0, |(seq, _)| *seq));
+            }
         }
         fixed.then_some(top)
+    }
+
+    /// Whether an effective fix of `account_id`'s removed `device_id` at `device_generation` --
+    /// a first one when `first_only` -- names `operation_id` as a chain top (ADR 0062 H5): such
+    /// a record is never refused.
+    #[must_use]
+    pub fn device_fix_names(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+        operation_id: RoomOperationId,
+        first_only: bool,
+    ) -> bool {
+        self.device_fixes.get(&account_id).is_some_and(|fixes| {
+            fixes.iter().any(|((device, generation, _), fix)| {
+                (*device, *generation) == (device_id, device_generation)
+                    && (fix.first || !first_only)
+                    && fix.tops.values().any(|(_, top)| *top == operation_id)
+            })
+        })
+    }
+
+    /// Whether `author` (a device and generation) authored an effective fix of
+    /// `account_id`'s removed `device_id` at `device_generation`: the persistent memo of fix
+    /// authoring (ADR 0062 C1).
+    #[must_use]
+    pub fn device_fixed_by(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+        author: (DeviceId, u32),
+    ) -> bool {
+        self.device_fixes.get(&account_id).is_some_and(|fixes| {
+            fixes.iter().any(|((device, generation, _), fix)| {
+                (*device, *generation) == (device_id, device_generation) && fix.author == author
+            })
+        })
     }
 
     /// Whether an effective fix of the past of `account_id`'s removed `device_id` at

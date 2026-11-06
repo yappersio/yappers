@@ -132,7 +132,9 @@ pub fn verify_signed_before_device_removal(
 }
 
 /// ADR 0062 R3: a sibling's fix of a removed device's past names a device its author's account
-/// removed, as `authority` holds the account's governance. Every other operation passes.
+/// removed, as `authority` holds the account's governance, and its own author device is not
+/// removed there (H1): a removed device never fixes another's past. Every other operation
+/// passes.
 pub fn verify_device_past_fix_provenance(
     operation: &SignedRoomScopedOperation,
     authority: &AcceptedRoomAccountAuthority,
@@ -150,6 +152,13 @@ pub fn verify_device_past_fix_provenance(
         .is_none()
     {
         return Err(ScopedSupportSignatureError::DevicePastFixOfActiveDevice);
+    }
+    let body = &operation.unsigned.id_body;
+    if authority
+        .device_removed_at(body.author_device_id, body.author_device_generation)
+        .is_some()
+    {
+        return Err(ScopedSupportSignatureError::DevicePastFixByRemovedDevice);
     }
     Ok(())
 }
@@ -177,4 +186,7 @@ pub enum ScopedSupportSignatureError {
     /// ADR 0062 R3: a past fix names a device its account did not remove.
     #[error("a past fix names a device its account did not remove")]
     DevicePastFixOfActiveDevice,
+    /// ADR 0062 H1: a past fix signed by a device its account removed.
+    #[error("a past fix is signed by a removed device")]
+    DevicePastFixByRemovedDevice,
 }
