@@ -21,17 +21,16 @@ async function loadArt(): Promise<ArtKit> {
 }
 
 async function loadPortals(): Promise<PortalKit> {
-  const [space, quick, handoff, peer, accent] = await Promise.all([
-    import("./portal/spacePortal"),
-    import("./portal/quickPortal"),
-    import("./portal/handoff"),
+  const [fade, peer, accent] = await Promise.all([
+    import("./portal/fade"),
     import("./portal/peerAccent"),
     import("./portal/switchAccent"),
   ]);
+  // Every travel is the same calm fade (0.0.1 test #124): no art moves.
   return {
-    spacePortal: space.spacePortal,
-    quickPortal: quick.quickPortal,
-    handoff: handoff.handoff,
+    spacePortal: fade.fadeTravel,
+    quickPortal: fade.fadeTravel,
+    handoff: fade.fadeTravel,
     peerAccent: peer.peerAccent,
     switchAccent: accent.switchAccent,
   };

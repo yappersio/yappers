@@ -120,8 +120,6 @@
       linear-gradient(#000 0 0);
   --hub-paint-skins-shell-horizon-38: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
   --hub-paint-skins-shell-horizon-39: linear-gradient(180deg, transparent, rgba(6, 14, 32, 0.78));
-  --hub-paint-skins-shell-horizon-40: linear-gradient(90deg, transparent 0, #000 92px);
-  --hub-paint-skins-shell-horizon-41: linear-gradient(270deg, transparent 0, #000 92px);
   --hub-paint-skins-shell-pixel-42: linear-gradient(#000 0 0) top / 100% calc(100% - 24px) no-repeat,
     linear-gradient(#000 0 0) left bottom 20px / 100% 4px no-repeat,
     repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 12px / 8px 8px repeat-x,
