@@ -107,7 +107,12 @@ export function FriendRequestModal({
         const copy = messages.people.requestNotice[notice];
         toast.show({ tone: "warning", title: copy.title, description: copy.detail, duration: REQUEST_NOTICE_MS,
           owner: "friend-request" });
+      } else {
+        toast.show({ tone: "positive", title: messages.people.requestSent, owner: "friend-request" });
       }
+      // The dialog is locked while the request runs: it closes as completed, as the other locked
+      // modals do; a user close is refused while locked and left it open (0.0.1 test #117).
+      operation.complete();
       onClose();
     } catch (error) {
       const current = peopleSessionStore.getState();

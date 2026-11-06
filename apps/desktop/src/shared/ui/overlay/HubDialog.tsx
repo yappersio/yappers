@@ -271,6 +271,12 @@ function DialogSurface({
     for (const notice of routedRef.current) adoptToast(notice.id, notice.options);
     setRouted(() => []);
   }, [closing, routed]);
+  // A dialog whose owner unmounts it at once (a Utility Layer modal its operation closed) plays no
+  // exit: its notices reach the deck as it goes (0.0.1 test #117, the friend request's toast).
+  useLayoutEffect(() => () => {
+    for (const notice of routedRef.current) adoptToast(notice.id, notice.options);
+    routedRef.current = [];
+  }, []);
 
   return (
     <div

@@ -88,6 +88,7 @@ export const peopleMessages = {
     },
   },
   sendRequest: "Send request",
+  requestSent: "Request sent",
   sendingRequest: "Sending…",
   requestSources: {
     groupTitle: "Friend requests",
