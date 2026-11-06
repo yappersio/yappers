@@ -170,6 +170,28 @@ pub struct StreamSettingsInput {
     source: SourceDto,
 }
 
+/// The encoder a share runs on, as the page reports it for the log (test 0.0.1 #47): its codec
+/// string, whether it was asked to run in hardware, and whether it makes two temporal layers.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EncoderReportInput {
+    codec_string: String,
+    hardware: bool,
+    temporal_layers: bool,
+}
+
+impl EncoderReportInput {
+    /// Logs the encoder a share goes live on.
+    pub fn log(&self) {
+        tracing::info!(
+            codec = %self.codec_string,
+            hardware = self.hardware,
+            temporal_layers = self.temporal_layers,
+            "screen share: the page encodes"
+        );
+    }
+}
+
 /// What going live, or changing a live share, asks for.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

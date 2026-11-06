@@ -107,10 +107,12 @@ impl AndroidNativeStreams {
             io,
             control,
             selected: hub_audio_platform::SelectedAudioDevices {
-                input_device_id: selection
-                    .input_device_id
-                    .clone()
-                    .unwrap_or_else(|| "android-communication-input".to_owned()),
+                input_device_id: Some(
+                    selection
+                        .input_device_id
+                        .clone()
+                        .unwrap_or_else(|| "android-communication-input".to_owned()),
+                ),
                 output_device_id: selection
                     .output_device_id
                     .clone()

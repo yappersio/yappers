@@ -46,14 +46,13 @@ describe("WebKit camera frames", () => {
     await failed;
     expect(video.remove).toHaveBeenCalledOnce();
   });
-  it("creates frames only for demand and caps capture to 15 fps", async () => {
+  it("creates frames only for demand, at the camera's own rate", async () => {
     const { reader, video, frames, frame } = setup();
     expect(video.requestVideoFrameCallback).not.toHaveBeenCalled();
     const first = reader.read(); await Promise.resolve(); frame(0); await first;
     frame(80); expect(frames).toHaveLength(1);
-    const second = reader.read(); await Promise.resolve(); frame(20); expect(frames).toHaveLength(1);
-    frame(70); await second;
-    expect(frames).toEqual([{ timestamp: 0 }, { timestamp: 70_000 }]);
+    const second = reader.read(); await Promise.resolve(); frame(33); await second;
+    expect(frames).toEqual([{ timestamp: 0 }, { timestamp: 33_000 }]);
     await reader.cancel();
   });
   it("cancels pending callbacks and detaches video without stopping the caller's track", async () => {

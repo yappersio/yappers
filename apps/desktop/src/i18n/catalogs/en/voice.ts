@@ -21,6 +21,8 @@ export const voiceMessages = {
   previousCameras: "Previous",
   nextCameras: "Next",
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  cameraFocus: (name: string) => `Enlarge ${name}'s camera`,
+  cameraUnfocus: (name: string) => `Shrink ${name}'s camera`,
   callPeople: (count: number) =>
     count === 1 ? "1 person in this call" : `${count} people in this call`,
 
@@ -144,6 +146,9 @@ export const voiceMessages = {
   inputDevice: "Input device",
   outputDevice: "Output device",
   systemDefault: "System default",
+  systemDefaultIs: (name: string) => `System default · ${name}`,
+  systemDefaultNoMicrophone: "System default · no microphone",
+  noMicrophone: "No microphone",
   defaultDevice: (name: string) => `${name} (default)`,
   unnamedDevice: "Unnamed device",
   unavailableDevice: "Unavailable device",

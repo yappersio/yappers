@@ -47,9 +47,10 @@ use tauri::{
 
 use crate::commands::CommandError;
 use crate::state::{
-    CaptureGate, CodecDto, DesktopState, PushOutcomeDto, ScreenShareSettingsResponse,
-    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, ViewerMessage, ViewerSink,
+    CaptureGate, CodecDto, DesktopState, EncoderReportInput, PushOutcomeDto,
+    ScreenShareSettingsResponse, ScreenShareStartedResponse, ScreenShareStateResponse,
+    ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
+    ViewerMessage, ViewerSink,
 };
 
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
@@ -110,12 +111,15 @@ pub fn screen_share_disarm_capture(state: State<'_, DesktopState>) {
     state.screen_share_disarm_capture();
 }
 
+/// Goes live; `encoder` is what the page encodes on, for the log.
 #[tauri::command]
 pub async fn screen_share_start(
     settings: ShareSettingsInput,
+    encoder: EncoderReportInput,
     events: Channel<SharerEventDto>,
     state: State<'_, DesktopState>,
 ) -> Result<ScreenShareStartedResponse, CommandError> {
+    encoder.log();
     let sink: SharerSink = Arc::new(move |event| events.send(event).is_ok());
     state
         .screen_share_start(settings, sink)
@@ -124,9 +128,11 @@ pub async fn screen_share_start(
 }
 
 /// Takes one frame as the raw body of the invoke: a frame message
-/// (`state/screen_share/frame.rs`). It runs where the invoke arrives, so
-/// frames reach the share in the order they were pushed, and answers at once.
-#[tauri::command]
+/// (`state/screen_share/frame.rs`), and answers at once. It runs off the main
+/// thread (test 0.0.1 #47: a frame never waits on the window, nor the window
+/// on a frame); the page pushes one frame at a time, so frames still reach
+/// the share in the order they were pushed.
+#[tauri::command(async)]
 pub fn screen_share_push_frame(
     request: Request<'_>,
     state: State<'_, DesktopState>,

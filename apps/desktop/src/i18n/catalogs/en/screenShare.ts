@@ -16,7 +16,7 @@ export const screenShareMessages = {
   qualitySummary: (resolution: string, frameRate: number) => `${resolution} · ${frameRate} fps`,
   stop: "Stop",
   stopLabel: "Stop sharing your screen",
-  changeSource: "Change source",
+  changeSource: "Source",
   changeSourceLabel: "Choose another screen or window to share",
   quality: "Quality",
   qualityLabel: "Stream quality",

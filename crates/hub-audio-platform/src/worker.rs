@@ -361,7 +361,7 @@ mod tests {
         let streams = FakeStreams {
             capture: Arc::clone(&capture),
             selected: SelectedAudioDevices {
-                input_device_id: "in".into(),
+                input_device_id: Some("in".into()),
                 output_device_id: "out".into(),
                 input_sample_rate_hz: 48_000,
                 output_sample_rate_hz: 48_000,

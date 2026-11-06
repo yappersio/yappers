@@ -1,5 +1,8 @@
 // The page's side of the encode worker (T13, SS4): the requests it takes, and the frames and the
-// failure it reports. The share controller drives it; a test stands in for the worker.
+// failure it reports. The share controller drives it; a test stands in for the worker. Where the
+// webview transfers streams (Chromium), the capture stream itself moves to the worker, so its
+// frames never touch the page's thread; elsewhere (WKWebView) one frame crosses per worker pull
+// (`frameChannel.ts`).
 
 import type {
   EncodeRequest,
@@ -9,9 +12,12 @@ import type {
 } from "./encodeRuntime";
 import { sendFrameSource } from "./frameChannel";
 
+/** Where the worker reads frames from: the capture stream itself, or a port that pulls them. */
+export type EncodeFrameInput = { readable: ReadableStream<VideoFrame> } | { port: MessagePort };
+
 export type EncodeWorkerRequest = Exclude<EncodeRequest, { type: "start" | "source" }>
-  | ({ type: "start"; port: MessagePort } & Omit<EncodeStart, "readable">)
-  | { type: "source"; port: MessagePort };
+  | ({ type: "start" } & EncodeFrameInput & Omit<EncodeStart, "readable">)
+  | ({ type: "source" } & EncodeFrameInput);
 
 /** One encoded frame, as a frame message (`bridge/screenShareFrame.ts`) ready to push. */
 export interface EncodedFrame {
@@ -54,22 +60,51 @@ export function browserEncodeWorker(): EncodeWorkerLike {
   });
 }
 
+let streamsTransfer: boolean | null = null;
+
+/** Whether this webview moves a `ReadableStream` to a worker (Chromium does, WebKit does not). */
+export function transfersStreams(): boolean {
+  if (streamsTransfer === null) {
+    const { port1, port2 } = new MessageChannel();
+    try {
+      const probe = new ReadableStream();
+      port1.postMessage(probe, [probe as unknown as Transferable]);
+      streamsTransfer = true;
+    } catch {
+      streamsTransfer = false;
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  }
+  return streamsTransfer;
+}
+
 export function createEncodeClient(
   handlers: EncodeHandlers,
   createWorker: () => EncodeWorkerLike = browserEncodeWorker,
+  moveStreams: boolean = transfersStreams(),
 ): EncodeClient {
   const worker = createWorker();
   let stopped = false;
   let source: ReturnType<typeof sendFrameSource> | undefined;
   const moveSource = (readable: ReadableStream<VideoFrame>, request: Omit<EncodeStart, "readable"> | null) => {
     source?.cancel();
-    source = sendFrameSource(readable);
+    source = undefined;
+    const kind = request === null
+      ? { type: "source" as const }
+      : { type: "start" as const, ...request };
+    if (moveStreams) {
+      worker.postMessage({ ...kind, readable }, [readable as unknown as Transferable]);
+      return;
+    }
+    const pulled = sendFrameSource(readable);
+    source = pulled;
     try {
-      worker.postMessage(request === null ? { type: "source", port: source.port }
-        : { type: "start", ...request, port: source.port }, [source.port]);
+      worker.postMessage({ ...kind, port: pulled.port }, [pulled.port]);
     } catch (error) {
-      source.cancel();
-      source.port.close();
+      pulled.cancel();
+      pulled.port.close();
       throw error;
     }
   };

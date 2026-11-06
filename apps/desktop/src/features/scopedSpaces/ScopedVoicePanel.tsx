@@ -355,6 +355,8 @@ export function ScopedVoicePanel({
   const { messages } = useI18n();
   const text = messages.voice;
   const busy = pending !== null;
+  // The system default found no microphone: Mute stays on, and says so.
+  const noMicrophone = voice.deviceState === "no_microphone";
   const state =
     pending === "join" ? "joining" : voice.mediaError !== null ? "no_audio" : "connected";
   const place =
@@ -568,11 +570,11 @@ export function ScopedVoicePanel({
       >
         <HubIconButton
           data-voice-part="panel-mute"
-          label={text.mute}
-          pressed={channel.muted}
-          disabled={busy}
+          label={noMicrophone ? text.noMicrophone : text.mute}
+          pressed={channel.muted || noMicrophone}
+          disabled={busy || noMicrophone}
           shortcut={voiceShortcut("mute", text)}
-          icon={channel.muted ? <MicOff size={18} /> : <Mic size={18} />}
+          icon={channel.muted || noMicrophone ? <MicOff size={18} /> : <Mic size={18} />}
           onClick={onToggleMute}
         />
         <HubIconButton

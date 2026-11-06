@@ -9,6 +9,8 @@ interface DecodeWorkerScope {
   addEventListener(type: "message", listener: (event: MessageEvent<DecodeRequest>) => void): void;
   setInterval(callback: () => void, ms: number): number;
   clearInterval(timer: number): void;
+  setTimeout(callback: () => void, ms: number): number;
+  clearTimeout(timer: number): void;
   performance: Pick<Performance, "now">;
   VideoDecoder: typeof VideoDecoder;
   EncodedVideoChunk: typeof EncodedVideoChunk;
@@ -22,6 +24,8 @@ const runtime = createDecodeRuntime({
   EncodedVideoChunk: scope.EncodedVideoChunk,
   setInterval: (callback, ms) => scope.setInterval(callback, ms),
   clearInterval: (timer) => scope.clearInterval(timer),
+  setTimeout: (callback, ms) => scope.setTimeout(callback, ms),
+  clearTimeout: (timer) => scope.clearTimeout(timer),
   now: () => scope.performance.now(),
 });
 

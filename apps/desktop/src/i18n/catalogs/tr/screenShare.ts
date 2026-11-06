@@ -10,7 +10,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   qualitySummary: (resolution: string, frameRate: number) => `${resolution} · ${frameRate} fps`,
   stop: "Durdur",
   stopLabel: "Ekran paylaşımını durdur",
-  changeSource: "Kaynağı değiştir",
+  changeSource: "Kaynak",
   changeSourceLabel: "Paylaşmak için başka bir ekran ya da pencere seç",
   quality: "Kalite",
   qualityLabel: "Yayın kalitesi",

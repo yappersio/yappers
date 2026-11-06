@@ -1,5 +1,5 @@
 /** WebKit camera frames without a main-thread MediaStreamTrackProcessor. No frame queue:
- * a video callback produces one frame only for a pending read, at most 15 times a second. */
+ * a video callback produces one frame only for a pending read, at the camera's own rate. */
 export function hasVideoFrameSource(): boolean {
   return typeof VideoFrame !== "undefined" && typeof HTMLVideoElement !== "undefined" &&
     typeof HTMLVideoElement.prototype.requestVideoFrameCallback === "function";
@@ -18,7 +18,6 @@ export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame
   const context = canvas.getContext("2d", { alpha: false });
   let callback: number | null = null;
   let stopped = false;
-  let last = -Infinity;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let ended: () => void;
   const cleanup = () => {
@@ -45,7 +44,6 @@ export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame
       const frame: VideoFrameRequestCallback = (now) => {
         callback = null;
         if (stopped) return;
-        if (now - last < 1_000 / 15) { callback = video.requestVideoFrameCallback(frame); return; }
         clearTimeout(deadline);
         try {
           if (context === null) throw new Error("Camera pixel surface unavailable");
@@ -57,7 +55,6 @@ export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame
           // WebKit can report mediaTime=0 for every live camera frame. Use the
           // callback's monotonic clock so the encoder does not drop them as duplicates.
           controller.enqueue(new VideoFrame(canvas, { timestamp: Math.round(now * 1_000) }));
-          last = now;
         } catch (error) { controller.error(error); cleanup(); }
       };
       callback = video.requestVideoFrameCallback(frame);

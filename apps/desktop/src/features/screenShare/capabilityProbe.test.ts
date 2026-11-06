@@ -71,6 +71,20 @@ describe("the encoders", () => {
     expect(presetOf(capabilities, "source", 15)?.encoder?.codecString).toBe("avc1.640032");
   });
 
+  it("sends the camera at 720p30, with two temporal layers where the encoder takes them", async () => {
+    const layered = environment((config) => isH264(config) && isHardware(config));
+    const camera = (await probeScreenShareCapabilities(presets(), "none", layered.env, true))
+      .cameraPreset;
+    expect(camera).toMatchObject({ resolution: "p720", frameRate: 30, targetBps: 1_500_000 });
+    expect(camera?.encoder?.scalabilityMode).toBe("L1T2");
+    expect(layered.asked.at(-1)).toMatchObject({ scalabilityMode: "L1T2", framerate: 30 });
+    const flat = environment((config) => isH264(config) && config.scalabilityMode === undefined);
+    const plain = (await probeScreenShareCapabilities(presets(), "none", flat.env, true))
+      .cameraPreset;
+    expect(plain?.encoder).toMatchObject({ codec: "h264_annexb" });
+    expect(plain?.encoder?.scalabilityMode).toBeUndefined();
+  });
+
   it("tries hardware before software, and High, Main and Baseline in turn", async () => {
     const { env, asked } = environment(() => false);
     await probeScreenShareCapabilities([presets()[4] as ScreenSharePreset], "webview", env);

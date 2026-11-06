@@ -48,22 +48,30 @@ function QualityPopover({
       closeLabel={text.viewersClose}
       size="md"
       trigger={{
-        // A popover's trigger is one plain button; this one wears an icon button's anatomy.
+        // A popover's trigger is one plain button; this one wears a button's anatomy, the same
+        // size as Change source beside it.
         render: (props) => (
           <button
             {...anatomyProps("button", {
 ...(props),
-"className": "hub-icon-button",
-"data-scope": "icon-button",
+"type": "button",
+"className": "hub-button",
+"data-scope": "button",
 "data-part": "root",
-"data-size": "md",
-"data-tone": "neutral",
+"data-variant": "secondary",
+"data-size": "sm",
+"data-state": "idle",
 "data-share-part": "quality",
 "aria-label": text.qualityLabel
 })}
           >
-            <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
+            <span data-scope="button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-button hub-has-part hub-part-icon">
               <SlidersHorizontal size={16} />
+            </span>
+            <span data-scope="button" data-part="label-stack" className="hub-has-scope hub-scope-button hub-has-part hub-part-label-stack">
+              <span data-scope="button" data-part="label" data-type="button" data-truncate="" className="hub-has-scope hub-scope-button hub-has-part hub-part-label">
+                {text.quality}
+              </span>
             </span>
           </button>
         ),
@@ -117,10 +125,10 @@ function QualityPopoverBody({
 
 /**
  * The live section of the panel while this device shares (T13, SS6; `docs/design/screen-share.md`,
- * "What the user gets"): "You're live" with the badge and what is shared, the local preview, how
- * many watch (opening who), and Stop, Change source and Quality, and the sound switch where the
- * host captures the system's sound (SS7). Change source opens the picker again and the stream goes
- * on; a cancelled picker changes nothing. While the source, the quality or the sound is changing,
+ * "What the user gets"), on one grid at one control height: the LIVE badge, what is shared and a
+ * compact Stop; the local preview and how many watch (opening who); Change source and Quality as
+ * two equal buttons; and the sound switch where the host captures the system's sound (SS7).
+ * Change source opens the picker again and the stream goes on; a cancelled picker changes nothing. While the source, the quality or the sound is changing,
  * and once the share is stopping, the controls wait.
  */
 export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string }) {
@@ -239,7 +247,7 @@ export function ShareLiveView({
       </div>
       <div data-scope="share-live" data-part="actions" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions">
         <HubButton
-          variant="ghost"
+          variant="secondary"
           size="sm"
           icon={<MonitorUp size={16} aria-hidden="true" />}
           data-share-part="change-source"

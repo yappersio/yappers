@@ -27,18 +27,32 @@ export function callPeople(
 }
 const NO_LINKS: ReadonlyMap<string, VoicePeerLink> = new Map();
 
-/** Reception chooses pictures; it must never choose who remains in the participant roster. */
-export function callRoster(
+/**
+ * The stage's one grid of the same participant cards: a card whose camera shows (a watched
+ * camera, or this device's own) wears the picture as its face. One enlarged camera (`focus`, kept
+ * only while that camera shows) leaves the grid for the stage above it, and the others stay as a
+ * strip. A crowded stage (`list`: a phone, or past the tile limit) keeps the camera cards and lists
+ * everyone else in rows. Reception chooses pictures; it never chooses who stays in the call.
+ */
+export function callLayout(
   people: readonly VoiceTileModel[], cameras: readonly CameraWatch[], selfOn: boolean,
+  focus: string | null, list: boolean,
 ) {
   const watching = new Map(cameras.map(camera => [mediaPeerKey(camera.peer), camera]));
-  const pictures: VoiceTileModel[] = [], roster: VoiceTileModel[] = [];
+  const video = (person: VoiceTileModel) =>
+    watching.has(person.key) || (person.isLocal && selfOn);
+  const focused = people.find(person => person.key === focus && video(person)) ?? null;
+  const cards: VoiceTileModel[] = [], rows: VoiceTileModel[] = [];
   for (const person of people) {
-    (watching.has(person.key) || (person.isLocal && selfOn) ? pictures : roster).push(person);
+    if (person === focused) continue;
+    (!list || video(person) ? cards : rows).push(person);
   }
-  return { pictures, roster, watching,
-    compact: pictures.length !== 0 || roster.length > VOICE_STAGE_MAX_TILES };
+  return { watching, focused, cards, rows };
 }
+
+/** Whether the stage lists its people in rows: on a phone, or past the tile limit. */
+export const callListed = (count: number, mobile: boolean): boolean =>
+  mobile || count > VOICE_STAGE_MAX_TILES;
 
 export function callPersonSpeaks(
   person: VoiceTileModel, scope: CallScope,

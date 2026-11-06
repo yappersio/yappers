@@ -28,7 +28,7 @@ const choice: EncoderChoice = {
 describe("the encode client", () => {
   it("moves a port rather than the unsupported capture stream with the start", () => {
     const { worker, posted } = fakeWorker();
-    const client = createEncodeClient({ onFrame: vi.fn(), onError: vi.fn() }, () => worker);
+    const client = createEncodeClient({ onFrame: vi.fn(), onError: vi.fn() }, () => worker, false);
     const stream = readable();
     client.start({
       readable: stream,
@@ -51,9 +51,31 @@ describe("the encode client", () => {
     client.stop();
   });
 
+  it("moves the capture stream itself where the webview transfers streams", () => {
+    const { worker, posted } = fakeWorker();
+    const client = createEncodeClient({ onFrame: vi.fn(), onError: vi.fn() }, () => worker, true);
+    const stream = readable();
+    client.start({
+      readable: stream,
+      choice,
+      size: { width: 1_280, height: 720 },
+      fps: 30,
+      bitrateBps: 1_500_000,
+      generation: 7n,
+    });
+    const replacement = readable();
+    client.replaceSource(replacement);
+    expect(posted.map(({ request }) => request)).toMatchObject([
+      { type: "start", readable: stream },
+      { type: "source", readable: replacement },
+    ]);
+    expect(posted.map(({ transfer }) => transfer?.[0])).toEqual([stream, replacement]);
+    client.stop();
+  });
+
   it("passes a new source, the targets and a keyframe request on", () => {
     const { worker, posted } = fakeWorker();
-    const client = createEncodeClient({ onFrame: vi.fn(), onError: vi.fn() }, () => worker);
+    const client = createEncodeClient({ onFrame: vi.fn(), onError: vi.fn() }, () => worker, false);
     const stream = readable();
     client.replaceSource(stream);
     client.setTargets({ bitrateBps: 900_000, fps: 15, size: { width: 640, height: 360 }, choice });
@@ -71,7 +93,7 @@ describe("the encode client", () => {
   it("hands on the frames the worker posts, and its failures", () => {
     const { worker, reply } = fakeWorker();
     const handlers = { onFrame: vi.fn(), onError: vi.fn() };
-    createEncodeClient(handlers, () => worker);
+    createEncodeClient(handlers, () => worker, false);
     const message = new ArrayBuffer(30);
     reply({ type: "chunk", message, keyframe: true, sequence: 4 });
     expect(handlers.onFrame).toHaveBeenCalledExactlyOnceWith({
@@ -93,7 +115,7 @@ describe("the encode client", () => {
   it("stops the worker once, and hears nothing afterwards", () => {
     const { worker, posted, reply } = fakeWorker();
     const handlers = { onFrame: vi.fn(), onError: vi.fn() };
-    const client = createEncodeClient(handlers, () => worker);
+    const client = createEncodeClient(handlers, () => worker, false);
     client.stop();
     client.stop();
     expect(posted.map(({ request }) => request)).toEqual([{ type: "stop" }]);

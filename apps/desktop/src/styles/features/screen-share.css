@@ -394,7 +394,13 @@
   --hub-action-ghost-bg-hover: var(--_tint);
 }
 
+/*
+ * The live card is one grid at one control height (`--_h`): the head (the LIVE badge at the
+ * buttons' height and type, what is shared, a compact Stop), the preview with its facts, Change
+ * source and Quality as two equal buttons, and the sound row (label left, switch right).
+ */
 .hub-scope-share-live.hub-part-root {
+  --_h: var(--hub-control-sm);
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
@@ -406,14 +412,23 @@
 }
 
 .hub-scope-share-live.hub-part-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
+.hub-scope-share-live.hub-part-head > .hub-scope-live-badge.hub-part-root {
+  block-size: var(--_h);
+  padding-block: 0;
+  font: var(--hub-type-button);
+  font-stretch: var(--hub-type-button-stretch);
+  letter-spacing: var(--hub-type-button-tracking);
+  text-transform: var(--hub-type-button-case);
+}
+
 .hub-scope-share-live.hub-part-title {
-  flex: 1 1 auto;
   min-width: 0;
   margin: 0;
   overflow: hidden;
@@ -421,8 +436,9 @@
   white-space: nowrap;
 }
 
-.hub-scope-share-live.hub-part-head > [data-share-part="stop"] {
-  flex: none;
+.hub-scope-share-live :is(.hub-part-head, .hub-part-actions) > .hub-scope-button.hub-part-root {
+  min-block-size: var(--_h);
+  block-size: var(--_h);
 }
 
 .hub-scope-share-live.hub-part-body {
@@ -491,13 +507,16 @@
 .hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-root {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   column-gap: var(--hub-space-4);
   inline-size: 100%;
+  min-block-size: var(--_h);
 }
 
 .hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-label {
   grid-column: 1;
   grid-row: 1;
+  color: var(--_fg);
 }
 
 .hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-track {
@@ -507,12 +526,11 @@
 
 .hub-scope-share-live.hub-part-actions {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--hub-space-1);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hub-space-2);
 }
 
-.hub-scope-share-live.hub-part-actions > [data-share-part="change-source"] {
+.hub-scope-share-live.hub-part-actions > .hub-scope-button.hub-part-root {
   min-width: 0;
   justify-content: center;
 }

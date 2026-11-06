@@ -8,8 +8,10 @@
 //   - The frame rate is held by skipping captured frames, which needs no reconfiguration; the
 //     bitrate is applied with `configure`, at most once every 5 s unless the size or the encoder
 //     (another level of the same codec) changes too.
-//   - A keyframe is made only on demand: at the start, after a size or encoder change or a new
-//     source, and when the page asks. The next frame after such a request is encoded as a keyframe.
+//   - A keyframe is made on demand: at the start, after a size or encoder change or a new source,
+//     and when the page asks. The next frame after such a request is encoded as a keyframe. A
+//     camera also makes one every `keyframeIntervalMs` of its own clock, so a viewer that lost a
+//     frame recovers within it without asking.
 //   - A frame that arrives while the encoder is two frames behind is dropped: the capture never
 //     waits for the encoder, and a dropped input frame breaks no chain.
 //   - A frame whose size is not the configured size is scaled before it is encoded.
@@ -28,6 +30,8 @@ export interface EncodeStart {
   bitrateBps: number;
   /** The share's number, as the frame header carries it. */
   generation: bigint;
+  /** A keyframe at least this often (a camera's), else only on demand. */
+  keyframeIntervalMs?: number;
 }
 
 export interface EncodeTargets {
@@ -84,6 +88,9 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
   let stopped = true;
   let sequence = 0;
   let forceKeyframe = true;
+  /** The periodic keyframe's interval and the source timestamp of the last keyframe, in us. */
+  let keyframeEveryUs: number | null = null;
+  let lastKeyframeUs: number | null = null;
   let source = 0;
   let reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
   /** The source timestamp of the last frame kept, in microseconds. */
@@ -174,8 +181,10 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
     lastKept = frame.timestamp;
     const input = fitted(frame);
     try {
-      const keyFrame = forceKeyframe;
+      const keyFrame = forceKeyframe || (keyframeEveryUs !== null && (lastKeyframeUs === null ||
+        frame.timestamp < lastKeyframeUs || frame.timestamp - lastKeyframeUs >= keyframeEveryUs));
       forceKeyframe = false;
+      if (keyFrame) lastKeyframeUs = frame.timestamp;
       encoder.encode(input, keyFrame ? { keyFrame: true } : undefined);
     } finally {
       if (input !== frame) input.close();
@@ -271,6 +280,9 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
           bitrateBps = request.bitrateBps;
           sequence = 0;
           forceKeyframe = true;
+          keyframeEveryUs = request.keyframeIntervalMs === undefined
+            ? null : request.keyframeIntervalMs * 1_000;
+          lastKeyframeUs = null;
           lastKept = null;
           timeOffset = 0;
           lastOutput = null;

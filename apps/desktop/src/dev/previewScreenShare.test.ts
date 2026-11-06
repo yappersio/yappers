@@ -142,7 +142,8 @@ async function share(settings: ShareSettings = SHARE) {
     onViewers: (viewers) => seen.viewers.push(viewers),
     onEnded: (reason) => seen.ended.push(reason),
   };
-  const handle = await startScreenShare(settings, handlers);
+  const handle = await startScreenShare(settings, handlers,
+    { codecString: "avc1.640028", hardware: true, temporalLayers: false });
   return { handle, seen };
 }
 

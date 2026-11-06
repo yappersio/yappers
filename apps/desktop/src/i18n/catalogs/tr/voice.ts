@@ -13,6 +13,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
   previousCameras: "Önceki",
   nextCameras: "Sonraki",
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  cameraFocus: (name: string) => `Kamerayı büyüt: ${name}`,
+  cameraUnfocus: (name: string) => `Kamerayı küçült: ${name}`,
   callPeople: (count: number) => `Aramada ${count} kişi`,
 
   // Channel list.
@@ -126,6 +128,9 @@ export const voiceMessages: MessageCatalog["voice"] = {
   inputDevice: "Giriş cihazı",
   outputDevice: "Çıkış cihazı",
   systemDefault: "Sistem varsayılanı",
+  systemDefaultIs: (name: string) => `Sistem varsayılanı · ${name}`,
+  systemDefaultNoMicrophone: "Sistem varsayılanı · mikrofon yok",
+  noMicrophone: "Mikrofon yok",
   defaultDevice: (name: string) => `${name} (varsayılan)`,
   unnamedDevice: "Adsız cihaz",
   unavailableDevice: "Kullanılamayan cihaz",

@@ -267,9 +267,9 @@ pub use scoped_word_filter::{
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
 pub use screen_share::{
-    CodecDto, PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
-    ScreenShareStateResponse, ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto,
-    StreamPeerDto,
+    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };
 #[cfg(target_os = "macos")]
 pub use screen_share::{NativeShareInput, NativeUpdateInput};

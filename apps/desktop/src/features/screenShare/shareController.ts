@@ -46,6 +46,7 @@ import {
   armScreenCapture,
   disarmScreenCapture,
   startScreenShare,
+  type EncoderReport,
   type EncoderTargets,
   type ScreenShareCodec,
   type ShareEndReason,
@@ -169,7 +170,11 @@ export interface ShareController {
 export interface ShareControllerDependencies {
   arm(): Promise<void>;
   disarm(): Promise<void>;
-  start(settings: ShareSettings, handlers: SharerHandlers): Promise<ShareHandle>;
+  start(
+    settings: ShareSettings,
+    handlers: SharerHandlers,
+    encoder: EncoderReport,
+  ): Promise<ShareHandle>;
   getDisplayMedia(options: DisplayMediaStreamOptions): Promise<MediaStream>;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   /** The frames of a capture track, for the encode worker. */
@@ -296,7 +301,7 @@ export function createShareController(
       : { width: preset.maxWidth, height: preset.maxHeight };
   };
 
-  /** Asks for the camera facing `facing`, about 640 x 360 and inside `cap`, at `fps`. */
+  /** Asks for the camera facing `facing`, about 1280 x 720 and inside `cap`, at `fps`. */
   const captureCamera = async (facing: CameraFacing, cap: Size, fps: number): Promise<Captured> => {
     // Either way up: a phone held upright sends portrait frames.
     const longest = Math.max(cap.width, cap.height);
@@ -535,7 +540,11 @@ export function createShareController(
 
     let handle: ShareHandle;
     try {
-      handle = await dependencies.start(streamSettings(candidate), handlersOf(candidate));
+      handle = await dependencies.start(streamSettings(candidate), handlersOf(candidate), {
+        codecString: candidate.choice.codecString,
+        hardware: candidate.choice.hardwareAcceleration === "prefer-hardware",
+        temporalLayers: candidate.choice.scalabilityMode !== undefined,
+      });
     } catch (error) {
       await teardown(candidate, "stopped", false);
       idle();
@@ -576,6 +585,7 @@ export function createShareController(
         fps: candidate.fps,
         bitrateBps: candidate.bitrateBps,
         generation: BigInt(handle.generation),
+        keyframeIntervalMs: candidate.facing === null ? undefined : CAMERA_KEYFRAME_INTERVAL_MS,
       });
     } catch (error) {
       await teardown(candidate, "encoder_failed", true);
@@ -811,10 +821,12 @@ export function createShareController(
   };
 }
 
-/** The size a camera is asked for: enough for a phone's call view, light on its battery. */
-const CAMERA_IDEAL: Size = { width: 640, height: 360 };
-/** The most frames a second a camera is asked for; the encoder keeps the preset's. */
-const CAMERA_MAX_FPS = 24;
+/** The size a camera is asked for: a sharp picture in an enlarged card, within the 720p preset. */
+const CAMERA_IDEAL: Size = { width: 1_280, height: 720 };
+/** The most frames a second a camera is asked for, the preset's own. */
+const CAMERA_MAX_FPS = 30;
+/** A camera's periodic keyframe: a viewer that lost a frame sees a whole picture within it. */
+const CAMERA_KEYFRAME_INTERVAL_MS = 3_000;
 
 /** `cap` turned to stand up when `source` is portrait, as a phone held upright sends. */
 function upright(cap: Size, source: Size): Size {

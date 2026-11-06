@@ -1,9 +1,9 @@
 // A call's camera (`cameraActions.ts`, `cameraHooks.ts`): the Camera key of the call's controls
-// (the desktop panel, the phone's call strip), the person's own picture, and a friend's picture in
-// place of their tile.
+// (the desktop panel, the phone's call strip), and the picture a participant's card shows as its
+// face while their camera is on, with this device's own controls over its own picture.
 
-import { SwitchCamera, Video, VideoOff } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { Mic, MicOff, SwitchCamera, Video, VideoOff } from "lucide-react";
+import { useEffect, useRef } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -12,10 +12,10 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
 import { flipCamera, isCameraShare } from "../screenShare/cameraActions";
 import { useCamera } from "./cameraHooks";
+import type { CameraWatch } from "./callMediaModel";
 import { callMediaRuntime } from "./callMediaRuntime";
 import { StreamCanvas } from "./StreamStage";
 import { useShareState, useWatchState } from "../screenShare/useScreenShare";
-import { type WatchController } from "../screenShare/watchController";
 import "./CameraViews.css";
 
 /**
@@ -46,38 +46,37 @@ export function CameraIconButton({ disabled = false, mayStream = true, voicePart
   );
 }
 
-/** The friend's camera: the picture, a spinner until the first one. Nothing while not watched. */
-export function PeerCameraView({ name, controller, fallback }: {
-  name: string; controller: WatchController; fallback: ReactNode;
-}) {
-  const { messages } = useI18n();
-  const watch = useWatchState(controller);
-  const shown = watch.phase !== "idle" && watch.info?.source === "camera";
-  // The sharer sends while a stage shows.
-  useEffect(() => (shown ? controller.holdStage() : undefined), [shown, controller]);
-  if (!shown) return fallback;
-  return (
-    <div
-      className="hub-camera-peer"
-      data-playing={watch.playing ? "" : undefined}
-    >
-      {watch.phase === "watching" && (
-        <StreamCanvas controller={controller} session={watch.session}
-          label={messages.screenShare.peerCameraLabel(name)} />
-      )}
-      {!watch.playing && (
-        <span className="hub-camera-peer-wait">
-          <HubSpinner size={24} />
-        </span>
-      )}
-    </div>
-  );
-}
-
-/** The local tile owns only its video element; capture belongs to the call lifetime. */
-export function SelfCameraView() {
+/**
+ * A friend's camera as their card's face: the picture, a spinner until the first one, and in
+ * words why it cannot show (the sharer is full, or the watch failed).
+ */
+export function PeerCameraPicture({ name, camera }: { name: string; camera: CameraWatch }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
+  const watch = useWatchState(camera.controller);
+  const shown = watch.phase !== "idle" && watch.info?.source === "camera";
+  // The sharer sends while a picture shows.
+  useEffect(() => (shown ? camera.controller.holdStage() : undefined), [shown, camera.controller]);
+  if (camera.reason !== null) {
+    return <span className="hub-camera-status" data-type="caption">
+      {camera.reason === "full" ? text.cameraFull : text.cameraUnavailable}
+    </span>;
+  }
+  return <span className="hub-camera-peer" data-playing={watch.playing ? "" : undefined}>
+    {shown && watch.phase === "watching" && (
+      <StreamCanvas controller={camera.controller} session={watch.session}
+        label={text.peerCameraLabel(name)} />
+    )}
+    {!watch.playing && <span className="hub-camera-wait"><HubSpinner size={24} /></span>}
+  </span>;
+}
+
+/**
+ * This device's camera as its own card's face: the one video element of the local picture,
+ * mirrored while it faces the person. Capture belongs to the call's lifetime, not to this view.
+ */
+export function SelfCameraPicture() {
+  const { messages } = useI18n();
   const share = useShareState();
   const ref = useRef<HTMLVideoElement>(null);
   const stream = isCameraShare(share) ? share.preview : null;
@@ -90,26 +89,30 @@ export function SelfCameraView() {
       video.srcObject = null;
     };
   }, [stream]);
-  if (stream === null) return null;
-  return (
-    <div className="hub-camera-self-tile"
-      data-mirrored={share.facing === "user" ? "" : undefined}>
-      <video
-        ref={ref}
-        muted
-        playsInline
-        autoPlay
-        disablePictureInPicture
-        aria-label={text.selfCameraLabel}
-      />
-      <HubIconButton
-        size="md"
-        className="hub-camera-flip"
-        label={text.flipCamera}
-        disabled={share.changing || share.phase !== "live"}
-        icon={<SwitchCamera size={18} />}
-        onClick={() => void flipCamera()}
-      />
-    </div>
-  );
+  return <video ref={ref} className="hub-camera-self" muted playsInline autoPlay
+    disablePictureInPicture aria-label={messages.screenShare.selfCameraLabel}
+    data-mirrored={share.facing === "user" ? "" : undefined} />;
+}
+
+/**
+ * The controls over this device's own picture, centred at its foot: flip the camera, turn it off,
+ * mute. They show on hover and keyboard focus, and always on touch.
+ */
+export function SelfCameraControls({ muted, muteDisabled, onMute }: {
+  muted: boolean; muteDisabled: boolean; onMute(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.screenShare;
+  const share = useShareState();
+  const camera = useCamera();
+  return <>
+    <HubIconButton size="md" label={text.flipCamera}
+      disabled={share.changing || share.phase !== "live"}
+      icon={<SwitchCamera size={18} />} onClick={() => void flipCamera()} />
+    <HubIconButton size="md" label={text.cameraOff} disabled={camera.busy}
+      icon={<VideoOff size={18} />} onClick={() => void callMediaRuntime.cameraOff()} />
+    <HubIconButton size="md" label={messages.voice.mute} pressed={muted}
+      disabled={muteDisabled} icon={muted ? <MicOff size={18} /> : <Mic size={18} />}
+      onClick={onMute} />
+  </>;
 }

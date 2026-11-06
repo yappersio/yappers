@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use super::callback_ring::CallbackRing;
+use super::{callback_ring::CallbackRing, devices::default_microphone};
 
 use cpal::{
     Device, DeviceId, ErrorKind, SampleFormat, Stream, SupportedStreamConfig,
@@ -25,7 +25,8 @@ pub struct AudioDeviceSelection {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectedAudioDevices {
-    pub input_device_id: String,
+    /// `None`: the system default found no microphone, and capture stays silent.
+    pub input_device_id: Option<String>,
     pub output_device_id: String,
     pub input_sample_rate_hz: u32,
     pub output_sample_rate_hz: u32,
@@ -78,7 +79,8 @@ impl AudioStreamFault {
 }
 
 pub struct DesktopAudioStreams {
-    input: Stream,
+    /// `None` without a microphone (see [`SelectedAudioDevices::input_device_id`]).
+    input: Option<Stream>,
     output: Stream,
     capture: Arc<CallbackRing>,
     playback: Arc<CallbackRing>,
@@ -87,31 +89,47 @@ pub struct DesktopAudioStreams {
 }
 
 impl DesktopAudioStreams {
+    /// Opens the selected devices. A selected input that is gone fails; the system default
+    /// input is its microphone ([`default_microphone`]), and without one the streams open with
+    /// playback alone, so the call is heard and this device stays silent.
     pub fn open(selection: &AudioDeviceSelection) -> Result<Self, AudioPlatformError> {
         let host = cpal::default_host();
-        let input_device = resolve_device(&host, selection.input_device_id.as_deref(), true)?;
-        let output_device = resolve_device(&host, selection.output_device_id.as_deref(), false)?;
-        let input_id = device_id(&input_device)?;
+        let input_device = match selection.input_device_id.as_deref() {
+            Some(id) => Some(device_by_id(&host, id)?),
+            None => default_microphone(&host),
+        };
+        let output_device = match selection.output_device_id.as_deref() {
+            Some(id) => device_by_id(&host, id)?,
+            None => host
+                .default_output_device()
+                .ok_or(AudioPlatformError::DeviceUnavailable)?,
+        };
         let output_id = device_id(&output_device)?;
-        let (input_config, input_format) = select_stream_config(&input_device, true)?;
         let (output_config, output_format) = select_stream_config(&output_device, false)?;
-        let input_stream_config = input_config.config();
         let output_stream_config = output_config.config();
-        let capture = Arc::new(CallbackRing::new(ring_samples(
-            input_stream_config.sample_rate,
-        )));
+        let input = input_device
+            .map(|device| {
+                let (config, format) = select_stream_config(&device, true)?;
+                Ok::<_, AudioPlatformError>((device_id(&device)?, device, config.config(), format))
+            })
+            .transpose()?;
+        // Without a microphone the capture side keeps the output's rate: nothing ever lands.
+        let (input_rate, input_channels, input_format) = input.as_ref().map_or(
+            (output_stream_config.sample_rate, 1, AudioSampleFormat::F32),
+            |(_, _, config, format)| (config.sample_rate, config.channels, *format),
+        );
+        let capture = Arc::new(CallbackRing::new(ring_samples(input_rate)));
         let playback = Arc::new(CallbackRing::new(ring_samples(
             output_stream_config.sample_rate,
         )));
         let fault = Arc::new(AtomicU8::new(NO_FAULT));
 
-        let input = build_input_stream(
-            &input_device,
-            input_format,
-            input_stream_config,
-            capture.clone(),
-            fault.clone(),
-        )?;
+        let input_id = input.as_ref().map(|(id, ..)| id.clone());
+        let input = input
+            .map(|(_, device, config, format)| {
+                build_input_stream(&device, format, config, capture.clone(), fault.clone())
+            })
+            .transpose()?;
         let output = build_output_stream(
             &output_device,
             output_format,
@@ -129,9 +147,9 @@ impl DesktopAudioStreams {
             selected: SelectedAudioDevices {
                 input_device_id: input_id,
                 output_device_id: output_id,
-                input_sample_rate_hz: input_stream_config.sample_rate,
+                input_sample_rate_hz: input_rate,
                 output_sample_rate_hz: output_stream_config.sample_rate,
-                input_channels: input_stream_config.channels,
+                input_channels,
                 output_channels: output_stream_config.channels,
                 input_sample_format: input_format,
                 output_sample_format: output_format,
@@ -143,7 +161,7 @@ impl DesktopAudioStreams {
         self.output
             .play()
             .map_err(|error| AudioPlatformError::StartOutput(map_fault(error.kind())))?;
-        if let Err(error) = self.input.play() {
+        if let Some(Err(error)) = self.input.as_ref().map(StreamTrait::play) {
             let _ = self.output.pause();
             return Err(AudioPlatformError::StartInput(map_fault(error.kind())));
         }
@@ -153,7 +171,8 @@ impl DesktopAudioStreams {
     pub fn pause(&self) -> Result<(), AudioPlatformError> {
         let input = self
             .input
-            .pause()
+            .as_ref()
+            .map_or(Ok(()), StreamTrait::pause)
             .map_err(|error| AudioPlatformError::PauseInput(map_fault(error.kind())));
         let output = self
             .output
@@ -208,23 +227,9 @@ fn ring_samples(sample_rate_hz: u32) -> usize {
         .expect("a u32 fits a usize on every desktop target")
 }
 
-fn resolve_device(
-    host: &cpal::Host,
-    selected_id: Option<&str>,
-    input: bool,
-) -> Result<Device, AudioPlatformError> {
-    if let Some(selected_id) = selected_id {
-        let id = DeviceId::from_str(selected_id).map_err(|_| AudioPlatformError::DeviceId)?;
-        return host
-            .device_by_id(&id)
-            .ok_or(AudioPlatformError::DeviceUnavailable);
-    }
-    if input {
-        host.default_input_device()
-    } else {
-        host.default_output_device()
-    }
-    .ok_or(AudioPlatformError::DeviceUnavailable)
+fn device_by_id(host: &cpal::Host, selected_id: &str) -> Result<Device, AudioPlatformError> {
+    let id = DeviceId::from_str(selected_id).map_err(|_| AudioPlatformError::DeviceId)?;
+    host.device_by_id(&id).ok_or(AudioPlatformError::DeviceUnavailable)
 }
 
 fn device_id(device: &Device) -> Result<String, AudioPlatformError> {

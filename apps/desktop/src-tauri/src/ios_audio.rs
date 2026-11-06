@@ -212,7 +212,7 @@ impl IosNativeStreams {
             handle,
             io,
             selected: SelectedAudioDevices {
-                input_device_id: "ios-voice-processing".to_owned(),
+                input_device_id: Some("ios-voice-processing".to_owned()),
                 output_device_id: "ios-voice-processing".to_owned(),
                 input_sample_rate_hz: 48_000,
                 output_sample_rate_hz: 48_000,
