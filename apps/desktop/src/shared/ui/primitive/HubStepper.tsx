@@ -1,5 +1,5 @@
 import { anatomyClass } from "../anatomy";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type CSSProperties } from "react";
 
 export type HubStepperStatus = "done" | "current" | "upcoming";
 
@@ -50,9 +50,12 @@ export function HubStepper({ steps, className }: HubStepperProps) {
         className={anatomyClass("stepper", "root", ["hub-stepper", className].filter(Boolean).join(" "))}
         role="list" data-scope="stepper" data-part="root"
       >
-        {steps.map((step) => (
+        {steps.map((step, index) => (
           <li
             key={step.id}
+            // Where the step sits along the row, -1 (first) to 1 (last): a look may bow the row
+            // into an arc (Horizon's limb).
+            style={{ "--hub-step-position": steps.length < 2 ? 0 : (index / (steps.length - 1)) * 2 - 1 } as CSSProperties}
             aria-current={step.status === "current" ? "step" : undefined}
             data-scope="stepper"
             data-part="step"

@@ -62,7 +62,6 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   schemeLight: "Açık",
   schemeDark: "Koyu",
   schemeSystem: "Cihaz",
-  schemeAlwaysDark: "Hep koyu",
   pairingLine: (day: string, night: string) => `Açık modda ${day}, koyu modda ${night}`,
   dayNightSwitch: "Koyu modda farklı tema",
 
