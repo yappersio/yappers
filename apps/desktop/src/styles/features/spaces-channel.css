@@ -1432,9 +1432,21 @@
   margin-block-start: var(--hub-space-3);
 }
 
+/* A room is a row like the channel rows above it: the icon on their icon edge, the name on their
+ * name edge. Its people and its "+N" sit on that name edge, inside the room (0.0.1 test #107). */
+.hub-scope-spaces-dashboard.hub-part-voice-channel {
+  --_room-name-start: calc(2 * var(--hub-space-2) + 16px);
+}
 .hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root {
   inline-size: 100%;
   justify-content: flex-start;
+  --_icon: 16px;
+  gap: var(--hub-space-2);
+  padding-inline-start: var(--hub-space-2);
+}
+.hub-scope-spaces-dashboard.hub-part-voice-channel > :is(.hub-part-participants, p),
+.hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-part-more-link {
+  padding-inline-start: var(--_room-name-start);
 }
 
 /* A room's people: a person icon and the number, pushed to the row's end (test 0.0.1 #21). */
@@ -1486,6 +1498,7 @@
   align-items: center;
   gap: var(--hub-space-2);
   min-inline-size: 0;
+  min-block-size: var(--hub-control-sm);
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
 }
