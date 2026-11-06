@@ -22,11 +22,14 @@ const EDGE_INSIDE_PX = 6;
 
 /**
  * Places the hot zone (a fixed element in the body) over the Canvas's left edge and the gutter
- * before it, so the pointer finds it at the window's edge in every look; it follows resizes.
+ * before it, so the pointer finds it at the window's edge in every look; it follows resizes. It
+ * measures in the next frame, after the fold's own layout, never forcing one in the commit.
  */
 function placeEdge(zone: HTMLElement | null): (() => void) | undefined {
   if (zone === null) return undefined;
+  let frame = 0;
   const place = () => {
+    frame = 0;
     const route = document.querySelector<HTMLElement>(".workspace-route");
     if (route === null) return;
     const rect = route.getBoundingClientRect();
@@ -34,9 +37,13 @@ function placeEdge(zone: HTMLElement | null): (() => void) | undefined {
     Object.assign(zone.style, { left: `${left}px`, top: `${rect.top}px`,
       width: `${rect.left + EDGE_INSIDE_PX - left}px`, height: `${rect.height}px` });
   };
-  place();
-  window.addEventListener("resize", place, { passive: true });
-  return () => window.removeEventListener("resize", place);
+  const schedule = () => { if (frame === 0) frame = requestAnimationFrame(place); };
+  schedule();
+  window.addEventListener("resize", schedule, { passive: true });
+  return () => {
+    cancelAnimationFrame(frame);
+    window.removeEventListener("resize", schedule);
+  };
 }
 
 function columnElement(): HTMLElement | null {
@@ -47,12 +54,15 @@ function reducedMotion(): boolean {
   return document.documentElement.dataset.hubMotion === "reduced";
 }
 
-/** Slides the column in (`entering`) or out; resolves when it ends (at once under reduced motion). */
-function slide(entering: boolean): Promise<void> {
+/**
+ * Slides the column in (`entering`) or out, or returns null (reduced motion). The way out keeps its
+ * end pose until the fold commits and cancels it.
+ */
+function slide(entering: boolean): Animation | null {
   const column = columnElement();
-  if (column === null || reducedMotion()) return Promise.resolve();
+  if (column === null || reducedMotion()) return null;
   const duration = tokenTime(column, "--hub-motion-control");
-  if (duration === 0) return Promise.resolve();
+  if (duration === 0) return null;
   const hidden = { transform: "translateX(-100%)", opacity: 0 };
   const shown = { transform: "none", opacity: 1 };
   column.style.willChange = "transform, opacity";
@@ -61,11 +71,9 @@ function slide(entering: boolean): Promise<void> {
     easing: getComputedStyle(column).getPropertyValue("--hub-ease-standard").trim() || "ease-out",
     fill: entering ? "none" : "forwards",
   });
-  return animation.finished.then(() => undefined, () => undefined).finally(() => {
-    column.style.willChange = "";
-    // The fold commits after the slide; the kept end pose leaves with the hidden column.
-    if (!entering) queueMicrotask(() => animation.cancel());
-  });
+  const settle = () => { column.style.willChange = ""; };
+  animation.finished.then(settle, settle);
+  return animation;
 }
 
 export interface ColumnDrawer {
@@ -85,6 +93,7 @@ export function useColumnDrawer(): ColumnDrawer {
   const [collapsed, setCollapsed] = useState(readNavCollapsed);
   const intent = useRef(0);
   const entering = useRef(false);
+  const leaving = useRef<Animation | null>(null);
 
   const open = useCallback(() => {
     window.clearTimeout(intent.current);
@@ -97,14 +106,29 @@ export function useColumnDrawer(): ColumnDrawer {
   const close = useCallback(() => {
     if (collapsed) return;
     writeNavCollapsed(true);
-    void slide(false).then(() => setCollapsed(true));
+    const exit = slide(false);
+    if (exit === null) {
+      setCollapsed(true);
+      return;
+    }
+    // The windows take their new frames in one frame of their own, after the slide.
+    void exit.finished.then(() => requestAnimationFrame(() => {
+      leaving.current = exit;
+      setCollapsed(true);
+    }), () => undefined);
   }, [collapsed]);
 
-  // The column is in the layout once unfolded; it slides in from there.
+  // The column is in the layout once unfolded and slides in from there; folded, it drops the
+  // slide's kept end pose in the commit that hides it.
   useLayoutEffect(() => {
-    if (collapsed || !entering.current) return;
+    if (collapsed) {
+      leaving.current?.cancel();
+      leaving.current = null;
+      return;
+    }
+    if (!entering.current) return;
     entering.current = false;
-    void slide(true);
+    slide(true);
   }, [collapsed]);
 
   useLayoutEffect(() => () => window.clearTimeout(intent.current), []);

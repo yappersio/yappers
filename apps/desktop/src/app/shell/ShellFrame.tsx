@@ -81,7 +81,7 @@ import {
   shouldDockContext,
   STAGE_MIN_WITH_CONTEXT,
   useContextColumnSuspended,
-  useNavColumnCollapsed,
+  useNavCollapsedMark,
   useSlotLabel,
   useSlotUserText,
   type ContextColumnControl,
@@ -633,6 +633,8 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   useEffect(() => {
     if (!metrics.drawer) setDrawerState(DRAWER_CLOSED);
   }, [metrics.drawer]);
+  // A route's folded nav column (Canvas, #110) marks the frame without re-rendering it.
+  useNavCollapsedMark(root, !metrics.drawer);
 
   // -- context column -------------------------------------------------------------
   const contextTitle = useSlotLabel("context");
@@ -641,7 +643,6 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   const [overlayOpen, setOverlayOpen] = useState(false);
   const contextMode: ContextMode = contextTitle === null ? "none" : measured.dockContext ? "docked" : "overlay";
   const contextSuspended = useContextColumnSuspended();
-  const navCollapsed = useNavColumnCollapsed();
   const contextShown =
     !contextSuspended && (contextMode === "docked" ? !dockedHidden : contextMode === "overlay" && overlayOpen);
   const contextColumn = useMemo<ContextColumnControl>(
@@ -799,7 +800,6 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
         "data-short": metrics.short ? "" : undefined,
         "data-context": contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released",
         "data-drawer": metrics.drawer ? (drawer.open ? "open" : "closed") : undefined,
-        "data-nav-collapsed": navCollapsed && !metrics.drawer ? "" : undefined,
       })} >
               <Layout
                 bannerLabel={messages.shell.regions.banner}

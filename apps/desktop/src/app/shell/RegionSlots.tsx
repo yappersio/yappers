@@ -322,6 +322,24 @@ export function useNavColumnCollapsed(): boolean {
   );
 }
 
+/**
+ * Marks `root` with `data-nav-collapsed` while a route has collapsed the nav column (and `docked`
+ * holds), straight on the element: the shell's frame does not re-render when the column folds.
+ */
+export function useNavCollapsedMark(root: RefObject<HTMLElement | null>, docked: boolean): void {
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null) return undefined;
+    const mark = () => element.toggleAttribute("data-nav-collapsed", docked && navCollapses > 0);
+    mark();
+    navCollapseListeners.add(mark);
+    return () => {
+      navCollapseListeners.delete(mark);
+      element.removeAttribute("data-nav-collapsed");
+    };
+  }, [root, docked]);
+}
+
 /** The user-written name inside the newest mounted slot of `kind`'s label, or null. */
 export function useSlotUserText(kind: keyof SlotState): string | null {
   const entries = useSyncExternalStore(
