@@ -11,13 +11,18 @@ describe("chat current schema and mixed list", () => {
   });
   it("orders by explicit pin rank, then real message recency and stable typed identity", () => {
     const prefs = freshChatPreferences(); prefs.pinned = [row(1,1,true).key,row(2,2).key];
-    expect(orderedChats([row(3,9),row(2,2),row(1,1,true)], prefs,"","en",false).map(r=>r.key)).toEqual([row(1,1,true).key,row(2,2).key,row(3,9).key]);
-    expect(orderedChats([row(4,8,true),row(3,8)],freshChatPreferences(),"","tr",false)[0].key).toBe(row(3,8).key);
+    expect(orderedChats([row(3,9),row(2,2),row(1,1,true)], prefs,"",false).map(r=>r.key)).toEqual([row(1,1,true).key,row(2,2).key,row(3,9).key]);
+    expect(orderedChats([row(4,8,true),row(3,8)],freshChatPreferences(),"",false)[0].key).toBe(row(3,8).key);
   });
   it("archives without muting and searches only the supplied entitled preview", () => {
     const prefs = freshChatPreferences(); prefs.archived=[row(2,2,true).key];
-    const rows=[row(1,1),row(2,2,true)]; expect(orderedChats(rows,prefs,"","en",true)).toHaveLength(1);
-    expect(orderedChats(rows,prefs,"secret","en",false)).toHaveLength(0);
+    const rows=[row(1,1),row(2,2,true)]; expect(orderedChats(rows,prefs,"",true)).toHaveLength(1);
+    expect(orderedChats(rows,prefs,"secret",false)).toHaveLength(0);
+  });
+  it("finds a person or a group by name or preview, case and accents aside", () => {
+    const rows=[{...row(1,1),name:"\u0130rem Y\u0131ld\u0131z"},{...row(2,2,true),name:"Weekend",preview:"Ferry at s\u00e9ven"}];
+    expect(orderedChats(rows,freshChatPreferences(),"irem",false).map(r=>r.key)).toEqual([rows[0].key]);
+    expect(orderedChats(rows,freshChatPreferences(),"SEVEN",false).map(r=>r.key)).toEqual([rows[1].key]);
   });
   it("lists only archived chats that still exist, so an empty archive has no entry", () => {
     const prefs = freshChatPreferences(); const rows=[row(1,1),row(2,2,true)];

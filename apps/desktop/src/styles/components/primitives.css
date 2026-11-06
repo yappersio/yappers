@@ -1119,9 +1119,9 @@
   box-shadow: var(--hub-shadow-components-primitives-12);
   color: var(--hub-text-secondary);
 }
-.hub-scope-badge.hub-part-root[data-size="xs"] { block-size: 16px; }
-.hub-scope-badge.hub-part-root[data-size="sm"] { block-size: 18px; }
-.hub-scope-badge.hub-part-root[data-size="md"] { block-size: 20px; }
+.hub-scope-badge.hub-part-root[data-size="xs"]:not([data-kind="dot"]) { block-size: 16px; }
+.hub-scope-badge.hub-part-root[data-size="sm"]:not([data-kind="dot"]) { block-size: 18px; }
+.hub-scope-badge.hub-part-root[data-size="md"]:not([data-kind="dot"]) { block-size: 20px; }
 .hub-scope-badge.hub-part-label { font: var(--hub-type-badge); }
 
 /* Kbd (6.29) */

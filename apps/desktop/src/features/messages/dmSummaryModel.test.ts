@@ -24,7 +24,7 @@ describe("compact conversation summaries", () => {
     const rows = Object.values(entries).map<ChatRow>(summary => ({ key: `dm:${summary.peerAccountId}`,
       name: summary.peerAccountId, preview: summary.preview, updatedAt: summary.updatedAt,
       unread: summary.unread, partial: summary.unreadPartial }));
-    expect(orderedChats(rows, freshChatPreferences(), "", "en", false)[0]).toMatchObject({
+    expect(orderedChats(rows, freshChatPreferences(), "", false)[0]).toMatchObject({
       key: "dm:peer-0", preview: "Hello peer-0", unread: 1, partial: false, updatedAt: 9_000,
     });
     freshness.markAll();
