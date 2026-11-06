@@ -331,6 +331,62 @@ async fn a_device_paired_after_the_founder_device_was_removed_takes_the_whole_ch
     let _ = fresh_runtime.shutdown().await;
 }
 
+/// A device paired to an account, with no removal anywhere, takes the channel of a Space of
+/// three accounts whole: the owner's and both members' messages, from the online holders.
+#[tokio::test(start_paused = true)]
+async fn a_paired_device_takes_the_whole_channel_of_a_multi_member_space() {
+    let seed = fresh_seed();
+    let owner = Device::import("pair-multi-owner", &seed).await;
+    let first = Device::create("pair-multi-first").await;
+    let second = Device::create("pair-multi-second").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _tickets) = room_with_members(&owner, &[&first, &second], base);
+    let texts = [
+        (&owner, channel_id, "owner here"),
+        (&first, channel_id, "first here"),
+        (&second, channel_id, "second here"),
+    ];
+    for (index, (device, channel, text)) in texts.iter().enumerate() {
+        send(
+            device,
+            room_id,
+            *channel,
+            text,
+            base + 1_000 + index as u64 * 100,
+        );
+    }
+    for (from, to) in [
+        (&first, &owner),
+        (&second, &owner),
+        (&owner, &first),
+        (&owner, &second),
+    ] {
+        import_room(from, to, room_id, channel_id);
+    }
+    record_directory(&owner);
+
+    let fresh = Device::import("pair-multi-fresh", &seed).await;
+    pair(&owner, &fresh);
+    sync_account_core(&owner, &fresh);
+    assert!(holds_nothing(&fresh, room_id));
+    let network = MemoryNetwork::new();
+    let runtimes = [
+        spawn_runtime(&fresh, &network),
+        spawn_runtime(&owner, &network),
+        spawn_runtime(&first, &network),
+        spawn_runtime(&second, &network),
+    ];
+    wait_for(|| {
+        texts
+            .iter()
+            .all(|(_, channel, text)| shows_text(&fresh, room_id, *channel, text))
+    })
+    .await;
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
 /// A Space the account created is recorded in its directory hinting at nobody; once a member
 /// joined, the next upkeep restates the record with that member, so the account's other
 /// devices have someone to fetch the Space from.
