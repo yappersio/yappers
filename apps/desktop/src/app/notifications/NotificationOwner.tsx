@@ -64,6 +64,7 @@ function backgroundCopy(
     callBody: calls.notificationBody,
     lockedTitle: toast.lockedTitle,
     lockedBody: toast.lockedBody,
+    untitledGroup: toast.untitledGroup,
   };
 }
 

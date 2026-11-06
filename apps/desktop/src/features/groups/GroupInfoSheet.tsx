@@ -27,6 +27,7 @@ import type { ScopedJumpOutcome } from "../scopedSpaces/scopedSearchJump";
 import type { ScopedAuthorNaming } from "../scopedSpaces/scopedTimelineAdapter";
 import { personNameOf } from "../scopedSpaces/inviteCandidates";
 import { useGroupsCopy } from "./groupsCopy";
+import { useGroupLabel } from "./groupMembers";
 import { refreshGroups } from "./groupData";
 import { GroupPhoto } from "./GroupPhoto";
 import { useChatPreferences } from "./chatPreferences";
@@ -58,7 +59,7 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
   onClose(): void;
 }) {
   const { localeTag, messages } = useI18n();
-  const copy = useGroupsCopy(), confirm = useConfirm(), navigate = useNavigate();
+  const copy = useGroupsCopy(), confirm = useConfirm(), navigate = useNavigate(), groupName = useGroupLabel()(info);
   const presenceOf = usePersonPresenceLookup(accountId);
   const [tab, setTab] = useState<Tab>("members"), [modal, setModal] = useState<Modal>(null);
   const [requests, setRequests] = useState<readonly GroupApproval[]>([]);
@@ -81,7 +82,7 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
     setRequests(queue);
   }
   useEffect(() => { void readQueues(); }, [info.groupId, info.revision, canInvite, admin]);
-  async function destructive(title: string, label: string, action: () => Promise<unknown>, detail = info.name) {
+  async function destructive(title: string, label: string, action: () => Promise<unknown>, detail = groupName) {
     const result = await confirm({ title, description: detail, confirmLabel: label, cancelLabel: copy.cancel,
       tone: "danger", target: { key: `${accountId}:${info.groupId}`, isCurrent: current },
       action: async () => {
@@ -156,7 +157,7 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
   </ul>;
 
   const shared = (kind: SharedContentKind) => <ScopedSharedContent group spaceId={info.groupId}
-    channelId={info.textChannelId} channelName={info.name} naming={naming} kind={kind}
+    channelId={info.textChannelId} channelName={groupName} naming={naming} kind={kind}
     signal={info.previewOperationId} onShow={async operation => { onClose(); return onShow(operation); }}
     onBack={onClose} />;
   const text = messages.sharedContent;
@@ -173,7 +174,7 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
     <header className="group-info-identity">
       <GroupPhoto info={info} size="2xl" />
       <div>
-        <h2 data-user-text="" dir="auto">{info.name}</h2>
+        <h2 data-user-text="" dir="auto">{groupName}</h2>
         <p>{copy.memberCount(number.format(info.memberCount))}</p>
         {info.description && <p className="group-info-description" dir="auto">{info.description}</p>}
       </div>
@@ -211,7 +212,7 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
     {modal === "settings" && <GroupSettingsDialog accountId={accountId} info={info} admin={admin}
       isCurrent={current} onClose={() => setModal(null)} />}
   </>;
-  if (mobile) return <ContextSlot title={copy.info} titleName={info.name}>
+  if (mobile) return <ContextSlot title={copy.info} titleName={groupName}>
     <div className="group-info-drawer">{error && <p role="alert">{error}</p>}{content}{danger}</div>
     {modals}
   </ContextSlot>;

@@ -28,7 +28,6 @@ import { invoke } from "@tauri-apps/api/core";
 
 import {
   assertClosedValue,
-  assertNonEmptyString,
   assertOptionalScopedId,
   assertOptionalString,
   assertSafeCount,
@@ -160,7 +159,8 @@ function parseDetails(value: unknown): ScopedJoinPreviewDetails {
     "Scoped join preview details",
   );
   const { spaceName, memberCount, onlineCount, inviterName, admission, expiresAtMs } = details;
-  assertNonEmptyString(spaceName, "Scoped join preview spaceName");
+  // An unnamed group answers with an empty name.
+  if (typeof spaceName !== "string") throw new BridgeValidationError("Scoped join preview spaceName is invalid");
   assertSafeCount(memberCount, "Scoped join preview memberCount", U32_MAX);
   if (onlineCount !== null) {
     assertSafeCount(onlineCount, "Scoped join preview onlineCount", memberCount);

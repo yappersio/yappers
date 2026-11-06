@@ -2,6 +2,7 @@ import { groupNotificationsSilent } from "./groupNotificationPolicy";
 import { beginChannelLook } from "./channelLookActivity";
 import { isChannelMuted, isSpaceMuted } from "./notificationPreferences";
 import { groupDataSnapshot } from "../../features/groups/groupData";
+import { contactNamer, groupLabel } from "../../features/groups/groupMembers";
 import { readChatPreferences } from "../../features/groups/chatPreferences";
 // New messages in Space channels (plan slice T5). Each `spaceChannel` invalidation names a channel
 // whose messages, reactions, pins or voice presence changed; the watcher reads the channel's newest
@@ -125,6 +126,10 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     if (result.fresh.length === 0) return;
 
     const names = ownNames(spaceId, account.displayName);
+    // An unnamed group goes by its members' names, as the list names it.
+    const groupName = group
+      ? groupLabel(group, contactNamer(account.contacts), deps.environment.copy().untitledGroup)
+      : null;
     // A reply to one of the reader's own messages mentions it too (test round 1, T20), as a
     // Discord reply pings the author it answers. A newcomer on probation mentions nobody (6e E3).
     const mentions = (message: ScopedMessage) =>
@@ -185,8 +190,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
           : { toast: false, sound: null },
         {
           ...channelNotice(deps.environment.copy(), {
-            spaceName: group?.name ?? space?.name ?? null,
-            channelName: group ? group.name : channel.name,
+            spaceName: groupName ?? space?.name ?? null,
+            channelName: groupName ?? channel.name,
             // Without a known name, show the text without an id prefix.
             sender: author.kind === "id" ? null : author.name,
             text: scopedExcerpt(message),

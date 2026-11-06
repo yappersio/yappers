@@ -25,6 +25,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { inviteCandidates, personNameOf, searchCandidates } from "../scopedSpaces/inviteCandidates";
 import { sendGroupInvite, sendGroupInviteText, type GroupInviteOutcome } from "./groupInvites";
 import { useGroupsCopy } from "./groupsCopy";
+import { useGroupLabel } from "./groupMembers";
 
 /** From this many friends on, a search sits above the picker. */
 const SEARCH_FROM = 8;
@@ -123,7 +124,7 @@ export function GroupLinkDialog({ info, admin, isCurrent, onClose }: {
   isCurrent(): boolean;
   onClose(): void;
 }) {
-  const copy = useGroupsCopy(), { localeTag, messages } = useI18n(), confirm = useConfirm();
+  const copy = useGroupsCopy(), { localeTag, messages } = useI18n(), confirm = useConfirm(), label = useGroupLabel();
   const [expiry, setExpiry] = useState("7"), [limit, setLimit] = useState(0);
   const [approval, setApproval] = useState(false), [busy, setBusy] = useState(false);
   const [made, setMade] = useState<{ text: string | null } | null>(null);
@@ -152,7 +153,7 @@ export function GroupLinkDialog({ info, admin, isCurrent, onClose }: {
     } catch { if (isCurrent()) setError(copy.failed); }
   }
   async function revoke(link: ScopedJoinLinkSummary) {
-    const result = await confirm({ title: copy.revokeAsk, description: info.name, confirmLabel: copy.revoke,
+    const result = await confirm({ title: copy.revokeAsk, description: label(info), confirmLabel: copy.revoke,
       cancelLabel: copy.cancel, tone: "danger",
       target: { key: `${info.groupId}:${link.linkOperationId}`, isCurrent },
       action: async () => {

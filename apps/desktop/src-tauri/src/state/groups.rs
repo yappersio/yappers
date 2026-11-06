@@ -11,6 +11,8 @@ pub struct GroupInfoDto {
     pub text_channel_id: String,
     pub voice_channel_id: String,
     pub member_count: usize,
+    /// Up to three other members a list row names and stacks before the page loads the members.
+    pub preview_members: Vec<GroupPreviewMemberDto>,
     pub avatar_operation_id: Option<String>,
     pub last_activity_ms: u64,
     pub preview_operation_id: Option<String>,
@@ -31,6 +33,12 @@ pub struct GroupInfoDto {
     pub archived: bool,
     pub update_required: bool,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupPreviewMemberDto {
+    pub account_id: String,
+    pub display_name: Option<String>,
+}
 impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
     fn from(info: hub_app::ScopedGroupInfo) -> Self {
         Self {
@@ -47,6 +55,14 @@ impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
             ongoing_call: info.ongoing_call,
             revision: info.revision,
             member_count: info.member_count,
+            preview_members: info
+                .preview_members
+                .into_iter()
+                .map(|member| GroupPreviewMemberDto {
+                    account_id: encode_id(member.account_id.as_bytes()),
+                    display_name: member.display_name,
+                })
+                .collect(),
             is_owner: info.is_owner,
             is_admin: info.is_admin,
             can_invite: info.can_invite,

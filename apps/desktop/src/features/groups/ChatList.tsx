@@ -24,11 +24,10 @@ import { useChatPreferences, toggleChatFlag } from "./chatPreferences";
 import { useGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
 import { GroupAvatar } from "./GroupAvatar";
+import { useMemberNamer } from "./groupMembers";
 import { CreateGroupSheet } from "./CreateGroupSheet";
 import { useAddPerson } from "../people/useAddPerson";
-import { friendName } from "../people/personName";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { MobileTabHeader, useMobileTab } from "../../mobile/MobileTabHeader";
 import { MobileFriendCodeDialog } from "../../mobile/MobileFriendCode";
@@ -49,10 +48,9 @@ export function ChatList({ accountId, contacts, active = null }: {
   const copy = useGroupsCopy(), { locale, localeTag, messages } = useI18n();
   const addPerson = useAddPerson(accountId);
   const presenceOf = usePersonPresenceLookup(accountId);
-  const friends = useMemo(() => new Map(contacts.filter(c => c.state === "accepted").map(c => [c.accountId, friendName(c, messages)])), [contacts, messages]);
   const ownName = useCanonicalStore(state => state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
     ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
-  const memberName = (member: ScopedSpaceMember) => member.isLocal ? ownName : friends.get(member.accountId) ?? member.displayName;
+  const memberName = useMemberNamer(), local = useMemo(() => ({ accountId, name: ownName }), [accountId, ownName]);
   // The phone's Chats tab puts the search and the header actions in the shared tab bar; elsewhere the list keeps its own.
   const tabBar = useMobileTab() === "messages";
   const notices = useNotificationPreferences(state => state.preferences);
@@ -125,7 +123,7 @@ export function ChatList({ accountId, contacts, active = null }: {
     // computer and the newest message on the phone, as each list did before.
     const second = info?.syncing ? copy.syncing : info?.archived ? copy.deleted : info?.ongoingCall ? copy.ongoing
       : group || mobile ? row.preview : presence?.label ?? null;
-    const avatar = info ? <GroupAvatar accountId={accountId} info={info} name={row.name} nameOf={memberName} size={mobile ? "xl" : "lg"} />
+    const avatar = info ? <GroupAvatar info={info} name={row.name} local={local} nameOf={memberName} size={mobile ? "xl" : "lg"} />
       : <HubAvatar seed={id} name={row.name} size={mobile ? "xl" : "lg"} standalone={false} presence={presence?.dot ?? null} />;
     const marks = <>
       {pinned && <Pin size={12} aria-label={copy.pin} />}

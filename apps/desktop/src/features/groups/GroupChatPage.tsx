@@ -34,6 +34,7 @@ import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useGroups, refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
+import { useGroupLabel } from "./groupMembers";
 import { MessagesNav } from "../messages/MessagesNav";
 import { GroupInfoSheet } from "./GroupInfoSheet";
 import "./groups.css";
@@ -41,7 +42,7 @@ import "./groups.css";
 export function GroupChatPage({ accountId, contacts, localName }: {
   accountId: string; contacts: readonly ContactSnapshot[]; localName: string | null;
 }) {
-  const { groupId } = useParams<{ groupId: string }>(), copy = useGroupsCopy();
+  const { groupId } = useParams<{ groupId: string }>(), copy = useGroupsCopy(), label = useGroupLabel();
   const navigate = useNavigate(), data = useGroups(accountId), session = useCurrentSession();
   const [fetched, setFetched] = useState<{ id: string; info: GroupInfo } | null>(null);
   const [failed, setFailed] = useState(false), [sheet, setSheet] = useState(false);
@@ -130,13 +131,14 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     {cameraJoin && <HubIconButton label={copy.videoCall} icon={<Video size={20} />}
       disabled={callDisabled} onClick={() => void join(true)} />}
   </>;
+  const title = info ? label(info) : copy.groups;
   const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
   const subtitle = info ? copy.memberCount(memberCount) : copy.syncing;
   const header = <div className="group-chat-header">
     {info ? <GroupPhoto info={info} size="lg" />
       : <HubAvatar name={copy.groups} size="lg" icon={<Users />} />}
     <button type="button" className="group-header-identity" disabled={!info} onClick={openDetails}>
-      <strong dir="auto">{info?.name ?? copy.groups}</strong><span>{subtitle}</span>
+      <strong dir="auto">{title}</strong><span>{subtitle}</span>
     </button>{callButton}
   </div>;
   const naming = { localAccountId: accountId, localName, youLabel: copy.member, contacts,
@@ -146,11 +148,11 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     <MessagesNav accountId={accountId} contacts={contacts}
       active={{ type: "group", groupId: groupId ?? null }} />
     <StageHeaderSlot>{!mobile && header}</StageHeaderSlot>
-    {mobile && <MobileChatHeader name={info?.name ?? copy.groups} subtitle={subtitle}
-      label={`${copy.info}: ${info?.name ?? copy.groups}`} disabled={!info}
+    {mobile && <MobileChatHeader name={title} subtitle={subtitle}
+      label={`${copy.info}: ${title}`} disabled={!info}
       onOpen={openDetails} calls={callButton} avatar={info ? <GroupPhoto info={info} size="md" />
         : <HubAvatar name={copy.groups} size="md" icon={<Users />} />} />}
-    <section className="group-chat-stage" data-group-chat="" aria-label={info?.name ?? copy.groups}>
+    <section className="group-chat-stage" data-group-chat="" aria-label={title}>
       {info && <GroupCallStage groupId={info.groupId} />}
       {info?.ongoingCall && !call?.localJoined && <div className="group-call-banner">
         <Phone size={18} /><span>{call?.video ? copy.ongoingVideo : copy.ongoing}</span>
@@ -165,8 +167,8 @@ export function GroupChatPage({ accountId, contacts, localName }: {
       </div> : info.archived ? <p className="group-list-empty">{copy.deleted}</p>
         : info.syncing || !channel ? <p className="group-list-empty">{copy.syncing}</p>
         : <ScopedChannelView key={`${accountId}:${info.groupId}`} accountId={accountId}
-          spaceId={info.groupId} spaceName={info.name} composerPlaceholder={copy.messagePlaceholder} group
-          place={placeOfSpace(info.groupId)} channel={{ ...channel, name: info.name }} entry={entry}
+          spaceId={info.groupId} spaceName={title} composerPlaceholder={copy.messagePlaceholder} group
+          place={placeOfSpace(info.groupId)} channel={{ ...channel, name: title }} entry={entry}
           localName={localName} contacts={contacts} ownerAccountId={owner} members={members}
           roles={[]}
           canDeleteOthers={info.isOwner || info.isAdmin} canPin={info.isOwner || info.isAdmin}

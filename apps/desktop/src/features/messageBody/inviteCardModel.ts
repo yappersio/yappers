@@ -66,7 +66,8 @@ const NO_DETAILS = {
   spaceId: null,
 } as const;
 
-export function inviteCardFacts(state: InviteCardState): InviteCardFacts {
+/** `unnamed` names an unnamed group (only a group answers with an empty name) from its id. */
+export function inviteCardFacts(state: InviteCardState, unnamed: (spaceId: string | null) => string = () => ""): InviteCardFacts {
   switch (state.kind) {
     case "plain":
       return { ...NO_DETAILS, tone: "plain", action: "join", actionDisabled: false };
@@ -78,7 +79,7 @@ export function inviteCardFacts(state: InviteCardState): InviteCardFacts {
       const { preview } = state;
       const details = preview.details;
       const shown = {
-        name: details?.spaceName ?? preview.hintedName,
+        name: details === null ? preview.hintedName : details.spaceName || unnamed(preview.spaceId),
         members: details?.memberCount ?? null,
         online: details?.onlineCount ?? null,
         inviter: details?.inviterName ?? null,

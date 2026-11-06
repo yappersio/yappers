@@ -22,6 +22,9 @@ import { useStore } from "zustand";
 import { openScopedSpaceJoin } from "../../app/open-intents/scopedJoinLinkPrefill";
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useGroups } from "../groups/groupData";
+import { useGroupLabel } from "../groups/groupMembers";
+import { useGroupsCopy } from "../groups/groupsCopy";
 import type { MessageCatalog } from "../../i18n/types";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -252,7 +255,12 @@ export function SpaceInviteCard({
       : answer === "failed"
         ? { kind: "failed" }
         : { kind: "answer", preview: answer };
-  const facts = inviteCardFacts(state);
+  const groups = useGroups(accountId), label = useGroupLabel(), untitled = useGroupsCopy().untitled;
+  // A member reads an unnamed group by its members' names; anyone else by "Group chat".
+  const facts = inviteCardFacts(state, spaceId => {
+    const group = groups.groups.find(row => row.groupId === spaceId);
+    return group ? label(group) : untitled;
+  });
   useEffect(() => { if (facts.spaceId) void noteInboxInviteSpace(accountId, link, facts.spaceId).catch(() => {}); }, [accountId, link, facts.spaceId]);
 
   function press(): void {

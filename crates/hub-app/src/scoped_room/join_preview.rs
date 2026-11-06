@@ -588,7 +588,8 @@ impl ScopedRoomUseCases {
         inviter: Option<AccountId>,
         invite_expires_at_ms: Option<u64>,
     ) -> Option<RoomJoinPreview> {
-        let space_name = state.name().filter(|name| !name.is_empty())?.clone();
+        // An unnamed group answers with its empty name; the reader shows a fallback.
+        let space_name = state.name()?.clone();
         let member_count = u32::try_from(state.member_count()).unwrap_or(u32::MAX);
         if member_count == 0 {
             return None;

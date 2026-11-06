@@ -10,10 +10,11 @@ import { encodeScopedSpaceAvatar } from "../scopedSpaces/scopedAvatarActions";
 import { currentSessions } from "../../state/session/currentSession";
 import { refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
+import { useGroupLabel } from "./groupMembers";
 export function GroupPhoto({ info, size = "xl" }: {
   info: GroupInfo; size?: "md" | "xl" | "2xl" | "lg";
 }) {
-  const [url,setUrl]=useState<string|null>(null);
+  const [url,setUrl]=useState<string|null>(null), label=useGroupLabel();
   useEffect(()=> {
     let live=true, owned:string|null=null; setUrl(null);
     if(!info.avatarOperationId) return;
@@ -27,7 +28,7 @@ export function GroupPhoto({ info, size = "xl" }: {
     })();
     return()=> {live=false;if(owned) URL.revokeObjectURL(owned);};
   },[info.groupId,info.avatarOperationId]);
-  return <HubAvatar name={info.name} size={size} image={url} icon={<Users/>} standalone={false}/>;
+  return <HubAvatar name={label(info)} size={size} image={url} icon={<Users/>} standalone={false}/>;
 }
 export function GroupPhotoEditor({accountId,info}:{accountId:string;info:GroupInfo}) {
   const copy=useGroupsCopy(), [file,setFile]=useState<File|null>(null);
