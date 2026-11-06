@@ -74,6 +74,7 @@ export interface HarnessOptions {
   spaces?: ScopedSpaceSummary[];
   channels?: ScopedChannelSummary[];
   awayNews?: NotificationEngineDeps["awayNews"];
+  awayArrival?: NotificationEngineDeps["awayArrival"];
 }
 
 export function createHarness(options: HarnessOptions = {}) {
@@ -181,6 +182,7 @@ export function createHarness(options: HarnessOptions = {}) {
     sounds,
     badge,
     awayNews: options.awayNews,
+    awayArrival: options.awayArrival,
   };
 
   const engine = createNotificationEngine(deps);

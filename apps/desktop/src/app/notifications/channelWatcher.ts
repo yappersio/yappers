@@ -168,7 +168,12 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       });
       context.deliver(
         message === subject
-          ? context.messageDelivery(messageDelivery, message.createdAtMs, message.receivedAtMs ?? null)
+          ? context.messageDelivery(
+              messageDelivery,
+              message.createdAtMs,
+              message.receivedAtMs ?? null,
+              { kind: "channel", spaceId, channelId },
+            )
           : { toast: false, sound: null },
         {
           ...channelNotice(deps.environment.copy(), {

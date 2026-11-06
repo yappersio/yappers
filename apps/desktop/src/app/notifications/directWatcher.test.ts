@@ -25,6 +25,15 @@ async function arrive(
 }
 
 describe("a direct message", () => {
+  it("notes quiet away news for a push-hint tap to open (m12)", async () => {
+    const awayArrival = vi.fn();
+    const harness = createHarness({ awayNews: () => true, awayArrival });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "while closed", { createdAtMs: NOW - 60_000 })]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(awayArrival).toHaveBeenCalledExactlyOnceWith({ kind: "direct", peerAccountId: ALICE }, NOW - 60_000);
+  });
   it("raises nothing on mobile for a mailbox catch-up, one look per arriving message (m12)", async () => {
     const away = createAwayWindows();
     const harness = createHarness({ awayNews: (created, arrived, started) => away.isAway(created, arrived, started) });

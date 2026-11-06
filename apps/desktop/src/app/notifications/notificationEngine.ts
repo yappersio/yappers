@@ -88,10 +88,12 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
         );
       },
       coalesce: (key, load) => coalesceLoad(deps.queryStore, `notification:${key}`, load),
-      messageDelivery: (delivery, createdAtMs, arrivedAtMs) =>
-        deps.awayNews?.(createdAtMs, arrivedAtMs, context.startedAtMs) === true
-          ? quietDelivery(delivery)
-          : delivery,
+      messageDelivery(delivery, createdAtMs, arrivedAtMs, target) {
+        if (deps.awayNews?.(createdAtMs, arrivedAtMs, context.startedAtMs) !== true) return delivery;
+        // What a tap on the content-free push hint opens (`newestArrival.ts`).
+        if (delivery !== null) deps.awayArrival?.(target, createdAtMs);
+        return quietDelivery(delivery);
+      },
     };
 
     const watchers: Watcher[] = [

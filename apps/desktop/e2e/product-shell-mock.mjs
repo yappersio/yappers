@@ -358,6 +358,11 @@ export function installTauriMock(initial) {
         case "plugin:event|unlisten":
           unregisterListener(args.eventId);
           return null;
+        // A page-side emit stands in for the backend's own event (a preview drives a
+        // notification click this way: `notification-clicked` with its target text).
+        case "plugin:event|emit":
+          emitEvent(args.event, args.payload);
+          return null;
         case "app_password_status":
           // Test round 1, T30: a device without an app password, so nothing is locked and the
           // shell mounts as it always did (the UI shows nothing until it knows the lock).
