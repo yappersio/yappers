@@ -859,6 +859,13 @@ impl ScopedRoomUseCases {
             channel_id,
         });
         let (told, before) = self.app.scoped_room_runtime.viewing().planning_state();
+        if !told || before != room_id {
+            tracing::info!(
+                ?before,
+                after = ?room_id,
+                "scoped viewing: the Space on screen changed"
+            );
+        }
         let frames = self
             .app
             .scoped_room_runtime
