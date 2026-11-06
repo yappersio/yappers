@@ -103,8 +103,3 @@ export function wheelFactor(
 export function isFitted(view: ImageView, stage: Size, image: Size): boolean {
   return Math.abs(view.scale - fitScale(stage, image)) < 1e-6;
 }
-
-/** The zoom as the whole percentage the toolbar shows. */
-export function zoomPercent(scale: number): number {
-  return Math.round(scale * 100);
-}

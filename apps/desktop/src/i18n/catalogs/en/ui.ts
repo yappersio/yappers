@@ -26,9 +26,6 @@ export const uiMessages = {
     copied: "Copied",
     failed: "Could not copy. Select the text and copy it instead.",
   },
-  fileTrigger: {
-    choose: "Choose file",
-  },
   tabs: {
     close: (label: string) => `Close ${label}`,
   },
@@ -47,8 +44,5 @@ export const uiMessages = {
   },
   toolbar: {
     messageActions: "Message actions",
-  },
-  liveRegion: {
-    loading: "Loading",
   },
 } as const;

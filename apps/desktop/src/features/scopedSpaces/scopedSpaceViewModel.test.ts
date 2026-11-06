@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  chronologicalScopedMessages,
   groupScopedChannels,
   scopedAccountIdPrefix,
   scopedGroupUnreadCount,
@@ -60,34 +59,6 @@ describe("scopedUnreadDisplay", () => {
 
   it("never displays past the cap even for a larger count", () => {
     expect(scopedUnreadDisplay(9_999, "en-US")).toBe("100+");
-  });
-});
-
-function minimalMessage(id: string) {
-  return {
-    messageId: id,
-    createOperationId: id,
-    authorAccountId: "a".repeat(64),
-    authorDeviceId: "d".repeat(64),
-    createdAtMs: 1,
-    edited: false,
-    content: { kind: "deleted" as const },
-    delivery: null,
-    reactions: [],
-    pinned: false,
-    blockedAuthor: false,
-    replyTo: null,
-  };
-}
-
-describe("chronologicalScopedMessages", () => {
-  it("reverses a newest-first page into oldest-first reading order", () => {
-    const newestFirst = [minimalMessage("3"), minimalMessage("2"), minimalMessage("1")];
-    expect(chronologicalScopedMessages(newestFirst).map((m) => m.messageId)).toEqual([
-      "1",
-      "2",
-      "3",
-    ]);
   });
 });
 

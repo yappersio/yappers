@@ -248,22 +248,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Attention (design-system 10.10): an all-clear centred in the panel, else the items scroll   */
-
-.hub-scope-home-attention.hub-part-empty {
-  display: grid;
-  place-items: center;
-  block-size: 100%;
-}
-
-.hub-scope-home-attention.hub-part-empty .hub-scope-empty-state.hub-part-root {
-  padding: var(--hub-space-2);
-}
-
-.hub-scope-home-attention.hub-part-empty .hub-scope-empty-state.hub-part-art {
-  inline-size: 56px;
-  block-size: 56px;
-}
+/* Attention (design-system 10.10): the items scroll inside the panel                          */
 
 .home-attention-scroll {
   /* Past this the panel scrolls inside itself (design-system 8.1, 10.10); a busy panel, a row
@@ -402,11 +387,6 @@
   gap: var(--hub-space-2);
   padding: var(--hub-space-3) var(--hub-space-2) 0;
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
-}
-
-.hub-scope-home-devices.hub-part-pair-hint {
-  margin: 0;
-  color: var(--hub-text-secondary);
 }
 
 .hub-scope-home-devices.hub-part-pair-link {

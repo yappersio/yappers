@@ -29,8 +29,6 @@ export const experienceHorizonMessages = {
     notConfigured: "Not set up",
     devices: (count: number) => `${count} device${count === 1 ? "" : "s"}`,
     thisDevice: "This device only",
-    mailboxReady: "Mailbox reachable",
-    mailboxDown: "Mailbox unreachable",
     storage: "Storage needs attention",
   },
   linkMap: {

@@ -990,13 +990,6 @@
   color: var(--hub-text-secondary);
 }
 
-.hub-scope-channel-access.hub-part-grantee {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1-5);
-  color: var(--hub-text-secondary);
-}
-
 .hub-scope-channel-access.hub-part-status {
   margin: 0;
   color: var(--hub-text-tertiary);

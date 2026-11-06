@@ -1,19 +1,16 @@
 import { parseScopedOperationResponse } from "./scopedValidation";
-import { parseScopedSpaceMembersPage } from "./scopedSpacesBridge";
 import {
   parseGroupInfo, parseGroups, parseGroupCall, parseGroupInvitation, parseCreatedGroup,
-  parseGroupsPage, parseGroupAction, parseGroupApprovals,
+  parseGroupAction, parseGroupApprovals,
   parseApprovedGroupRequest, parseCreatedGroupLink,
 } from "./groupDto";
 import type { InvalidationScope } from "./stateEvents";
 import { invoke } from "@tauri-apps/api/core";
-import type { ScopedJoinLinkResponse } from "./scopedJoinBridge";
 import {
-  scopedJoinLinks, scopedRevokeJoinLink, scopedJoinLinkText, scopedPendingJoinRequests,
-  scopedApproveJoinRequest, scopedDenyJoinRequest, parseScopedJoinLinkResponse,
+  scopedJoinLinks, scopedRevokeJoinLink, scopedJoinLinkText,
+  scopedApproveJoinRequest, scopedDenyJoinRequest,
 } from "./scopedJoinBridge";
 import { parseScopedVoiceState, type ScopedVoiceState } from "./scopedVoiceBridge";
-import type { ScopedSpaceMembersPage } from "./scopedSpacesBridge";
 
 export interface GroupInfo {
   groupId: string;
@@ -55,11 +52,6 @@ export const listGroups = async (): Promise<GroupInfo[]> => parseGroups(await in
 export const groupInfo = async (groupId: string): Promise<GroupInfo> => { const group=parseGroupInfo(await invoke("scoped_group_info", { groupId })); if(group.groupId!==groupId)throw new Error("Group target changed"); return group; };
 export const createGroup = (name: string, members: readonly string[]): Promise<CreatedGroup> =>
   invoke<unknown>("scoped_create_group", { name, members }).then(parseCreatedGroup);
-export const groupMembers = (
-  groupId: string, after: string | null, limit = 50,
-): Promise<ScopedSpaceMembersPage> =>
-  invoke<unknown>("scoped_group_members", { groupId, after, limit })
-    .then(parseScopedSpaceMembersPage);
 export const updateGroupInfo = (
   groupId: string, name: string | null, description: string | null,
 ): Promise<{ operationId: string }> =>
@@ -99,22 +91,11 @@ export const denyGroupRequest = (
 ): Promise<{ operationId: string }> =>
   invoke<unknown>("scoped_deny_group_request", { groupId, operationId })
     .then(parseScopedOperationResponse);
-export const approvedGroupLinkText = (
-  groupId: string, requested: string, approved: string,
-): Promise<ScopedJoinLinkResponse> =>
-  invoke<unknown>("scoped_group_approved_link_text", { groupId, requested, approved })
-    .then(parseScopedJoinLinkResponse);
 export const groupLinks = scopedJoinLinks;
 export const revokeGroupLink = scopedRevokeJoinLink;
 export const groupLinkText = scopedJoinLinkText;
-export const groupJoinRequests = scopedPendingJoinRequests;
 export const approveGroupJoin = scopedApproveJoinRequest;
 export const denyGroupJoin = scopedDenyJoinRequest;
-
-export const groupsPage = (
-  after: string | null = null, limit = 100,
-): Promise<{ groups: GroupInfo[]; next: string | null }> =>
-  invoke<unknown>("scoped_groups_page", { after, limit }).then(parseGroupsPage);
 
 /** Scoped rooms retain one bounded event stream for both signed kinds. */
 export function invalidatesGroups(scopes: readonly InvalidationScope[], groupId?: string): boolean {

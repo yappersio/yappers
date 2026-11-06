@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   collectManagedBackgroundAssetIds,
-  deleteManagedBackground,
-  garbageCollectManagedBackgrounds,
   importManagedBackground,
   readManagedBackground,
   type ManagedBackgroundAsset,
@@ -94,7 +92,7 @@ describe("managed background assets", () => {
     expect(storage.values.size).toBe(2);
   });
 
-  it("reports corrupt data and never deletes a referenced asset", async () => {
+  it("reports corrupt data", async () => {
     const storage = memoryStorage();
     const imported = await importManagedBackground(
       "account-a",
@@ -103,14 +101,6 @@ describe("managed background assets", () => {
       async () => processed("one"),
     );
     if (imported.status === "rejected") throw new Error(imported.error);
-    expect(
-      await deleteManagedBackground(
-        "account-a",
-        imported.asset.assetId,
-        new Set([imported.asset.assetId]),
-        storage,
-      ),
-    ).toBe(false);
     expect(
       await readManagedBackground(
         "account-a",
@@ -126,21 +116,6 @@ describe("managed background assets", () => {
         storage,
       ),
     ).toEqual({ status: "corrupt" });
-  });
-
-  it("garbage collects only unreferenced assets", async () => {
-    const storage = memoryStorage();
-    const first = await importedAsset(storage, "one");
-    const second = await importedAsset(storage, "two");
-    expect(
-      await garbageCollectManagedBackgrounds(
-        "account-a",
-        new Set([first.assetId]),
-        storage,
-      ),
-    ).toEqual([second.assetId]);
-    expect(await storage.get("account-a", first.assetId)).not.toBeNull();
-    expect(await storage.get("account-a", second.assetId)).toBeNull();
   });
 
   it("collects references without paths, bytes, or object URLs", () => {
@@ -176,20 +151,6 @@ function processed(content: string): ProcessedManagedBackground {
 
 function fileLike(type: string, size: number): File {
   return { type, size } as File;
-}
-
-async function importedAsset(
-  storage: ManagedBackgroundStorage,
-  content: string,
-): Promise<ManagedBackgroundAsset> {
-  const result = await importManagedBackground(
-    "account-a",
-    fileLike("image/png", 12),
-    storage,
-    async () => processed(content),
-  );
-  if (result.status === "rejected") throw new Error(result.error);
-  return result.asset;
 }
 
 function memoryStorage(): ManagedBackgroundStorage & {

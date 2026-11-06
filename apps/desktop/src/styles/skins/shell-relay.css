@@ -1315,54 +1315,6 @@
   letter-spacing: var(--hub-type-page-title-tracking);
 }
 
-.hub-exp-relay .hub-scope-channel-start.hub-part-kicker {
-  margin-top: 18px;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-kicker);
-  font-stretch: var(--hub-type-kicker-stretch);
-  letter-spacing: var(--hub-type-kicker-tracking);
-  text-transform: var(--hub-type-kicker-case);
-}
-
-.hub-exp-relay .hub-scope-channel-start.hub-part-title {
-  margin-top: 10px;
-  color: var(--hub-text-primary);
-  font: var(--hub-type-page-title);
-  font-stretch: var(--hub-type-page-title-stretch);
-  letter-spacing: var(--hub-type-page-title-tracking);
-  text-transform: uppercase;
-}
-
-.hub-exp-relay .hub-scope-channel-start.hub-part-bar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 18px;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-micro);
-  font-stretch: var(--hub-type-micro-stretch);
-  letter-spacing: var(--hub-type-micro-tracking);
-  text-transform: var(--hub-type-micro-case);
-}
-
-.hub-exp-relay .hub-scope-channel-start.hub-part-bar .hub-scope-relay-barcode {
-  display: block;
-  flex: none;
-  opacity: 0.7;
-}
-
-.hub-exp-relay .hub-scope-channel-start.hub-part-facts i {
-  color: var(--hub-accent);
-  font-style: normal;
-}
-
-.hub-exp-relay .hub-scope-channel-start.hub-part-hazard {
-  flex: 1;
-  height: 8px;
-  background: repeating-linear-gradient(-45deg, var(--hub-accent) 0 7px, transparent 7px 14px);
-  opacity: 0.45;
-}
-
 /* ======================================================================
    LINK MAP (the mockup's .linkmap)
    ====================================================================== */

@@ -27,11 +27,6 @@ export function claimMobileAmbient(): (() => void) | null {
   };
 }
 
-/** How many of the phone's ambient slots are taken (probes and tests). */
-export function mobileAmbientRunning(): number {
-  return running;
-}
-
 /** `useAmbientLoop` within the phone's budget: builds the loop only when a slot is free. */
 export function useMobileAmbientLoop(
   layer: AmbientLayer,

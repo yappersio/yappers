@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { between, fnv1a32, intBetween, mulberry32, pick, pickWeighted, subRandom } from "./seed";
+import { between, fnv1a32, mulberry32, pick, pickWeighted, subRandom } from "./seed";
 
 describe("seeds (design-system 11.3)", () => {
   it("hashes with FNV-1a 32", () => {
@@ -30,8 +30,6 @@ describe("seeds (design-system 11.3)", () => {
     for (let index = 0; index < 200; index += 1) {
       const value = between(random, 2, 3);
       expect(value >= 2 && value < 3).toBe(true);
-      const whole = intBetween(random, 1, 3);
-      expect([1, 2, 3]).toContain(whole);
       expect(["a", "b"]).toContain(pick(random, ["a", "b"]));
       expect(pickWeighted(random, { a: 0, b: 1 })).toBe("b");
     }

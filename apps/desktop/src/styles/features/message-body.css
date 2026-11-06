@@ -582,12 +582,6 @@
   stroke-width: var(--hub-icon-stroke);
 }
 
-.hub-scope-link-embed.hub-part-copy {
-  display: grid;
-  gap: var(--hub-space-px);
-  min-inline-size: 0;
-}
-
 .hub-scope-link-embed:is(.hub-part-title, .hub-part-detail) {
   overflow: hidden;
   text-overflow: ellipsis;

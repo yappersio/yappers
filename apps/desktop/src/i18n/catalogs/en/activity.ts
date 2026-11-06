@@ -104,15 +104,6 @@ export const activityMessages = {
   confirmCancelDescription: (peerName: string) => `Stops retries to ${peerName}. A copy already received can't be recalled.`,
   keep: "Keep",
   retryPending: "Retry request pending.",
-  retryResult: (delivered: number, deferred: number) => {
-    if (delivered > 0) {
-      return `Retried. ${delivered} ${delivered === 1 ? "delivery" : "deliveries"} confirmed.`;
-    }
-    if (deferred > 0) {
-      return "Retried. Still pending.";
-    }
-    return "Retried. Waiting for confirmation.";
-  },
   cancelResult: (state: DeliveryActionResponse["state"]) =>
     state === "cancelled" ? "Sending canceled." : "Cancellation not confirmed.",
   actionError: (code: string) => commandErrorMessage("en", code, "activity.actionError"),

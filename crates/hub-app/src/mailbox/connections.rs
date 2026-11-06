@@ -222,22 +222,6 @@ impl AccountMailboxConnections {
         }
     }
 
-    /// Explicit foreground slot setup for an installed, activated pairing before catch-up.
-    /// The repository independently requires its exact durable pairing sources and ACT.
-    /// This constructor does not finalize an account identity or enable history authoring.
-    pub fn new_for_pairing(
-        account: AccountId,
-        store: Arc<hub_store::Store>,
-        device: Arc<DeviceKeyBundle>,
-        catalog: Arc<MailboxCatalog>,
-        client: MailboxClient,
-    ) -> Self {
-        Self {
-            pairing: true,
-            ..Self::new(account, store, device, catalog, client)
-        }
-    }
-
     /// Connects only a fresh service-verified route already matched to configured trust.
     /// All work uses the opportunity admitted by the account's FetchCoordinator.
     /// Every detached blocking job keeps its permit and fetch lease after cancellation.

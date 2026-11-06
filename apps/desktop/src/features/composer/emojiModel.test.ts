@@ -2,11 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { EMOJI } from "./emojiData";
 import {
-  EMOJI_COLUMNS,
   EMOJI_RECENT_KEY,
   EMOJI_RECENT_MAX,
   emojiName,
-  moveEmojiFocus,
   pushRecentEmoji,
   readRecentEmoji,
   recentEmojiEntries,
@@ -149,59 +147,5 @@ describe("the recent emoji", () => {
   it("reads at most three rows, however many were kept", () => {
     const many = Array.from({ length: 40 }, (_, index) => String.fromCodePoint(0x1f600 + index));
     expect(readRecentEmoji(storage(JSON.stringify(many)))).toHaveLength(EMOJI_RECENT_MAX);
-  });
-});
-
-describe("moving through the grid", () => {
-  const columns = 4;
-  // Two sections: 6 recent emoji (rows of 4 and 2) and 10 in the set (rows of 4, 4 and 2).
-  const sizes = [6, 10];
-  const at = (section: number, index: number) => ({ kind: "cell", cell: { section, index } });
-
-  it("goes cell by cell with Left and Right, across the end of a section into the next", () => {
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 1 }, "ArrowRight")).toEqual(at(0, 2));
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 5 }, "ArrowRight")).toEqual(at(1, 0));
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 0 }, "ArrowLeft")).toEqual(at(0, 5));
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 9 }, "ArrowRight")).toBeNull();
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 0 }, "ArrowLeft")).toBeNull();
-  });
-
-  it("keeps the column with Up and Down", () => {
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 1 }, "ArrowDown")).toEqual(at(1, 5));
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 5 }, "ArrowUp")).toEqual(at(1, 1));
-  });
-
-  it("goes into the next section at its near row, a shorter row taking its last cell", () => {
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 2 }, "ArrowDown")).toEqual(at(0, 5));
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 5 }, "ArrowDown")).toEqual(at(1, 1));
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 3 }, "ArrowUp")).toEqual(at(0, 5));
-    // Up from the first row of the set lands on the last row of the recents, in the same column.
-    expect(moveEmojiFocus([6, 10], columns, { section: 1, index: 1 }, "ArrowUp")).toEqual(at(0, 5));
-    expect(moveEmojiFocus([5, 10], columns, { section: 1, index: 3 }, "ArrowUp")).toEqual(at(0, 4));
-  });
-
-  it("lands on the last cell going down from a row above a shorter last row, and stays on the last row", () => {
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 7 }, "ArrowDown")).toEqual(at(1, 9));
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 9 }, "ArrowDown")).toBeNull();
-    expect(moveEmojiFocus(sizes, columns, { section: 1, index: 8 }, "ArrowDown")).toBeNull();
-  });
-
-  it("goes back to the search field from the first row", () => {
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 2 }, "ArrowUp")).toEqual({ kind: "search" });
-    expect(moveEmojiFocus([0, 10], columns, { section: 1, index: 3 }, "ArrowUp")).toEqual({ kind: "search" });
-  });
-
-  it("skips an empty section, and goes to the first and last cell with Home and End", () => {
-    expect(moveEmojiFocus([0, 10], columns, { section: 1, index: 5 }, "Home")).toEqual(at(1, 0));
-    expect(moveEmojiFocus([3, 0, 5], columns, { section: 0, index: 2 }, "ArrowRight")).toEqual(at(2, 0));
-    expect(moveEmojiFocus([3, 0, 5], columns, { section: 2, index: 0 }, "ArrowLeft")).toEqual(at(0, 2));
-    expect(moveEmojiFocus([3, 0, 5], columns, { section: 0, index: 0 }, "End")).toEqual(at(2, 4));
-    expect(moveEmojiFocus([0, 0], columns, { section: 0, index: 0 }, "Home")).toBeNull();
-  });
-
-  it("ignores any other key", () => {
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 0 }, "a")).toBeNull();
-    expect(moveEmojiFocus(sizes, columns, { section: 0, index: 0 }, "Enter")).toBeNull();
-    expect(EMOJI_COLUMNS).toBe(8);
   });
 });

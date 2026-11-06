@@ -74,7 +74,6 @@ interface Job {
 
 const queue: Job[] = [];
 let scheduled = false;
-let running = false;
 
 /** A portal is on screen (Commit to Settle): its frames get the main thread. */
 function flying(): boolean {
@@ -108,7 +107,6 @@ function schedule(): void {
         return;
       }
       const [job] = queue.splice(index, 1);
-      running = true;
       void job
         .run()
         .then(
@@ -125,7 +123,6 @@ function schedule(): void {
           },
         )
         .finally(() => {
-          running = false;
           if (queue.length > 0) schedule();
         });
     },

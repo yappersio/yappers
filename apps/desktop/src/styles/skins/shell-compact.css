@@ -16,7 +16,7 @@
     flex-shrink: 0;
     gap: var(--hub-space-2);
   }
-  & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip, .hub-scope-dm-call-chip) {
+  & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip) {
     container-type: normal;
     flex: 0 1 280px;
     min-width: 150px;

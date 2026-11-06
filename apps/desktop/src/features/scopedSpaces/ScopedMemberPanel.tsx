@@ -67,8 +67,7 @@ import { fetchScopedSpaceMembers, loadMoreScopedSpaceMembers } from "./scopedSpa
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
-import { scopedAuthor, scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
-import { unbanScopedMemberAction } from "./scopedModerationActions";
+import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";

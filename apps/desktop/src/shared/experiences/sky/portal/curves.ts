@@ -156,8 +156,3 @@ export function veilX(t: number): number {
 export function worldZoom(t: number): number {
   return 1 + 0.12 * ease.inOutCubic(clamp01(t / (0.62 * MOCKUP_TRAVEL_MS)));
 }
-
-/** The old sheets' exit at `t` ms: out-cubic over the mockup's first 0.24 (`coverAt`). */
-export function sheetsOut(t: number): number {
-  return ease.outCubic(clamp01(t / (0.24 * MOCKUP_TRAVEL_MS)));
-}

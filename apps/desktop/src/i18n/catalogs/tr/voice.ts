@@ -53,7 +53,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   kickerVoice: "Ses",
   participantsError: "Bu kanalda kimlerin olduğu yüklenemedi.",
   rttShort: (ms: number) => `${ms} ms`,
-  rttAfterDot: (ms: number) => ` · ${ms} ms`,
   pathSelf: "Bu cihaz",
   pathDirect: "Doğrudan",
   pathDirectRtt: (ms: number) => `Doğrudan · ${ms} ms`,

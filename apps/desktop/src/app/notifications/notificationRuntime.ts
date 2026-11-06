@@ -1,6 +1,5 @@
 import { enrichInboxInvite } from "./inboxStore";
 import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
-import { inboxCopy } from "./inboxCopy";
 import { playsLocalNotificationSound } from "./notificationDeliveryPolicy";
 import { createInboxDeliverySink } from "./inboxDeliverySink";
 import { createAwayWindows } from "./awayNews";

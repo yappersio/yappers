@@ -104,15 +104,6 @@ export const activityMessages: MessageCatalog["activity"] = {
   confirmCancelDescription: (peerName: string) => `${peerName} için denemeler durur. Alınmış bir kopya geri alınamaz.`,
   keep: "Devam etsin",
   retryPending: "Tekrar deneniyor.",
-  retryResult: (delivered: number, deferred: number) => {
-    if (delivered > 0) {
-      return `Tekrar denendi. ${delivered} teslim onaylandı.`;
-    }
-    if (deferred > 0) {
-      return "Tekrar denendi. Teslim hâlâ bekliyor.";
-    }
-    return "Tekrar denendi. Onay bekleniyor.";
-  },
   cancelResult: (state: DeliveryActionResponse["state"]) =>
     state === "cancelled" ? "Gönderim iptal edildi." : "İptal henüz onaylanmadı.",
   actionError: (code: string) => commandErrorMessage("tr", code, "activity.actionError"),

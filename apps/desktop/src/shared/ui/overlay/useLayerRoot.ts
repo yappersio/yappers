@@ -130,6 +130,3 @@ export function resolveLayerRoot(scope: LayerScope, layer: LayerRequest): HTMLEl
 export function modalRootName(depth: number): "modal-1" | "modal-2" {
   return depth >= 2 ? "modal-2" : "modal-1";
 }
-
-/** The local order of a portaled part inside a modal root (design-system 7.1). */
-export type LayerSlot = "scrim" | "content" | "floating" | "tooltip";

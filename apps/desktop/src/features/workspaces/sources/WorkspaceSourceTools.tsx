@@ -20,11 +20,6 @@ import { showDmMessage, type DmShowOutcome } from "../../messages/dmJump";
 import { showToolSource } from "./showToolSource";
 import { workspaceSourceCurrent } from "./sourceGuard";
 
-export function workspaceSourceCapabilities(source: WorkspaceSource) {
-  const target = underlyingSource(source);
-  const conversation = target.kind === "dm" || target.kind === "group" || target.kind === "channel";
-  return { search: conversation, profile: target.kind === "dm", members: target.kind !== "dm", pins: target.kind === "group" || target.kind === "channel", files: conversation };
-}
 export interface WorkspaceSourceInspectorProps {
   source: WorkspaceSource;
   accountId: string;

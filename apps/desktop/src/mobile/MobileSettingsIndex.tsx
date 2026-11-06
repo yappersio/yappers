@@ -7,7 +7,6 @@ import { ChevronRight } from "lucide-react";
 import { useNavigate } from "react-router";
 import {
   productLocationState,
-  productRoutePaths,
   buildSettingsRoute,
 } from "../app/router/routeDescriptors";
 import { settingsGroupIds, settingsSectionsOf } from "../features/settings/settingsSections";

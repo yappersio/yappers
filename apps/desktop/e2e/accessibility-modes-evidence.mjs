@@ -311,7 +311,7 @@ async function assertNoPrimaryActionClipping(page, label) {
 
 async function assertBoundaries(page, label) {
   const result = await page.evaluate(() => {
-    const shell = document.querySelector(".product-shell");
+    const shell = document.querySelector('[data-scope="shell"][data-part="root"]');
     const view = document.querySelector(".product-view");
     return [shell, view].map((element) => {
       const style = getComputedStyle(element);

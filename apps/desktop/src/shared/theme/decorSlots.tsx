@@ -91,7 +91,6 @@ export type EmptyArtKind =
   | "not-found";
 
 export type DeliveryTickState = "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded";
-export type TextureKind = "scanlines" | "grain" | "dither" | "barcode";
 /**
  * A texture's payload. `barcode` is a seeded, decorative barcode (the same
  * seed always draws the same bars) of `width` x `height` CSS px; packs

@@ -419,8 +419,6 @@ export const scopedSpacesMessages = {
   // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
   privateChannel: "Private channel",
   channelGranteesLegend: "Who can read and write",
-  channelGranteesLoading: "Loading members and roles…",
-  channelGranteesEmpty: "There are no roles or other members to pick yet.",
   granteeEveryone: "Everyone",
   granteeDeletedRole: "Deleted role",
   granteeYou: (name: string) => `${name} (you)`,
@@ -451,8 +449,6 @@ export const scopedSpacesMessages = {
   editAccessTitle: (name: string) => `Access for ${name}`,
   saveAccess: "Save",
   editAccessNeedsAnotherGrant: "Keep another access rule for yourself before editing this rule.",
-  editAccessRegrantFailed: (message: string) =>
-    `The old rule was removed, but the new one wasn't added. ${message} Save again.`,
   addAccessHistoryLabel: "Can see earlier messages",
 
   // A channel's permission rules (7f): what a role or everyone may add, attach, pin or stream here.
@@ -632,11 +628,8 @@ export const scopedSpacesMessages = {
   pendingJoinCancelDescription: "You can ask again with the same code or link.",
   joinRequestSent: "Request sent",
   joinRequestSentDetail: "The Space shows in your list while it waits for approval.",
-  joinAnswered: (name: string) => `You can now enter ${name}`,
   joinDeclined: (name: string) => `${name} declined your request`,
   openSpace: "Open",
-  joinRequestsArrived: (count: number, name: string) =>
-    count === 1 ? `A join request is waiting in ${name}` : `${count} join requests are waiting in ${name}`,
   joinRequestsReview: "Review",
   joinRequestsTitle: "Join requests",
   joinRequestsCount: (count: number) => (count === 1 ? "1 join request" : `${count} join requests`),
@@ -667,7 +660,6 @@ export const scopedSpacesMessages = {
   createCategory: "Create category",
   categoriesEmpty: "No categories yet.",
   categoryChannelCount: (count: number) => (count === 1 ? "1 channel" : `${count} channels`),
-  renameCategoryLabel: (name: string) => `Rename ${name}`,
   archiveCategory: "Archive",
   moveChannelUp: "Move channel up",
   moveChannelDown: "Move channel down",

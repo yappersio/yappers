@@ -459,12 +459,6 @@
   padding-inline-start: var(--hub-space-6);
 }
 
-.device-governance-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-3);
-}
-
 /* Pairing approval in progress (test 0.0.1 #81): the spinner and "Connecting..." under the code. */
 .hub-scope-pairing-approve.hub-part-progress {
   display: flex;

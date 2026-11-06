@@ -23,9 +23,6 @@ export const uiMessages: MessageCatalog["ui"] = {
     copied: "Kopyalandı",
     failed: "Kopyalanamadı. Metni seçip kendin kopyala.",
   },
-  fileTrigger: {
-    choose: "Dosya seç",
-  },
   tabs: {
     close: (label: string) => `${label} sekmesini kapat`,
   },
@@ -44,8 +41,5 @@ export const uiMessages: MessageCatalog["ui"] = {
   },
   toolbar: {
     messageActions: "Mesaj işlemleri",
-  },
-  liveRegion: {
-    loading: "Yükleniyor",
   },
 };

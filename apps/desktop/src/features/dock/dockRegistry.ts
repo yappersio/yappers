@@ -4,19 +4,6 @@ import {
   type PersistedEntityRef,
 } from "../../shared/entities/EntityRef";
 
-export const dockSystemTargets = [
-  { kind: "home", target: { kind: "route", route: "home" } },
-  { kind: "people", target: { kind: "route", route: "people" } },
-  { kind: "messages", target: { kind: "route", route: "messages" } },
-  { kind: "spaces", target: { kind: "route", route: "spaces" } },
-  { kind: "devices", target: { kind: "route", route: "devices" } },
-  { kind: "settings", target: { kind: "route", route: "settings" } },
-  {
-    kind: "activity",
-    target: { kind: "utility", utility: "network-activity" },
-  },
-] as const;
-
 export interface SpaceDockTarget {
   kind: "space";
   ref: Extract<PersistedEntityRef, { kind: "space" }>;

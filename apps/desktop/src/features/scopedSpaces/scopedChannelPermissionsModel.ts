@@ -226,14 +226,6 @@ export function addableScopedTargets(
   );
 }
 
-/** The override the dialog edits for `target`, if one is listed. */
-export function overrideOfTarget(
-  overrides: readonly ScopedChannelPermissionOverride[],
-  target: ScopedPermissionTarget,
-): ScopedChannelPermissionOverride | null {
-  return overrides.find((override) => sameScopedPermissionTarget(override.target, target)) ?? null;
-}
-
 /**
  * Whether the editor lets the reader pick Allow or Deny for `permission`: the
  * backend takes an override only with permissions the author holds in the

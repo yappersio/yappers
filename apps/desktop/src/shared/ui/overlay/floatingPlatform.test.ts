@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseZoom, scalePoint, scaleRect } from "./floatingPlatform";
+import { parseZoom, scaleRect } from "./floatingPlatform";
 import { transformOrigin } from "./useHubFloating";
 
 describe("root-zoom-aware floating platform", () => {
@@ -13,11 +13,10 @@ describe("root-zoom-aware floating platform", () => {
     expect(parseZoom(undefined)).toBe(1);
   });
 
-  it("converts rectangles and points into zoomed CSS pixels", () => {
+  it("converts rectangles into zoomed CSS pixels", () => {
     const rect = { x: 200, y: 100, width: 80, height: 40 };
     expect(scaleRect(rect, 1)).toBe(rect);
     expect(scaleRect(rect, 2)).toEqual({ x: 100, y: 50, width: 40, height: 20 });
-    expect(scalePoint({ x: 30, y: 60 }, 1.5)).toEqual({ x: 20, y: 40 });
   });
 
   it("grows each surface out of its anchor", () => {

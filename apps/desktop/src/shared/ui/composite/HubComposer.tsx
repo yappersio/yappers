@@ -110,8 +110,6 @@ export interface HubComposerProps {
   /** Send or save; the owner reports the outcome through `sendState`. */
   onSubmit(): void;
   sendState: ComposerSendState;
-  /** Determinate progress (0 to 1) while an attachment send reports bytes. */
-  sendProgress?: number | null;
   /** The reader may not write here: the input is read-only and `feedback` says why. */
   readOnly: boolean;
   feedback: ComposerFeedback | null;
@@ -171,7 +169,6 @@ export function HubComposer({
   onValueChange,
   onSubmit,
   sendState,
-  sendProgress,
   readOnly,
   feedback,
   context,
@@ -315,7 +312,6 @@ export function HubComposer({
   const activatable = canActivate(phase, blocked);
   const sending = phase === "sending";
   const sendLabel = labels[sendLabelKey(phase, editing)];
-  const determinate = sending && sendProgress !== undefined && sendProgress !== null;
 
   function submit() {
     if (activatable) {
@@ -438,7 +434,7 @@ export function HubComposer({
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
             {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy || attachBlockedReason !== null} busy={attachBusy}
-              label={attachBlockedReason ?? labels.attach ?? ""} icon={attachIcon}
+              label={attachBlockedReason ?? labels.attach ?? ""}
               onFiles={onPickedFiles} /> : <HubIconButton
               label={attachBlockedReason ?? labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
@@ -503,7 +499,6 @@ export function HubComposer({
             <svg
               data-scope="composer"
               data-part="send-ring"
-              data-determinate={determinate ? "" : undefined}
               viewBox="0 0 36 36"
               aria-hidden="true"
               focusable={false} className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-ring"
@@ -514,7 +509,6 @@ export function HubComposer({
                 r="15"
                 pathLength={100}
                 strokeDasharray="100"
-                strokeDashoffset={determinate ? 100 - Math.min(1, Math.max(0, sendProgress)) * 100 : undefined}
               />
             </svg>
             <span data-scope="composer" data-part="send-dots" aria-hidden="true" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-dots">

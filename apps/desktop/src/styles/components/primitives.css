@@ -1467,8 +1467,6 @@
 .hub-scope-callout.hub-part-title { grid-column: 2; color: inherit; }
 .hub-scope-callout.hub-part-body { grid-column: 2; }
 .hub-scope-callout.hub-part-actions { grid-column: 2; display: flex; gap: var(--hub-space-2); }
-.hub-scope-callout.hub-part-root[data-header-action] { grid-template-columns: auto minmax(0, 1fr) auto; }
-.hub-scope-callout.hub-part-header-action { grid-column: 3; grid-row: 1; }
 
 /* Status (6.39): the label is a stack sized by the widest label of its set;
    the active one crossfades in. */

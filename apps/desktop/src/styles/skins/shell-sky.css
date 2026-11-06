@@ -1282,15 +1282,6 @@
     gap: var(--hub-space-4);
   }
 
-  /* `.empty h2`: Monda 20/26 in ink-1. */
-  .hub-scope-channel-start.hub-part-title {
-    max-width: 100%;
-    color: var(--hub-text-primary);
-    font: var(--hub-type-page-title);
-    font-stretch: var(--hub-type-page-title-stretch);
-    letter-spacing: var(--hub-type-page-title-tracking);
-  }
-
   .hub-scope-channel-start.hub-part-window {
     position: relative;
     display: block;

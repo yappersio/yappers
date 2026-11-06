@@ -46,10 +46,6 @@ export interface AppInvalidatedEvent {
   scopes: InvalidationScope[];
 }
 
-export function needsSnapshot(currentRevision: number, eventRevision: number): boolean {
-  return eventRevision > currentRevision;
-}
-
 type InvalidationHandler = (event: AppInvalidatedEvent) => void;
 
 /**

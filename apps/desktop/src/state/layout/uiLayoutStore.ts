@@ -62,10 +62,7 @@ export interface UiLayoutState {
   errorCode: string | null;
   getManagedAssetProtection(accountId: string): ReadonlySet<string> | null;
   hydrate(accountId: string): Promise<void>;
-  reconcile(
-    eligibleRefs: readonly PersistedEntityRef[],
-    authoritativeSpaceIds?: readonly string[],
-  ): Promise<UiLayoutCommitResult>;
+  reconcile(authoritativeSpaceIds?: readonly string[]): Promise<UiLayoutCommitResult>;
   pin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
   unpin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
   move(
@@ -262,14 +259,8 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           }
         }
       },
-      async reconcile(eligibleRefs, authoritativeSpaceIds) {
-        return commit((document) =>
-          reconcileLayoutEligibility(
-            document,
-            eligibleRefs,
-            authoritativeSpaceIds,
-          ),
-        );
+      async reconcile(authoritativeSpaceIds) {
+        return commit((document) => reconcileLayoutEligibility(document, authoritativeSpaceIds));
       },
       pin: (ref) => commit((document) => pinDockEntity(document, ref)),
       unpin: (ref) => commit((document) => unpinDockEntity(document, ref)),

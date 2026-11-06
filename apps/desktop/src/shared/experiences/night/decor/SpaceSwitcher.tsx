@@ -79,7 +79,6 @@ function Segment({ from, to }: { from: string | null; to: string | null }) {
 }
 
 function Station({ props, index }: { props: SpaceSwitcherProps; index: number }) {
-  const { messages } = useI18n();
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];

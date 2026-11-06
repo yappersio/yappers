@@ -65,12 +65,3 @@ export function syncAnatomy(element: Element): void {
   if (next) element.setAttribute("class", next);
   else element.removeAttribute("class");
 }
-
-/** Sets the two behavior attributes explicitly, then updates their class hooks. */
-export function setAnatomy(element: Element, scope: AnatomyValue, part: AnatomyValue): void {
-  for (const [key, value] of [["data-scope", scope], ["data-part", part]] as const) {
-    if (value === null || value === undefined) element.removeAttribute(key);
-    else element.setAttribute(key, String(value));
-  }
-  syncAnatomy(element);
-}

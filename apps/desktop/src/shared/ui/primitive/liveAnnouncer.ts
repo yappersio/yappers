@@ -132,12 +132,6 @@ export function clearAnnouncement(state: LiveAnnouncerState, priority: AnnounceP
   return state.assertiveId === id && state.assertive !== "" ? { ...state, assertive: "" } : state;
 }
 
-/** Clears both visible channels (a route change, for example); never touches dedup history or the queue. */
-export function clearLiveAnnouncements(state: LiveAnnouncerState): LiveAnnouncerState {
-  if (state.polite === "" && state.assertive === "") return state;
-  return { ...state, polite: "", assertive: "" };
-}
-
 // ---------------------------------------------------------------------------
 // The module-level service. A plain zustand vanilla store, exactly like
 // P1A's `appearanceStore`: read and written from anywhere with `getState` /

@@ -142,8 +142,6 @@ export const spaceAdminMessages = {
   ownerLabel: "Owner",
   membersLoading: "Loading members…",
   transferLabel: "New owner",
-  transferPlaceholder: "Pick a member",
-  transferShowAll: "Show all",
   transferHint: "You confirm twice before anything changes.",
   transferPickRequired: "Choose a member from the list.",
   transferNobody: "There is nobody else in this Space to hand it to.",
@@ -170,5 +168,4 @@ export const spaceAdminMessages = {
   joinLinkLabel: "Join link",
   // Channel settings.
   granteeKinds: { everyone: "everyone", role: "role", member: "member" },
-  granteeShowAll: "Show all",
 } as const;

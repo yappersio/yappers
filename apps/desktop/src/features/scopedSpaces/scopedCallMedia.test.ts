@@ -48,7 +48,7 @@ function fixture() {
     text: () => enCatalog.screenShare, notify });
   let streams: AnnouncedStream[] = [];
   let visible = true, available = true;
-  const publish = vi.fn(async (join: string, on: boolean): Promise<ScopedVoiceState> => {
+  const publish = vi.fn(async (_join: string, on: boolean): Promise<ScopedVoiceState> => {
     const current = store.getState().voice!;
     return { ...current, channel: { ...current.channel!, video: on } };
   });

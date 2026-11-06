@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  parseGroupInvitation, parseCreatedGroup, parseGroupsPage, parseGroupAction, parseGroupApprovals,
+  parseGroupInvitation, parseCreatedGroup, parseGroupAction, parseGroupApprovals,
   parseApprovedGroupRequest, parseCreatedGroupLink, parseGroupCall, parseGroupInfo, parseGroups,
 } from "./groupDto";
 const id=(n:number)=>n.toString(16).padStart(64,"0");
@@ -22,13 +22,12 @@ it("validates group command response payloads with the existing group decoder", 
   expect(parseGroupInvitation(invitation)).toEqual(invitation);
   const created = { genesisOperationId: id(5), group, invitations: [invitation] };
   expect(parseCreatedGroup(created)).toEqual(created);
-  expect(parseGroupsPage({ groups: [group], next: null })).toEqual({ groups: [group], next: null });
   expect(parseGroupAction({ kind: "one", result: { operationId: id(5) } })).toEqual({ kind: "one", result: { operationId: id(5) } });
   expect(parseGroupAction({ kind: "many", result: { operationIds: [id(5)] } })).toEqual({ kind: "many", result: { operationIds: [id(5)] } });
   expect(parseGroupApprovals([{ operationId: id(5), issuer: id(4), target: null, requestedAtMs: 0, kind: "link" }])).toHaveLength(1);
   expect(parseApprovedGroupRequest({ operationId: id(5), linkText: null }).linkText).toBeNull();
   expect(parseCreatedGroupLink({ linkOperationId: id(5), linkText: null, pendingApproval: true }).pendingApproval).toBe(true);
-  for (const parse of [parseGroupInvitation, parseCreatedGroup, parseGroupsPage, parseGroupAction,
+  for (const parse of [parseGroupInvitation, parseCreatedGroup, parseGroupAction,
     parseGroupApprovals, parseApprovedGroupRequest, parseCreatedGroupLink]) {
     expect(() => parse({})).toThrow();
   }

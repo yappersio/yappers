@@ -87,7 +87,7 @@ describe("scopedJumpStep", () => {
 
 describe("jumpToScopedMessage", () => {
   /** Serves one older page per call from `pages` (oldest last), ending with a null cursor. */
-  function pager(store: ScopedSpaceQueryStore, pages: string[][]) {
+  function pager(pages: string[][]) {
     let calls = 0;
     const loadOlder = async (target: ScopedSpaceQueryStore) => {
       const current = target.getState().entries[KEY] as ScopedChannelMessagesEntry;
@@ -114,14 +114,14 @@ describe("jumpToScopedMessage", () => {
 
   it("loads older pages until the message is there", async () => {
     const store = seeded(["m9"], "c0");
-    const { loadOlder, calls } = pager(store, [["m8"], ["m7"], ["m6"]]);
+    const { loadOlder, calls } = pager([["m8"], ["m7"], ["m6"]]);
     expect(await jumpToScopedMessage({ ...base, store, target: { messageId: "m7" }, loadOlder })).toBe("loaded");
     expect(calls()).toBe(2);
   });
 
   it("loads older pages until the message with this create operation is there (Show in chat)", async () => {
     const store = seeded(["m9"], "c0");
-    const { loadOlder, calls } = pager(store, [["m8"], ["m7"], ["m6"]]);
+    const { loadOlder, calls } = pager([["m8"], ["m7"], ["m6"]]);
     expect(await jumpToScopedMessage({ ...base, store, target: { createOperationId: "op-m7" }, loadOlder })).toBe(
       "loaded",
     );
@@ -130,20 +130,20 @@ describe("jumpToScopedMessage", () => {
 
   it("stops at the budget with the message still further back", async () => {
     const store = seeded(["m9"], "c0");
-    const { loadOlder, calls } = pager(store, [["m8"], ["m7"], ["m6"], ["m5"]]);
+    const { loadOlder, calls } = pager([["m8"], ["m7"], ["m6"], ["m5"]]);
     expect(await jumpToScopedMessage({ ...base, store, target: { messageId: "m5" }, loadOlder, budget: 2 })).toBe("notLoaded");
     expect(calls()).toBe(2);
   });
 
   it("reports a message deleted from history once every page is loaded", async () => {
     const store = seeded(["m9"], "c0");
-    const { loadOlder } = pager(store, [["m8"]]);
+    const { loadOlder } = pager([["m8"]]);
     expect(await jumpToScopedMessage({ ...base, store, target: { messageId: "m1" }, loadOlder })).toBe("missing");
   });
 
   it("loads nothing once a newer jump supersedes it", async () => {
     const store = seeded(["m9"], "c0");
-    const { loadOlder, calls } = pager(store, [["m8"]]);
+    const { loadOlder, calls } = pager([["m8"]]);
     expect(await jumpToScopedMessage({ ...base, store, target: { messageId: "m8" }, loadOlder, isCurrent: () => false })).toBe(
       "stale",
     );
@@ -153,7 +153,7 @@ describe("jumpToScopedMessage", () => {
   it("waits for the timeline's own page load to settle, without polling", async () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(KEY, entry(["m9"], "c0", "loadingMore"));
-    const { loadOlder, calls } = pager(store, []);
+    const { loadOlder, calls } = pager([]);
     const outcome = jumpToScopedMessage({ ...base, store, target: { messageId: "m8" }, loadOlder });
     store.getState().replace(KEY, entry(["m9", "m8"], "c1"));
     expect(await outcome).toBe("loaded");

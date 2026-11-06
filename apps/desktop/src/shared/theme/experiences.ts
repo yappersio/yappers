@@ -59,19 +59,10 @@ export function lookFor(experience: ExperienceId, scheme: Scheme): LookId {
   return `${experience}-${resolved}` as LookId;
 }
 
-/** `["light", "dark"]` for a two-scheme experience, `["dark"]` for a dark-only one. */
-export function schemesOf(experience: ExperienceId): readonly Scheme[] {
-  return SCHEMES[experience];
-}
-
 export function isTwoScheme(experience: ExperienceId): boolean {
   return SCHEMES[experience].length === 2;
 }
 
 export function isLookId(value: unknown): value is LookId {
   return typeof value === "string" && (LOOK_IDS as readonly string[]).includes(value);
-}
-
-export function isExperienceId(value: unknown): value is ExperienceId {
-  return typeof value === "string" && (EXPERIENCE_IDS as readonly string[]).includes(value);
 }

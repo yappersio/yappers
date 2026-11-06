@@ -41,7 +41,7 @@
   }
   :root[data-mobile-runtime] .mobile-menu-row:active { background: var(--hub-surface-pressed); }
   :root[data-mobile-runtime] button[data-part="author"] { min-inline-size: var(--mobile-hit); min-block-size: var(--mobile-hit); }
-  :root[data-mobile-runtime] .mobile-stage-content :is(.settings-route,.friends-main,.activity-route) {
+  :root[data-mobile-runtime] .mobile-stage-content :is(.settings-route,.activity-route) {
     scroll-padding-block: var(--mobile-inset) calc(var(--mobile-hit) + var(--mobile-inset));
   }
 }

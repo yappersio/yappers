@@ -1,4 +1,4 @@
-import { ImagePlus, RotateCcw, Undo2 } from "lucide-react";
+import { ImagePlus, Undo2 } from "lucide-react";
 import { CloseIcon } from "../../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 

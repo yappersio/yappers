@@ -113,7 +113,7 @@ export async function exerciseUtilityLayer({
     path: path.join(artifacts, "utility-wide.png"),
   });
   await page.setViewportSize({ width: 560, height: 700 });
-  await page.locator(".device-inspector").waitFor();
+  await page.locator(".device-inspector-header").waitFor();
   assert.equal(
     await host.getAttribute("data-utility-session"),
     compactSession,
@@ -127,7 +127,7 @@ export async function exerciseUtilityLayer({
   trace.push("responsive:wide-to-compact:same-session");
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.keyboard.press("Escape");
-  await page.locator(".device-inspector").waitFor({ state: "detached" });
+  await page.locator(".device-inspector-header").waitFor({ state: "detached" });
   await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 
@@ -207,7 +207,7 @@ export async function exerciseUtilityLayer({
 
 async function assertWideRail(page) {
   const geometry = await page.evaluate(() => {
-    const view = document.querySelector(".product-workspace")?.getBoundingClientRect();
+    const view = document.querySelector('[data-region="stage"]')?.getBoundingClientRect();
     const inspector = document
       .querySelector("#activity-sidebar")
       ?.getBoundingClientRect();

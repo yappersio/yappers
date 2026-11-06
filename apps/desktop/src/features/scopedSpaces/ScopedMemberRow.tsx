@@ -1,6 +1,5 @@
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import { memberMenuItems, relationItem, type MemberRowContext } from "./memberRowActions";
-export { memberMenuItems, relationItem } from "./memberRowActions";
+import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 export type { MemberRowContext } from "./memberRowActions";
 import { personPresenceLabel, shortLastSeen } from "../../shared/presence/personPresence";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -8,24 +7,9 @@ import { MobileMemberRoles } from "../../mobile/MobileMemberRoles";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { useNotFriendMark } from "../../shared/ui/identity/AccountIdentity";
-import {
-  Ban,
-  Crown,
-  LogOut,
-  MessageCircle,
-  MoreHorizontal,
-  Scissors,
-  ShieldMinus,
-  ShieldPlus,
-  Tags,
-  Undo2,
-  UserMinus,
-  UserPlus,
-} from "lucide-react";
+import { MoreHorizontal } from "lucide-react";
 import { memo, useCallback, useState, type KeyboardEvent, type MouseEvent } from "react";
 
-import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
-import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -39,15 +23,8 @@ import {
 import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
 import { useRoleColor } from "./useRoleColor";
-import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
 import { MEMBER_ROLE_CHIP_HEIGHT, type MemberView } from "./memberSections";
-import type { ScopedModerationTarget } from "./scopedModerationActions";
-import {
-  canManageScopedMemberRoles,
-  scopedMemberMenuActions,
-  type ScopedLocalStanding,
-} from "./scopedRoleModel";
-import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import { canManageScopedMemberRoles } from "./scopedRoleModel";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 
 /** Whether a key on a member row opens its context menu: the Menu key, or Shift+F10. */

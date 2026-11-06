@@ -35,10 +35,7 @@ export function createInboxSpaceSources(
   context: InboxSourceContext,
   contacts: () => InboxSourceContacts,
   joinsFacts: Record<string, string[]>,
-  readChannelMessages: (
-    entry: Extract<ScopedQueryEntry, { kind: "messages" }>,
-    now: number,
-  ) => void,
+  readChannelMessages: (entry: Extract<ScopedQueryEntry, { kind: "messages" }>) => void,
 ) {
   const { accountId, startedAt, changed, emit, allowed, spaceName, schedule, active } = context;
   let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
@@ -273,7 +270,7 @@ export function createInboxSpaceSources(
         if (entry.status !== "ready" || !diff.changedSource(changed, entry)) continue;
         switch (entry.kind) {
           case "messages":
-            readChannelMessages(entry, now);
+            readChannelMessages(entry);
             break;
           case "members":
             readMemberRoles(entry, now);

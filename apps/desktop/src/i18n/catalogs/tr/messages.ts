@@ -4,10 +4,7 @@ import type { MessageCatalog } from "../../types";
 
 
 export const messagesMessages: MessageCatalog["messages"] = {
-  mobileUnreadAtLeast: (count: number) => `En az ${count} okunmamış mesaj`,
   mobileNameUnavailable: "İsim bilinmiyor",
-  mobilePin: "Sabitle",
-  mobileUnpin: "Çıkar",
   // Direct-message navigation.
   navLabel: "Mesajlar",
   directMessages: "Özel mesajlar",

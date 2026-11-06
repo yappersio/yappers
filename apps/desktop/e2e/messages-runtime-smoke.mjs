@@ -433,35 +433,39 @@ try {
 }
 
 async function createReadyAccount(page, displayName) {
-  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
-  await page
-    .getByRole("button", { name: "Create new account", exact: true })
-    .click();
-  await page
-    .getByRole("heading", { name: "Back up your seed words", exact: true })
-    .waitFor();
-  const seedWords = await page.locator(".seed-grid li strong").allTextContents();
-  assert.ok(seedWords.length >= 12, "backend omitted account mnemonic");
-  await page.getByRole("button", { name: "I backed them up" }).click();
-  const verificationFields = page.locator(".verify-grid label");
-  for (let index = 0; index < (await verificationFields.count()); index += 1) {
-    const field = verificationFields.nth(index);
-    const label = await field.locator("span").innerText();
-    const position = Number.parseInt(label.match(/\d+/u)?.[0] ?? "", 10);
-    assert.ok(Number.isInteger(position) && position > 0);
-    await field.locator("input").fill(seedWords[position - 1]);
+  // Current onboarding (the same anatomy spaces-runtime-smoke.mjs drives): experience and
+  // privacy, create, skip the optional password, the backup words shown and three checked,
+  // the profile, then ready.
+  const card = (step) =>
+    page.locator(`[data-scope="onboarding-card"][data-step="${step}"]:not([inert])`);
+  const primary = (step) =>
+    card(step).locator('[data-part="actions"] button[data-variant="primary"]');
+  for (const step of ["experience", "connection-privacy"]) {
+    await card(step).waitFor();
+    await primary(step).click();
   }
-  await page
-    .getByRole("button", { name: "Verify and continue", exact: true })
-    .click();
+  await card("account").locator('[data-scope="onboarding"][data-kind="create"] button').click();
+  await card("password").locator('[data-part="actions"] button:not([type="submit"])').click();
+  const wordNodes = card("backup").locator('[data-scope="onboarding"][data-part="word"]');
+  await wordNodes.first().waitFor();
+  const seedWords = await wordNodes.allTextContents();
+  assert.ok(seedWords.length >= 12, "backend did not return account mnemonic");
+  const backup = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("resume_account_backup"),
+  );
+  backup.backupWords = "";
+  await primary("backup").click();
+  const inputs = card("backup").locator('[data-part="verify-grid"] input');
+  await inputs.first().waitFor();
+  for (let index = 0; index < (await inputs.count()); index += 1) {
+    await inputs.nth(index).fill(seedWords[backup.verificationPositions[index]]);
+  }
+  await primary("backup").click();
   seedWords.fill("");
-  await page
-    .getByRole("heading", { name: "Set up your profile", exact: true })
-    .waitFor();
   // The display name is required: onboarding never ends without one.
-  await page.getByLabel("Display name", { exact: true }).fill(displayName);
-  await page.getByRole("button", { name: "Save profile", exact: true }).click();
-  await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
+  await card("profile").locator('input[autocomplete="name"]').fill(displayName);
+  await primary("profile").click();
+  await primary("ready").click();
   await page.getByRole("link", { name: "People", exact: true }).waitFor();
   await invoke(page, "update_profile", {
     displayName,
@@ -500,14 +504,10 @@ async function openConversation(page, peerAccountId) {
   await page
     .getByRole("tab", { name: "Classic", exact: true })
     .click();
-  await page.locator(".messages-contact-list").waitFor({
-    timeout: startupTimeoutMs,
-  });
   await page
-    .locator(
-      `.messages-contact-list a[href="/messages/classic/${peerAccountId}"]`,
-    )
-    .click();
+    .locator(`a[href="/messages/classic/${peerAccountId}"]`)
+    .first()
+    .click({ timeout: startupTimeoutMs });
   await conversationRoot.waitFor({
     timeout: startupTimeoutMs,
   });

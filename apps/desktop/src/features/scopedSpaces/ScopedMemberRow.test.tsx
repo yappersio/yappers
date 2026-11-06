@@ -6,7 +6,8 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 
-import { memberMenuItems, opensContextMenu, type MemberRowContext } from "./ScopedMemberRow";
+import { opensContextMenu } from "./ScopedMemberRow";
+import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 import { memberRelationActions, type MemberRelation } from "./memberRelation";
 import { memberViews } from "./memberSections";
 

@@ -75,26 +75,6 @@ export type DeadhandRecoveryProof =
   | { kind: "otherDevice" }
   | { kind: "words"; positions: [number, number, number]; words: [string, string, string] };
 
-/**
- * The stable codes a deadhand command refuses with beside the app lock's own
- * (`app_password_wrong`, `app_password_throttled`, `app_locked`, `app_password_not_set`...; see
- * `AppLockErrorCode`). `deadhand_wipe_unfinished` is a startup failure: a wipe could not finish
- * before the store opens, nothing opens, and the next start tries again.
- */
-export type DeadhandErrorCode =
-  | "deadhand_recovery_proof_required"
-  | "deadhand_recovery_words_wrong"
-  | "deadhand_recovery_words_unavailable"
-  | "deadhand_no_other_device"
-  | "deadhand_duress_same_as_password"
-  | "deadhand_shortcut_invalid"
-  | "deadhand_period_invalid"
-  | "deadhand_panic_off"
-  | "deadhand_wiping"
-  | "deadhand_failed"
-  | "deadhand_wipe_unfinished"
-  | "app_password_same_as_duress";
-
 function isInactivityDays(value: unknown): value is DeadhandInactivityDays {
   return (DEADHAND_INACTIVITY_DAYS as readonly unknown[]).includes(value);
 }

@@ -6,7 +6,6 @@ import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getAppSnapshot, getConversationPage } from "./backend";
 import { blockContact, requestFriend } from "./contactsBridge";
-import { groupMembers } from "./groupsBridge";
 import { listenForInvalidations, parseInvalidation } from "./stateEvents";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -33,11 +32,6 @@ it("accepts a friend request response, which has no delivery or packet id", asyn
   await expect(requestFriend("invite", "name")).resolves.toMatchObject({ deliveryId: null, packetId: null });
   vi.mocked(invoke).mockResolvedValue({ ...friendFixture, deliveryId: null, packetId: "nope" });
   await expect(requestFriend("invite", "name")).rejects.toMatchObject({ code: "bridge_validation_failed" });
-});
-
-it("uses the existing member decoder for group member pages", async () => {
-  vi.mocked(invoke).mockResolvedValue({ members: [{}], next: null, total: 1 });
-  await expect(groupMembers("a".repeat(64), null)).rejects.toMatchObject({ code: "bridge_validation_failed" });
 });
 
 it("drops malformed invalidations while delivering valid events and preserving unsubscribe", async () => {

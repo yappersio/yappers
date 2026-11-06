@@ -274,9 +274,9 @@
   .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { padding:0; }
   /* The rail runs through the middle of the smaller station. */
   .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-frame { inset-block-start:25px; }
-  /* The corner line and the relay sentence are the stage's room to spare; the card keeps the
-     avatar, the name with its path mark, the state chip and the relay chip: the same facts. */
-  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile:is(.hub-part-topline,.hub-part-relay-note,.hub-part-level,.hub-part-meter) { display:none; }
+  /* The corner line is the stage's room to spare; the card keeps the avatar, the name with its
+     path mark, the state chip and the relay chip: the same facts. */
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile:is(.hub-part-topline,.hub-part-level,.hub-part-meter) { display:none; }
   /* Horizon's relay chip rides in the pod's top band. */
   .hub-exp-horizon .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { padding-block-start:26px; }
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-avatar { margin-block-end:8px; }

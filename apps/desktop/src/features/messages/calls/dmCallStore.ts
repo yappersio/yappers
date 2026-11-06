@@ -60,7 +60,7 @@ export function nextDmCallGeneration(): number {
 
 export function createDmCallStore(): DmCallStore {
   let activation = 0;
-  return createStore<DmCallSessionState>()((set, get) => ({
+  return createStore<DmCallSessionState>()((set) => ({
     accountId: null,
     activation: 0,
     current: () => false,

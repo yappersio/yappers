@@ -64,13 +64,6 @@ export function parseCreatedGroup(value: unknown): CreatedGroup {
     invitations: array(row.invitations, "Group invitations").map(parseGroupInvitation) };
 }
 
-export function parseGroupsPage(value: unknown): { groups: GroupInfo[]; next: string | null } {
-  const row = record(value, "Groups page");
-  exactKeys(row, ["groups", "next"], "Groups page");
-  assertOptionalScopedId(row.next, "Groups cursor");
-  return { groups: parseGroups(row.groups), next: row.next };
-}
-
 export function parseGroupAction(value: unknown):
   | { kind: "one"; result: { operationId: string } }
   | { kind: "many"; result: { operationIds: string[] } } {

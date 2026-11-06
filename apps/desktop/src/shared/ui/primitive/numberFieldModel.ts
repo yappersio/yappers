@@ -121,11 +121,6 @@ export function numberFieldReducer(
   }
 }
 
-/** True once a committed value falls outside [min, max] (should not happen after `commit`, guarded anyway). */
-export function isNumberFieldOutOfRange(value: number, config: NumberFieldConfig): boolean {
-  return value < config.min || value > config.max;
-}
-
 // ---------------------------------------------------------------------------
 // Press-and-hold repeat timing for the decrement/increment buttons
 // (design-system 6.14: "repeats after 400 ms every 60 ms, accelerating after

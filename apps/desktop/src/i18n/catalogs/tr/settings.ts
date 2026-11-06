@@ -75,9 +75,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupBuddyWaiting: "Onun da sana güvenmesi bekleniyor",
   accountBackupBuddyTrustsYou: "Sana güveniyor",
   accountBackupBuddyHolding: (size: string) => `Onun yedeğini saklıyorsun (${size})`,
-  accountBackupStopTitle: (name: string) => `${name} için güven kaldırılsın mı?`,
-  accountBackupStopDescription: "Sen onun yedeğini, o da seninkini saklamayı bırakır.",
-  accountBackupStopConfirm: "Güveni kaldır",
   accountBackupBuddyFailed: (code: string) =>
     commandErrorMessage("tr", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Şimdi yedekle",
@@ -179,7 +176,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
 
   homePlace: "Ana sayfa arka planı",
 
-  autoTunedNote: "Bu cihazın ekran kartına göre seçildi.",
   keepChanges: "Değişiklikleri koru",
   cancelPreview: "Vazgeç",
   previewBarLabel: "Önizleme",

@@ -135,11 +135,6 @@ function parseSelection(input: unknown): LookSelection | null {
   return null;
 }
 
-export function selectionsEqual(a: LookSelection, b: LookSelection): boolean {
-  if (a.kind === "fixed") return b.kind === "fixed" && a.look === b.look;
-  return b.kind === "auto" && a.day === b.day && a.night === b.night;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
