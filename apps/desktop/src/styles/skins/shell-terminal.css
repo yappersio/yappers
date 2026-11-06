@@ -176,17 +176,10 @@
     pointer-events: none; }
   .hub-scope-space-members.hub-part-header { background: var(--terminal-stipple-fill); }
   .hub-scope-space-members.hub-part-row { padding-inline: var(--hub-space-4); }
-  .hub-scope-space-members.hub-part-text {
-    display: grid; align-items: baseline;
-    grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: var(--hub-space-1); }
-  .hub-scope-space-members.hub-part-name { grid-column: 1; }
-  .hub-scope-space-members.hub-part-role-chips { grid-column: 2; min-inline-size: 0; }
   .hub-scope-space-members.hub-part-role-chip {
     padding: 0; background: none;
     font: var(--hub-type-micro); color: var(--hub-text-secondary); }
-  .hub-scope-space-members.hub-part-sub { grid-column: 1 / -1; font: var(--hub-type-micro); }
-  .hub-scope-space-members:is(.hub-part-link, .hub-part-sub-path, .hub-part-sub-rtt) {
-    display: none; }
+  .hub-scope-space-members.hub-part-sub { font: var(--hub-type-micro); }
   .hub-scope-identity-strip.hub-part-root {
     min-block-size: var(--hub-space-12); padding: var(--hub-space-1) var(--hub-space-4);
     box-shadow: none; }

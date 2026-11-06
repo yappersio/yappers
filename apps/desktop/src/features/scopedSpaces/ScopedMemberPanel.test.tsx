@@ -569,7 +569,7 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain("24 ms");
   });
 
-  it("draws Relay's Peers panel: the link map, the online count and the path column, no foot", () => {
+  it("draws Relay's Peers panel: the link map and the online count, no path column, no foot", () => {
     stub.experience = "relay";
     stub.presence = presence;
     const html = render(false);
@@ -578,8 +578,8 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain('data-section="online"');
     expect(html).not.toContain('data-part="foot"');
     expect(html).toMatch(/data-part="count"[^>]*>.*03.*\/3/);
-    expect(html).toContain("<b>Direct</b>");
-    expect(html).toContain("<b>Relay</b>");
+    expect(html).not.toContain("<b>Direct</b>");
+    expect(html).not.toContain("<b>Relay</b>");
   });
 
   it("draws a Members panel elsewhere: no map, grouped by presence, the concept's foot", () => {
@@ -811,7 +811,7 @@ describe("ScopedMemberSections windowing", () => {
     const { items, html } = renderWindowed(null);
     expect(items).toHaveLength(201);
     expect(html).toContain("data-windowed");
-    expect(html).toContain(`height:${metrics.head + 200 * metrics.row + 20}px`);
+    expect(html).toContain(`height:${metrics.head + 200 * metrics.row}px`);
     const rows = html.split('data-part="row"').length - 1;
     expect(rows).toBeGreaterThan(10);
     expect(rows).toBeLessThan(40);

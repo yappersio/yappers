@@ -80,12 +80,6 @@
     letter-spacing: var(--hub-type-row-title-tracking);
   }
 
-  .hub-scope-space-members.hub-part-you {
-    font: var(--hub-type-caption);
-    font-stretch: var(--hub-type-caption-stretch);
-    letter-spacing: var(--hub-type-caption-tracking);
-  }
-
   .hub-scope-space-members.hub-part-role-chip {
     margin-inline-start: 1px;
     padding: 3px 5px 2px;
@@ -206,10 +200,6 @@
     letter-spacing: var(--hub-type-row-title-tracking);
   }
 
-  .hub-scope-space-members.hub-part-you {
-    font: inherit;
-  }
-
   .hub-scope-space-members.hub-part-row[data-presence="offline"] .hub-part-name {
     color: var(--hub-text-secondary);
   }
@@ -296,12 +286,8 @@
     letter-spacing: var(--hub-type-row-title-tracking);
   }
 
-  .hub-scope-space-members.hub-part-you {
-    display: none;
-  }
-
-  /* Compact role chips and the concept's You tag. */
-  .hub-scope-space-members:is(.hub-part-role-chip, .hub-part-you-tag) {
+  /* Compact role chips. */
+  .hub-scope-space-members.hub-part-role-chip {
     display: inline-block;
     padding: 2px 6px;
     border-radius: var(--hub-radius-xs);
@@ -326,31 +312,6 @@
 
   .hub-scope-space-members.hub-part-row[data-presence="offline"] .hub-part-sub {
     color: var(--hub-text-disabled);
-  }
-
-  /* .link: the relayed path at the end, a plain detail (never a warning), 500 10.5 mono */
-  .hub-scope-space-members.hub-part-link[data-path="relayed"] {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    margin-inline-start: auto;
-    color: var(--hub-text-tertiary);
-    font: var(--hub-type-meta);
-    font-stretch: var(--hub-type-meta-stretch);
-    letter-spacing: var(--hub-type-meta-tracking);
-  }
-
-  .hub-scope-space-members.hub-part-link[data-path="relayed"] .hub-part-link-text span {
-    display: none;
-  }
-
-  .hub-scope-space-members.hub-part-link[data-path="relayed"] b {
-    font-weight: inherit;
-  }
-
-  .hub-scope-space-members.hub-part-sub-path[data-path="relayed"],
-  .hub-scope-space-members.hub-part-row[data-path="relayed"] .hub-part-sub-rtt {
-    display: none;
   }
 
   /* .sync: 12 from the edges, radius 20. The owner's T66 folds it to one row that opens the
@@ -466,12 +427,6 @@
     letter-spacing: var(--hub-type-row-title-tracking);
   }
 
-  .hub-scope-space-members.hub-part-you {
-    font: var(--hub-type-caption);
-    font-stretch: var(--hub-type-caption-stretch);
-    letter-spacing: var(--hub-type-caption-tracking);
-  }
-
   .hub-scope-space-members.hub-part-role-chip {
     border-radius: 0;
     font: var(--hub-type-badge);
@@ -481,7 +436,6 @@
   }
 
   .hub-scope-space-members.hub-part-sub {
-    margin-top: 2px;
     font: var(--hub-type-caption);
     font-stretch: var(--hub-type-caption-stretch);
     letter-spacing: var(--hub-type-caption-tracking);
@@ -612,16 +566,11 @@
     content: none;
   }
 
-  /* .peer: 40, gap 10, 0 8, radius 9; the avatar 28 */
+  /* .peer: gap 10, 0 8, radius 9 */
   .hub-scope-space-members.hub-part-row {
     gap: 10px;
     padding: 0 8px;
     border-radius: var(--hub-radius-control);
-  }
-
-  .hub-scope-space-members.hub-part-avatar[data-size="32"] > .hub-scope-avatar {
-    inline-size: 28px;
-    block-size: 28px;
   }
 
   .hub-scope-space-members.hub-part-name {
@@ -630,31 +579,11 @@
     letter-spacing: var(--hub-type-row-title-tracking);
   }
 
-  .hub-scope-space-members.hub-part-you {
-    display: none;
-  }
-
   .hub-scope-space-members.hub-part-sub {
     gap: 5px;
     font: var(--hub-type-caption);
     font-stretch: var(--hub-type-caption-stretch);
     letter-spacing: var(--hub-type-caption-tracking);
-  }
-
-  /* On a live path the line is the path and the round trip; the rtt in mono. */
-  .hub-scope-space-members.hub-part-row[data-path] .hub-part-sub-status {
-    display: none;
-  }
-
-  .hub-scope-space-members.hub-part-row[data-path] .hub-part-sub-path::before {
-    content: none;
-  }
-
-  .hub-scope-space-members.hub-part-sub-rtt {
-    color: var(--hub-text-secondary);
-    font: var(--hub-type-meta);
-    font-stretch: var(--hub-type-meta-stretch);
-    letter-spacing: var(--hub-type-meta-tracking);
   }
 
   .hub-scope-space-members.hub-part-row[data-presence="offline"] .hub-part-name {
@@ -787,7 +716,7 @@
     content: none;
   }
 
-  /* .pp-row: 42, gap 11, 0 16, square; hover ink-4 */
+  /* .pp-row: gap 11, 0 16, square; hover ink-4 */
   .hub-scope-space-members.hub-part-row {
     gap: 11px;
     padding: 0 16px;
@@ -796,17 +725,6 @@
 
   .hub-scope-space-members.hub-part-row:is(:hover, :focus-within) {
     background: var(--hub-surface-hover);
-  }
-
-  /* The row runs edge to edge here, so its hover tools end at the row's own inset, not 4 px from
-     the panel's edge. */
-  .hub-scope-space-members.hub-part-tools {
-    inset-inline-end: var(--hub-inset-panel);
-  }
-
-  .hub-scope-space-members.hub-part-avatar[data-size="32"] > .hub-scope-avatar {
-    inline-size: 28px;
-    block-size: 28px;
   }
 
   .hub-scope-space-members.hub-part-row[data-presence="offline"] > .hub-part-avatar > .hub-scope-avatar {
@@ -819,53 +737,11 @@
     letter-spacing: var(--hub-type-row-title-tracking);
   }
 
-  .hub-scope-space-members.hub-part-you {
-    display: none;
-  }
-
   .hub-scope-space-members.hub-part-sub {
-    margin-top: 2px;
     gap: 5px;
     font: var(--hub-type-caption);
     font-stretch: var(--hub-type-caption-stretch);
     letter-spacing: var(--hub-type-caption-tracking);
-  }
-
-  /* The path lives in the end column here; the line keeps it for assistive technology. */
-  .hub-scope-space-members:is(.hub-part-sub-path, .hub-part-sub-rtt) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  /* .lk: micro, right-aligned; DIRECT or RELAY over the round trip; YOU in lime */
-  .hub-scope-space-members.hub-part-link {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 4px;
-    color: var(--hub-text-tertiary);
-    font: var(--hub-type-micro);
-    font-stretch: var(--hub-type-micro-stretch);
-    letter-spacing: var(--hub-type-micro-tracking);
-    text-transform: var(--hub-type-micro-case);
-    text-align: end;
-  }
-
-  .hub-scope-space-members.hub-part-link-text {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .hub-scope-space-members.hub-part-link b {
-    color: var(--hub-text-secondary);
-  }
-
-  .hub-scope-space-members.hub-part-link-you {
-    color: var(--hub-accent);
   }
 
   .hub-scope-space-members.hub-part-row[data-presence="offline"] .hub-part-name {

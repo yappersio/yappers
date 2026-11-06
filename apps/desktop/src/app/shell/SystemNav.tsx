@@ -43,12 +43,12 @@ type Destination = SystemDestination;
 
 const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
   { id: "home", icon: House },
-  { id: "messages", icon: MessageCircle },
-  { id: "workspaces", icon: PanelsTopLeft },
   { id: "people", icon: ContactRound },
+  { id: "messages", icon: MessageCircle },
   { id: "spaces", icon: Boxes },
-  { id: "activity", icon: Bell },
+  { id: "workspaces", icon: PanelsTopLeft },
   { id: "devices", icon: Laptop },
+  { id: "activity", icon: Bell },
 ];
 
 const INDICATOR_GROUP = "shell:sysnav:indicator";

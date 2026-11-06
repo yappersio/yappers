@@ -139,10 +139,12 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
         <HubAvatar seed={member.accountId} name={nameOf(member)} size="md" standalone={false}
           presence={shown?.dot} />
         <span className="group-member-copy">
-          <span data-user-text="" dir="auto">{nameOf(member)}</span>
+          <span className="group-member-name">
+            <span data-user-text="" dir="auto">{nameOf(member)}</span>
+            {role !== null && <HubBadge kind="label" tone="accent" value={role} />}
+          </span>
           <small dir="auto">{member.isLocal ? copy.you : shown?.label ?? ""}</small>
         </span>
-        {role !== null && <HubBadge kind="label" tone="accent" value={role} />}
         {items.length > 0 && <HubMenu label={copy.memberActions(nameOf(member))} items={items}
           trigger={{ kind: "icon", icon: <MoreHorizontal size={18} /> }} />}
       </li>;
@@ -150,7 +152,9 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
     {waiting.map(([id, state]) => <li key={id} data-invited="">
       <HubAvatar seed={id} name={personNameOf(contacts, id)} size="md" standalone={false} />
       <span className="group-member-copy">
-        <span data-user-text="" dir="auto">{personNameOf(contacts, id)}</span>
+        <span className="group-member-name">
+          <span data-user-text="" dir="auto">{personNameOf(contacts, id)}</span>
+        </span>
         <small>{state === "invited" ? copy.invited : copy.pending}</small>
       </span>
     </li>)}

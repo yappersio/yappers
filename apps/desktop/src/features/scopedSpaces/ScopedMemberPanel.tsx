@@ -40,7 +40,7 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedInviteDialog } from "./ScopedInviteDialog";
-import type { MemberRowContext } from "./ScopedMemberRow";
+import { memberStatus, type MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
@@ -329,6 +329,7 @@ export function ScopedMemberPanel({
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
+      statusOf={view => memberStatus(view, context, personPresenceOf, localeTag, admin).status}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
       notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}

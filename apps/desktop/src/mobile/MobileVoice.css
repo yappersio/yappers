@@ -8,7 +8,7 @@
   .mobile-voice-tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; }
   .mobile-voice-person { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:8px; min-inline-size:0; padding:16px 8px 12px; box-sizing:border-box; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); background:var(--hub-surface-reading-solid); }
   .mobile-voice-person strong { display:block; max-inline-size:100%; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); text-align:center; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-transform:none; }
-  .mobile-voice-avatar { border-radius:50%; padding:4px; border:2px solid transparent; }
+  .mobile-voice-avatar { border-radius:var(--hub-radius-avatar); padding:4px; border:2px solid transparent; }
   .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:64px; block-size:64px; }
   .mobile-voice-person-flags { display:flex; gap:var(--hub-space-2); min-block-size:20px; color:var(--hub-text-secondary); }
   .mobile-voice-person-flags:empty { display:none; }

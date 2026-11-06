@@ -399,20 +399,24 @@ export interface MemberMetrics {
   head: number;
   /** Space above every heading but the first (the mockups' margins between groups). */
   gap: number;
-  /** Avatar size, px. */
-  avatar: 24 | 32;
-  chips?: number;
+  /** Avatar side, px: the row's two text lines together, the name's and the status's. */
+  avatar: number;
 }
 
-/** Each concept's values: sky `.mem` 44 / `.memgroup__head` 24 + 14; lens `.mem` 46 / `.sect > h3` 30, `.sect` 10; horizon `.pr-row` 44 / `.pr-sec` 28 + 6; pixel `.prow` 44 / `.psec` 28 + 8 (every heading); night `.peer` 40 / `.pgroup` 32; relay `.pp-row` 42 / `.pp-sec` 16 + 9.5 + 6. */
+/**
+ * Each concept's headings: sky `.memgroup__head` 24 + 14; lens `.sect > h3` 30, `.sect` 10;
+ * horizon `.pr-sec` 28 + 6; pixel `.psec` 28 + 8 (every heading); night `.pgroup` 32; relay
+ * `.pp-sec` 16 + 9.5 + 6. Every row is one shape (test 0.0.1 #131): the avatar as tall as its two
+ * lines, a small inset above and below.
+ */
 export const MEMBER_METRICS: Record<ExperienceId, MemberMetrics> = {
-  sky: { row: 44, head: 24, gap: 14, avatar: 32 },
-  lens: { row: 46, head: 30, gap: 10, avatar: 32 },
-  horizon: { row: 44, head: 28, gap: 6, avatar: 32 },
-  pixel: { row: 44, head: 36, gap: 0, avatar: 24 },
-  night: { row: 40, head: 32, gap: 0, avatar: 32 },
-  relay: { row: 42, head: 32, gap: 0, avatar: 32 },
-  terminal: { row: 60, head: 40, gap: 0, avatar: 32, chips: 0 },
+  sky: { row: 46, head: 24, gap: 14, avatar: 38 },
+  lens: { row: 46, head: 30, gap: 10, avatar: 38 },
+  horizon: { row: 46, head: 28, gap: 6, avatar: 38 },
+  pixel: { row: 46, head: 36, gap: 0, avatar: 38 },
+  night: { row: 46, head: 32, gap: 0, avatar: 38 },
+  relay: { row: 46, head: 32, gap: 0, avatar: 38 },
+  terminal: { row: 46, head: 40, gap: 0, avatar: 38 },
 };
 
 /** A group's heading in the flat list; a `role` group's names the hoisted role. */
@@ -452,16 +456,9 @@ export function memberListItems(sections: readonly MemberSection[], headings = t
   return items;
 }
 
-/** One fixed chip line; shared by markup and windowed-list geometry. */
-export const MEMBER_ROLE_CHIP_HEIGHT = 20;
-
 /** One item's height. */
 export function memberItemSize(item: MemberListItem, metrics: MemberMetrics): number {
-  if (item.kind === "row") {
-    const chips = item.view.isOwner || item.view.isAdmin || item.view.roles.length > 0;
-    return metrics.row + (chips ? (metrics.chips ?? MEMBER_ROLE_CHIP_HEIGHT) : 0);
-  }
-  return metrics.head + (item.first ? 0 : metrics.gap);
+  return item.kind === "row" ? metrics.row : metrics.head + (item.first ? 0 : metrics.gap);
 }
 
 /** Each item's top offset in the list, by index (pure; the FLIP offsets come from these). */

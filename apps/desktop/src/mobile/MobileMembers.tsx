@@ -15,9 +15,11 @@ import { MobileSelectionSheet } from "./MobileSelectionSheet";
 import { useMobileMessagePress } from "./useMobileMessagePress";
 import "./MobileMembers.css";
 
-export function MobileMembers({ items, phase, error, query, onQuery, onRetry, onShown, onOpen, actionsOf, onInvite, notice, after, searchComplete = true }: {
+export function MobileMembers({ items, phase, error, query, onQuery, onRetry, onShown, onOpen, statusOf, actionsOf, onInvite, notice, after, searchComplete = true }: {
   items: readonly MemberListItem[]; phase: string; error: string | null; query: string; onQuery(value: string): void;
   onRetry(): void; onShown(accountIds: string[], nearEnd: boolean): void; onOpen(view: MemberView): void;
+  /** A member's status line (`memberStatus`). */
+  statusOf(view: MemberView): string;
   actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onInvite?: () => void; notice?: ReactNode; after?: ReactNode;
   searchComplete?: boolean;
 }) {
@@ -27,7 +29,7 @@ export function MobileMembers({ items, phase, error, query, onQuery, onRetry, on
   const [heldId, setHeldId] = useState<string | null>(null);
   const heldIndex = items.findIndex(item => item.kind === "row" && item.view.accountId === heldId);
   const rows = useVirtualizer({ count: list.length, getScrollElement: () => scroll.current,
-    getItemKey: index => list[index]!.key, estimateSize: index => list[index]!.kind === "head" ? 40 : 80, overscan: 6,
+    getItemKey: index => list[index]!.key, estimateSize: index => list[index]!.kind === "head" ? 40 : 56, overscan: 6,
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...(heldIndex >= 0 ? [heldIndex] : [])])].sort((a, b) => a - b) });
   const visible = rows.getVirtualItems();
   const shownKey = visible.map(item => item.key).join("|");
@@ -47,7 +49,7 @@ export function MobileMembers({ items, phase, error, query, onQuery, onRetry, on
         <div style={{ blockSize: rows.getTotalSize(), position: "relative" }}>
           {visible.map(item => <div key={item.key} data-index={item.index} ref={rows.measureElement} style={{ position: "absolute", top: 0, insetInline: 0, transform: `translateY(${item.start}px)` }}>
             {list[item.index]!.kind === "head" ? <MemberHeading item={list[item.index]!} /> :
-              <MobileMemberRow view={(list[item.index] as Extract<MemberListItem, { kind: "row" }>).view} onOpen={onOpen} actionsOf={actionsOf}
+              <MobileMemberRow view={(list[item.index] as Extract<MemberListItem, { kind: "row" }>).view} onOpen={onOpen} statusOf={statusOf} actionsOf={actionsOf}
                 onHeld={(accountId, held) => setHeldId(current => held ? accountId : current === accountId ? null : current)} />}
           </div>)}
         </div>
@@ -63,7 +65,9 @@ function MemberHeading({ item }: { item: MemberListItem }) {
   return <h3 className="mobile-members-heading">{item.role?.name ?? messages.spaceAdmin.sections[item.section as keyof typeof messages.spaceAdmin.sections]}
     <span>{item.count}</span></h3>;
 }
-function MobileMemberRow({ view, onOpen, actionsOf, onHeld }: { view: MemberView; onOpen(view: MemberView): void; actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onHeld(accountId: string, held: boolean): void }) {
+/** One member as the desktop list draws it (test 0.0.1 #131): the avatar as tall as the name's line
+ * and the status line together, the standing inline after the name. */
+function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld }: { view: MemberView; onOpen(view: MemberView): void; statusOf(view: MemberView): string; actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onHeld(accountId: string, held: boolean): void }) {
   const { messages } = useI18n();
   const [menu, setMenu] = useState(false), [roles, setRoles] = useState(false);
   const row = useRef<HTMLDivElement>(null);
@@ -81,16 +85,20 @@ function MobileMemberRow({ view, onOpen, actionsOf, onHeld }: { view: MemberView
       <HubAvatar seed={view.accountId} name={name} size="lg" standalone={false} presence={view.presence === "online" ? "online" : view.presence === "offline" ? "offline" : undefined} />
     </button>
     <div className="mobile-member-copy">
-    <button type="button" className="mobile-member-primary" {...press} onClick={() => onOpen(view)}
-      onContextMenu={event => { event.preventDefault(); setMenu(true); }} onKeyDown={event => {
-        if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); setMenu(true); }
-      }}>
-      <span className="mobile-member-name" style={{ color }}>{name}</span>{notFriend}
-    </button>
-    {role && <span className="mobile-member-role-line"><span className="mobile-member-role">{role}</span>
-      {additional > 0 && <span className="mobile-member-more-slot"><button type="button" className="mobile-member-role-more"
+    <span className="mobile-member-line">
+      <button type="button" className="mobile-member-primary" {...press} onClick={() => onOpen(view)}
+        onContextMenu={event => { event.preventDefault(); setMenu(true); }} onKeyDown={event => {
+          if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); setMenu(true); }
+        }}>
+        <span className="mobile-member-name" style={{ color }}>{name}</span>{notFriend}
+      </button>
+      {role && <span className="mobile-member-role">{role}</span>}
+      {role && additional > 0 && <span className="mobile-member-more-slot"><button type="button" className="mobile-member-role-more"
         aria-label={messages.scopedSpaces.memberRolesLabel(name)} onClick={() => setRoles(true)}><span className="mobile-member-role">+{additional}</span></button></span>}
-    </span>}
+    </span>
+    <span className="mobile-member-status">
+      <span>{statusOf(view)}</span>{view.isLocal && <span>{messages.spaceAdmin.youSuffix}</span>}
+    </span>
     </div>
     <HubIconButton label={messages.scopedSpaces.memberActions(name)} icon={<MoreHorizontal aria-hidden="true" />} onClick={() => setMenu(true)} />
   </div>

@@ -197,7 +197,9 @@
   content: "\00b7\00a0";
 }
 
-/* A row: avatar, name and line, the end column, the tools over the end on hover and focus. */
+/* A row (test 0.0.1 #131): the avatar as tall as the two lines beside it, the name's line with
+ * the member's standing inline after the name, one muted status line, the tools at the end on
+ * hover and focus. The name's line meets the avatar's top, the status line its bottom. */
 .hub-scope-space-members.hub-part-row {
   position: relative;
   display: flex;
@@ -231,14 +233,9 @@
   flex: none;
 }
 
-.hub-scope-space-members.hub-part-avatar[data-size="32"] > .hub-scope-avatar {
-  inline-size: 32px;
-  block-size: 32px;
-}
-
-.hub-scope-space-members.hub-part-avatar[data-size="24"] > .hub-scope-avatar {
-  inline-size: 24px;
-  block-size: 24px;
+.hub-scope-space-members.hub-part-avatar > .hub-scope-avatar {
+  inline-size: var(--member-avatar);
+  block-size: var(--member-avatar);
 }
 
 .hub-scope-space-members.hub-part-presence {
@@ -249,7 +246,7 @@
   height: 12px;
   box-sizing: border-box;
   border: 2.5px solid var(--hub-surface-aside-solid, var(--hub-surface-aside));
-  border-radius: 50%;
+  border-radius: var(--hub-radius-avatar);
   background: var(--hub-presence-online);
 }
 
@@ -265,7 +262,8 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1px;
+  justify-content: space-between;
+  block-size: var(--member-avatar);
   min-width: 0;
 }
 
@@ -282,6 +280,8 @@
 }
 
 .hub-scope-space-members.hub-part-name-text {
+  flex: 0 1 auto;
+  min-width: 0;
   margin-block: calc(-1 * var(--hub-ink-room));
   padding-block: var(--hub-ink-room);
   overflow: hidden;
@@ -300,16 +300,11 @@
 
 .hub-scope-space-members.hub-part-you {
   flex: none;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-caption);
-}
-
-.hub-scope-space-members.hub-part-you-tag {
-  display: none;
 }
 
 .hub-scope-space-members.hub-part-role-chips {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -319,7 +314,7 @@
 .hub-scope-space-members.hub-part-role-more {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 88px;
+  max-width: 120px;
   overflow: hidden;
   padding: 2px 5px;
   border-radius: var(--hub-radius-badge);
@@ -331,6 +326,11 @@
   text-overflow: ellipsis;
   text-transform: var(--hub-type-badge-case);
   white-space: nowrap;
+}
+
+/* A role's name is the Space's own words: it renders as typed in every look. */
+.hub-scope-space-members.hub-part-role-chip[data-user-text]:is([class*="hub-exp-"] *) {
+  text-transform: none;
 }
 
 .hub-scope-space-members.hub-part-role-chip:is([data-role="owner"], [data-role="admin"]),
@@ -348,14 +348,7 @@
   outline-offset: var(--hub-focus-offset);
 }
 
-/* Reserve the action column so hover controls cannot cover role chips. */
-.hub-scope-space-members.hub-part-row[data-has-role-chips]
-  .hub-scope-space-members.hub-part-tools {
-  position: static;
-  flex: none;
-  transform: none;
-}
-
+/* The status line; the path and round trip are in its tooltip. */
 .hub-scope-space-members.hub-part-sub {
   display: flex;
   align-items: center;
@@ -369,66 +362,24 @@
   white-space: nowrap;
 }
 
-/* Fixed-height rows truncate each fact explicitly; translated relay labels must not
-   run outside the member column. The full line remains available in its tooltip. */
-.hub-scope-space-members.hub-part-sub > * {
+.hub-scope-space-members.hub-part-sub-status {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.hub-scope-space-members:is(.hub-part-sub-path, .hub-part-sub-rtt) {
-  display: block;
-}
-
-.hub-scope-space-members.hub-part-sub-status {
-  flex-shrink: 0;
-  max-width: 100%;
-}
-
-.hub-scope-space-members.hub-part-sub-rtt {
-  flex-shrink: 10;
-}
-
-.hub-scope-space-members.hub-part-sub-path > svg {
-  display: inline-block;
-  margin-inline-end: var(--hub-space-1);
-  vertical-align: text-bottom;
-}
-
-.hub-scope-space-members:is(.hub-part-sub-path, .hub-part-sub-rtt)::before {
-  content: "\00b7";
-  margin-inline-end: 1px;
-}
-
-.hub-scope-space-members.hub-part-link {
-  display: none;
-}
-
+/* The tools take the row's end while it is hovered or focused; the name gives way to them. */
 .hub-scope-space-members.hub-part-tools {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 4px;
-  display: flex;
+  display: none;
+  flex: none;
   align-items: center;
   gap: 2px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
 .hub-scope-space-members.hub-part-row:is(:hover, :focus-within) .hub-part-tools,
 .hub-scope-space-members.hub-part-tools:has([aria-expanded="true"]) {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* The row's end holds one thing at a time (#53): where a look shows the path and round trip there,
- * the hover/focus tools take its place instead of stacking on it. */
-.hub-scope-space-members.hub-part-row:is(:hover, :focus-within) .hub-part-link,
-.hub-scope-space-members.hub-part-row:has(.hub-part-tools [aria-expanded="true"]) .hub-part-link {
-  visibility: hidden;
+  display: flex;
 }
 
 .hub-scope-space-members.hub-part-alone {
@@ -1247,8 +1198,7 @@
   }
 
   .hub-scope-space-members.hub-part-role-chip,
-  .hub-scope-space-members.hub-part-role-more,
-  .hub-scope-space-members.hub-part-you-tag {
+  .hub-scope-space-members.hub-part-role-more {
     border: 1px solid CanvasText;
   }
 
