@@ -141,6 +141,16 @@ pub(crate) enum ProbeCause {
     /// Evidence that the friend restores: its wait is skipped.
     Restoring,
     Startup,
+    /// #59: the periodic look at the locators of the friends whose backup this device holds,
+    /// so a friend restoring while this device runs gets its copy offered within minutes.
+    Watch,
+}
+
+impl ProbeCause {
+    /// Startup and watch lookups leave the friend's wait and backoff as they were.
+    fn keeps_wait(self) -> bool {
+        matches!(self, Self::Startup | Self::Watch)
+    }
 }
 
 pub(crate) struct FriendRecoveryHints {
@@ -394,7 +404,7 @@ impl ProbeSchedule {
             return false;
         }
         self.window_probes += 1;
-        if cause == ProbeCause::Startup {
+        if cause.keeps_wait() {
             return true;
         }
         if !self.entries.contains_key(&peer)
@@ -497,7 +507,10 @@ impl ProbeSchedule {
 }
 
 /// The accepted contacts of `local`, from its current view.
-fn accepted_contacts(app: &crate::HubApp, local: AccountId) -> Option<BTreeSet<AccountId>> {
+pub(crate) fn accepted_contacts(
+    app: &crate::HubApp,
+    local: AccountId,
+) -> Option<BTreeSet<AccountId>> {
     let view = app.current_account_view(local).ok()?;
     Some(
         view.snapshot
@@ -581,6 +594,11 @@ pub(crate) const STARTUP_PROBE_DELAY: (Duration, Duration) =
 pub(crate) const LOOKUP_SPACING: Duration = Duration::from_secs(5);
 /// The most held grants a network start looks up.
 pub(crate) const MAX_STARTUP_PROBES: usize = 16;
+/// #59: how often the locators of the friends whose backup this device holds are looked at.
+pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The random wait before a watch lookup: not tied to any event, so a short one.
+pub(crate) const WATCH_PROBE_DELAY: (Duration, Duration) =
+    (Duration::ZERO, Duration::from_secs(30));
 
 /// When lookups run: after a random wait in `signal` (or `startup`), `spacing` apart.
 #[derive(Clone, Copy, Debug)]
@@ -611,6 +629,19 @@ pub(crate) fn lookup_delay(
         return max;
     }
     min + Duration::from_millis(u64::from_le_bytes(bytes) % (span.saturating_add(1)))
+}
+
+/// The friends whose backup copy this device holds, at most [`MAX_STARTUP_PROBES`].
+fn held_backup_owners(app: &crate::HubApp, local: AccountId) -> Vec<AccountId> {
+    app.store()
+        .backup_buddies()
+        .held_copies()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|held| held.owner)
+        .filter(|owner| *owner != local)
+        .take(MAX_STARTUP_PROBES)
+        .collect()
 }
 
 /// Looks up the restore locator `grant` lets this device find and, when one is live, tells the
@@ -887,6 +918,9 @@ impl FriendRecoveryDiscovery {
             }
             let mut next_slot = tokio::time::Instant::now();
             let mut active = JoinSet::new();
+            let mut watch =
+                tokio::time::interval_at(tokio::time::Instant::now() + WATCH_EVERY, WATCH_EVERY);
+            watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 while active.len() < MAX_ACTIVE_PROBES {
                     let Some((peer, (grant, cause))) = queued.pop_first() else {
@@ -898,16 +932,24 @@ impl FriendRecoveryDiscovery {
                     if !schedule.admit(peer, unix_now_ms_saturating(), cause) {
                         continue;
                     }
-                    if cause != ProbeCause::Startup
+                    if !cause.keeps_wait()
                         && let Err(error) = schedule.store(&data_dir)
                     {
                         tracing::debug!(?error, "friend restore lookup waits were not saved");
                     }
-                    let range = if cause == ProbeCause::Startup {
-                        pacing.startup
-                    } else {
-                        pacing.signal
+                    // #59: a friend that just asked to be friends again (a live link) is looked
+                    // up at once; a watch lookup is tied to no event.
+                    let range = match cause {
+                        ProbeCause::Startup => pacing.startup,
+                        ProbeCause::Restoring => (Duration::ZERO, Duration::ZERO),
+                        ProbeCause::Watch => WATCH_PROBE_DELAY,
+                        ProbeCause::FailedDelivery => pacing.signal,
                     };
+                    tracing::info!(
+                        ?peer,
+                        ?cause,
+                        "restore: looking up a friend's restore locator"
+                    );
                     let at = (tokio::time::Instant::now() + lookup_delay(range, &mut OsEntropy))
                         .max(next_slot);
                     next_slot = at + pacing.spacing;
@@ -925,6 +967,17 @@ impl FriendRecoveryDiscovery {
                 }
                 tokio::select! {
                     _ = token.cancelled() => break,
+                    _ = watch.tick(), if registry.is_some() => {
+                        let Some(app) = weak.upgrade() else { break };
+                        for peer in held_backup_owners(&app, local) {
+                            if queued.len() < MAX_QUEUED_PROBES
+                                && !queued.contains_key(&peer)
+                                && let Some(grant) = probe_grant(&app, &device, local, peer)
+                            {
+                                queued.insert(peer, (grant, ProbeCause::Watch));
+                            }
+                        }
+                    }
                     invalidation = invalidations.recv() => match invalidation {
                         Ok(invalidation)
                             if invalidation.account_id != local
@@ -959,7 +1012,10 @@ impl FriendRecoveryDiscovery {
                                 tracing::debug!(?error, "friend restore locator lookup failed");
                             }
                             let found = matches!(found, Ok(true));
-                            if cause == ProbeCause::Startup && !found {
+                            if found {
+                                tracing::info!(?peer, ?cause, "restore: offered the held backup to a friend's restoring device");
+                            }
+                            if cause.keeps_wait() && !found {
                                 continue;
                             }
                             schedule.record(peer, found);

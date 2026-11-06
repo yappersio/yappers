@@ -68,7 +68,11 @@ export const shellMessages = {
     refreshing: "refreshing",
     owner: "owner",
     syncingSpace: "Syncing Space",
-    syncing: { connecting: "connecting", noPeerReachable: "no device reachable" },
+    syncing: {
+      connecting: "syncing",
+      noPeerReachable: "waiting for an online member",
+      unreachable: "could not sync",
+    },
     spaceItem: (name: string, facts: readonly string[]) =>
       facts.length === 0 ? name : `${name}, ${facts.join(", ")}`,
     groupItem: (name: string, count: number) => `${name}, group of ${count}`,
@@ -95,8 +99,39 @@ export const shellMessages = {
   spaceHeader: {
     members: (count: number, formatted: string) => `${formatted} member${count === 1 ? "" : "s"}`,
     online: (formatted: string) => `${formatted} online`,
-    syncing: { connecting: "Syncing", noPeerReachable: "No device reachable" },
+    syncing: {
+      connecting: "Syncing",
+      noPeerReachable: "Waiting for an online member",
+      unreachable: "Could not sync",
+    },
     retry: "Retry",
+  },
+  /** 0.0.1 test #75: a Space this device is still fetching -- its status dialog, menu and actions. */
+  syncingSpace: {
+    state: {
+      connecting: "Syncing…",
+      noPeerReachable: "Waiting for an online member",
+      unreachable: "Could not sync",
+    },
+    explain: {
+      connecting: "Getting this Space from a member.",
+      noPeerReachable: "It fills in as soon as a member comes online.",
+      unreachable: "No member has come online for over a day. Keep waiting, or leave the Space.",
+    },
+    lastTried: (ago: string) => `Last tried ${ago}`,
+    lastTriedNow: "Last tried just now",
+    notTried: "Not tried yet",
+    members: (count: number, formatted: string) => count === 0
+      ? "No member known yet"
+      : `${formatted} member${count === 1 ? "" : "s"} can share it`,
+    status: "Sync status",
+    retry: "Try again",
+    retrying: "Trying again",
+    retryFailed: (code: string) => commandErrorMessage("en", code),
+    leaveTitle: (name: string) => `Leave ${name}?`,
+    leaveDetail: "It leaves your Spaces on all your devices. An invite brings you back.",
+    left: "Space left",
+    leaveFailed: (code: string) => commandErrorMessage("en", code, "shell.leaveFailed"),
   },
   /** The link maps of Open Sky, Aperture and the default: how each node is reached, for the list read aloud. */
   linkMap: {

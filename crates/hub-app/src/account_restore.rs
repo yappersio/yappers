@@ -12,7 +12,10 @@ mod mailbox;
 mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
-pub use backup_search::RestoreBackupSearchStatus;
+pub use backup_search::{
+    BackupMergeReview, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
+    RestoreBackupSearchStatus,
+};
 pub use runtime::{AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreRuntime};
 use std::sync::{
     Arc, Mutex, PoisonError,

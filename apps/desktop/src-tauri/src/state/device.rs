@@ -12,6 +12,9 @@ use super::{
     map_platform_vault_error,
 };
 
+/// How long removing devices waits for friends' re-sync acceptances before it removes anyway.
+const REMOVAL_FRIEND_RESYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceRevokeResponse {
@@ -209,6 +212,16 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::DeviceAdminUnavailable)
             .await?;
+        // A friendship that rests only on a device about to go is re-synced first: the friend's
+        // re-sync acceptance anchors it on this device, and its history brings the removed
+        // devices' lanes the friend holds, so the removal's lane map covers them.
+        self.app
+            .resync_friends_before_removal(
+                context.identity.account_id(),
+                &targets,
+                REMOVAL_FRIEND_RESYNC_WAIT,
+            )
+            .await;
         let root = self
             .app
             .unlock_local_root_platform_user()
@@ -237,6 +250,7 @@ impl DesktopState {
         let refresh_revision = self
             .refresh_network_after_mutation_for_generation(context.network_generation)
             .await;
+        self.readopt_restored_backup().await;
         let _operation = self.operations.lock().await;
         let revision = refresh_revision.unwrap_or(mutation_revision);
         let snapshot = self
@@ -248,6 +262,37 @@ impl DesktopState {
             removed,
             incomplete,
         })
+    }
+}
+
+impl DesktopState {
+    /// The restore step removes the old devices before it finishes the backup install: a
+    /// removed device's lane cutoffs that the backup could not rebuild while the device was
+    /// still listed are restated now that no other device is (adoption is idempotent).
+    async fn readopt_restored_backup(&self) {
+        let Ok(Some(_)) = self.app.pending_account_backup_adoption() else {
+            return;
+        };
+        let Ok(root) = self.app.unlock_local_root_platform_user().await else {
+            tracing::info!(
+                "restore: the backup was not adopted again after the device removal; the root did not open"
+            );
+            return;
+        };
+        let adopted = hub_app::run_store_work(|| self.app.readopt_begun_restore_backup(&root));
+        root.lock();
+        match adopted {
+            Ok(true) => {
+                tracing::info!("restore: adopted the backup again after removing the old devices");
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::info!(
+                    ?error,
+                    "restore: adopting the backup again after the device removal failed"
+                );
+            }
+        }
     }
 }
 

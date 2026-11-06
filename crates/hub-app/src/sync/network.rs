@@ -218,7 +218,9 @@ impl DeviceSyncHandler {
 
 /// Whether a pushed relationship document failed for want of this device's own relationship
 /// evidence, which its own pull from the sibling prepares: the authority of the contact who
-/// wrote one of its lanes, or the reservation and publication state of that contact.
+/// wrote one of its lanes, or the reservation and publication state of that contact. A
+/// document refused on its records is no sibling ahead: pulling it again meets the same
+/// refusal (0.0.1 test #80).
 fn relationship_needs_local_pull(error: &DeviceSyncNetworkError) -> bool {
     let registry = match error {
         DeviceSyncNetworkError::RelationshipSession(error) => match error.as_ref() {
@@ -229,7 +231,10 @@ fn relationship_needs_local_pull(error: &DeviceSyncNetworkError) -> bool {
         _ => return false,
     };
     match registry {
-        super::RelationshipDocumentRegistryError::RelationshipStore(_) => true,
+        super::RelationshipDocumentRegistryError::RelationshipStore(error) => !matches!(
+            error,
+            hub_store::RelationshipStoreError::SyncedDocumentRejected(_)
+        ),
         super::RelationshipDocumentRegistryError::Publication(error) => matches!(
             error.as_ref(),
             crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing
@@ -1420,6 +1425,13 @@ pub enum DeviceSyncNetworkError {
 }
 
 impl DeviceSyncNetworkError {
+    /// Whether a device refused the session -- this one or the sibling, on the document, its
+    /// authority or the store -- rather than the connection failing or timing out.
+    #[must_use]
+    pub fn is_refusal(&self) -> bool {
+        sync_diagnostic_outcome(self) == LocalDiagnosticOutcome::Rejected
+    }
+
     /// Whether the sibling refused a pushed relationship document only because it holds no
     /// authority yet for the contact who wrote one of its lanes. That refusal makes the
     /// sibling pull the document itself, which refreshes the authority first (P-SIBLING-SYNC).
@@ -1692,6 +1704,28 @@ mod tests {
         );
     }
 
+    /// 0.0.1 test #80: a pairing reports a refused sync as such, not as a lost connection.
+    #[test]
+    fn refusals_are_told_apart_from_transport_failures() {
+        assert!(
+            DeviceSyncNetworkError::RemoteError {
+                code: DeviceSyncErrorCode::PROTOCOL,
+                detail: DeviceSyncErrorDetail::Rejected,
+            }
+            .is_refusal()
+        );
+        assert!(
+            DeviceSyncNetworkError::from(RelationshipSyncSessionError::from(
+                super::super::RelationshipDocumentRegistryError::from(
+                    hub_store::RelationshipStoreError::SyncedDocumentRejected("refused")
+                )
+            ))
+            .is_refusal()
+        );
+        assert!(!DeviceSyncNetworkError::ConnectionTimeout.is_refusal());
+        assert!(!DeviceSyncNetworkError::Connect(HubConnectError::Timeout).is_refusal());
+    }
+
     #[test]
     fn a_push_this_device_lacks_contact_authority_for_wakes_its_pull() {
         let refused = |error: super::super::RelationshipDocumentRegistryError| {
@@ -1715,6 +1749,13 @@ mod tests {
         );
         assert!(!relationship_needs_local_pull(&refused(
             crate::AccountViewPublicationError::EvidenceMismatch.into()
+        )));
+        // 0.0.1 test #80: a document refused on its records is no sibling ahead.
+        assert!(!relationship_needs_local_pull(&refused(
+            hub_store::RelationshipStoreError::SyncedDocumentRejected(
+                "records not covered by verified reductions"
+            )
+            .into()
         )));
 
         let unreserved = refused(hub_store::RelationshipStoreError::MissingPeerReservation.into());

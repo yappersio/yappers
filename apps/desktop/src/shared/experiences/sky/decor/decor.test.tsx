@@ -51,9 +51,9 @@ describe("Open Sky's Space header", () => {
   it("says the syncing state when the Space is not here yet, in Turkish too", () => {
     const facts = { syncing: "noPeerReachable" as const, members: null, online: null, peers: null };
     const en = html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="ready" facts={facts} />);
-    expect(en).toContain("No device reachable");
+    expect(en).toContain("Waiting for an online member");
     const tr = html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="ready" facts={facts} />, "tr");
-    expect(tr).toContain("Ula\u015f\u0131labilir cihaz yok");
+    expect(tr).toContain("\u00c7evrimi\u00e7i \u00fcye bekleniyor");
   });
 
   it("offers Retry only after a failed load, in Turkish too", () => {

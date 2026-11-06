@@ -1776,7 +1776,7 @@ impl<'app> DeliveryRetry<'app> {
         let delivery = crate::latency_trace::Short(unsigned.delivery_id.as_bytes());
         // The friend's own receipt answered a direct send: its app runs now (#3).
         let answered = || {
-            self.app.direct_contacts.record(
+            self.app.note_direct_contact(
                 unsigned.sender_account,
                 unsigned.receiver_account,
                 now_ms,

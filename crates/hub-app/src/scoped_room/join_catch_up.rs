@@ -47,12 +47,16 @@ const MAX_PER_ROOM: usize = 4;
 /// cannot hold a slot for good, nor a lasting local fault have every member redial twice a
 /// second.
 const MAX_SOON_IN_A_ROW: u8 = 3;
+/// The most pairs whose last refusal reason is kept for its log ([`CatchUps::note_refusal`]).
+const MAX_NOTED_REFUSALS: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct CatchUps(Mutex<Book>);
 #[derive(Default)]
 struct Book {
     rooms: BTreeMap<RoomId, RoomBook>,
+    /// The reason each pair was last refused for, until an attempt of its ends otherwise.
+    refusals: BTreeMap<(RoomId, AccountId), &'static str>,
 }
 #[derive(Default)]
 struct RoomBook {
@@ -167,6 +171,30 @@ impl CatchUps {
         }
         settled
     }
+
+    /// The reason to log for a pair's attempt that ended `recovered`, once per change: a
+    /// refusal for a reason other than the pair's last one. A cooldown's refusal only repeats
+    /// the one that started it, and any other end forgets the last.
+    pub(super) fn note_refusal(
+        &self,
+        room: RoomId,
+        peer: AccountId,
+        recovered: Recovered,
+    ) -> Option<&'static str> {
+        let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Recovered::Refused(reason) = recovered else {
+            book.refusals.remove(&(room, peer));
+            return None;
+        };
+        if reason == "pair_cooldown" || book.refusals.get(&(room, peer)) == Some(&reason) {
+            return None;
+        }
+        if book.refusals.len() >= MAX_NOTED_REFUSALS {
+            book.refusals.clear();
+        }
+        book.refusals.insert((room, peer), reason);
+        Some(reason)
+    }
 }
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
@@ -243,11 +271,14 @@ pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
 /// it pulled, which the peer sends oldest first. What it admits stays, as from any member.
 /// Short of the peer's membership, an attempt that admitted something asks a redial soon.
 ///
-/// With `prove_first`, for a peer a known invite-only Space never admitted, this device's
-/// heads wait until the peer pushed a Space-governance operation that verifies under an
-/// author this device knows: before, it learns nothing of this device's frontier. Nothing a
-/// `prove_first` peer brings a Space this device holds nothing of is admitted: only the issuer
-/// of its fresh join brings it history.
+/// With `awaited` `None`, a peer that proves first -- one a known invite-only Space never
+/// admitted, say -- this device's heads wait until the peer pushed a Space-governance
+/// operation that verifies under an author this device knows: before, it learns nothing of
+/// this device's frontier. Nothing such a peer brings a Space this device holds nothing of is
+/// admitted. With `awaited` `Some`, the peer brings history with no proof first: the issuer of
+/// a fresh join (nothing required), or a member the account's directory hints at for a Space
+/// it only lists, whose history must hold one of the required listed memberships -- asked for
+/// by id -- or nothing of it is admitted.
 ///
 /// `blind` (owner decision 2026-10-25), for a Space the account's directory hides here: the
 /// attempt reads the Space as one this device holds nothing of -- no operation held, no
@@ -259,7 +290,7 @@ pub(super) async fn recover(
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
     opening: RoomScopedFrame,
-    prove_first: bool,
+    awaited: Option<&[RoomOperationId]>,
     blind: bool,
 ) -> Recovered {
     hooks::opening(app, &opening.kind);
@@ -274,7 +305,7 @@ pub(super) async fn recover(
             recv,
             opening,
             deadline,
-            (prove_first, blind),
+            (awaited, blind),
             &mut permit,
         ),
     )
@@ -528,9 +559,11 @@ async fn pull<'a>(
     recv: &mut ScopedRecvStream,
     opening: RoomScopedFrame,
     deadline: tokio::time::Instant,
-    (prove_first, blind): (bool, bool),
+    (awaited, blind): (Option<&[RoomOperationId]>, bool),
     permit: &mut Option<Permit<'a>>,
 ) -> Result<Recovered, ScopedJoinError> {
+    let prove_first = awaited.is_none();
+    let required = awaited.unwrap_or_default();
     let space = authoring::space_scope(room);
     let space_id = hub_core::room_scope::derive_room_scope_id(&space)?;
     let store = app.store();
@@ -627,6 +660,15 @@ async fn pull<'a>(
                             if pulled.missing.len() + new > MAX_OPS {
                                 break;
                             }
+                        }
+                    }
+                    // A listed Space's required memberships are asked for by id with the heads.
+                    for id in required {
+                        if !pulled.known(id)
+                            && !pulled.missing.contains(id)
+                            && !lacking.contains(id)
+                        {
+                            lacking.push(*id);
                         }
                     }
                     Ok(lacking)
@@ -880,6 +922,11 @@ async fn pull<'a>(
         Stop::Refuse(reason) => return Ok(refused(room, peer, reason)),
         Stop::Finish(reason) => reason,
     };
+    // A Space the account's directory only lists takes a history only with a listed
+    // membership of the local account in it, verified: a stale or foreign one admits nothing.
+    if !required.is_empty() && !required.iter().any(|id| pulled.staged.contains_key(id)) {
+        return Ok(refused(room, peer, "listed_membership_missing"));
+    }
     let batch = pulled.batch();
     // A Space this device holds nothing of, or reads so blind, takes no history from a peer
     // that proves first: no stranger plants a Space here, and a hidden one learns nothing.

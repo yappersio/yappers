@@ -157,7 +157,9 @@ mod backup_production;
 pub(crate) mod restore_backup_selection;
 mod restore_devices;
 pub(crate) use backup_production::PRODUCTION_INTERVAL as BACKUP_PRODUCTION_INTERVAL;
-pub use restore_devices::{OwnDeviceResponse, RestoreBackupSearchResponse};
+pub use restore_devices::{
+    BackupMergeResponse, OwnDeviceResponse, RestoreBackupAskResponse, RestoreBackupSearchResponse,
+};
 mod device_unlock;
 mod dm_attachments;
 mod dm_fetch_cancellation;
@@ -173,12 +175,14 @@ pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestR
 pub(crate) mod mirror_spaces;
 mod presence_settings;
 mod space_relay_trust;
+mod syncing_spaces;
 use mirror_spaces::DesktopMirrorSpaces;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
 use space_relay_trust::DesktopSpaceRelayTrust;
+use syncing_spaces::DesktopSyncingSpaces;
 mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
 mod connection_privacy;
@@ -394,6 +398,9 @@ pub struct DesktopState {
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
+    /// 0.0.1 test #75: the Spaces this device is still fetching (see
+    /// `state/syncing_spaces.rs`).
+    syncing_spaces: DesktopSyncingSpaces,
     /// R7-4: the Spaces whose relays this device trusts in privacy mode (see
     /// `state/space_relay_trust.rs`).
     space_relay_trust: DesktopSpaceRelayTrust,
@@ -1478,6 +1485,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
+        let syncing_spaces = DesktopSyncingSpaces::open(app.store().data_dir());
         let space_relay_trust = DesktopSpaceRelayTrust::open(app.store().data_dir());
         let device_book = DeviceBook::open(
             app.store().data_dir(),
@@ -1579,6 +1587,7 @@ impl DesktopState {
             push_settings,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
+            syncing_spaces,
             space_relay_trust,
             device_book,
             app_lock,

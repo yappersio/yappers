@@ -27,7 +27,7 @@ use hub_store::{
     LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, ProfileCachePutOutcome,
 };
-use hub_viewbase::ValidatedArtifactGovernance;
+use hub_viewbase::{ValidatedArtifactGovernance, ValidatedGovernanceClosure};
 
 type Clock = fn() -> u64;
 
@@ -123,7 +123,7 @@ impl FriendPacketIngress {
         self.record_diagnostic(now_ms, byte_count, &result);
         if result.is_ok() {
             // An accepted friend's packet over a live link: its app runs now (#3).
-            self.app.direct_contacts.record(local, sender, now_ms);
+            self.app.note_direct_contact(local, sender, now_ms);
         }
         result
     }
@@ -237,11 +237,37 @@ impl FriendPacketIngress {
                     &artifact_governance,
                 )?,
         };
-        let prepared_accepted = self.app.prepare_accepted_artifact_ingress(
+        // A friend's device-removal cutoffs come from an account this device may no longer hold
+        // as an accepted contact because of that very removal: the proof alone admits them.
+        let freeze_sender = (content == SupportedFriendPacketContent::RelationshipFreezeEvidence)
+            .then(|| {
+                let evaluation = prepared_authority.evaluation();
+                (
+                    evaluation
+                        .current()
+                        .unwrap_or_else(|| evaluation.historical())
+                        .clone(),
+                    evaluation.historical().manifest().clone(),
+                )
+            });
+        let prepared_accepted = match self.app.prepare_accepted_artifact_ingress(
             prepared_authority,
             envelope.to_account,
             envelope.from_account,
-        )?;
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let error = FriendPacketIngressError::from(error);
+                if let Some((sender, sender_manifest)) = &freeze_sender
+                    && error.contact_not_accepted()
+                {
+                    // Refused all the same: the sender's retry finds the contact accepted again
+                    // and gets a durable receipt.
+                    self.adopt_freeze_evidence_on_proof(envelope, sender, sender_manifest, now_ms);
+                }
+                return Err(error);
+            }
+        };
         let verified_packet = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
@@ -391,6 +417,16 @@ impl FriendPacketIngress {
                     SupportedFriendPacketContent::ProfileCard => {
                         receive!(receive_profile_card_with_prepared_authority)
                     }
+                    // #58: a friend's ask for this account's card keeps nothing; it is
+                    // answered below once its receipt is committed.
+                    SupportedFriendPacketContent::ProfileCardRequest => {
+                        receive!(receive_dropped_with_prepared_authority)
+                    }
+                    // A friend's removal cutoffs keep nothing of the packet: they are adopted
+                    // into the pair document below, once the receipt is committed.
+                    SupportedFriendPacketContent::RelationshipFreezeEvidence => {
+                        receive!(receive_dropped_with_prepared_authority)
+                    }
                     // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
                     // receipt's own commit.
                     SupportedFriendPacketContent::RestoreRendezvousGrant => receive!(
@@ -452,6 +488,18 @@ impl FriendPacketIngress {
             self.app
                 .notify_network_route_peer_changed(envelope.to_account, envelope.from_account);
         }
+        // The receipt's commit merged the friend's governance carrying the removal.
+        if content == SupportedFriendPacketContent::RelationshipFreezeEvidence
+            && let Err(error) = crate::relationship_freeze_evidence::adopt_payload(
+                &self.app,
+                envelope.to_account,
+                envelope.from_account,
+                None,
+                verified_packet.plaintext(),
+            )
+        {
+            tracing::info!(%error, "removal cutoffs: a friend's lane cutoffs were refused");
+        }
         if crate::message_history::is_direct_message_packet(envelope) && !dropped {
             tracing::info!(
                 delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
@@ -467,6 +515,9 @@ impl FriendPacketIngress {
             if content == SupportedFriendPacketContent::DirectMessageDelete {
                 // A deleted DM's files lose their pins unless another DM names them.
                 self.app.request_dm_pin_cleanup();
+            }
+            if content == SupportedFriendPacketContent::ProfileCardRequest {
+                self.app.answer_profile_card_request(envelope.from_account);
             }
             let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain
@@ -493,6 +544,52 @@ impl FriendPacketIngress {
             );
         }
         self.prepare_durable_receipt(outcome.receipt)
+    }
+
+    /// Admits the removal cutoffs `envelope` carries from a friend this device no longer holds
+    /// as an accepted contact, on the proof alone, when the pair still stands
+    /// ([`HubApp::freeze_evidence_bypass_allowed`]): decrypted under the sender manifest its
+    /// verified authority names; the sender's root-verified `sender` governance is merged only
+    /// once a lane has proved its head against it.
+    fn adopt_freeze_evidence_on_proof(
+        &self,
+        envelope: &hub_core::packet::PacketEnvelope,
+        sender: &ValidatedGovernanceClosure,
+        sender_manifest: &DeviceManifest,
+        now_ms: u64,
+    ) {
+        // Decided before any decryption, merge or reduction: a removed, blocked or never
+        // accepted account, or one retried within the window, gets nothing done.
+        if !self
+            .app
+            .freeze_evidence_bypass_allowed(envelope.to_account, envelope.from_account)
+        {
+            tracing::debug!(
+                peer = %crate::latency_trace::Short(envelope.from_account.as_bytes()),
+                "removal cutoffs: not admitted on proof from an account with no standing friendship"
+            );
+            return;
+        }
+        let adopted = decrypt_verified_packet(
+            &self.recipient,
+            &self.recipient_manifest,
+            sender_manifest,
+            envelope,
+            now_ms,
+        )
+        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })
+        .and_then(|verified| {
+            crate::relationship_freeze_evidence::adopt_payload(
+                &self.app,
+                envelope.to_account,
+                envelope.from_account,
+                Some(sender),
+                verified.plaintext(),
+            )
+        });
+        if let Err(error) = adopted {
+            tracing::info!(%error, "removal cutoffs: a friend's lane cutoffs were refused");
+        }
     }
 
     /// Plan slice S47a: caches the profile card a stored packet carried --
@@ -769,6 +866,18 @@ impl FriendPacketIngressError {
     /// the acceptance does, or reach a sibling before that sibling learns the contact from the
     /// device that accepted. So can one that lands while this device publishes a contact
     /// change. The sender's retry or another device of this account takes it.
+    /// Whether the packet was refused only because its sender is not an accepted contact here.
+    fn contact_not_accepted(&self) -> bool {
+        matches!(
+            self,
+            Self::AcceptedArtifactIngress(crate::PrepareAcceptedArtifactIngressError::Store(error))
+                if matches!(
+                    error.as_ref(),
+                    hub_store::PreparedAcceptedArtifactIngressError::ContactNotAccepted
+                )
+        )
+    }
+
     fn service_rejection(&self) -> &'static str {
         const INVALID: &str = "invalid or unauthorized friend packet";
         const CHANGING: &str = "this device's contacts were changing while it took the packet";

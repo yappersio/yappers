@@ -1,0 +1,218 @@
+//! Owner request 2026-11-06: a trusted friend's copy pulled on a working device lists what it
+//! would add, and its merge adds only that: nothing this device holds is removed, and a newer
+//! local record (a removal, a newer copy) stands.
+use super::*;
+use hub_core::{ids::RoomId, wire::ContactState};
+use std::collections::BTreeSet;
+
+/// A Space `app` creates and records in its account's directory.
+fn create_space(app: &Arc<HubApp>, server: &BuddyServer, name: &str) -> RoomId {
+    let rooms = app.scoped_rooms();
+    let room_id = rooms
+        .create_space(server.node.signing_device(), name, now_ms())
+        .unwrap()
+        .room_id;
+    rooms.reconcile_space_directory_for_test(server.node.signing_device(), now_ms());
+    room_id
+}
+
+fn listed_spaces(app: &HubApp) -> BTreeSet<RoomId> {
+    crate::scoped_room::local_space_directory(app)
+        .unwrap()
+        .entries()
+        .iter()
+        .map(|entry| entry.room_id)
+        .collect()
+}
+
+fn friends_of(app: &HubApp, account: AccountId) -> BTreeSet<AccountId> {
+    app.current_account_view(account)
+        .unwrap()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| contact.state == ContactState::ACCEPTED)
+        .map(|contact| contact.peer_account)
+        .collect()
+}
+
+fn friend_ids(preview: &crate::AccountBackupMergePreview) -> Vec<AccountId> {
+    preview
+        .friends
+        .iter()
+        .map(|friend| friend.account_id)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friends_copy_lists_and_merges_only_what_this_device_lacks() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let shared = create_space(&owner, &owner_server, "Shared");
+    let copy = owner
+        .export_account_state(Some(&root(&owner)), preferences(), &mut OsEntropy)
+        .unwrap();
+    let (target, _target_dir) = fresh_sibling(&owner);
+    let target_server = bounded(BuddyServer::start(target.clone())).await;
+    let target_root = root(&target);
+    let only_here = create_space(&target, &target_server, "Only here");
+
+    let preview = target
+        .preview_account_backup_merge(&target_root, copy.bytes())
+        .unwrap();
+    assert_eq!(friend_ids(&preview), vec![friend_server.account()]);
+    assert_eq!(preview.spaces, vec![shared]);
+    assert_eq!(preview.preferences, preferences());
+    assert!(preview.created_at_ms.is_some());
+    assert!(
+        target.pending_account_backup_adoption().unwrap().is_none(),
+        "a preview writes nothing"
+    );
+
+    let merged = target
+        .merge_account_backup(&target_root, copy.bytes())
+        .unwrap();
+    assert_eq!((merged.contacts, merged.spaces), (1, 1));
+    assert_eq!(merged.preferences, Some(preferences()));
+    let listed = listed_spaces(&target);
+    assert!(
+        listed.contains(&only_here),
+        "a Space only this device has stays"
+    );
+    assert!(listed.contains(&shared));
+    assert!(friends_of(&target, local).contains(&friend_server.account()));
+    let again = target
+        .preview_account_backup_merge(&target_root, copy.bytes())
+        .unwrap();
+    assert!(
+        again.friends.is_empty() && again.spaces.is_empty(),
+        "nothing is left to add"
+    );
+    bounded(target_server.shutdown()).await;
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_removed_after_the_copy_stays_removed_and_is_not_listed() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let owner_root = root(&owner);
+    let copy = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    owner
+        .friend_private_decisions()
+        .remove_friend(
+            owner_server.node.signing_device(),
+            friend_server.account(),
+            now_ms(),
+        )
+        .unwrap();
+    assert!(!friends_of(&owner, local).contains(&friend_server.account()));
+
+    let preview = owner
+        .preview_account_backup_merge(&owner_root, copy.bytes())
+        .unwrap();
+    assert!(
+        preview.friends.is_empty(),
+        "the removal is newer than the copy"
+    );
+    let merged = owner
+        .merge_account_backup(&owner_root, copy.bytes())
+        .unwrap();
+    assert_eq!(merged.contacts, 0);
+    assert!(!friends_of(&owner, local).contains(&friend_server.account()));
+    assert!(
+        owner
+            .store()
+            .pending_backup_friends(local, None, 16)
+            .unwrap()
+            .is_empty(),
+        "a removed friend gets no recovery request"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_copy_adds_only_its_subset_and_never_lowers_the_lineage() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let owner_root = root(&owner);
+    let older = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    let shared = create_space(&owner, &owner_server, "Shared");
+    let newer = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    let (target, _target_dir) = fresh_sibling(&owner);
+    let target_root = root(&target);
+
+    let from_older = target
+        .preview_account_backup_merge(&target_root, older.bytes())
+        .unwrap();
+    assert_eq!(friend_ids(&from_older), vec![friend_server.account()]);
+    assert!(
+        from_older.spaces.is_empty(),
+        "the older copy predates the Space"
+    );
+    let from_newer = target
+        .preview_account_backup_merge(&target_root, newer.bytes())
+        .unwrap();
+    assert_eq!(friend_ids(&from_newer), vec![friend_server.account()]);
+    assert_eq!(from_newer.spaces, vec![shared]);
+
+    target
+        .merge_account_backup(&target_root, newer.bytes())
+        .unwrap();
+    let lineage = target
+        .store()
+        .own_account_backup_versions()
+        .state(local)
+        .unwrap();
+    assert!(lineage.adopted_floor.is_some());
+    let after = target
+        .preview_account_backup_merge(&target_root, older.bytes())
+        .unwrap();
+    assert!(
+        after.friends.is_empty() && after.spaces.is_empty(),
+        "the older copy has nothing to add"
+    );
+    let merged = target
+        .merge_account_backup(&target_root, older.bytes())
+        .unwrap();
+    assert_eq!(merged.relation, crate::AccountBackupVersionRelation::Older);
+    assert_eq!((merged.contacts, merged.spaces), (0, 0));
+    assert_eq!(
+        target
+            .store()
+            .own_account_backup_versions()
+            .state(local)
+            .unwrap(),
+        lineage,
+        "an older copy never moves the device backwards"
+    );
+    assert!(listed_spaces(&target).contains(&shared));
+    assert!(friends_of(&target, local).contains(&friend_server.account()));
+    assert!(!crate::account_restore::backup_search::chose_fresh_start(
+        &target
+    ));
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}

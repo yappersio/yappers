@@ -108,6 +108,7 @@ async fn restored_friendship(via_buddy: bool) {
                 target_server.node.identity().iroh_endpoint_id()
             ))
             .await
+                == crate::account_backup_buddies::RetrieveOutcome::Kept
         );
         target
             .pending_account_backup_adoption()
@@ -179,4 +180,174 @@ async fn restored_friendship(via_buddy: bool) {
     bounded(target_server.shutdown()).await;
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
+}
+
+/// #65 follow-up: the device that sealed a backup is removed by the device first restored from
+/// it, and that one is lost too. A device restored after both holds the removal, signed into
+/// governance, but none of the lane cutoffs it committed. The same copy must still bring back
+/// the friend the removed device asked, the friend whose request it accepted, and its Space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backup_sealed_by_a_device_removed_since_restores_its_friends_and_spaces() {
+    restore_after_the_author_is_removed(false).await;
+}
+
+/// The removing device held more than the older copy restored later: a friendship the removed
+/// device made after sealing it. No head set of the copy reproduces the removal's cutoffs. While
+/// the removing device is still on the account it may hold the openings, so nothing is
+/// restated; once it is removed too, the adoption restates the cutoffs under the unlocked root,
+/// as the copy holds them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_backup_than_the_removal_saw_restates_its_authors_cutoffs() {
+    restore_after_the_author_is_removed(true).await;
+}
+
+async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
+    let (author, _author_dir) = account();
+    let (asked, _asked_dir) = account();
+    let (asker, _asker_dir) = account();
+    let (later, _later_dir) = account();
+    let author_server = bounded(BuddyServer::start(author.clone())).await;
+    let asked_server = bounded(BuddyServer::start(asked.clone())).await;
+    let asker_server = bounded(BuddyServer::start(asker.clone())).await;
+    let later_server = bounded(BuddyServer::start(later.clone())).await;
+    // Both lane kinds a removal freezes: the acceptance of the author's own request, and the
+    // author's acceptance of a request.
+    befriend(&author, &author_server, &asked, &asked_server).await;
+    befriend(&asker, &asker_server, &author, &author_server).await;
+    let local = author_server.account();
+    let device = author_server.node.signing_device();
+    let space = author
+        .scoped_rooms()
+        .create_space(device, "Kept", now_ms())
+        .unwrap();
+    assert_eq!(
+        author
+            .scoped_rooms()
+            .reconcile_space_directory_for_test(device, now_ms()),
+        1
+    );
+    let backup = author
+        .export_account_state(Some(&root(&author)), preferences(), &mut OsEntropy)
+        .unwrap()
+        .bytes()
+        .to_vec();
+    let identity = author.store().local_identity().unwrap().unwrap();
+    let removed = (identity.device_id(), identity.device_generation());
+    let held = if friend_after_seal {
+        befriend(&author, &author_server, &later, &later_server).await;
+        author
+            .export_account_state(Some(&root(&author)), preferences(), &mut OsEntropy)
+            .unwrap()
+            .bytes()
+            .to_vec()
+    } else {
+        backup.clone()
+    };
+
+    let (survivor, _survivor_dir) = fresh_sibling(&author);
+    let adopted = survivor
+        .adopt_account_backup(Some(&root(&survivor)), &held)
+        .unwrap();
+    assert_eq!(adopted.contacts, if friend_after_seal { 3 } else { 2 });
+    let (reports, failure) = survivor.devices().revoke_many(root(&survivor), &[removed]);
+    assert!(failure.is_none(), "{failure:?}");
+    assert_eq!(reports.len(), 1);
+
+    let (restored, _restored_dir) = fresh_sibling(&survivor);
+    install_derived_manifest_history(&restored, local);
+    if friend_after_seal {
+        let frontier = restored.store().governance().frontier(local).unwrap();
+        let waiting = restored
+            .adopt_account_backup(Some(&root(&restored)), &backup)
+            .unwrap();
+        assert_eq!(
+            waiting.contacts, 0,
+            "the survivor may still hold the openings"
+        );
+        assert_eq!(
+            restored.store().governance().frontier(local).unwrap(),
+            frontier
+        );
+        let identity = survivor.store().local_identity().unwrap().unwrap();
+        let (_, failure) = restored.devices().revoke_many(
+            root(&restored),
+            &[(identity.device_id(), identity.device_generation())],
+        );
+        assert!(failure.is_none(), "{failure:?}");
+    }
+    let frontier = restored.store().governance().frontier(local).unwrap();
+    let adopted = restored
+        .adopt_account_backup(Some(&root(&restored)), &backup)
+        .unwrap();
+    assert_eq!(adopted.contacts, 2);
+    assert_eq!(adopted.contacts_failed, 0);
+    assert_eq!(adopted.spaces, 1);
+    // Only the restatement moves governance, and only when the copy cannot rebuild the cutoffs.
+    assert_eq!(
+        restored.store().governance().frontier(local).unwrap() != frontier,
+        friend_after_seal
+    );
+    let view = restored.current_account_view(local).unwrap();
+    for friend in [asked_server.account(), asker_server.account()] {
+        assert!(
+            view.snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .any(|contact| contact.peer_account == friend
+                    && contact.state == ContactState::ACCEPTED),
+            "friend {friend:?} is back"
+        );
+    }
+    assert!(
+        view.snapshot
+            .id_body
+            .space_directory
+            .as_slice()
+            .iter()
+            .any(|entry| entry.room_id == space.room_id)
+    );
+    // The removal stands: the restored copy brings back no authority.
+    let listed = restored.devices().list().unwrap().devices;
+    assert!(listed.iter().any(|listed| {
+        (listed.device_id, listed.device_generation) == removed
+            && listed.status == crate::DeviceAuthorityStatus::Revoked
+    }));
+    // The same copy adopted again rebuilds the restated cutoffs and restates nothing more.
+    let frontier = restored.store().governance().frontier(local).unwrap();
+    let again = restored
+        .adopt_account_backup(Some(&root(&restored)), &backup)
+        .unwrap();
+    assert_eq!(again.contacts, 2);
+    assert_eq!(
+        restored.store().governance().frontier(local).unwrap(),
+        frontier
+    );
+    bounded(later_server.shutdown()).await;
+    bounded(asker_server.shutdown()).await;
+    bounded(asked_server.shutdown()).await;
+    bounded(author_server.shutdown()).await;
+}
+
+/// What a recovery-word restore installs (`hub_store::account_restore`): every earlier manifest
+/// of the account, derived from its verified governance.
+fn install_derived_manifest_history(app: &HubApp, account: AccountId) {
+    let authority = app.current_manifest_authority(account).unwrap();
+    let governance =
+        hub_viewbase::validate_complete_governance(account, authority.operations()).unwrap();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog
+        .validate_and_insert(authority.manifest(), authority.operations())
+        .unwrap();
+    for manifest in hub_viewbase::historical_manifests(&governance, authority.operations()) {
+        catalog
+            .validate_and_insert_from_trusted_anchor(&manifest, authority.manifest().manifest_id)
+            .unwrap();
+        app.store()
+            .manifests()
+            .put_trusted(&catalog.validated_manifest(manifest.manifest_id).unwrap())
+            .unwrap();
+    }
+    app.rebuild_account_view(account).unwrap();
 }

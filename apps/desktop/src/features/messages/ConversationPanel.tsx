@@ -22,7 +22,7 @@ import type {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useStageComposer } from "../../app/shell/StageFrame";
-import { shortId } from "../../shared/format/shortId";
+import { friendName } from "../people/personName";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
@@ -126,7 +126,7 @@ export const ConversationPanel = memo(function ConversationPanel({
   // As in Spaces: the reader's own name, else "You".
   const selfName =
     profileName !== null && profileName.trim().length > 0 ? profileName : text.authorYou;
-  const peerName = contact.profile?.displayName ?? shortId(contact.accountId);
+  const peerName = friendName(contact, messages);
   const [projectionGeneration, setProjectionGeneration] = useState(0);
   const [sendSession, setSendSession] = useState<{
     peerAccountId: string;

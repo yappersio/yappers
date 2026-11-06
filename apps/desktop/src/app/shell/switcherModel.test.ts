@@ -133,17 +133,18 @@ describe("switcher model", () => {
     expect(unknown).toMatchObject({ kind: "group", unread: null, refreshing: false });
   });
 
-  it("lists syncing Spaces after the Spaces that are here, and leaves them out of the Space order", () => {
+  it("lists syncing Spaces by their backup's name after the Spaces that are here, out of the Space order", () => {
     const items = buildSwitcherItems(
       input({
         spaces: [space("tokyo", "Tokyo Crew")],
         syncing: [
-          { spaceId: "far", sinceMs: 1, state: "noPeerReachable" },
-          { spaceId: "tokyo", sinceMs: 1, state: "connecting" },
+          { spaceId: "far", name: null, sinceMs: 1, state: "noPeerReachable", lastAttemptMs: null, knownMembers: 0 },
+          { spaceId: "tokyo", name: null, sinceMs: 1, state: "connecting", lastAttemptMs: 1, knownMembers: 1 },
+          { spaceId: "kept", name: "Sifir1", sinceMs: 1, state: "unreachable", lastAttemptMs: null, knownMembers: 1 },
         ],
       }),
     );
-    expect(items.map((item) => item.id)).toEqual(["space:tokyo", "space:far", "create", "join"]);
+    expect(items.map((item) => item.id)).toEqual(["space:tokyo", "space:far", "space:kept", "create", "join"]);
     expect(items[0]).toMatchObject({ syncing: null });
     expect(items[1]).toMatchObject({
       name: "Syncing Space",
@@ -151,6 +152,7 @@ describe("switcher model", () => {
       syncing: "noPeerReachable",
       docked: false,
     });
+    expect(items[2]).toMatchObject({ name: "Sifir1", syncing: "unreachable" });
     expect(switcherSpaceOrder(items).map((item) => item.spaceId)).toEqual(["tokyo"]);
   });
 

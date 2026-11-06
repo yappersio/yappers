@@ -4,11 +4,12 @@
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../shared/theme/decorSlots";
+import { peekLeadFact } from "../syncingSpaceModel";
 
 export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.shell.peek;
-  const facts: string[] = [text.channels(item.channelCount)];
+  const facts: string[] = [peekLeadFact(item, text.channels, messages.shell.spaceHeader.syncing)];
   if (item.unread !== null) facts.push(text.unread(item.unread));
   if (item.voiceLive === true) facts.push(text.voiceHere);
   if (item.owner) facts.push(text.owner);

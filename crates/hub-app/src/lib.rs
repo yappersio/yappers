@@ -19,8 +19,8 @@ mod account_backup_buddies;
 pub use account_backup_buddies::{BackupBuddiesStatus, BackupBuddy, BackupBuddyError};
 mod account_state_import;
 pub use account_state_import::{
-    AccountBackupAdoption, AccountBackupImportError, AccountBackupVersionRelation,
-    read_account_backup_file,
+    AccountBackupAdoption, AccountBackupImportError, AccountBackupMergePreview,
+    AccountBackupVersionRelation, BackupMergeFriend, read_account_backup_file,
 };
 mod account_checkpoint;
 mod account_core_recovery;
@@ -139,6 +139,7 @@ mod peer_governance;
 mod photo_metadata;
 mod profile_authoring;
 mod profile_avatar;
+mod profile_card_asks;
 mod profile_photo;
 mod profile_publication;
 pub mod push_registration;
@@ -146,6 +147,7 @@ mod queued_friend_control;
 mod rebuild;
 mod relationship_authoring;
 mod relationship_delivery;
+mod relationship_freeze_evidence;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
 mod relationship_publication_runtime;
@@ -248,7 +250,8 @@ pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerEr
 pub use account_recovery::AccountRecoveryError;
 pub use account_restore::{
     AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreOutcome, AccountRestorePhase,
-    AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus, RestoreBackupSearchStatus,
+    AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus, BackupMergeReview,
+    RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview, RestoreBackupSearchStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError, MemberFriendInvite};
@@ -704,6 +707,9 @@ pub struct HubApp {
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
     /// Test round 0.0.1 #3: each friend's last direct answer ([`direct_contacts`]).
     direct_contacts: direct_contacts::DirectContacts,
+    /// Test round 0.0.1 #58: the queue of the worker that asks friends for missing profile
+    /// cards ([`profile_card_asks`]).
+    profile_card_asks: profile_card_asks::ProfileCardAsks,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
@@ -905,6 +911,7 @@ impl HubApp {
             friend_packet_connections: hub_net::ConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             direct_contacts: Default::default(),
+            profile_card_asks: Default::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),

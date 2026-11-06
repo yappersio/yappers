@@ -12,6 +12,15 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const ACCOUNT_STATE_EXPORT_SCHEMA: u32 = 3;
+
+crate::codec::extensions! {
+    /// Optional fields of an account-state export, inside the encrypted backup.
+    pub struct AccountStateExportExt {
+        /// #64: when the producing device sealed this export (its wall clock, milliseconds),
+        /// shown before a restore; never compared with another device's clock.
+        2 => created_at_ms: u64,
+    }
+}
 // Leaves envelope, nonce/tag and future envelope room inside the single-file ceiling.
 pub const MAX_ACCOUNT_STATE_EXPORT_BYTES: usize =
     crate::account_backup::MAX_ACCOUNT_BACKUP_BYTES - 1024;
@@ -105,7 +114,7 @@ pub struct AccountStateExport {
     pub applied_checkpoint: Option<OperationId>,
     pub omitted: ExportOmissions,
     pub origin_descriptors: BoundedVec<crate::governance::DocumentIdBody, 65536>,
-    pub ext: OpaqueExtensions,
+    pub ext: AccountStateExportExt,
 }
 fn bad() -> CanonicalShapeError {
     CanonicalShapeError::new("invalid account-state export")

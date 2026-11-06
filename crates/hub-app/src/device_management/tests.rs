@@ -167,6 +167,105 @@ fn revoke_empty_generation(pending: bool) {
 }
 
 #[test]
+fn a_backup_from_before_a_removal_never_brings_the_removed_device_back() {
+    // #65: a trusted friend's copy made while the old device was still on the account.
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("device-removal-backup-test");
+    let AccountInitializationOutcome::Ready(initialized) = app
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
+        .unwrap()
+    else {
+        panic!("fresh store must create account");
+    };
+    let account_id = initialized.identity().account_id();
+    let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
+    let current = load_current_governance(app.store(), account_id).unwrap();
+    let root = unlock_root(&app, account_id, &password);
+    let authorization = root
+        .root()
+        .authorize_device_payload(
+            DeviceAuthorizedPayload {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                device_id: target.device_id(),
+                device_generation: target.generation(),
+                signing_public_key: target.signing_key().public_key(),
+                encryption_public_key: target.encryption_key().public_key(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([91; 32]),
+            },
+            GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
+            1,
+        )
+        .unwrap();
+    let mut operations = current.operations().to_vec();
+    operations.push(authorization.clone());
+    let updated = validate_complete_governance(account_id, &operations).unwrap();
+    let manifest = updated.authority_snapshot().unwrap().manifest().clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations).unwrap();
+    app.store()
+        .append_governance_with_manifest(
+            &authorization,
+            current.frontier(),
+            &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+        )
+        .unwrap();
+    app.rebuild_account(account_id, &[]).unwrap();
+    app.rebuild_account_view(account_id).unwrap();
+    let older_backup = app
+        .export_account_state(
+            Some(&root),
+            hub_core::account_state_export::ExportPreferences {
+                language: BoundedString::new("en".to_owned()).unwrap(),
+                theme: BoundedString::new("dark".to_owned()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                spaces: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                desktop_documents: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                ext: Default::default(),
+            },
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    root.lock();
+    let target_key = (target.device_id(), target.generation());
+    let reviewed = app.own_device_review(1).unwrap();
+    assert!(reviewed.iter().any(|device| {
+        (device.device_id, device.device_generation) == target_key
+            && device.status == DeviceAuthorityStatus::Active
+    }));
+
+    let (reports, failure) = app
+        .devices()
+        .revoke_many(unlock_root(&app, account_id, &password), &[target_key]);
+    assert!(failure.is_none());
+    assert_eq!(reports.len(), 1);
+    let frontier = app.store().governance().frontier(account_id).unwrap();
+
+    let root = unlock_root(&app, account_id, &password);
+    app.adopt_account_backup(Some(&root), older_backup.bytes())
+        .unwrap();
+    root.lock();
+    // The older copy changes no authority: the removal stands, and the review leaves it out.
+    let after = app.store().governance().frontier(account_id).unwrap();
+    assert_eq!(after, frontier);
+    let listed = app.devices().list().unwrap().devices;
+    assert!(listed.iter().any(|device| {
+        (device.device_id, device.device_generation) == target_key
+            && device.status == DeviceAuthorityStatus::Revoked
+    }));
+    let reviewed = app.own_device_review(2).unwrap();
+    assert!(
+        reviewed
+            .iter()
+            .all(|device| (device.device_id, device.device_generation) != target_key)
+    );
+}
+
+#[test]
 fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();

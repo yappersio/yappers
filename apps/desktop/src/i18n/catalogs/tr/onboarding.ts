@@ -190,10 +190,15 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
         return "Cihaz sınırına ulaşıldı";
       case "interrupted":
         return "Eşleştirme yarıda kaldı";
+      case "sync_refused":
+        return "Eşitleme tamamlanmadı";
       case "failed":
         return "Eşleştirme tamamlanamadı";
     }
   },
-  failureDetail: (reason: PairingFailure): string => commandErrorMessage("tr", "pairing_" + reason, "onboarding.failureDetail"),
+  failureDetail: (reason: PairingFailure): string =>
+    reason === "sync_refused"
+      ? "Hesabının bir kısmı eşitlenmedi. İki cihazda da Yappers'ın son sürümü açıkken devam et."
+      : commandErrorMessage("tr", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("tr", code, "onboarding.error"),
 };

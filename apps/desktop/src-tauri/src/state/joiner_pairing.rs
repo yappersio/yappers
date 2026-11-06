@@ -387,7 +387,10 @@ impl DesktopState {
         expected_session_id: &str,
     ) -> Result<JoinerPairingAction, DesktopStateError> {
         let expected = discard::parse_session_id(expected_session_id)?;
-        let (attempt_id, mode, relays) = self.reserve_recovery_pairing_start(expected).await?;
+        let (attempt_id, mode, relays) = self
+            .reserve_recovery_pairing_start(expected)
+            .await
+            .inspect_err(|error| tracing::info!(?error, "device pairing: resume refused"))?;
         #[cfg(test)]
         enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
             gates.before_network.clone()
@@ -430,10 +433,12 @@ impl DesktopState {
                 self.finish_recovery_already_ready(attempt_id).await
             }
             Err(PairingRecoveryError::NetworkNotReady) => {
+                tracing::info!("device pairing: resume refused, the network is not ready");
                 self.restore_after_start_failure(attempt_id).await;
                 Err(DesktopStateError::PairingNetworkNotReady)
             }
-            Err(_) => {
+            Err(error) => {
+                tracing::info!(?error, "device pairing: resume refused");
                 self.restore_after_start_failure(attempt_id).await;
                 Err(DesktopStateError::PairingRecovery)
             }
@@ -1013,6 +1018,7 @@ fn pairing_start_error(error: &DevicePairingError) -> DesktopStateError {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum JoinerPairingAttemptError {
     Fresh(DevicePairingError),
     Recovery(PairingRecoveryError),
@@ -1055,6 +1061,20 @@ impl JoinerPairingAttemptError {
                 ) =>
             {
                 PairingFailureSnapshot::SourceUnavailable
+            }
+            Self::Fresh(DevicePairingError::CatchUp(error)) if error.sync_was_refused() => {
+                PairingFailureSnapshot::SyncRefused
+            }
+            Self::Recovery(PairingRecoveryError::CatchUp(error)) if error.sync_was_refused() => {
+                PairingFailureSnapshot::SyncRefused
+            }
+            Self::Fresh(DevicePairingError::Recovery(error))
+                if matches!(
+                    &**error,
+                    PairingRecoveryError::CatchUp(error) if error.sync_was_refused()
+                ) =>
+            {
+                PairingFailureSnapshot::SyncRefused
             }
             _ => PairingFailureSnapshot::Failed,
         }

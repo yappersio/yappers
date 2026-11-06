@@ -33,6 +33,11 @@ pub enum BackupBuddyStoreError {
     Rollback,
     #[error("backup version conflicts with the held copy")]
     Conflict,
+    /// #58/#59 data-loss rule: a newer copy that does not build on the held one (a restored,
+    /// still empty account, or a stale device) never replaces it unless the owner chose a
+    /// fresh start (`AccountBackupExt::may_replace`).
+    #[error("backup does not build on the held copy")]
+    NotDescendant,
 }
 
 store_error_from_redb!(BackupBuddyStoreError);
@@ -249,6 +254,9 @@ impl BackupBuddyRepository<'_> {
                         return Err(BackupBuddyStoreError::Conflict);
                     }
                     return Ok(HoldOutcome::AlreadyHeld);
+                }
+                Some(held) if owner != local && !unsigned.ext.may_replace(held.backup_version) => {
+                    return Err(BackupBuddyStoreError::NotDescendant);
                 }
                 Some(_) | None => {}
             }

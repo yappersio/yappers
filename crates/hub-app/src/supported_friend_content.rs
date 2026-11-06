@@ -18,8 +18,9 @@ use hub_core::{
         DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
     },
     friend::RETIRED_FRIEND_CONTENT_TYPES,
-    profile_card::PROFILE_CARD_CONTENT_TYPE,
+    profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE},
     push::PushWakeClass,
+    relationship_freeze_evidence::RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE,
     restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
@@ -78,9 +79,16 @@ pub(crate) enum SupportedFriendPacketContent {
     DirectMessageDelete,
     DirectMessageReaction,
     ProfileCard,
+    /// A friend asking for this account's profile card (#58): receipted, kept nowhere, and
+    /// answered with the card.
+    ProfileCardRequest,
     /// A friend's restore rendezvous grant (P-ACCOUNT-BACKUP restore locators), kept as the
     /// packet is stored.
     RestoreRendezvousGrant,
+    /// The lane cutoffs a device removal of the sending account committed for this pair:
+    /// admitted on its proof alone, before the sender is an accepted contact again
+    /// (`crate::relationship_freeze_evidence`).
+    RelationshipFreezeEvidence,
     StreamOffer,
     StreamAccept,
     StreamReject,
@@ -142,7 +150,9 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
+            PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
+            RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE => Self::RelationshipFreezeEvidence,
             STREAM_OFFER_CONTENT_TYPE => Self::StreamOffer,
             STREAM_ACCEPT_CONTENT_TYPE => Self::StreamAccept,
             STREAM_REJECT_CONTENT_TYPE => Self::StreamReject,
@@ -167,7 +177,9 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::ProfileCard
+            | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
+            | Self::RelationshipFreezeEvidence
             | Self::StreamOffer
             | Self::StreamAccept
             | Self::StreamReject
@@ -191,7 +203,9 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::ProfileCard
+            | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
+            | Self::RelationshipFreezeEvidence
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,
             Self::StreamOffer
@@ -284,8 +298,18 @@ mod tests {
                 PayloadClass::INLINE,
             ),
             (
+                SupportedFriendPacketContent::ProfileCardRequest,
+                PROFILE_CARD_REQUEST_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
                 SupportedFriendPacketContent::RestoreRendezvousGrant,
                 RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::RelationshipFreezeEvidence,
+                RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (
@@ -384,6 +408,7 @@ mod tests {
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
             PROFILE_CARD_CONTENT_TYPE,
+            PROFILE_CARD_REQUEST_CONTENT_TYPE,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
             STREAM_OFFER_CONTENT_TYPE,
             STREAM_STOP_CONTENT_TYPE,

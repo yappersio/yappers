@@ -82,7 +82,7 @@ export const PREVIEW_SCENARIOS = {
   "network-starting": "Like default, with the network still starting: short codes wait for it",
   "network-cold-start": "Like default, from a cold start: the first snapshot says stopped, the network runs after 5 s",
   startup: "The app snapshot never answers: the startup screen",
-  "syncing-space": "Like default, with two placeholder Spaces still syncing from another device",
+  "syncing-space": "Like default, with three Spaces still being fetched: syncing, waiting, could not sync",
   "link-map-mixed": "Like default, with Tokyo Crew's presence scripted: three direct sessions, one relayed, one member online without one",
   "link-map-alone": "Like default, with nobody but this device reachable in Tokyo Crew",
   "link-map-crowd": "Like default, plus Fifty Friends: 50 members, 16 with a live session, 18 more online, long and international names",
@@ -154,14 +154,18 @@ function spacesRoute(spaceKey, channelKey) {
 }
 
 /**
- * The `syncing-space` scenario's two placeholder rows (`ScopedSpaceListResponse.syncing`,
- * backend-dto-contract.md): one still connecting, one that has waited long
- * enough to say so. Neither names a real Space -- there is nothing local to
- * name yet.
+ * The `syncing-space` scenario's three placeholder rows (`ScopedSpaceListResponse.syncing`,
+ * 0.0.1 test #75): one still connecting with no name from a backup, one waiting for an online
+ * member, and one no member served for over a day. The last two carry the names their backup
+ * gave them.
  */
 const SYNCING_PLACEHOLDERS = [
-  { spaceId: spaceId("syncing-connecting"), sinceMs: minutesAgo(2), state: "connecting" },
-  { spaceId: spaceId("syncing-no-peer"), sinceMs: minutesAgo(180), state: "noPeerReachable" },
+  { spaceId: spaceId("syncing-connecting"), name: null, sinceMs: minutesAgo(2), state: "connecting",
+    lastAttemptMs: minutesAgo(0), knownMembers: 1 },
+  { spaceId: spaceId("syncing-no-peer"), name: "Old Crew", sinceMs: minutesAgo(180),
+    state: "noPeerReachable", lastAttemptMs: minutesAgo(4), knownMembers: 2 },
+  { spaceId: spaceId("syncing-unreachable"), name: "Film Archive", sinceMs: minutesAgo(60 * 24 * 40),
+    state: "unreachable", lastAttemptMs: minutesAgo(60 * 26), knownMembers: 0 },
 ];
 
 function readySnapshot({

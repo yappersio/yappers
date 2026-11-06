@@ -16,7 +16,11 @@ pub(super) fn run_check(
             super::backup::run_one(app, device, endpoint, cancel, local, after, None, restart);
             return;
         }
-        Check::BackupPeer(local, peer) => {
+        Check::BackupPeer {
+            local,
+            peer,
+            restart,
+        } => {
             super::backup::run_one(
                 app,
                 device,
@@ -25,7 +29,17 @@ pub(super) fn run_check(
                 local,
                 None,
                 Some(peer),
-                false,
+                restart,
+            );
+            return;
+        }
+        Check::RemovalCutoffs {
+            local,
+            removal,
+            peers,
+        } => {
+            crate::relationship_freeze_evidence::send_removal_cutoffs(
+                app, device, local, removal, &peers, cancel,
             );
             return;
         }

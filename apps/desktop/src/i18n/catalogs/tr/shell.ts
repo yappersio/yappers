@@ -67,7 +67,11 @@ export const shellMessages: MessageCatalog["shell"] = {
     refreshing: "yenileniyor",
     owner: "sahibisin",
     syncingSpace: "Eşitlenen Space",
-    syncing: { connecting: "bağlanıyor", noPeerReachable: "ulaşılabilir cihaz yok" },
+    syncing: {
+      connecting: "eşitleniyor",
+      noPeerReachable: "çevrimiçi üye bekleniyor",
+      unreachable: "eşitlenemedi",
+    },
     spaceItem: (name: string, facts: readonly string[]) =>
       facts.length === 0 ? name : `${name}, ${facts.join(", ")}`,
     groupItem: (name: string, count: number) => `${name}, ${count} öğeli grup`,
@@ -94,8 +98,37 @@ export const shellMessages: MessageCatalog["shell"] = {
   spaceHeader: {
     members: (_count: number, formatted: string) => `${formatted} üye`,
     online: (formatted: string) => `${formatted} çevrimiçi`,
-    syncing: { connecting: "Eşitleniyor", noPeerReachable: "Ulaşılabilir cihaz yok" },
+    syncing: {
+      connecting: "Eşitleniyor",
+      noPeerReachable: "Çevrimiçi üye bekleniyor",
+      unreachable: "Eşitlenemedi",
+    },
     retry: "Tekrar dene",
+  },
+  syncingSpace: {
+    state: {
+      connecting: "Eşitleniyor…",
+      noPeerReachable: "Çevrimiçi üye bekleniyor",
+      unreachable: "Eşitlenemedi",
+    },
+    explain: {
+      connecting: "Bu Space bir üyeden alınıyor.",
+      noPeerReachable: "Bir üye çevrimiçi olunca dolacak.",
+      unreachable: "Bir günden uzun süredir çevrimiçi üye yok. Beklemeye devam et ya da Space'ten ayrıl.",
+    },
+    lastTried: (ago: string) => `Son deneme ${ago}`,
+    lastTriedNow: "Son deneme az önce",
+    notTried: "Henüz denenmedi",
+    members: (count: number, formatted: string) =>
+      count === 0 ? "Henüz bilinen üye yok" : `${formatted} üye paylaşabilir`,
+    status: "Eşitleme durumu",
+    retry: "Yeniden dene",
+    retrying: "Yeniden deneniyor",
+    retryFailed: (code: string) => commandErrorMessage("tr", code),
+    leaveTitle: (name: string) => `${name} Space'inden ayrılınsın mı?`,
+    leaveDetail: "Tüm cihazlarındaki Space listenden kalkar. Bir davetle geri dönebilirsin.",
+    left: "Space'ten ayrıldın",
+    leaveFailed: (code: string) => commandErrorMessage("tr", code, "shell.leaveFailed"),
   },
   linkMap: {
     pathDirect: "doğrudan",

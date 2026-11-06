@@ -1469,6 +1469,20 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-restore-step.hub-part-heading { margin: 0; color: var(--hub-text-primary); font: var(--hub-type-panel-title, 600 18px/24px var(--hub-font-ui)); overflow-wrap: anywhere; }
 .hub-scope-restore-step.hub-part-detail { max-inline-size: 44ch; margin: 0; color: var(--hub-text-secondary); overflow-wrap: anywhere; }
 .hub-scope-restore-devices.hub-part-list { display: grid; margin: 0; padding: 0; list-style: none; }
+/* #59: "Get your backup from a trusted friend": the code field, then the friends to pick from. */
+/* The owner's wording is longer than a phone's line in Turkish: this one title wraps, never cuts. */
+[data-restore-ask] .hub-scope-dialog.hub-part-title { white-space: normal; text-overflow: clip; overflow-wrap: break-word; }
+.hub-scope-restore-ask.hub-part-friends { display: grid; gap: var(--hub-space-2); margin-block-start: var(--hub-space-4); }
+.hub-scope-restore-ask.hub-part-label { margin: 0; color: var(--hub-text-secondary); }
+.hub-scope-restore-ask.hub-part-list { display: grid; max-block-size: min(40vh, 320px); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.hub-scope-restore-ask.hub-part-list > .hub-list-row { border-bottom: var(--hub-line-width) solid var(--hub-line-subtle); }
+.hub-scope-restore-ask.hub-part-list > .hub-list-row:last-child { border-bottom: none; }
+.hub-scope-restore-step.hub-part-body > .hub-stepper { inline-size: min(100%, 360px); }
+/* #64: when the found copy was made and what it holds, labels left, values right. */
+.hub-scope-restore-confirm.hub-part-facts { display: grid; gap: var(--hub-space-2); margin: 0; }
+.hub-scope-restore-confirm.hub-part-fact { display: flex; align-items: baseline; justify-content: space-between; gap: var(--hub-space-3); }
+.hub-scope-restore-confirm.hub-part-fact > dt { flex: none; color: var(--hub-text-secondary); }
+.hub-scope-restore-confirm.hub-part-fact > dd { min-inline-size: 0; margin: 0; color: var(--hub-text-primary); text-align: end; overflow-wrap: anywhere; }
 .hub-scope-restore-devices.hub-part-row { padding-block: var(--hub-space-2); border-bottom: var(--hub-line-width) solid var(--hub-line-subtle); }
 .hub-scope-restore-devices.hub-part-row:last-child { border-bottom: none; }
 .hub-scope-restore-devices.hub-part-text { display: grid; gap: 2px; min-inline-size: 0; }

@@ -389,10 +389,12 @@ async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_
         .unwrap(),
         protocol::MeetOutcome::Verified
     );
-    // The owner's root fetches the held copy for its own endpoint, as a restored device does.
+    // The owner's root fetches the held copy for its own endpoint. The copy was sealed by this
+    // very device, so it is no recovery for it (#64): nothing goes to the adoption journal. A
+    // restored device (another device id) installs it (`tests/restore.rs`).
     let owner_addr = owner_server.node.endpoint().addr();
     let friend_addr = friend_server.node.endpoint().addr();
-    assert!(
+    assert_eq!(
         bounded(retrieve_backup_for_restore(
             &owner,
             owner_server.node.endpoint(),
@@ -400,26 +402,21 @@ async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_
             owner_root.root(),
             IrohEndpointId::from_bytes(*owner_addr.id.as_bytes()),
         ))
-        .await
+        .await,
+        crate::account_backup_buddies::RetrieveOutcome::OwnCopy
     );
-    assert_eq!(
-        owner
-            .pending_account_backup_adoption()
-            .unwrap()
-            .unwrap()
-            .blob(),
-        backup.bytes()
-    );
+    assert!(owner.pending_account_backup_adoption().unwrap().is_none());
     // A request signed for another claimant endpoint is refused.
-    assert!(
-        !bounded(retrieve_backup_for_restore(
+    assert_eq!(
+        bounded(retrieve_backup_for_restore(
             &owner,
             owner_server.node.endpoint(),
             friend_addr,
             owner_root.root(),
             IrohEndpointId::from_bytes([9; 32]),
         ))
-        .await
+        .await,
+        crate::account_backup_buddies::RetrieveOutcome::Failed
     );
     // The friend revokes: its copy goes, and the owner's next meeting only exchanges.
     friend
@@ -634,6 +631,8 @@ async fn an_offer_waits_for_the_holders_work_permits() {
     bounded(mailbox.close()).await;
 }
 
+mod merge;
+mod removal_cutoffs;
 mod restore;
 
 /// Recovery/pairing installs signed own-account authority before any account-data restore.

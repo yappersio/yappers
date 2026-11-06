@@ -65,6 +65,9 @@ pub enum StateInvalidationScope {
     /// Space, or whether a nearly full disk paused its fetches
     /// (`ScopedRoomUseCases::mirror_status`).
     Mirror,
+    /// #53: a backup buddy's possession check or a held copy changed. The desktop shows it as
+    /// an account change, but backup production does not run again on it.
+    BackupBuddies,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

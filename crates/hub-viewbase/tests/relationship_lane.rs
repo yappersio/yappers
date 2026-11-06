@@ -445,6 +445,136 @@ fn code_three_selects_fork_and_missing_or_bad_opening_fails_closed() {
     }));
 }
 
+/// A removal restated later (a root-signed removal of the same generation with it in its
+/// history) is never replaced: a lane holding the removal's own opening keeps its cutoff, and
+/// only a lane without one takes the restatement's.
+#[test]
+fn a_restatement_cuts_only_lanes_without_the_removals_own_opening() {
+    let fixture = Fixture::new();
+    let first = fixture.event(1, None, 1);
+    let second = fixture.event(2, Some(id(&first)), 2);
+    let events = [first.clone(), second.clone()];
+    let (removal, own) = fixture.code_three(&fixture.head(&second), 1);
+    let (restatement, restated) = fixture.restatement(&removal, &fixture.head(&first), 1);
+    let governance = validate_complete_governance(
+        fixture.root.account_id(),
+        &[
+            fixture.authorize.clone(),
+            removal.clone(),
+            restatement.clone(),
+        ],
+    )
+    .unwrap();
+    let state = &governance.reduction().devices[0].generations[0];
+    assert_eq!(state.freezes.len(), 1);
+    assert_eq!(state.freezes[0].governance_op_id, governance_id(&removal));
+    assert_eq!(state.restatements.len(), 1);
+    assert_eq!(
+        state.restatements[0].freeze.governance_op_id,
+        governance_id(&restatement)
+    );
+    assert_eq!(
+        state.restatements[0].restates,
+        vec![governance_id(&removal)]
+    );
+
+    let mut both = vec![own.clone(), restated.clone()];
+    both.sort_by_key(|opening| opening.revoke_governance_op_id);
+    let kept = fixture.reduce(
+        &events,
+        &both,
+        &governance,
+        RelationshipLaneQuarantine::default(),
+    );
+    assert_eq!(accepted_ids(&kept), vec![id(&first), id(&second)]);
+    assert_eq!(kept.verified_freeze_openings().len(), 2);
+
+    let own_only = fixture.reduce(
+        &events,
+        std::slice::from_ref(&own),
+        &governance,
+        RelationshipLaneQuarantine::default(),
+    );
+    assert_eq!(accepted_ids(&own_only), vec![id(&first), id(&second)]);
+
+    let restated_only = fixture.reduce(
+        &events,
+        std::slice::from_ref(&restated),
+        &governance,
+        RelationshipLaneQuarantine::default(),
+    );
+    assert_eq!(accepted_ids(&restated_only), vec![id(&first)]);
+    assert_eq!(
+        restated_only.rejected()[0].reason,
+        RelationshipLaneRejectionReason::FreezeExcluded
+    );
+
+    let missing = fixture.reduce(
+        &events,
+        &[],
+        &governance,
+        RelationshipLaneQuarantine::default(),
+    );
+    assert!(missing.accepted().is_empty());
+    assert!(missing.buffered().iter().all(|item| {
+        item.reason
+            == RelationshipLaneBufferReason::MissingFreezeOpening {
+                governance_op_id: governance_id(&removal),
+            }
+    }));
+}
+
+/// A restatement of an old generation signed after the device's next generation was
+/// authorized leaves that generation authorized: the earliest removal stays the evidence the
+/// next generation must descend from.
+#[test]
+fn a_restatement_after_a_later_generation_keeps_it_authorized() {
+    let fixture = Fixture::new();
+    let first = fixture.event(1, None, 1);
+    let (removal, _) = fixture.code_three(&fixture.head(&first), 1);
+    let next = DeviceKeyBundle::generate(
+        2,
+        &mut ScriptEntropy {
+            values: [fixture.device.device_id().into_bytes(), [21; 32], [22; 32]],
+            index: 0,
+        },
+    )
+    .unwrap();
+    let authorize_next = fixture
+        .root
+        .authorize_device(
+            &next,
+            IrohEndpointId::from_bytes([23; 32]),
+            refs([governance_id(&removal)]),
+            2,
+        )
+        .unwrap();
+    let (restatement, _) = fixture.restatement(&authorize_next, &fixture.head(&first), 1);
+    let governance = validate_complete_governance(
+        fixture.root.account_id(),
+        &[
+            fixture.authorize.clone(),
+            removal.clone(),
+            authorize_next,
+            restatement.clone(),
+        ],
+    )
+    .unwrap();
+    let device = &governance.reduction().devices[0];
+    assert_eq!(device.generations.len(), 2);
+    assert_eq!(
+        device.generations[0].freezes[0].governance_op_id,
+        governance_id(&removal)
+    );
+    assert_eq!(
+        device.generations[0].restatements[0]
+            .freeze
+            .governance_op_id,
+        governance_id(&restatement)
+    );
+    assert!(device.generations[1].active);
+}
+
 #[test]
 fn governance_account_mismatch_is_hard_error() {
     let fixture = Fixture::new();
@@ -685,6 +815,43 @@ impl Fixture {
                 None,
                 refs([governance_id(&self.authorize)]),
                 1,
+            )
+            .unwrap();
+        let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
+        let opening = RelationshipLaneFreezeOpening {
+            version: WireVersion::new(),
+            revoke_governance_op_id: governance_id(&revoke),
+            map_key: key,
+            lane_head: head.clone(),
+            proof: map.opening(key).unwrap(),
+        };
+        (revoke, opening)
+    }
+
+    /// A removal of generation one restating the earlier one: signed with `parent` (which has
+    /// that removal in its history) as its parent, over a lane map of `head` alone, with the
+    /// same account-core cutoff as [`Self::code_three`] at `marker`.
+    fn restatement(
+        &self,
+        parent: &hub_core::governance::GovernanceEnvelope,
+        head: &RelationshipLaneHead,
+        marker: u64,
+    ) -> (
+        hub_core::governance::GovernanceEnvelope,
+        RelationshipLaneFreezeOpening,
+    ) {
+        let map = RelationshipLaneMap::from_heads(std::slice::from_ref(head)).unwrap();
+        let revoke = self
+            .root
+            .revoke_device_with_lanes(
+                self.device.device_id(),
+                1,
+                marker,
+                Some(OperationId::from_bytes([marker as u8; 32])),
+                map.root(),
+                None,
+                refs([governance_id(parent)]),
+                parent.unsigned.id_body.logical_height + 1,
             )
             .unwrap();
         let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();

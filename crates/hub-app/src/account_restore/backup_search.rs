@@ -23,6 +23,9 @@
 //!   ([`release_root_after_window`]); later the root opens for one retrieve or install and is
 //!   locked again, as at every network start. A root that does not open without the person
 //!   shows [`RestoreBackupSearchStatus::NeedsUnlock`].
+//! - **Outside a restore.** Asking a friend while no search is open, on any device, never
+//!   installs at once: the copy waits in memory with what it would add (`merge`) until the
+//!   person confirms the merge.
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, Weak},
@@ -42,14 +45,19 @@ use tokio::{sync::mpsc, task::JoinSet, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{RestoreCredentials, friends};
-use crate::HubApp;
+use crate::{HubApp, account_backup_buddies::RetrieveOutcome};
+
+mod merge;
+pub use merge::BackupMergeReview;
 
 /// How long a search stays open after the restore, unless a copy is installed or skipped.
 pub const SEARCH_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// The window after the restore in which the locator is kept live and the root stays open.
 pub const FOREGROUND_MS: u64 = 30 * 60 * 1_000;
 /// How long the first verified copy waits for a newer one from another friend.
-pub(crate) const INSTALL_GRACE: Duration = Duration::from_secs(20);
+pub(crate) const INSTALL_GRACE: Duration = Duration::from_secs(5);
+/// #59: how soon an accepted friend is asked again for this account's backup.
+const FRIEND_ASK_EVERY: Duration = Duration::from_secs(60);
 const MAX_RETRIEVES: usize = 4;
 const REACHABLE_WAIT: Duration = Duration::from_secs(10);
 /// How soon the locator is published again, drawn in this range: well inside its lifetime.
@@ -78,6 +86,13 @@ pub enum RestoreBackupSearchStatus {
         holder_name: Option<String>,
         version: u64,
         found_at_ms: u64,
+        /// #64: what the copy holds, when the root opened to read it.
+        preview: Option<RestoreBackupPreview>,
+    },
+    /// The person asked a friend for the backup directly; how far that got.
+    Asking {
+        holder_name: Option<String>,
+        phase: RestoreAskPhase,
     },
     /// The newest copy is installed: friends, blocks, Spaces and settings are back.
     Installed {
@@ -94,6 +109,55 @@ pub enum RestoreBackupSearchStatus {
     Ended { installed: bool },
 }
 
+/// #64: what a found copy holds, read under the account root before it is installed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RestoreBackupPreview {
+    /// When the producing device sealed it; `None` for a copy without the field.
+    pub created_at_ms: Option<u64>,
+    pub contacts: usize,
+    pub spaces: usize,
+}
+
+/// How far a direct ask of one friend got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreAskPhase {
+    Connecting,
+    Found,
+    Restoring,
+}
+
+/// What a direct ask of one friend for this account's backup ended with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreBackupAskOutcome {
+    /// The friend's copy is installed: friends, Spaces and settings are back.
+    Installed,
+    /// The friend holds no copy of this account's backup (or only this device's own).
+    NoCopy,
+    /// No device of the friend answered.
+    Unreachable,
+    /// The account root did not open without the person.
+    NeedsUnlock,
+    /// The friend's copy is older than a backup this device knows of: it waits for the
+    /// person's confirmation ([`RestoreBackupSearchStatus::ConfirmInstall`]).
+    NeedsConfirm,
+    /// Outside a restore: the friend's copy waits for the person's review of what it would add
+    /// ([`HubApp::backup_merge_review`]).
+    Review,
+}
+
+/// The journal copy's counter when it is older than the newest backup version this device
+/// has verified (its signed floor).
+fn older_than_known(app: &HubApp, identity: LocalIdentity) -> Option<u64> {
+    let pending = app.pending_account_backup_adoption().ok().flatten()?;
+    let floor = app
+        .store()
+        .own_account_backup_versions()
+        .state(identity.account_id())
+        .ok()?
+        .signed_floor?;
+    (pending.backup_version < floor.version).then_some(pending.backup_version.counter)
+}
+
 #[derive(Default)]
 pub(crate) struct SearchState {
     status: Mutex<Option<RestoreBackupSearchStatus>>,
@@ -101,6 +165,8 @@ pub(crate) struct SearchState {
     cancel: Mutex<Option<CancellationToken>>,
     /// The installed copy's preferences, until an adoption finishes.
     preferences: Mutex<Option<ExportPreferences>>,
+    /// A friend's copy asked for outside a restore, until the person merges or drops it.
+    merge: Mutex<Option<merge::MergeOffer>>,
 }
 
 /// The search file: when it opened, until when it runs (0: closed), and whether the person
@@ -149,6 +215,12 @@ fn write_window(app: &HubApp, window: SearchWindow) {
     if let Err(error) = result {
         tracing::warn!(?error, "restore backup search state was not saved");
     }
+}
+
+/// Whether the person chose to go on without the backup ("Skip backup", confirmed): their
+/// next backup may then replace the old copies their friends hold (a fresh start).
+pub(crate) fn chose_fresh_start(app: &HubApp) -> bool {
+    read_window(app).is_some_and(|window| window.skipped)
 }
 
 /// When this device was restored from the words, while its search file says so.
@@ -247,6 +319,34 @@ impl HubApp {
         let Some(pending) = self.pending_account_backup_adoption()? else {
             return Ok(false);
         };
+        let adoption = self.adopt_account_backup(Some(root), pending.blob())?;
+        self.installed_restore_backup(adoption);
+        Ok(true)
+    }
+
+    /// The restore step removed the old devices before finishing the install: the copy whose
+    /// adoption already began (an install or the person's confirmation, never a mere offer)
+    /// is adopted again, as an install does, so cutoffs that needed the removal are restated.
+    /// Whether one was adopted.
+    pub fn readopt_begun_restore_backup(
+        &self,
+        root: &RootVaultSession,
+    ) -> Result<bool, crate::AccountBackupImportError> {
+        let restored = self
+            .store()
+            .local_identity()?
+            .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Restored);
+        let Some(pending) = self.pending_account_backup_adoption()? else {
+            return Ok(false);
+        };
+        if !restored || !pending.begun() {
+            tracing::info!(
+                restored,
+                begun = pending.begun(),
+                "restore: a waiting copy is not adopted by a device removal"
+            );
+            return Ok(false);
+        }
         let adoption = self.adopt_account_backup(Some(root), pending.blob())?;
         self.installed_restore_backup(adoption);
         Ok(true)
@@ -542,13 +642,13 @@ fn holder_name(app: &HubApp, identity: LocalIdentity, holder: AccountId) -> Opti
         .map(|profile| profile.display_name)
 }
 
-/// Retrieves the copy the holder at `candidate` keeps; `Some(kept)` when the root opened.
+/// Retrieves the copy the holder at `candidate` keeps; `None` when the root did not open.
 async fn retrieve(
     app: Arc<HubApp>,
     endpoint: IrohEndpoint,
     identity: LocalIdentity,
     candidate: IrohEndpointAddr,
-) -> Option<bool> {
+) -> Option<RetrieveOutcome> {
     let root = SearchRoot::open(&app, identity).await?;
     let claimant: IrohEndpointId = identity.iroh_endpoint_id();
     let kept = tokio::time::timeout(
@@ -562,7 +662,7 @@ async fn retrieve(
         ),
     )
     .await
-    .unwrap_or(false);
+    .unwrap_or(RetrieveOutcome::Failed);
     root.release();
     Some(kept)
 }
@@ -621,11 +721,192 @@ fn journal_status(app: &HubApp, skipped: bool) -> Option<RestoreBackupSearchStat
                 holder_name: None,
                 version,
                 found_at_ms: unix_now_ms_saturating(),
+                preview: None,
             }
         } else {
             RestoreBackupSearchStatus::Found { version }
         }
     })
+}
+
+/// The dial addresses of `holder`'s devices this device knows (its current hub cards).
+fn holder_addresses(app: &HubApp, holder: AccountId) -> Vec<IrohEndpointAddr> {
+    app.store()
+        .hub_cards()
+        .current(holder)
+        .ok()
+        .flatten()
+        .map(|current| {
+            current
+                .cards()
+                .iter()
+                .filter_map(|card| {
+                    hub_net::endpoint_addr_from_device_route(
+                        card.unsigned.iroh_endpoint_id,
+                        card.unsigned.route.as_ref(),
+                    )
+                    .ok()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// #59: queues every accepted friend not asked within [`FRIEND_ASK_EVERY`] for a direct ask.
+fn queue_friend_asks(
+    app: &HubApp,
+    identity: LocalIdentity,
+    asked: &mut std::collections::BTreeMap<AccountId, Instant>,
+    direct: &mut std::collections::VecDeque<(IrohEndpointAddr, AccountId)>,
+) {
+    // #59 review item 6: once a copy waits in the journal, no friend is asked again; the
+    // install (or the person) decides, and no full copy is downloaded every minute.
+    if pending_version(app).is_some() {
+        return;
+    }
+    let now = Instant::now();
+    let friends = friends::accepted_contacts(app, identity.account_id()).unwrap_or_default();
+    for friend in friends {
+        if asked
+            .get(&friend)
+            .is_some_and(|at| now.saturating_duration_since(*at) < FRIEND_ASK_EVERY)
+        {
+            continue;
+        }
+        let addresses = holder_addresses(app, friend);
+        if addresses.is_empty() {
+            continue;
+        }
+        asked.insert(friend, now);
+        tracing::info!(
+            ?friend,
+            devices = addresses.len(),
+            "restore: asking an accepted friend directly for the backup"
+        );
+        direct.extend(addresses.into_iter().map(|address| (address, friend)));
+    }
+}
+
+/// #64: what the journal's copy holds, read under the account root; `None` when the root does
+/// not open without the person or the copy does not read.
+async fn preview(app: &Arc<HubApp>, identity: LocalIdentity) -> Option<RestoreBackupPreview> {
+    let root = SearchRoot::open(app, identity).await?;
+    let read = (|| {
+        let pending = app.pending_account_backup_adoption().ok().flatten()?;
+        let plaintext = root.session().open_account_backup(pending.blob()).ok()?;
+        let snapshot: hub_core::account_state_export::AccountStateExport =
+            hub_core::codec::decode_canonical_body(&plaintext).ok()?;
+        let spaces = snapshot
+            .spaces
+            .as_slice()
+            .iter()
+            .map(|space| space.room_id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        Some(RestoreBackupPreview {
+            created_at_ms: snapshot.ext.created_at_ms,
+            contacts: snapshot
+                .contacts
+                .as_slice()
+                .iter()
+                .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+                .count(),
+            spaces,
+        })
+    })();
+    root.release();
+    read
+}
+
+impl HubApp {
+    /// #59 "Get your backup from a trusted friend": asks `holder`'s devices directly for this
+    /// account's backup over `endpoint`. While a restore's search is open, a verified copy
+    /// installs at once (the person asked, so no confirmation follows), and progress shows as
+    /// [`RestoreBackupSearchStatus::Asking`]. On any other device, or after the search, the copy
+    /// only waits for the person's review ([`RestoreBackupAskOutcome::Review`]).
+    pub async fn ask_friend_for_restore_backup(
+        self: &Arc<Self>,
+        endpoint: &IrohEndpoint,
+        holder: AccountId,
+        holder_name: Option<String>,
+    ) -> RestoreBackupAskOutcome {
+        let Some(identity) = self.store().local_identity().ok().flatten() else {
+            return RestoreBackupAskOutcome::NoCopy;
+        };
+        if !self.restore_backup_search_open(identity) {
+            return self
+                .ask_friend_for_backup_merge(endpoint, identity, holder, holder_name)
+                .await;
+        }
+        let asking = |phase| RestoreBackupSearchStatus::Asking {
+            holder_name: holder_name.clone(),
+            phase,
+        };
+        self.set_search_status(Some(asking(RestoreAskPhase::Connecting)));
+        let addresses = holder_addresses(self, holder);
+        tracing::info!(
+            ?holder,
+            devices = addresses.len(),
+            "restore: the person asked a friend for the backup"
+        );
+        let mut outcome = RestoreBackupAskOutcome::Unreachable;
+        for address in addresses {
+            match retrieve(Arc::clone(self), endpoint.clone(), identity, address).await {
+                None => {
+                    outcome = RestoreBackupAskOutcome::NeedsUnlock;
+                    break;
+                }
+                Some(RetrieveOutcome::Kept | RetrieveOutcome::AlreadyHeld) => {
+                    outcome = RestoreBackupAskOutcome::Installed;
+                    break;
+                }
+                Some(RetrieveOutcome::NotHeld | RetrieveOutcome::OwnCopy) => {
+                    outcome = RestoreBackupAskOutcome::NoCopy;
+                }
+                Some(RetrieveOutcome::Failed) => {}
+            }
+        }
+        if outcome == RestoreBackupAskOutcome::Installed
+            && let Some(version) = older_than_known(self, identity)
+        {
+            // #59 review item 8: this friend's copy is older than a backup this device knows
+            // of: the person sees what it holds and confirms.
+            let preview = preview(self, identity).await;
+            tracing::info!(
+                ?holder,
+                version,
+                ?preview,
+                "restore: the asked copy is older than a known one; waiting for the person"
+            );
+            self.set_search_status(Some(RestoreBackupSearchStatus::ConfirmInstall {
+                holder_account: Some(holder),
+                holder_name: holder_name.clone(),
+                version,
+                found_at_ms: unix_now_ms_saturating(),
+                preview,
+            }));
+            return RestoreBackupAskOutcome::NeedsConfirm;
+        }
+        if outcome == RestoreBackupAskOutcome::Installed {
+            self.set_search_status(Some(asking(RestoreAskPhase::Found)));
+            self.set_search_status(Some(asking(RestoreAskPhase::Restoring)));
+            outcome = match install(self, identity).await {
+                Ok(true) => RestoreBackupAskOutcome::Installed,
+                Ok(false) => RestoreBackupAskOutcome::NoCopy,
+                Err(()) => RestoreBackupAskOutcome::NeedsUnlock,
+            };
+        }
+        tracing::info!(
+            ?holder,
+            ?outcome,
+            "restore: the direct ask of a friend ended"
+        );
+        if outcome != RestoreBackupAskOutcome::Installed {
+            // Back to what the search itself shows.
+            self.set_search_status(None);
+        }
+        outcome
+    }
 }
 
 async fn sleep_until(at: Option<Instant>) {
@@ -687,9 +968,48 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let mut retrieves = JoinSet::new();
     let mut grace = None;
     let mut found_from = None;
+    // #59: the account id is the identity. Every accepted friend is asked directly over its
+    // known devices, at the start, on a poke and when the friends change (a re-friend), at
+    // most every FRIEND_ASK_EVERY each; the locator above stays for friends this device does
+    // not know yet.
+    let mut asked = std::collections::BTreeMap::<AccountId, Instant>::new();
+    let mut direct = std::collections::VecDeque::<(IrohEndpointAddr, AccountId)>::new();
+    let mut invalidations = app.upgrade().map(|app| app.subscribe_state_invalidations());
+    let mut ask_friends_at = Some(Instant::now());
     loop {
         tokio::select! {
             () = cancel.cancelled() => break,
+            () = sleep_until(ask_friends_at) => {
+                ask_friends_at = None;
+                let Some(app) = app.upgrade() else { break };
+                queue_friend_asks(&app, search.identity, &mut asked, &mut direct);
+            }
+            changed = async {
+                match invalidations.as_mut() {
+                    Some(receiver) => receiver.recv().await.ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                if changed.is_some_and(|invalidation| {
+                    invalidation.account_id == search.identity.account_id()
+                        && invalidation
+                            .scopes
+                            .as_slice()
+                            .contains(&crate::StateInvalidationScope::AccountProjection)
+                }) {
+                    ask_friends_at.get_or_insert(Instant::now() + Duration::from_secs(1));
+                }
+            }
+            () = std::future::ready(()), if !direct.is_empty() && retrieves.len() < MAX_RETRIEVES => {
+                let (Some((candidate, holder)), Some(app)) = (direct.pop_front(), app.upgrade()) else {
+                    continue;
+                };
+                let endpoint = search.endpoint.clone();
+                let identity = search.identity;
+                retrieves.spawn(async move {
+                    (retrieve(app, endpoint, identity, candidate).await, holder)
+                });
+            }
             () = tokio::time::sleep_until(deadline) => {
                 if let Some(app) = app.upgrade() {
                     tracing::info!("restore: the backup search ended at its deadline");
@@ -709,6 +1029,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     None => std::future::pending().await,
                 }
             } => {
+                ask_friends_at.get_or_insert(Instant::now());
                 let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
                 renew_at = next;
             }
@@ -716,6 +1037,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
                     break;
                 };
+                tracing::info!(?holder, "restore: a friend offered the held backup; asking its device");
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
                 retrieves.spawn(async move {
@@ -729,7 +1051,9 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         search.prepared.handler.release(holder);
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                     }
-                    Some((Some(kept), holder)) if kept || pending_version(&app).is_some() => {
+                    Some((Some(outcome), holder))
+                        if outcome == RetrieveOutcome::Kept || pending_version(&app).is_some() =>
+                    {
                         found_from = Some(holder);
                         if !read_window(&app).is_some_and(|window| window.skipped)
                             && let Some(version) = pending_version(&app)
@@ -738,7 +1062,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         }
                         grace.get_or_insert(Instant::now() + INSTALL_GRACE);
                     }
-                    Some((Some(false), holder)) => search.prepared.handler.release(holder),
+                    Some((Some(_), holder)) => search.prepared.handler.release(holder),
                     _ => {}
                 }
             }
@@ -747,11 +1071,14 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let Some(app) = app.upgrade() else { break };
                 if read_window(&app).is_some_and(|window| window.skipped) {
                     if let (Some(holder), Some(version)) = (found_from, pending_version(&app)) {
+                        let preview = or_cancel(&cancel, preview(&app, search.identity)).await.flatten();
+                        tracing::info!(?holder, version, ?preview, "restore: a found copy waits for the person");
                         app.set_search_status(Some(RestoreBackupSearchStatus::ConfirmInstall {
                             holder_account: Some(holder),
                             holder_name: holder_name(&app, search.identity, holder),
                             version,
                             found_at_ms: unix_now_ms_saturating(),
+                            preview,
                         }));
                     }
                     continue;
@@ -838,6 +1165,37 @@ mod tests {
         }));
         app.open_restore_backup_search(unix_now_ms_saturating());
         (directory, app, secrets, password)
+    }
+
+    /// Review B: a device removal re-adopts only a copy whose adoption began; an offered copy
+    /// still waiting for the person is not installed by it.
+    #[test]
+    fn a_device_removal_never_installs_an_offered_copy() {
+        let (_directory, app, _secrets, password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let pending = app.pending_account_backup_adoption().unwrap().unwrap();
+        assert!(!pending.begun(), "an offered copy has not begun");
+        assert!(!app.readopt_begun_restore_backup(&root).unwrap());
+        assert_eq!(
+            app.pending_account_backup_adoption()
+                .unwrap()
+                .unwrap()
+                .blob(),
+            pending.blob()
+        );
+        assert!(!matches!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Installed { .. })
+        ));
     }
 
     #[tokio::test]

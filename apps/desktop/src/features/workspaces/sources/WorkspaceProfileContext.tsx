@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { Users, UserRound, X } from "lucide-react";
 import type { ContactSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { shortId } from "../../../shared/format/shortId";
 import { usePersonPresenceLookup } from "../../../shared/presence/contactPresenceStore";
 import { useHubFloating, playMorph } from "../../../shared/ui/overlay/useHubFloating";
 import { useLayer } from "../../../shared/ui/overlay/layerStack";
@@ -11,7 +10,7 @@ import { useLayerRoot } from "../../../shared/ui/overlay/useLayerRoot";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
 import { AccountIdentity } from "../../../shared/ui/identity/AccountIdentity";
 import { ProfileSummary } from "../../profile/ProfileSummary";
-import { useKnownMemberNames, contactDisplayName } from "../../people/personName";
+import { useKnownMemberNames, contactDisplayName, unnamedContactName } from "../../people/personName";
 import type { WorkspaceSource } from "../model/types";
 import { underlyingSource } from "./sourceModel";
 
@@ -51,7 +50,8 @@ export function WorkspaceProfileSummary({ accountId, peerId, contacts, titleId }
   const friend = contact?.state === "accepted" ? contact : null;
   const localProfile = useCanonicalStore(state => state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready" ? state.loadState.snapshot.account.profile : null);
   const profile = peerId === accountId ? localProfile : friend?.profile;
-  const name = peerId === accountId ? profile?.displayName ?? shortId(peerId) : contact !== null ? contactDisplayName(contact, names) : names.get(peerId) ?? shortId(peerId);
+  const unnamed = unnamedContactName({ accountId: peerId, state: contact?.state ?? "pending" }, messages);
+  const name = peerId === accountId ? profile?.displayName ?? unnamed : contact !== null ? contactDisplayName(contact, names, messages) : names.get(peerId) ?? unnamed;
   const shown = presence(peerId, profile?.status ?? null);
   // The account's hints and code, with the claimed-name check, as PersonProfileModal shows them.
   const identity = <div data-scope="person-card" data-part="field" data-field="account" className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field">

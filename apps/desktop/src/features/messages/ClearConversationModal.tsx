@@ -6,7 +6,7 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
-import { shortId } from "../../shared/format/shortId";
+import { unnamedContactName } from "../people/personName";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { utilityStore } from "../../state/utility/utilityStore";
 import {
@@ -41,7 +41,8 @@ export function ClearConversationModal({
   const ask = useConfirm();
   const mounted = useRef(false);
   const key = conversationKey(accountId, peerAccountId);
-  const name = displayName ?? shortId(peerAccountId);
+  const name =
+    displayName ?? unnamedContactName({ accountId: peerAccountId, state: "accepted" }, messages);
   async function clear() {
     const operation = beginModalAsyncOperation(sessionId);
     if (operation === null) {

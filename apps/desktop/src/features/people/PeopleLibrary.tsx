@@ -140,7 +140,7 @@ export function PeopleLibrary({
     void confirm(
       unblockContactRequest(
         peerAccountId,
-        contactDisplayName(contact, memberNames),
+        contactDisplayName(contact, memberNames, messages),
         text,
         () => runUnblockContact(peerAccountId, onSnapshot, text),
         () => isContactBlocked(peerAccountId),
@@ -154,7 +154,7 @@ export function PeopleLibrary({
       removeIgnoredRequestConfirm(
         contact.accountId,
         contact.requestId,
-        contactDisplayName(contact, memberNames),
+        contactDisplayName(contact, memberNames, messages),
         messages.people,
         onSnapshot,
       ),
@@ -165,7 +165,7 @@ export function PeopleLibrary({
     if (contact.state !== "accepted") return;
     const peerAccountId = contact.accountId;
     const text = messages.people;
-    const name = contactDisplayName(contact, memberNames);
+    const name = contactDisplayName(contact, memberNames, messages);
     void confirm(
       removeFriendRequest(
         peerAccountId,

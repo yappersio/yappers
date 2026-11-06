@@ -68,6 +68,8 @@ pub(crate) struct HistoricalRequest {
     pub(crate) node: AcceptedPairRelationshipEvent,
     /// Every effective requester freeze must authenticate the selected acceptance prefix.
     pub(crate) freezes: Vec<FreezeConstraint>,
+    /// Restatements of those freezes, used only where a freeze's own opening is missing.
+    pub(crate) restatements: Vec<FreezeRestatement>,
     /// Shared raw evidence, rechecked against each effective root by pair reduction.
     pub(crate) openings: Arc<[RelationshipLaneFreezeOpening]>,
 }
@@ -133,6 +135,7 @@ pub fn reduce_relationship_request(
                     historical: Some(HistoricalRequest {
                         node: accepted,
                         freezes: generation.freezes.clone(),
+                        restatements: generation.restatements.clone(),
                         openings: input.freeze_openings,
                     }),
                 };

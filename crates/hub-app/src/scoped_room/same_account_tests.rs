@@ -3991,6 +3991,7 @@ async fn member_keeps_a_deleted_space_until_it_leaves() {
 
 mod departure_hint_tests;
 mod own_read_through_tests;
+mod restored_space_tests;
 
 /// Real 66-device bundle, a real account revocation and its signed Space
 /// loss: local custody proves exposure, a reader retaining only its own
@@ -5228,4 +5229,57 @@ async fn first_catch_up_preserves_live_mentions_received_with_the_initial_histor
         .spaces_dashboard_for(&sibling.device, &[room])
         .unwrap();
     assert_eq!((after[0].unread_count, after[0].mention_count), (1, 1));
+}
+
+/// 0.0.1 test #75: a Space a device knows only from its account's directory
+/// is never a dead entry: a retry of it is taken, and it can be removed,
+/// after which it is fetched and listed no more. The device holding the
+/// Space leaves it instead.
+#[tokio::test(start_paused = true)]
+async fn a_space_still_fetching_can_be_retried_and_removed() {
+    let seed = fresh_seed();
+    let a = Device::import("t75-remove-a", &seed).await;
+    let b = Device::import("t75-remove-b", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let room = a
+        .app
+        .scoped_rooms()
+        .create_space(&a.device, "Kept", base)
+        .expect("create the Space")
+        .room_id;
+    pair(&a, &b);
+    assert_eq!(record_directory(&a), 1, "one JOINED for the Space");
+    sync_account_core(&a, &b);
+
+    let rooms = b.app.scoped_rooms();
+    let listed = rooms.syncing_spaces().expect("list the syncing Spaces");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (
+            listed[0].room_id,
+            listed[0].known_members,
+            listed[0].last_attempt_ms
+        ),
+        (room, 0, None),
+        "the owner's own account is no other member, and no runtime tried it"
+    );
+    rooms.retry_syncing_space(room).expect("retry the Space");
+    assert!(matches!(
+        a.app
+            .scoped_rooms()
+            .forget_syncing_space(&a.device, room, test_now_ms()),
+        Err(super::ScopedRoomError::SpaceNotFound { .. })
+    ));
+
+    rooms
+        .forget_syncing_space(&b.device, room, test_now_ms())
+        .expect("remove the Space being fetched");
+    assert!(
+        rooms
+            .syncing_spaces()
+            .expect("list the syncing Spaces")
+            .is_empty(),
+        "a removed Space is fetched no more"
+    );
+    assert!(!lists_space(&b, room));
 }

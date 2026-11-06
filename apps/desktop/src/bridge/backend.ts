@@ -127,7 +127,12 @@ export type JoinerPairingSnapshot = { session_id: string } & (
 );
 
 export type PairingFailure =
-  "timed_out" | "source_unavailable" | "device_limit" | "interrupted" | "failed";
+  | "timed_out"
+  | "source_unavailable"
+  | "device_limit"
+  | "interrupted"
+  | "sync_refused"
+  | "failed";
 
 export interface ProfileSnapshot {
   displayName: string;
@@ -629,6 +634,48 @@ export interface DevicesRemoveResponse {
   incomplete: boolean;
 }
 
+/** #59: where a direct ask of a friend for the backup stands. */
+export type RestoreAskPhase = "connecting" | "found" | "restoring";
+
+/** #59: how a direct ask of a friend for the backup ended. */
+export type RestoreAskOutcome =
+  | "installed"
+  | "needs_confirm"
+  | "review"
+  | "no_copy"
+  | "unreachable"
+  | "needs_unlock"
+  | "invalid_code";
+
+/**
+ * Asking a friend outside a restore: what their copy would add to this device, by name, before
+ * anything merges. `documents` are the copy's webview settings; the webview fills only the ones it
+ * has not set.
+ */
+export interface BackupMergeReview {
+  holderName: string | null;
+  createdAtMs: number | null;
+  /** One entry per friend it brings back; null where no name is known. */
+  friends: (string | null)[];
+  /** One entry per Space it brings back; null where the copy names none. */
+  spaces: (string | null)[];
+  /** The native settings it fills: set in the copy, never set here. */
+  settings: number;
+  documents: { key: string; value: string }[];
+}
+
+/** What merging a reviewed copy added. */
+export interface BackupMergeResult {
+  contacts: number;
+  contactsWaiting: number;
+  contactsFailed: number;
+  spaces: number;
+  /** The native settings it filled; the webview fills its own documents. */
+  settings: number;
+  preferences: { language: string; theme: string; documents: { key: string; value: string }[] };
+  settingsSkipped: string[];
+}
+
 /** #32: the trusted-friend backup search after a restore from the recovery words. */
 export type RestoreBackupSearch =
   | { kind: "none" }
@@ -641,7 +688,11 @@ export type RestoreBackupSearch =
       holderName: string | null;
       version: string;
       foundAtMs: number;
+      /** #64: when the copy was made and what it holds; null when this device cannot read it. */
+      preview: { createdAtMs: number | null; contacts: number; spaces: number } | null;
     }
+  /** #59: a direct ask of one friend runs (`askFriendForRestoreBackup`). */
+  | { kind: "asking"; holderName: string | null; phase: RestoreAskPhase }
   | {
       kind: "installed";
       version: string;
@@ -679,6 +730,33 @@ export function restoreBackupSearch(): Promise<RestoreBackupSearch> {
 /** After "continue without backup": yes installs the copy a friend offered, no ends the search. */
 export function confirmRestoreBackup(install: boolean): Promise<RestoreBackupSearch> {
   return invoke<RestoreBackupSearch>("confirm_restore_backup", { install });
+}
+
+/**
+ * #59: asks one trusted friend directly for the backup, by friend code (short or permanent) or by
+ * a known friend's account. Runs up to about a minute; meanwhile the search reads `asking`. Outside
+ * a restore it installs nothing: `review` says what the copy would add.
+ */
+export function askFriendForRestoreBackup(
+  target: { code: string } | { accountId: string },
+): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }> {
+  return invoke<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }>(
+    "ask_friend_for_restore_backup", target);
+}
+
+/** Merges the copy the person reviewed: only what this device lacks joins. */
+export function mergeFriendBackup(): Promise<BackupMergeResult> {
+  return invoke<BackupMergeResult>("merge_friend_backup");
+}
+
+/** Drops the copy the person reviewed. */
+export function declineFriendBackup(): Promise<void> {
+  return invoke<void>("decline_friend_backup");
+}
+
+/** #59: whether this account was restored from its recovery words on this device. */
+export function restoreBackupAvailable(): Promise<boolean> {
+  return invoke<boolean>("restore_backup_available");
 }
 
 export function skipRestoreBackupSearch(): Promise<void> {

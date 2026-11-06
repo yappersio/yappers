@@ -4,14 +4,14 @@
 // their own profile gives (the name the reader knows them by, as every Space
 // view names a friend); anyone else takes a Space member's own display name
 // from the member lists this session has read, then the contact's cached
-// profile name, then the short account id.
+// profile name, then a placeholder: never the raw account id (#58).
 
 import { useMemo } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
 import type { ContactSnapshot } from "../../bridge/backend";
-import { shortId } from "../../shared/format/shortId";
+import type { MessageCatalog } from "../../i18n/types";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 
 export type MemberNameEntry = Extract<ScopedQueryEntry, {
@@ -75,7 +75,7 @@ export function knownMemberNames(
   return memberNamesFromEntries(selectMemberEntries(entries));
 }
 
-/** Known contact/member name, without the directory's short-id fallback. */
+/** Known contact/member name, without the directory's placeholder. */
 export function contactKnownName(
   contact: ContactSnapshot,
   memberNames: ReadonlyMap<string, string>,
@@ -85,12 +85,32 @@ export function contactKnownName(
   return contact.state === "accepted" ? own || member : member || own;
 }
 
-/** The name People shows, including its directory-only id fallback. */
+/** The name People shows, else the placeholder. */
 export function contactDisplayName(
   contact: ContactSnapshot,
   memberNames: ReadonlyMap<string, string>,
+  messages: MessageCatalog,
 ): string {
-  return contactKnownName(contact, memberNames) || shortId(contact.accountId);
+  return contactKnownName(contact, memberNames) || unnamedContactName(contact, messages);
+}
+
+/** A friend's own profile name, else the placeholder. */
+export function friendName(contact: ContactSnapshot, messages: MessageCatalog): string {
+  return contact.profile?.displayName.trim() || unnamedContactName(contact, messages);
+}
+
+/**
+ * #58: the name of a contact whose profile has not arrived yet: "Friend 70FB",
+ * the first characters of the id as a tag that tells two apart, never the raw id.
+ */
+export function unnamedContactName(
+  contact: Pick<ContactSnapshot, "accountId" | "state">,
+  messages: MessageCatalog,
+): string {
+  const tag = contact.accountId.slice(0, 4).toUpperCase();
+  return contact.state === "accepted"
+    ? messages.people.unnamedFriend(tag)
+    : messages.people.unnamedPerson(tag);
 }
 
 /** `knownMemberNames` of the query store, kept current. */

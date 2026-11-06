@@ -63,7 +63,7 @@ export function BlockContactModal({
     peerAccountId: contact.accountId,
     snapshotRevision,
   });
-  const displayName = contactDisplayName(contact, useKnownMemberNames());
+  const displayName = contactDisplayName(contact, useKnownMemberNames(), messages);
 
   useEffect(() => {
     mounted.current = true;

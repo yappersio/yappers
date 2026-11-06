@@ -118,6 +118,38 @@ pub(super) fn reduce_devices<F: Family>(
                     });
                 }
             }
+            // A removal signed with an earlier removal of this generation in its history is a
+            // restatement: the earlier one keeps its cutoffs, its place in `prior_evidence` and
+            // every lane that holds its opening. Concurrent removals all stand as before.
+            let mut restated = BTreeMap::<GovernanceOpId, Vec<GovernanceOpId>>::new();
+            for earlier in &freezes {
+                for later in &freezes {
+                    if earlier.governance_op_id != later.governance_op_id
+                        && reachability
+                            .is_ancestor(earlier.governance_op_id, later.governance_op_id)?
+                    {
+                        restated
+                            .entry(later.governance_op_id)
+                            .or_default()
+                            .push(earlier.governance_op_id);
+                    }
+                }
+            }
+            let (restating, freezes): (Vec<_>, Vec<_>) = freezes
+                .into_iter()
+                .partition(|freeze| restated.contains_key(&freeze.governance_op_id));
+            let restatements = restating
+                .into_iter()
+                .map(|freeze| FreezeRestatement {
+                    restates: restated
+                        .remove(&freeze.governance_op_id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|id| freezes.iter().any(|base| base.governance_op_id == *id))
+                        .collect(),
+                    freeze,
+                })
+                .collect();
             let mut conflict_resolved = !conflicting_authorizations;
             if !conflict_resolved {
                 for freeze in &freezes {
@@ -147,6 +179,7 @@ pub(super) fn reduce_devices<F: Family>(
                 conflicting_authorizations,
                 conflict_resolved,
                 freezes,
+                restatements,
                 activation_id,
                 pending: false,
                 active: false,

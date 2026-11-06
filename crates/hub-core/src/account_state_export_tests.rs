@@ -26,7 +26,7 @@ fn empty() -> AccountStateExport {
         applied_checkpoint: None,
         omitted: Default::default(),
         origin_descriptors: BoundedVec::new(Vec::new()).unwrap(),
-        ext: OpaqueExtensions::default(),
+        ext: AccountStateExportExt::default(),
     }
 }
 #[test]
@@ -57,7 +57,8 @@ fn account_state_roundtrip_preserves_photo_private_settings_and_unknown_fields()
         hash: crate::ids::ProfilePhotoHash::from_bytes([3; 32]),
         bytes: 100,
     });
-    snapshot.ext.unknown.push(2, vec![4, 5, 6]);
+    snapshot.ext.created_at_ms = Some(1_700_000_000_000);
+    snapshot.ext.unknown.push(4, vec![4, 5, 6]);
     let bytes = encode_canonical_body(&snapshot).unwrap();
     assert_eq!(
         decode_canonical_body::<AccountStateExport>(&bytes).unwrap(),

@@ -88,36 +88,65 @@ fn preserves(
     steps: &mut usize,
 ) -> Result<bool, RelationshipPairReduceError> {
     for freeze in &history.freezes {
-        let mut found = false;
-        for opening in history.openings.iter() {
-            spend(steps)?;
-            let head = &opening.lane_head;
-            if opening.revoke_governance_op_id != freeze.governance_op_id
-                || head.account_id != acceptance.accepted.event_account
-                || head.peer_account != history.node.event_account
-                || head.device_id != acceptance.accepted.author_device_id
-                || head.device_generation != acceptance.accepted.author_device_generation
-            {
-                continue;
+        let proven = match proves(history, id, acceptance, events, steps, freeze)? {
+            Some(proven) => proven,
+            // A restatement supplies the cutoff only where the freeze's own opening is missing.
+            None => {
+                let mut restated = None;
+                for restatement in history
+                    .restatements
+                    .iter()
+                    .filter(|restatement| restatement.restates.contains(&freeze.governance_op_id))
+                {
+                    restated = proves(history, id, acceptance, events, steps, &restatement.freeze)?;
+                    if restated.is_some() {
+                        break;
+                    }
+                }
+                restated.unwrap_or(false)
             }
-            if opening.validate_shape().is_err()
-                || !opening
-                    .verify_membership_for_root(freeze.relationship_lane_map_root)
-                    .unwrap_or(false)
-                || !in_prefix(id, opening, events, steps)?
-            {
-                return Ok(false);
-            }
-            if found {
-                return Ok(false);
-            }
-            found = true;
-        }
-        if !found {
+        };
+        if !proven {
             return Ok(false);
         }
     }
     Ok(!history.freezes.is_empty())
+}
+
+/// Whether the one opening of `removal` for the acceptance's lane keeps `id` in its prefix;
+/// `None` when no such opening is held.
+fn proves(
+    history: &HistoricalRequest,
+    id: RelationshipEventId,
+    acceptance: &IndexedEvent,
+    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    steps: &mut usize,
+    removal: &crate::governance::FreezeConstraint,
+) -> Result<Option<bool>, RelationshipPairReduceError> {
+    let mut found = false;
+    for opening in history.openings.iter() {
+        spend(steps)?;
+        let head = &opening.lane_head;
+        if opening.revoke_governance_op_id != removal.governance_op_id
+            || head.account_id != acceptance.accepted.event_account
+            || head.peer_account != history.node.event_account
+            || head.device_id != acceptance.accepted.author_device_id
+            || head.device_generation != acceptance.accepted.author_device_generation
+        {
+            continue;
+        }
+        if opening.validate_shape().is_err()
+            || !opening
+                .verify_membership_for_root(removal.relationship_lane_map_root)
+                .unwrap_or(false)
+            || !in_prefix(id, opening, events, steps)?
+            || found
+        {
+            return Ok(Some(false));
+        }
+        found = true;
+    }
+    Ok(found.then_some(true))
 }
 
 fn in_prefix(

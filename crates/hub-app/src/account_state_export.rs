@@ -7,7 +7,7 @@ use hub_core::{
         ExportPreferences, ExportRelationship,
     },
     bounded::BoundedVec,
-    codec::{OpaqueExtensions, encode_canonical_body},
+    codec::encode_canonical_body,
     wire::WireVersion,
 };
 use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
@@ -409,7 +409,10 @@ impl HubApp {
             omitted: Default::default(),
             origin_descriptors: BoundedVec::new(origin_descriptors)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
-            ext: OpaqueExtensions::default(),
+            ext: hub_core::account_state_export::AccountStateExportExt {
+                created_at_ms: Some(hub_core::time::unix_now_ms_saturating()),
+                ..Default::default()
+            },
         };
         let now = self
             .message_clock()
@@ -448,12 +451,36 @@ impl HubApp {
             return Err(AccountStateExportError::Stale);
         }
         self.require_export_authority(identity)?;
+        // #58/#59 lineage: the newest backup this device's state builds on (one it adopted or
+        // sealed; a copy merely offered during a restore never counts). A fresh start only
+        // when the person chose it: a restored device that went on without its backup
+        // ("Skip backup", confirmed) and adopted none since.
+        let based_on = self
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())?
+            .adopted_floor;
+        let fresh_start = (based_on.is_none()
+            && identity.kind() == hub_store::LocalIdentityKind::Restored
+            && crate::account_restore::backup_search::chose_fresh_start(self))
+        .then_some(());
         let version = self
             .store()
             .own_account_backup_versions()
             .reserve_export(&binding)?;
-        let bytes =
-            root.seal_account_backup(version, ACCOUNT_STATE_EXPORT_SCHEMA, &plaintext, entropy)?;
+        let ext = hub_core::account_backup::AccountBackupExt {
+            author_device_generation: Some(identity.device_generation()),
+            based_on,
+            fresh_start,
+            ..Default::default()
+        };
+        let bytes = root.seal_account_backup_with(
+            version,
+            ACCOUNT_STATE_EXPORT_SCHEMA,
+            &plaintext,
+            ext,
+            entropy,
+        )?;
         let verified = verify_account_backup(&bytes, identity.account_id())?;
         // CAS catches authority/source/frontier changes during sealing in one short writer.
         self.store()
@@ -521,7 +548,7 @@ mod tests {
             nicknames: BoundedVec::new(Vec::new()).unwrap(),
             spaces: BoundedVec::new(Vec::new()).unwrap(),
             desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
-            ext: OpaqueExtensions::default(),
+            ext: hub_core::codec::OpaqueExtensions::default(),
         }
     }
     #[test]

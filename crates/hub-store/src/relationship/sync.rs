@@ -219,7 +219,6 @@ impl RelationshipRepository<'_> {
                 "empty relationship document",
             ));
         }
-        validate_reduction_coverage(&descriptor.id_body, &records, reductions)?;
         let candidate_metrics = candidate.metrics();
         let candidate_snapshot = candidate.save()?;
 
@@ -266,10 +265,11 @@ impl RelationshipRepository<'_> {
             .into());
         }
         let mut previous_nodes = super::request_nodes::Usage::default();
+        let mut previous_records = Vec::new();
         let previous_change_count = if let Some(snapshot) = baseline.as_ref() {
             let mut previous =
                 RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
-            let previous_records = previous.records()?;
+            previous_records = previous.records()?;
             previous_nodes = super::request_nodes::usage(&previous_records)?;
             if !records_are_subset(&previous_records, &records)? {
                 return Err(RelationshipStoreError::SyncedDocumentRejected(
@@ -280,6 +280,7 @@ impl RelationshipRepository<'_> {
         } else {
             0
         };
+        validate_reduction_coverage(&descriptor.id_body, &previous_records, &records, reductions)?;
         let document_changed = baseline.as_ref().is_none_or(|snapshot| {
             snapshot.heads != candidate_snapshot.heads || snapshot.bytes != candidate_snapshot.bytes
         });
@@ -440,17 +441,26 @@ fn committed_peer_state(
         ))
 }
 
+/// Every lane record `records` adds to the stored `baseline` is one a verified reduction names,
+/// and every record a reduction names is one `records` carries. A record the baseline already
+/// holds passed this gate when it arrived and keeps its verified row, so evidence that moved
+/// since -- a frozen or quarantined author lane, a contact's changed authority -- never refuses
+/// a commit that adds nothing to that lane (0.0.1 test #80).
 fn validate_reduction_coverage(
     descriptor: &hub_core::document::RelationshipDocumentIdBody,
+    baseline: &[RelationshipDocumentRecord],
     records: &[RelationshipDocumentRecord],
     reductions: &[RelationshipLaneReduction],
 ) -> Result<(), RelationshipStoreError> {
-    let lane_records = records
-        .iter()
-        .filter(|record| record.record_kind != RelationshipDocumentRecordKind::MAILBOX_REQUEST)
-        .cloned()
-        .collect::<Vec<_>>();
-    let actual = index_records(&lane_records)?;
+    let lane_records = |records: &[RelationshipDocumentRecord]| {
+        records
+            .iter()
+            .filter(|record| record.record_kind != RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let actual = index_records(&lane_records(records))?;
+    let stored = index_records(&lane_records(baseline))?;
     let mut expected_records = Vec::new();
     let mut previous_selector = None;
     for reduction in reductions {
@@ -476,7 +486,11 @@ fn validate_reduction_coverage(
                 })?,
             );
         }
-        for opening in reduction.verified_freeze_openings() {
+        for opening in reduction
+            .verified_freeze_openings()
+            .iter()
+            .chain(reduction.retained_freeze_openings())
+        {
             expected_records.push(
                 RelationshipDocumentRecord::freeze_opening(descriptor, opening).map_err(|_| {
                     RelationshipStoreError::SyncedDocumentRejected("reduction freeze record")
@@ -484,12 +498,42 @@ fn validate_reduction_coverage(
             );
         }
     }
-    if actual != index_records(&expected_records)? {
+    let expected = index_records(&expected_records)?;
+    if !records_within(&expected.0, &actual.0) || !records_within(&expected.1, &actual.1) {
+        return Err(RelationshipStoreError::SyncedDocumentRejected(
+            "verified reductions name records the document lacks",
+        ));
+    }
+    if !added_records_within(&actual.0, &stored.0, &expected.0)
+        || !added_records_within(&actual.1, &stored.1, &expected.1)
+    {
         return Err(RelationshipStoreError::SyncedDocumentRejected(
             "records not covered by verified reductions",
         ));
     }
     Ok(())
+}
+
+/// Whether every record of `inner` is in `outer`, byte for byte.
+fn records_within<K: Ord>(
+    inner: &BTreeMap<K, RelationshipDocumentRecord>,
+    outer: &BTreeMap<K, RelationshipDocumentRecord>,
+) -> bool {
+    inner
+        .iter()
+        .all(|(id, record)| outer.get(id) == Some(record))
+}
+
+/// Whether every record of `actual` that `stored` does not hold byte for byte is in `covered`.
+fn added_records_within<K: Ord>(
+    actual: &BTreeMap<K, RelationshipDocumentRecord>,
+    stored: &BTreeMap<K, RelationshipDocumentRecord>,
+    covered: &BTreeMap<K, RelationshipDocumentRecord>,
+) -> bool {
+    actual
+        .iter()
+        .filter(|(id, record)| stored.get(*id) != Some(*record))
+        .all(|(id, record)| covered.get(id) == Some(record))
 }
 
 type IndexedRecords = (
@@ -543,12 +587,8 @@ fn records_are_subset(
 ) -> Result<bool, RelationshipStoreError> {
     let (previous_events, previous_freezes) = index_records(previous)?;
     let (next_events, next_freezes) = index_records(next)?;
-    Ok(previous_events
-        .iter()
-        .all(|(id, record)| next_events.get(id) == Some(record))
-        && previous_freezes
-            .iter()
-            .all(|(id, record)| next_freezes.get(id) == Some(record)))
+    Ok(records_within(&previous_events, &next_events)
+        && records_within(&previous_freezes, &next_freezes))
 }
 
 fn pair_matches(
@@ -774,6 +814,23 @@ mod tests {
             expected_peer_revision: Option<u64>,
             expected_peer_frontier: Option<&PeerGovernanceFrontier>,
         ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
+            self.commit_with(
+                expected_revision,
+                authority,
+                expected_peer_revision,
+                expected_peer_frontier,
+                std::slice::from_ref(&self.reduction),
+            )
+        }
+
+        fn commit_with(
+            &self,
+            expected_revision: Option<u64>,
+            authority: &PeerCommitAuthority,
+            expected_peer_revision: Option<u64>,
+            expected_peer_frontier: Option<&PeerGovernanceFrontier>,
+            reductions: &[RelationshipLaneReduction],
+        ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
             let usage = self
                 .store
                 .relationships()
@@ -807,7 +864,7 @@ mod tests {
                 Some(reservation),
                 &usage,
                 &mut candidate,
-                std::slice::from_ref(&self.reduction),
+                reductions,
                 &PeerSyncStateUpdate {
                     key: self.peer_key,
                     expected_revision: expected_peer_revision,
@@ -914,6 +971,50 @@ mod tests {
         assert_eq!(after.0, before.0);
         assert_eq!(after.1, Some(committed.peer_state));
         assert_eq!(after.1.unwrap().revision, 1);
+    }
+
+    /// 0.0.1 test #80: a sibling's turn that brings nothing new commits only its peer state,
+    /// with no reduction asked to verify again what this device already stores.
+    #[test]
+    fn unchanged_relationship_commit_needs_no_reductions() {
+        let fixture = Fixture::new();
+        let before = fixture.state();
+        let committed = fixture
+            .commit_with(Some(before.0.revision), &fixture.authority, None, None, &[])
+            .unwrap();
+        assert!(!committed.document_changed);
+        assert_eq!(fixture.state().0, before.0);
+        assert_eq!(fixture.state().1, Some(committed.peer_state));
+    }
+
+    /// 0.0.1 test #80: only records the stored document lacks need a verified reduction, and
+    /// a reduction may name no record the document lacks.
+    #[test]
+    fn coverage_verifies_only_records_the_stored_document_lacks() {
+        let fixture = Fixture::new();
+        let stored = fixture.state().0;
+        let records = RelationshipDocument::load(fixture.descriptor.id_body.clone(), &stored.bytes)
+            .unwrap()
+            .records()
+            .unwrap();
+        let reductions = std::slice::from_ref(&fixture.reduction);
+        let body = &fixture.descriptor.id_body;
+
+        validate_reduction_coverage(body, &records, &records, &[]).unwrap();
+        validate_reduction_coverage(body, &[], &records, reductions).unwrap();
+        validate_reduction_coverage(body, &records, &records, reductions).unwrap();
+        assert!(matches!(
+            validate_reduction_coverage(body, &[], &records, &[]),
+            Err(RelationshipStoreError::SyncedDocumentRejected(
+                "records not covered by verified reductions"
+            ))
+        ));
+        assert!(matches!(
+            validate_reduction_coverage(body, &[], &[], reductions),
+            Err(RelationshipStoreError::SyncedDocumentRejected(
+                "verified reductions name records the document lacks"
+            ))
+        ));
     }
 
     #[test]

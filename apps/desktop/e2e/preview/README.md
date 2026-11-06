@@ -77,7 +77,7 @@ place in a label).
 | `network-starting` | As `default`, with the network still starting (it never comes up): the friend code and Space codes show the look's network loader. Opens `/home`. |
 | `network-cold-start` | As `default`, from a cold start: the first snapshot says `stopped` (as the backend does until its first start ends), and the network runs after 5 s. The loader shows, never the "not ready" error. Opens `/home`. |
 | `startup` | The app snapshot never answers: the startup screen. |
-| `syncing-space` | As `default`, plus two placeholder Spaces still syncing from another device (`ScopedSpaceListResponse.syncing`): one still connecting, one that has waited long enough to say so. |
+| `syncing-space` | As `default`, plus three Spaces still being fetched (`ScopedSpaceListResponse.syncing`, 0.0.1 test #75): one still connecting with no name, "Old Crew" waiting for an online member, and "Film Archive" that no member served for over a day. Each opens its status and offers Try again and Leave. |
 | `link-map-mixed` | As `default`, with Tokyo Crew's presence scripted (`fixtures/link-maps.mjs`): three direct sessions (37, 15 and 78 ms), one relayed (140 ms), one member online without a session, one offline. Opens `#general`. |
 | `link-map-alone` | As `default`, with nobody but this device reachable in Tokyo Crew. Opens `#general`. |
 | `link-map-crowd` | As `default`, plus "Fifty Friends": 50 members with international, long and hex-id names, 12 direct, 4 relayed, 18 online without a session, 15 offline. Opens its `#general`. |
@@ -190,22 +190,15 @@ Mocked here to match master's backend (`backend-dto-contract.md`). Every
 field is real, mutable state, never a hardcoded number a later read could
 contradict.
 
-**Not folded into the existing DTOs.** `ScopedSpaceListResponse.syncing` is
-the contract's planned home for the `syncing-space` scenario's placeholder
-rows, but `scoped_list_spaces` still answers its real shape byte for byte:
-its bridge parser (`scopedSpacesBridge.ts`'s `parseScopedSpaceListResponse`)
-is strict (`exactKeys`) and "frozen" (`ownership.json`) -- no redesign
-package may edit it, and an unrecognized key throws "shape is invalid"
-rather than being ignored. `archived` (`ScopedSpaceSummaryDto`), `topic`/
+**Folded into the existing DTOs.** `archived` (`ScopedSpaceSummaryDto`), `topic`/
 `pinnedCount` (`ScopedChannelSummaryDto`) and `reactions`/`pinned`
-(`ScopedMessageDto`) landed on the real bridge with master's wave B2, so they
-are folded straight into `scoped_list_spaces`, `scoped_space_channels`,
-`scoped_channel_messages` and `scoped_search_messages` themselves now. Until
-`syncing` lands too, its state answers through its own small command
-instead, for a caller to fetch alongside the original read and merge by id:
-
-- `scoped_syncing_spaces()` -> `{ syncing }` (the `syncing-space` scenario's
-  two placeholder rows; every other scenario answers `[]`).
+(`ScopedMessageDto`) landed on the real bridge with master's wave B2, and
+`syncing` with 0.0.1 test #75, so they are folded straight into
+`scoped_list_spaces`, `scoped_space_channels`, `scoped_channel_messages` and
+`scoped_search_messages` themselves. `scoped_list_spaces`'s `syncing` holds
+the `syncing-space` scenario's three rows (every other scenario answers `[]`);
+`scoped_retry_syncing_space({ spaceId })` marks one tried now and
+`scoped_remove_syncing_space({ spaceId })` drops it.
 
 **New commands, safe as designed** (no existing parser reads them, so their
 shape is free to match the contract exactly):

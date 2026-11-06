@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { useLocation } from "react-router";
 
 import { spaceIdOfPath } from "../../../../app/shell/spaceTravel";
+import { peekLeadFact } from "../../../../app/shell/syncingSpaceModel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
 import { useLens } from "./useLens";
@@ -75,7 +76,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
           <p data-scope="space-peek" data-part="sub"
             className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-sub"
           >
-            {text.channels(item.channelCount)}
+            {peekLeadFact(item, text.channels, messages.shell.spaceHeader.syncing)}
           </p>
         </div>
       </div>

@@ -340,7 +340,19 @@ impl AccountNetworkSupervisor {
                     .await);
             }
         }
-        self.refresh_pairing_routes().await.map_err(Into::into)
+        // The new device is approved and its successor card prepared: a route refresh deferred
+        // by a transient store state (a publication in flight) is retried by the supervisor,
+        // and never reports the finished approval as failed (0.0.1 test #80).
+        match Box::pin(self.refresh_after_mutation()).await? {
+            AccountNetworkRefresh::Deferred { failure } => {
+                tracing::info!(
+                    ?failure,
+                    "device pairing: approved; the route refresh is deferred and retried"
+                );
+                Ok(AccountNetworkRefresh::Deferred { failure })
+            }
+            refresh => Ok(refresh),
+        }
     }
 
     async fn reconcile_pairing_blocking_task(

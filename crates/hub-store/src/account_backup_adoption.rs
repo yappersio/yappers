@@ -23,6 +23,9 @@ const HEADER_BYTES: usize = 2 + 8 + 32 + 32;
 const NEWEST_ROW_FORMAT: u16 = 1;
 /// The row format of an older copy the person chose explicitly, past the warning.
 const CHOSEN_ROW_FORMAT: u16 = 2;
+/// The row format of a copy whose adoption began: an install or the person's confirmation
+/// (`begin`), never a mere offer.
+const BEGUN_ROW_FORMAT: u16 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountBackupAdoptionError {
@@ -41,6 +44,7 @@ pub struct PendingAccountBackupAdoption {
     pub ciphertext_hash: [u8; 32],
     blob: Vec<u8>,
     chosen: bool,
+    begun: bool,
 }
 
 impl PendingAccountBackupAdoption {
@@ -53,6 +57,13 @@ impl PendingAccountBackupAdoption {
     #[must_use]
     pub const fn chosen(&self) -> bool {
         self.chosen
+    }
+
+    /// Whether this copy's adoption began (an install or the person's confirmation), unlike
+    /// a copy merely offered and waiting for the person.
+    #[must_use]
+    pub const fn begun(&self) -> bool {
+        self.begun
     }
 }
 
@@ -115,7 +126,7 @@ impl AccountBackupAdoptionRepository<'_> {
         owner: AccountId,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let (pending, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
+        let (pending, value) = prepare(owner, blob, BEGUN_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
         write
             .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
@@ -273,6 +284,7 @@ fn prepare(
         ciphertext_hash: unsigned.ciphertext_hash,
         blob: blob.to_vec(),
         chosen: format == CHOSEN_ROW_FORMAT,
+        begun: format == BEGUN_ROW_FORMAT,
     };
     let mut value = Vec::with_capacity(HEADER_BYTES + blob.len());
     value.extend_from_slice(&format.to_be_bytes());
@@ -287,9 +299,10 @@ fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption
     if bytes.len() <= HEADER_BYTES {
         return None;
     }
-    let chosen = match u16::from_be_bytes([bytes[0], bytes[1]]) {
-        NEWEST_ROW_FORMAT => false,
-        CHOSEN_ROW_FORMAT => true,
+    let (chosen, begun) = match u16::from_be_bytes([bytes[0], bytes[1]]) {
+        NEWEST_ROW_FORMAT => (false, false),
+        CHOSEN_ROW_FORMAT => (true, false),
+        BEGUN_ROW_FORMAT => (false, true),
         _ => return None,
     };
     let blob = &bytes[HEADER_BYTES..];
@@ -309,6 +322,7 @@ fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption
         ciphertext_hash: hash,
         blob: blob.to_vec(),
         chosen,
+        begun,
     })
 }
 

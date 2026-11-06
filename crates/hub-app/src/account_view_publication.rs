@@ -1193,7 +1193,14 @@ fn reduce_relationship_lanes(
         .devices
         .iter()
         .flat_map(|device| &device.generations)
-        .flat_map(|generation| &generation.freezes)
+        .flat_map(|generation| {
+            generation.freezes.iter().chain(
+                generation
+                    .restatements
+                    .iter()
+                    .map(|restatement| &restatement.freeze),
+            )
+        })
         .map(|freeze| freeze.governance_op_id)
         .collect::<BTreeSet<_>>();
     let peer_revokes = peers
@@ -1201,7 +1208,14 @@ fn reduce_relationship_lanes(
         .into_iter()
         .flat_map(|peer| &peer.governance.reduction().devices)
         .flat_map(|device| &device.generations)
-        .flat_map(|generation| &generation.freezes)
+        .flat_map(|generation| {
+            generation.freezes.iter().chain(
+                generation
+                    .restatements
+                    .iter()
+                    .map(|restatement| &restatement.freeze),
+            )
+        })
         .map(|freeze| freeze.governance_op_id)
         .collect::<BTreeSet<_>>();
     for (selector, lane_events) in grouped.events {
@@ -1231,27 +1245,35 @@ fn reduce_relationship_lanes(
             })
             .transpose()?
             .unwrap_or_default();
-        let foreign_revokes = if selector.event_account == local_account {
-            &peer_revokes
+        // The other account's removals never freeze this lane: a removed requester device only
+        // commits this lane's acceptance of its request, which the lane keeps as evidence.
+        let (foreign_revokes, requester) = if selector.event_account == local_account {
+            (
+                &peer_revokes,
+                peers.get(&peer_account).map(|peer| &peer.governance),
+            )
         } else {
-            &local_revokes
+            (&local_revokes, Some(local_governance))
         };
-        let openings = grouped
+        let (acceptor_openings, openings): (Vec<_>, Vec<_>) = grouped
             .openings
             .get(&selector)
             .into_iter()
             .flatten()
-            .filter(|opening| !foreign_revokes.contains(&opening.revoke_governance_op_id))
             .cloned()
-            .collect::<Vec<_>>();
-        reductions.push(reduce_relationship_lane(RelationshipLaneInput {
+            .partition(|opening| foreign_revokes.contains(&opening.revoke_governance_op_id));
+        let mut reduction = reduce_relationship_lane(RelationshipLaneInput {
             selector,
             governance,
             events: &lane_events,
             freeze_openings: &openings,
             manifests,
             quarantine,
-        })?);
+        })?;
+        if let Some(requester) = requester.filter(|_| !acceptor_openings.is_empty()) {
+            reduction.admit_acceptor_freeze_openings(requester, &acceptor_openings);
+        }
+        reductions.push(reduction);
     }
     Ok(reductions)
 }

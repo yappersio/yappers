@@ -10,6 +10,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
+import { peekLeadFact } from "../../../../app/shell/syncingSpaceModel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { isRendered } from "../../../browser/isRendered";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
@@ -62,7 +63,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
       animations.forEach((animation) => animation.cancel());
     };
   }, [reduced, shown]);
-  const facts: string[] = [text.channels(item.channelCount)];
+  const facts: string[] = [peekLeadFact(item, text.channels, messages.shell.spaceHeader.syncing)];
   if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
   if (item.voiceLive === true) facts.push(text.voiceHere);
   return (

@@ -131,13 +131,32 @@ impl RootVaultSession {
         plaintext: &[u8],
         entropy: &mut impl EntropySource,
     ) -> Result<Vec<u8>, AccountBackupCryptoError> {
+        self.seal_account_backup_with(
+            backup_version,
+            payload_schema,
+            plaintext,
+            hub_core::account_backup::AccountBackupExt::default(),
+            entropy,
+        )
+    }
+
+    /// [`Self::seal_account_backup`] with the root-signed lineage `ext` (sealer generation,
+    /// the version it builds on, a fresh start).
+    pub fn seal_account_backup_with(
+        &self,
+        backup_version: AccountBackupVersion,
+        payload_schema: u32,
+        plaintext: &[u8],
+        ext: hub_core::account_backup::AccountBackupExt,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Vec<u8>, AccountBackupCryptoError> {
         let ciphertext_len = plaintext
             .len()
             .checked_add(ACCOUNT_BACKUP_TAG_BYTES)
             .and_then(|n| u32::try_from(n).ok())
             .ok_or(AccountBackupFormatError::TooLarge)?;
         let mut unsigned = AccountBackupUnsigned {
-            ext: Default::default(),
+            ext,
             metadata: AccountBackupMetadata {
                 version: WireVersion::new(),
                 owner: self.root().account_id(),

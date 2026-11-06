@@ -15,7 +15,7 @@ import { linkPolicyStore, LINK_POLICY_STORAGE_KEY, parseLinkPolicy, readLinkPoli
 import { storageKey } from "../../state/layout/storageAdapter";
 import { isLocale } from "../../i18n/locale";
 import { writeLocalePreference, type LocalePreference } from "../../i18n/localePreference";
-import { commandErrorCode } from "../../bridge/backend";
+import { commandErrorCode, type BackupMergeResult } from "../../bridge/backend";
 import { openViaAndroidPicker, saveViaAndroidPicker } from "../../mobile/androidAttachmentActions";
 
 export interface CapturedAccountPreferences {
@@ -153,19 +153,18 @@ function readImportResponse(value: unknown): ImportResponse {
   return value as ImportResponse;
 }
 
+type PreferenceDocuments = { key: string; value: string }[];
+
 /**
- * Writes the imported settings documents where their owners read them at startup. Each is
- * checked by its owner's own strict parser first; an unreadable one is skipped. Returns
- * whether anything was written.
+ * The settings documents of a backup where their owners read them at startup, each checked by
+ * its owner's own strict parser first; an unreadable one is left out.
  */
-function installImportedPreferences(accountId: string, preferences: NonNullable<ImportResponse["preferences"]>): boolean {
-  const storage = window.localStorage;
-  let written = false;
-  const write = (key: string, value: unknown) => {
-    storage.setItem(key, JSON.stringify(value));
-    written = true;
+function storedDocuments(accountId: string, documents: PreferenceDocuments, storage: Storage): { storageKey: string; value: unknown }[] {
+  const stored: { storageKey: string; value: unknown }[] = [];
+  const keep = (storageKey: string, value: unknown) => {
+    if (value !== null) stored.push({ storageKey, value });
   };
-  for (const { key, value } of preferences.documents) {
+  for (const { key, value } of documents) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(value);
@@ -174,38 +173,76 @@ function installImportedPreferences(accountId: string, preferences: NonNullable<
     }
     if (parsed === null) continue;
     switch (key) {
-      case "appearance": { const document = parseAppearance(parsed); if (document !== null) write(APPEARANCE_STORAGE_KEY, document); break; }
-      case "notifications": { const document = parseNotificationPreferences(parsed); if (document !== null) write(NOTIFICATION_PREFERENCES_STORAGE_KEY, document); break; }
-      case "notification-levels": { const document = parseNotificationLevels(parsed); if (document !== null) write(NOTIFICATION_LEVELS_STORAGE_KEY, document); break; }
-      case "interface-sounds": { const document = parseUISoundPreferences(parsed); if (document !== null) write(UI_SOUND_PREFERENCES_STORAGE_KEY, document); break; }
-      case "idle-lock": { const document = parseLockPreferences(parsed); if (document !== null) write(LOCK_PREFERENCES_STORAGE_KEY, document); break; }
+      case "appearance": keep(APPEARANCE_STORAGE_KEY, parseAppearance(parsed)); break;
+      case "notifications": keep(NOTIFICATION_PREFERENCES_STORAGE_KEY, parseNotificationPreferences(parsed)); break;
+      case "notification-levels": keep(NOTIFICATION_LEVELS_STORAGE_KEY, parseNotificationLevels(parsed)); break;
+      case "interface-sounds": keep(UI_SOUND_PREFERENCES_STORAGE_KEY, parseUISoundPreferences(parsed)); break;
+      case "idle-lock": keep(LOCK_PREFERENCES_STORAGE_KEY, parseLockPreferences(parsed)); break;
       case "link-policy": {
         // The backup carries the trusted hosts of this account only; the rest stay as they are.
         const document = parseLinkPolicy(parsed);
         if (document === null) break;
         const current = readLinkPolicy(storage);
-        write(LINK_POLICY_STORAGE_KEY, {
+        keep(LINK_POLICY_STORAGE_KEY, {
           ...current, previews: document.previews, previewChoice: document.previewChoice, trusted: { ...current.trusted, [accountId]: document.trusted[accountId] ?? [] },
         });
         break;
       }
-      case "voice-shortcut": write("hub.voice.pushToTalkShortcut.v1", parsed); break;
-      case "go-live": write("hub.screenShare.goLive.v1", parsed); break;
-      case "ui-layout": write(storageKey(accountId), parsed); break;
+      case "voice-shortcut": keep("hub.voice.pushToTalkShortcut.v1", parsed); break;
+      case "go-live": keep("hub.screenShare.goLive.v1", parsed); break;
+      case "ui-layout": keep(storageKey(accountId), parsed); break;
       default: break;
     }
   }
-  if (preferences.language === "system" || isLocale(preferences.language)) {
+  return stored;
+}
+
+/**
+ * Writes the imported settings documents where their owners read them at startup, and the
+ * language. `fillOnly` (a merge of a friend's copy) writes only the documents this device has not
+ * set, and keeps the language. Returns how many it wrote.
+ */
+function installImportedPreferences(accountId: string, preferences: NonNullable<ImportResponse["preferences"]>, fillOnly = false): number {
+  const storage = window.localStorage;
+  const documents = storedDocuments(accountId, preferences.documents, storage)
+    .filter((document) => !fillOnly || storage.getItem(document.storageKey) === null);
+  for (const { storageKey: key, value } of documents) storage.setItem(key, JSON.stringify(value));
+  let written = documents.length;
+  if (!fillOnly && (preferences.language === "system" || isLocale(preferences.language))) {
     writeLocalePreference(preferences.language);
-    written = true;
+    written += 1;
   }
   return written;
+}
+
+/** How many of a friend's copy's settings documents this device has not set: what a merge fills. */
+export function unsetPreferenceDocuments(accountId: string, documents: PreferenceDocuments): number {
+  try {
+    const storage = window.localStorage;
+    return storedDocuments(accountId, documents, storage).filter((document) => storage.getItem(document.storageKey) === null).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * A merged friend's copy: the settings documents this device has not set go where their owners
+ * read them. Returns every setting the merge filled, and whether a reload applies them.
+ */
+export function completeBackupMerge(accountId: string, merged: BackupMergeResult): { settings: number; reload: boolean } {
+  let written = 0;
+  try {
+    written = installImportedPreferences(accountId, merged.preferences, true);
+  } catch {
+    // Without storage the webview's settings stay as they are; nothing else is lost.
+  }
+  return { settings: merged.settings + written, reload: written > 0 };
 }
 
 /** Stores the imported settings, then ends the import so a restart no longer resumes it. */
 async function completeImport(accountId: string, value: unknown): Promise<AccountBackupImportResult> {
   const response = readImportResponse(value);
-  const reload = response.preferences !== null && installImportedPreferences(accountId, response.preferences);
+  const reload = response.preferences !== null && installImportedPreferences(accountId, response.preferences) > 0;
   await invoke("finish_account_backup_import", { accountId, ciphertextHash: response.ciphertextHash });
   return {
     kind: "imported", contacts: response.contacts, waiting: response.contactsWaiting, failed: response.contactsFailed, spaces: response.spaces, blocks: response.blocks,
@@ -377,7 +414,7 @@ export async function completeRestoreBackupInstall(
   let reload = false;
   if (preferences !== null && typeof preferences === "object" && Array.isArray((preferences as { documents?: unknown }).documents)
     && typeof (preferences as { language?: unknown }).language === "string") {
-    reload = installImportedPreferences(accountId, preferences as NonNullable<ImportResponse["preferences"]>);
+    reload = installImportedPreferences(accountId, preferences as NonNullable<ImportResponse["preferences"]>) > 0;
   }
   if (installed.ciphertextHash !== null) {
     await invoke("finish_account_backup_import", { accountId, ciphertextHash: installed.ciphertextHash });

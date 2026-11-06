@@ -536,6 +536,7 @@ fn state(freezes: Vec<FreezeConstraint>) -> DeviceGenerationState {
         conflicting_authorizations: false,
         conflict_resolved: true,
         freezes,
+        restatements: Vec::new(),
         active: false,
     }
 }

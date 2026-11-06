@@ -25,13 +25,16 @@ pub(crate) struct DirectContacts {
 }
 
 impl DirectContacts {
-    /// `peer` answered `local` directly at `now_ms`. Answers past the window
-    /// go, so the book holds only friends that answered within it.
-    pub(crate) fn record(&self, local: AccountId, peer: AccountId, now_ms: u64) {
+    /// `peer` answered `local` directly at `now_ms`; whether it had not
+    /// within the window before (it connected). Answers past the window go,
+    /// so the book holds only friends that answered within it.
+    pub(crate) fn record(&self, local: AccountId, peer: AccountId, now_ms: u64) -> bool {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         seen.retain(|_, at| now_ms.saturating_sub(*at) < DIRECT_CONTACT_ONLINE_MS);
+        let connected = !seen.contains_key(&(local, peer));
         let at = seen.entry((local, peer)).or_insert(now_ms);
         *at = (*at).max(now_ms);
+        connected
     }
 
     /// Until when `peer`'s last direct answer to `local` shows it online,
@@ -50,6 +53,14 @@ impl DirectContacts {
 }
 
 impl HubApp {
+    /// `peer` answered `local` directly at `now_ms` (see [`DirectContacts`]).
+    /// A friend that connects is asked for a missing profile card (#58).
+    pub(crate) fn note_direct_contact(&self, local: AccountId, peer: AccountId, now_ms: u64) {
+        if self.direct_contacts.record(local, peer, now_ms) {
+            self.ask_profile_card(local, peer, crate::profile_card_asks::AskReason::Connect);
+        }
+    }
+
     /// Until when `peer` counts as online to `local` from its last direct
     /// answer (see [`DirectContacts`]), when that is after `now_ms`.
     #[must_use]
@@ -88,6 +99,18 @@ mod tests {
         book.record(local, peer, 2_000);
         let until = 5_000 + DIRECT_CONTACT_ONLINE_MS;
         assert_eq!(book.online_until(local, peer, 5_000), Some(until));
+    }
+
+    /// #58: a friend connects on its first direct answer, and again on one after a silence as
+    /// long as the window; answers within it are the same connection.
+    #[test]
+    fn a_friend_connects_on_its_first_answer_and_after_a_silence() {
+        let book = DirectContacts::default();
+        let (local, peer) = (account(1), account(2));
+        assert!(book.record(local, peer, 1_000));
+        assert!(!book.record(local, peer, 2_000));
+        assert!(book.record(account(3), peer, 2_000));
+        assert!(book.record(local, peer, 2_000 + DIRECT_CONTACT_ONLINE_MS));
     }
 
     #[test]

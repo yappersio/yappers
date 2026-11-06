@@ -258,6 +258,7 @@ fn malformed_durable_row_is_never_reset_to_zero() {
             },
             ciphertext_hash: [1; 32],
         }),
+        adopted_floor: None,
     });
     let write = store.database().begin_write().unwrap();
     write
@@ -533,6 +534,33 @@ fn file_promotion_runs_without_holding_the_store_writer() {
         OwnAccountBackupVersionState {
             reserved_counter: reserved.counter,
             signed_floor: before.signed_floor,
+            adopted_floor: before.adopted_floor,
         }
     );
+}
+
+/// #58/#59 review A: an offered (observed) copy never raises the adopted floor; an adoption
+/// or an own export does, and it never goes down.
+#[test]
+fn only_an_adoption_raises_the_adopted_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let versions = store.own_account_backup_versions();
+    let version = |counter| AccountBackupVersion {
+        counter,
+        author_device_id: device(5),
+    };
+    assert_eq!(versions.state(owner()).unwrap().adopted_floor, None);
+    // A copy merely offered during a restore raises the signed floor only: an expired,
+    // unconfirmed restore exports with no `based_on`, which no holder takes.
+    observe(&store, BASE).unwrap();
+    assert!(versions.state(owner()).unwrap().signed_floor.is_some());
+    assert_eq!(versions.state(owner()).unwrap().adopted_floor, None);
+    versions.observe_adopted(owner(), version(3)).unwrap();
+    versions.observe_adopted(owner(), version(2)).unwrap();
+    let state = versions.state(owner()).unwrap();
+    assert_eq!(state.adopted_floor, Some(version(3)));
+    assert!(state.reserved_counter >= 3);
+    let reopened = decode_state(&encode_state(state)).unwrap();
+    assert_eq!(reopened, state);
 }

@@ -6,7 +6,7 @@ import { MobileConversationActions } from "../../mobile/MobileConversationAction
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
+import { friendName } from "../people/personName";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -32,7 +32,7 @@ export function ConversationHeader({
   const cameraAvailable = useCamera().available;
   const { messages } = useI18n();
   const text = messages.messages;
-  const name = contact.profile?.displayName ?? shortId(contact.accountId);
+  const name = friendName(contact, messages);
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
   const status = shown.label;

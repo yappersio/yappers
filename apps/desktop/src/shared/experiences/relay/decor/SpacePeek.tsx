@@ -8,6 +8,7 @@
 
 import { useLayoutEffect, useRef } from "react";
 
+import { peekLeadFact } from "../../../../app/shell/syncingSpaceModel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
@@ -31,7 +32,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
       counter.cancel();
     };
   }, []);
-  const facts: string[] = [text.channels(item.channelCount)];
+  const facts: string[] = [peekLeadFact(item, text.channels, messages.shell.spaceHeader.syncing)];
   if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
   if (item.voiceLive === true) facts.push(text.voice);
   if (item.owner) facts.push(text.owner);

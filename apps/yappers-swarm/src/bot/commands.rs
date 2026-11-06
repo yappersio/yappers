@@ -372,6 +372,38 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         }
         "restore_status" => Ok(to_json(&bot.state.restore_backup_search().await?)?),
         "restore_confirm" => Ok(to_json(&bot.state.confirm_restore_backup(true).await?)?),
+        // #59: the "Get your backup from a trusted friend" dialog's ask.
+        "restore_ask" => Ok(to_json(
+            &bot.state
+                .ask_friend_for_restore_backup(a.opt_str("code"), a.opt_str("accountId"))
+                .await?,
+        )?),
+        "restore_decline" => Ok(to_json(&bot.state.confirm_restore_backup(false).await?)?),
+        // Owner request 2026-11-06: merge a friend's copy into a working device.
+        "merge_friend_backup" => Ok(to_json(&bot.state.merge_friend_backup().await?)?),
+        "restore_skip" => {
+            bot.state.skip_restore_backup_search()?;
+            Ok(json!({}))
+        }
+        "restore_devices" => Ok(to_json(&bot.state.restore_device_review()?)?),
+        "remove_devices" => {
+            let targets = args
+                .get("devices")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            Some((
+                                item.get("deviceId")?.as_str()?.to_owned(),
+                                u32::try_from(item.get("deviceGeneration")?.as_u64()?).ok()?,
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Ok(to_json(&bot.state.remove_devices(targets).await?)?)
+        }
         "restore_finish" => {
             swarm_hooks::restore_finish(&bot.state, a.str("accountId")?, a.str("hash")?)
                 .await

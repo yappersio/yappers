@@ -171,6 +171,8 @@ export const deviceMessages = {
     installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) =>
       `${contacts} friends restored, ${waiting} waiting for friends, ${failed} not verified; ${spaces} Spaces restored.`,
     continueWithoutBackup: "Skip backup",
+    skipTitle: "Start without your backup?",
+    skipDescription: "Your friends keep your old backup for now. Once you back up again, it replaces theirs.",
     continue: "Continue",
     reviewTitle: "Remove unused devices",
     reviewLead: "Until you remove them, these devices can still read your new messages.",
@@ -183,8 +185,12 @@ export const deviceMessages = {
     removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),
     removeIncomplete: "Some devices were not removed. Try again from Devices.",
     confirmTitle: "Your backup was found",
-    confirmBody: (holder: string, date: string) => `Your backup was found at ${holder} (${date}). Restore it?`,
-    confirmPendingBody: "A backup is waiting on this device. Restore it?",
+    confirmBody: (holder: string | null) =>
+      `${holder ?? "A trusted friend"} keeps a copy of your backup. Restore it?`,
+    confirmMade: "Made",
+    confirmFound: "Found",
+    confirmHolds: "Holds",
+    holds: (contacts: number, spaces: number) => `${contacts} friends, ${spaces} Spaces`,
     notNow: "Not now",
     unused: (count: number) =>
       count === 1
@@ -194,6 +200,55 @@ export const deviceMessages = {
     review: "Review",
     stillUse: (count: number) => (count === 1 ? "I still use it" : "I still use them"),
     platform: { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS" } as Record<string, string>,
+    askFriend: "Ask a friend",
+    ask: {
+      title: "Get your backup from a trusted friend",
+      lead: "Ask a friend who keeps your backup: enter their friend code or pick them.",
+      codeLabel: "Friend code",
+      friendsLabel: "Your friends",
+      send: "Ask",
+      stepConnect: "Connect",
+      stepFound: "Found",
+      stepRestore: "Restore",
+      connecting: (name: string | null) => (name === null ? "Connecting to your friend…" : `Connecting to ${name}…`),
+      found: (name: string | null) => (name === null ? "Your backup was found" : `${name} has your backup`),
+      restoring: "Restoring your friends and Spaces…",
+      back: (contacts: number, spaces: number) => `${contacts} friends, ${spaces} Spaces are back.`,
+      reason: {
+        no_copy: "This friend doesn't keep your backup. Try another friend.",
+        unreachable: "Couldn't reach this friend. Ask them to open Yappers, then try again.",
+        invalid_code: "That code didn't work. Check it, or try another friend.",
+        needs_unlock: "Your backup was found. Unlock to restore it.",
+      } as Record<string, string>,
+      settingsEntry: "Get my backup",
+      // Owner request 2026-11-06: a friend's copy on a working device adds only what is missing.
+      merge: {
+        title: "Add what's missing?",
+        description: "Only what this device lacks comes from the backup, and nothing here is removed. Friends you removed and Spaces you left since then stay that way.",
+        confirm: "Add missing",
+        keptBy: "Kept by",
+        friends: "Friends",
+        spaces: "Spaces",
+        settings: "Settings",
+        nothingTitle: "Nothing new in this backup",
+        nothingDetail: "This device already has everything in it.",
+        added: (friends: number, spaces: number, settings: number) => {
+          const parts = [
+            friends > 0 ? `${friends} ${friends === 1 ? "friend" : "friends"}` : null,
+            spaces > 0 ? `${spaces} ${spaces === 1 ? "Space" : "Spaces"}` : null,
+            settings > 0 ? `${settings} ${settings === 1 ? "setting" : "settings"}` : null,
+          ].filter((part) => part !== null);
+          return parts.length === 0 ? "Backup merged" : `Added ${parts.join(", ")}`;
+        },
+      },
+      summary: {
+        searching: "Still looking with your friends",
+        restoring: "Restoring…",
+        waiting: "Found, waiting for you",
+        restored: "Restored",
+        not_found: "Not found yet",
+      },
+    },
   },
   error: (code: string): string => commandErrorMessage("en", code, "devices.error"),
 } as const;

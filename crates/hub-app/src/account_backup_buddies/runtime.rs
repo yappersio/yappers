@@ -1,7 +1,7 @@
 //! Meets this account's backup buddies when one is due and whenever trust or this account's
 //! own backup changes. A buddy that proved it holds the newest backup is met again only after
 //! [`VERIFIED_FOR`]; a meeting that fails retries with a doubling delay up to [`RETRY_MAX`],
-//! which a change does not cut short. Buddies are met one after another, so at most one
+//! which a change (a trust statement, a new own backup) cuts short (#53). Buddies are met one after another, so at most one
 //! transfer runs at a time.
 use std::{
     collections::BTreeMap,
@@ -63,6 +63,9 @@ struct Due {
     at: Instant,
     failures: u32,
     verified: bool,
+    /// The own backup version the buddy refused to keep: it is not offered again until this
+    /// account's newest backup changes (a lineage the buddy may accept).
+    refused: Option<hub_core::account_backup::AccountBackupVersion>,
 }
 
 /// The soonest meeting due; `None` with no buddy to meet, until a change wakes the runtime.
@@ -70,10 +73,12 @@ fn next_due(schedule: &BTreeMap<AccountId, Due>) -> Option<Instant> {
     schedule.values().map(|due| due.at).min()
 }
 
-/// #9: a change (a new own backup, a trust statement) makes every verified buddy due again;
-/// a buddy in its failure or refusal backoff keeps it, and one never met has no entry.
+/// #9/#53: a change (a new own backup, a trust statement, a friend's accept) makes every
+/// verified buddy due again, and a buddy waiting out failures too: the change is the event
+/// the backoff waited for. Only a confirmed protocol refusal (`PeerLacksProtocol`, no failure
+/// counted) keeps its block.
 fn forget_verified(schedule: &mut BTreeMap<AccountId, Due>) {
-    schedule.retain(|_, due| !due.verified);
+    schedule.retain(|_, due| due.refused.is_some() || (!due.verified && due.failures == 0));
 }
 
 async fn sleep_until(at: Option<Instant>) {
@@ -111,14 +116,30 @@ async fn meet_due(
     });
     // A buddy either side still trusts is met: to hand over and check the backup, to learn
     // whether trust is returned, or to deliver a revocation so the friend drops the copy.
+    // #53: a friend who trusts this account but whom this account never answered has no
+    // statement of ours to meet with; that is no failure and backs nothing off. The local
+    // accept records our statement and wakes this runtime, which meets the friend at once.
     for buddy in status
         .buddies
         .iter()
         .filter(|buddy| buddy.trusted || buddy.trusts_back)
     {
-        let now = Instant::now();
-        if schedule.get(&buddy.account).is_some_and(|due| due.at > now) {
+        if !has_own_statement(app, account, buddy.account) {
+            schedule.remove(&buddy.account);
             continue;
+        }
+        let now = Instant::now();
+        let own_version = own.map(|own| own.backup_version);
+        match schedule
+            .get(&buddy.account)
+            .map(|due| (due.at, due.refused))
+        {
+            // #58/#59: the buddy refused this very copy; it waits for a new lineage.
+            Some((_, Some(refused))) if Some(refused) == own_version => continue,
+            // The newest backup changed since the refusal: offer it at once.
+            Some((_, Some(_))) => {}
+            Some((at, None)) if at > now => continue,
+            _ => {}
         }
         let current = buddy.trusted
             && buddy.trusts_back
@@ -136,6 +157,7 @@ async fn meet_due(
                     at: now + VERIFIED_FOR,
                     failures: 0,
                     verified: true,
+                    refused: None,
                 },
             );
             continue;
@@ -145,11 +167,17 @@ async fn meet_due(
             meet(app, endpoint, buddy.account, wall_clock_ms()),
         )
         .await;
+        tracing::info!(
+            peer = ?buddy.account,
+            outcome = ?result.as_ref().map(|met| met.as_ref().map_err(ToString::to_string)),
+            "backup buddies: met a buddy"
+        );
         let next = match result {
             Ok(Ok(MeetOutcome::Verified | MeetOutcome::Exchanged)) => Due {
                 at: Instant::now() + VERIFIED_FOR,
                 failures: 0,
                 verified: true,
+                refused: None,
             },
             // A buddy whose every device refused the protocol with a confirmed
             // refusal is met again once its block ends (D7).
@@ -157,6 +185,14 @@ async fn meet_due(
                 at: Instant::now() + retry_after,
                 failures: schedule.get(&buddy.account).map_or(0, |due| due.failures),
                 verified: false,
+                refused: None,
+            },
+            // A refused copy is not offered again until the newest backup changes.
+            Ok(Ok(MeetOutcome::Refused)) if own_version.is_some() => Due {
+                at: Instant::now() + RETRY_MAX,
+                failures: 0,
+                verified: false,
+                refused: own_version,
             },
             // A refusal or an unreachable buddy is retried later, never in a tight loop.
             Ok(Ok(MeetOutcome::Refused) | Err(_)) | Err(_) => {
@@ -171,12 +207,21 @@ async fn meet_due(
                     at: Instant::now() + delay,
                     failures,
                     verified: false,
+                    refused: None,
                 }
             }
         };
         schedule.insert(buddy.account, next);
     }
     true
+}
+
+/// Whether this account has a standing statement (a grant or a revocation) about `peer`.
+fn has_own_statement(app: &HubApp, account: AccountId, peer: AccountId) -> bool {
+    app.store()
+        .backup_buddies()
+        .trust(account, peer)
+        .is_ok_and(|standing| standing.own.is_some())
 }
 
 /// Check timestamps are shown to the user as "verified 2 h ago"; they are wall-clock times
@@ -222,6 +267,7 @@ mod tests {
                 at: Instant::now() - RETRY_MIN,
                 failures: 1,
                 verified: false,
+                refused: None,
             },
         )]);
         assert!(meet_due(&app, node.endpoint(), identity.account_id(), &mut schedule).await);
@@ -230,16 +276,18 @@ mod tests {
         node.endpoint().close().await;
     }
 
-    /// #9: the runtime sleeps until the soonest buddy is due, and a change re-meets verified
-    /// buddies at once while one in its failure backoff keeps waiting.
+    /// #9/#53: the runtime sleeps until the soonest buddy is due, and a change re-meets
+    /// verified buddies and those in a failure backoff at once; only a confirmed protocol
+    /// refusal keeps its block.
     #[test]
-    fn a_change_keeps_failure_backoff_and_the_soonest_due_wakes() {
+    fn a_change_cuts_failure_backoff_and_keeps_a_refusal_block() {
         let now = Instant::now();
         let mut schedule = BTreeMap::new();
         assert_eq!(next_due(&schedule), None);
-        let (verified, failing) = (
+        let (verified, failing, refused) = (
             AccountId::from_bytes([1; 32]),
             AccountId::from_bytes([2; 32]),
+            AccountId::from_bytes([3; 32]),
         );
         schedule.insert(
             verified,
@@ -247,6 +295,7 @@ mod tests {
                 at: now + VERIFIED_FOR,
                 failures: 0,
                 verified: true,
+                refused: None,
             },
         );
         schedule.insert(
@@ -255,12 +304,47 @@ mod tests {
                 at: now + RETRY_MAX,
                 failures: 9,
                 verified: false,
+                refused: None,
             },
         );
-        assert_eq!(next_due(&schedule), Some(now + RETRY_MAX));
+        schedule.insert(
+            refused,
+            Due {
+                at: now + RETRY_MIN,
+                failures: 0,
+                verified: false,
+                refused: None,
+            },
+        );
+        assert_eq!(next_due(&schedule), Some(now + RETRY_MIN));
         forget_verified(&mut schedule);
         assert!(!schedule.contains_key(&verified));
-        assert_eq!(schedule[&failing].failures, 9);
-        assert_eq!(next_due(&schedule), Some(now + RETRY_MAX));
+        assert!(
+            !schedule.contains_key(&failing),
+            "an accept must not wait out a backoff"
+        );
+        assert_eq!(next_due(&schedule), Some(now + RETRY_MIN));
+    }
+
+    /// #58/#59: a copy the buddy refused stays unsent across changes until the newest backup
+    /// itself changes.
+    #[test]
+    fn a_refused_copy_survives_a_change_and_waits_for_a_new_lineage() {
+        let refused = AccountId::from_bytes([4; 32]);
+        let version = hub_core::account_backup::AccountBackupVersion {
+            counter: 3,
+            author_device_id: hub_core::ids::DeviceId::from_bytes([5; 32]),
+        };
+        let mut schedule = BTreeMap::from([(
+            refused,
+            Due {
+                at: Instant::now() + RETRY_MAX,
+                failures: 0,
+                verified: false,
+                refused: Some(version),
+            },
+        )]);
+        forget_verified(&mut schedule);
+        assert_eq!(schedule[&refused].refused, Some(version));
     }
 }

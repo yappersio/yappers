@@ -140,13 +140,22 @@ pub fn prepare_recovery_publication(
     drop(mailbox);
     verify_roster(&roster, input.service_pin, input.store, input.allocation)?;
     let publisher_slot = slot_id(input.slot.public_key(), input.store)?;
+    // A reader refuses a record whose publisher slot is still pending in the record's own
+    // roster (`read_recovery_staged_with_root`), so a newly paired device publishes nothing
+    // until its slot is confirmed: such a record would make the account unrestorable from
+    // its words until another device replaced it (0.0.1 test #80).
     if roster.recovery_encryption_key != input.recipient.into_bytes()
         || !roster.slots.as_slice().iter().any(|v| {
             v.decode().is_ok_and(|slot| {
-                slot.slot == publisher_slot && slot.slot_key == input.slot.public_key().into_bytes()
+                slot.slot == publisher_slot
+                    && slot.slot_key == input.slot.public_key().into_bytes()
+                    && !slot.pending
             })
         })
     {
+        tracing::info!(
+            "mailbox: no recovery record is published while this device's slot is pending or missing"
+        );
         return Err(AuthorityError::Binding);
     }
     let mut operations = Vec::new();

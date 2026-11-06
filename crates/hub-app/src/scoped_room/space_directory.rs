@@ -366,6 +366,41 @@ fn owns_deleted_space(state: &GovernanceState, local_account_id: AccountId) -> b
     state.is_archived() && state.owner_account_id() == Some(local_account_id)
 }
 
+/// The local account's memberships of `room_id` the directory lists with `peer` among the
+/// entry's bootstrap hints: a peer dialing for a Space this device holds nothing of brings
+/// it history only when it is hinted there, and only a history holding one of these
+/// (0.0.1 test #63).
+pub(super) fn bootstrap_memberships(
+    entries: &[hub_core::view::SpaceDirectoryView],
+    room_id: RoomId,
+    peer: AccountId,
+) -> Vec<RoomOperationId> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.room_id == room_id
+                && entry
+                    .bootstrap
+                    .as_slice()
+                    .iter()
+                    .any(|(account_id, _)| *account_id == peer)
+        })
+        .map(|entry| entry.membership_operation_id)
+        .collect()
+}
+
+/// The listed membership ids of `room_id`'s directory entries.
+pub(super) fn listed_memberships(
+    entries: &[hub_core::view::SpaceDirectoryView],
+    room_id: RoomId,
+) -> Vec<RoomOperationId> {
+    entries
+        .iter()
+        .filter(|entry| entry.room_id == room_id)
+        .map(|entry| entry.membership_operation_id)
+        .collect()
+}
+
 /// Whether `directory` lists `room_id` under any live incarnation.
 pub(super) fn directory_lists(directory: &SpaceDirectoryReduction, room_id: RoomId) -> bool {
     directory
@@ -457,6 +492,17 @@ impl ScopedRoomUseCases {
             .map_err(ScopedRoomError::from)?;
         rooms.extend(directory.entries().iter().map(|entry| entry.room_id));
         self.reconcile_space_directory_for_rooms(device, now_ms, recent_peers, authored, rooms)
+    }
+
+    /// [`Self::reconcile_space_directory`] with no member hints, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn reconcile_space_directory_for_test(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+    ) -> usize {
+        self.reconcile_space_directory(device, now_ms, |_| Vec::new(), &mut BTreeSet::new())
+            .expect("the Space directory reconciles")
     }
 
     /// Reconciles only the supplied rooms after an event; startup retains the full scan.
@@ -585,6 +631,78 @@ impl ScopedRoomUseCases {
         });
         self.author_directory_records(device, &[record], now_ms)
             .map(|_| ())
+    }
+
+    /// 0.0.1 test #75: removes `room_id`, a Space this device is still
+    /// fetching (see the module doc's "Needs sync"), from the account's Space
+    /// directory as `device` at `now_ms`: a `LEFT` for every incarnation the
+    /// directory lists live, so no device of the account fetches it any more,
+    /// and a state of it that arrives later stays hidden ([`space_hidden`]).
+    /// Its members are told nothing: this device holds no membership there to
+    /// leave. Refused with [`ScopedRoomError::SpaceNotFound`] for a Space that
+    /// needs no sync, which [`ScopedRoomUseCases::leave_space`] leaves.
+    pub fn forget_syncing_space(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let directory = self.space_directory()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !space_needs_sync(&directory, room_id, Some(&state)) {
+            return Err(ScopedRoomError::SpaceNotFound { room_id });
+        }
+        let records: Vec<DirectoryRecord> = directory
+            .entries()
+            .iter()
+            .filter(|entry| entry.room_id == room_id)
+            .map(|entry| {
+                DirectoryRecord::Left(SpaceDirectoryLeft {
+                    version: WireVersion::new(),
+                    room_id,
+                    membership_operation_id: entry.membership_operation_id,
+                    reason: SpaceDirectoryLeftReason::LEFT,
+                    ext: Default::default(),
+                })
+            })
+            .collect();
+        let authored = self.author_directory_records(device, &records, now_ms);
+        // The session runtime ends the Space's sessions and dials nobody for it.
+        self.app.scoped_room_runtime.membership_changes().publish();
+        authored.map(|_| ()).map_err(|error| match error {
+            SpaceDirectoryError::Room(error) => error,
+            error => {
+                tracing::warn!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped rooms: removing a Space being fetched failed"
+                );
+                ScopedRoomError::SpaceDirectoryUnavailable
+            }
+        })
+    }
+
+    /// 0.0.1 test #75: tries `room_id`, a Space this device is still
+    /// fetching, again now: its last attempt becomes now and the session
+    /// runtime dials at once instead of waiting out its retries. A Space
+    /// that needs no sync is left alone.
+    pub fn retry_syncing_space(&self, room_id: RoomId) -> Result<(), ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let directory = self.space_directory()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !space_needs_sync(&directory, room_id, Some(&state)) {
+            return Ok(());
+        }
+        let runtime = &self.app.scoped_room_runtime;
+        if let Some(now_ms) = super::session_runtime::current_time_ms() {
+            runtime.note_bootstrap_retry(room_id, now_ms);
+        }
+        runtime.request_push_catchup();
+        let _ = self.app.publish_state_invalidation(
+            local_account_id,
+            [crate::StateInvalidationScope::SpaceList],
+        );
+        Ok(())
     }
 
     /// Preserve an explicit rejoin before the hidden-directory guard sees its session.

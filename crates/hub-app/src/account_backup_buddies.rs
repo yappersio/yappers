@@ -22,7 +22,10 @@ use crate::HubApp;
 mod protocol;
 mod runtime;
 
-pub(crate) use protocol::{BackupBuddyHandler, retrieve_backup_for_restore};
+pub(crate) use protocol::{
+    BackupBuddyHandler, FetchedBackup, RetrieveOutcome, fetch_backup_copy,
+    retrieve_backup_for_restore,
+};
 pub(crate) use runtime::BackupBuddyRuntime;
 
 /// One friend this account exchanges backup trust with.
@@ -54,6 +57,8 @@ pub enum BackupBuddyError {
     WaitingForUnlock,
     #[error("only an accepted friend can be a backup buddy")]
     NotAFriend,
+    #[error("the restore's backup search is still open")]
+    RestoreSearchOpen,
     #[error(transparent)]
     Buddies(#[from] BackupBuddyStoreError),
     #[error(transparent)]
@@ -121,18 +126,33 @@ impl HubApp {
         Ok(outcome)
     }
 
+    /// #53: a possession check or a held copy changed; the UI refreshes the backup status at
+    /// once. A scope of its own, so backup production does not run again on it.
+    pub(crate) fn notify_backup_buddies_changed(&self, local: AccountId) {
+        let _ =
+            self.publish_state_invalidation(local, [crate::StateInvalidationScope::BackupBuddies]);
+    }
+
     /// Keeps `file` -- a backup this account's unlocked root just sealed -- as the newest copy
-    /// this device hands out to its buddies.
+    /// this device hands out to its buddies. #58/#59: a device restored from the recovery
+    /// words hands out nothing while its backup search is open, so its still empty account
+    /// never reaches a friend who holds the full copy.
     pub fn keep_own_backup_for_buddies(
         &self,
         file: &[u8],
         now_ms: u64,
     ) -> Result<HoldOutcome, BackupBuddyError> {
-        let local = self
+        let identity = self
             .store()
             .local_identity()?
-            .ok_or(BackupBuddyError::NoAccount)?
-            .account_id();
+            .ok_or(BackupBuddyError::NoAccount)?;
+        if self.restore_backup_search_open(identity) {
+            tracing::info!(
+                "backup buddies: no backup is handed out while the restore search is open"
+            );
+            return Err(BackupBuddyError::RestoreSearchOpen);
+        }
+        let local = identity.account_id();
         let outcome = self
             .store()
             .backup_buddies()

@@ -326,7 +326,7 @@ export function ContactSection({
   }
 
   function renderContact(contact: ContactSnapshot, index: number, offset?: number) {
-    const displayName = contactDisplayName(contact, memberNames);
+    const displayName = contactDisplayName(contact, memberNames, messages);
     const busy =
       relationship.contactAccountId === contact.accountId &&
       (relationship.phase === "pending" || relationship.phase === "awaiting_canonical");

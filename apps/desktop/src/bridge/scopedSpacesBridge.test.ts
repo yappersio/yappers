@@ -7,7 +7,9 @@ import {
   scopedDeleteChannel,
   scopedDeleteSpace,
   scopedListSpaces,
+  scopedRemoveSyncingSpace,
   scopedRenameSpace,
+  scopedRetrySyncingSpace,
   scopedSpaceChannels,
   scopedSpaceMembersPage,
   scopedUpdateChannel,
@@ -83,26 +85,33 @@ describe("scopedListSpaces", () => {
     updateRequired: false,
   };
 
-  const syncingSpace = { spaceId: "7".repeat(64), sinceMs: 1_700_000_000_000, state: "connecting" };
+  const syncingSpace = {
+    spaceId: "7".repeat(64), name: "Sifir1", sinceMs: 1_700_000_000_000, state: "connecting",
+    lastAttemptMs: 1_700_000_100_000, knownMembers: 2,
+  };
 
   it("calls the command with no arguments and returns the parsed list", async () => {
     vi.mocked(invoke).mockResolvedValue({
       spaces: [spaceWithAvatar, spaceWithoutAvatar],
-      syncing: [syncingSpace, { ...syncingSpace, spaceId: "8".repeat(64), state: "noPeerReachable" }],
+      syncing: [syncingSpace, { ...syncingSpace, spaceId: "8".repeat(64), name: null,
+        state: "unreachable", lastAttemptMs: null }],
     });
     const response = await scopedListSpaces();
     expect(invoke).toHaveBeenCalledWith("scoped_list_spaces");
     expect(response.spaces).toEqual([spaceWithAvatar, spaceWithoutAvatar]);
     expect(response.syncing).toEqual([
       syncingSpace,
-      { ...syncingSpace, spaceId: "8".repeat(64), state: "noPeerReachable" },
+      { ...syncingSpace, spaceId: "8".repeat(64), name: null, state: "unreachable", lastAttemptMs: null },
     ]);
   });
 
   it.each([
     ["extra top-level key", { spaces: [], syncing: [], extra: true }],
     ["missing syncing", { spaces: [] }],
-    ["extra syncing key", { spaces: [], syncing: [{ ...syncingSpace, name: "Secret" }] }],
+    ["extra syncing key", { spaces: [], syncing: [{ ...syncingSpace, members: 3 }] }],
+    ["empty syncing name", { spaces: [], syncing: [{ ...syncingSpace, name: "" }] }],
+    ["missing syncing knownMembers", { spaces: [], syncing: [{ ...syncingSpace, knownMembers: undefined }] }],
+    ["negative syncing lastAttemptMs", { spaces: [], syncing: [{ ...syncingSpace, lastAttemptMs: -1 }] }],
     ["unknown syncing state", { spaces: [], syncing: [{ ...syncingSpace, state: "synced" }] }],
     ["bad syncing spaceId", { spaces: [], syncing: [{ ...syncingSpace, spaceId: "short" }] }],
     ["negative syncing sinceMs", { spaces: [], syncing: [{ ...syncingSpace, sinceMs: -1 }] }],
@@ -134,6 +143,19 @@ describe("scopedListSpaces", () => {
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedListSpaces()).rejects.toThrow();
+  });
+});
+
+describe("scopedRetrySyncingSpace and scopedRemoveSyncingSpace", () => {
+  beforeEach(() => vi.mocked(invoke).mockReset().mockResolvedValue(null));
+
+  it("send the Space id and refuse a bad one before invoking", async () => {
+    await scopedRetrySyncingSpace(SPACE_ID);
+    await scopedRemoveSyncingSpace(SPACE_ID);
+    expect(invoke).toHaveBeenNthCalledWith(1, "scoped_retry_syncing_space", { spaceId: SPACE_ID });
+    expect(invoke).toHaveBeenNthCalledWith(2, "scoped_remove_syncing_space", { spaceId: SPACE_ID });
+    await expect(scopedRemoveSyncingSpace("short")).rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 });
 

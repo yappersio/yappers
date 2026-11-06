@@ -61,7 +61,7 @@ function RequestRow({ accountId, contact }: { accountId: string; contact: Contac
   const memberNames = useKnownMemberNames();
   const acceptSnapshot = useCanonicalStore((canonical) => canonical.acceptSnapshot);
   const [busy, setBusy] = useState<"accept" | "ignore" | null>(null);
-  const name = contactDisplayName(contact, memberNames);
+  const name = contactDisplayName(contact, memberNames, messages);
 
   async function respond(action: "accept" | "ignore") {
     if (busy !== null) return;

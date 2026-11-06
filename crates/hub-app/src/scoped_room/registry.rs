@@ -697,8 +697,8 @@ pub(crate) struct ScopedRoomRuntime {
     space_directory: Mutex<Option<super::space_directory::CachedSpaceDirectory>>,
     /// ADR 0055 plan slice S37f: per Space known only from the directory,
     /// how the session runtime is getting on with it; see
-    /// [`Self::bootstrap_state`].
-    bootstraps: Mutex<BTreeMap<RoomId, super::ScopedSyncingState>>,
+    /// [`Self::bootstrap_report`].
+    bootstraps: Mutex<BTreeMap<RoomId, BootstrapReport>>,
     /// Plan slice S40: the local account's blocks as last read; see
     /// [`Self::blocks`].
     blocks: super::blocks::ScopedBlocks,
@@ -2315,9 +2315,10 @@ impl ScopedRoomRuntime {
     }
 
     /// ADR 0055 plan slice S37f: how the session runtime is getting on with
-    /// `room_id`, a Space known only from the directory; `None` when no
-    /// runtime has reported on it.
-    pub(super) fn bootstrap_state(&self, room_id: RoomId) -> Option<super::ScopedSyncingState> {
+    /// `room_id`, a Space known only from the directory, and when this device
+    /// last tried to reach a member there; `None` when no runtime has
+    /// reported on it.
+    pub(super) fn bootstrap_report(&self, room_id: RoomId) -> Option<BootstrapReport> {
         let bootstraps = self
             .bootstraps
             .lock()
@@ -2326,14 +2327,28 @@ impl ScopedRoomRuntime {
     }
 
     /// ADR 0055 plan slice S37f: replaces every reported bootstrap with
-    /// `states`, the session runtime's view after one reconcile pass; an
-    /// empty map clears them all, as the runtime does when it stops.
+    /// `states`, the session runtime's view after one reconcile pass, keeping
+    /// each Space's last attempt ([`merge_bootstrap_reports`]); an empty map
+    /// clears them all, as the runtime does when it stops.
     pub(super) fn set_bootstrap_states(&self, states: BTreeMap<RoomId, super::ScopedSyncingState>) {
+        let now_ms = super::session_runtime::current_time_ms();
         let mut bootstraps = self
             .bootstraps
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *bootstraps = states;
+        *bootstraps = merge_bootstrap_reports(&bootstraps, states, now_ms);
+    }
+
+    /// #75: the user asked to try `room_id` again at `now_ms`: its last
+    /// attempt is now. A Space no runtime reports on is left alone.
+    pub(super) fn note_bootstrap_retry(&self, room_id: RoomId, now_ms: u64) {
+        let mut bootstraps = self
+            .bootstraps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(report) = bootstraps.get_mut(&room_id) {
+            report.last_attempt_ms = Some(now_ms);
+        }
     }
 
     /// Plan slice S40: the local account's blocks (`super::blocks`).
@@ -2515,6 +2530,114 @@ fn hold_in(
         unadmitted.pop_front();
     }
     unadmitted.push_back(authority);
+}
+
+/// ADR 0055 plan slice S37f, #75: what the session runtime last reported on
+/// one Space it bootstraps, and when this device last tried to reach a member
+/// there (`None` while it never did since the runtime started).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BootstrapReport {
+    pub(super) state: super::ScopedSyncingState,
+    pub(super) last_attempt_ms: Option<u64>,
+}
+
+/// The reports after a reconcile pass reported `states` at `now_ms`: a Space
+/// that is connecting, or stopped connecting since `previous`, was last tried
+/// now; any other keeps its earlier attempt. A Space `states` leaves out is
+/// dropped.
+fn merge_bootstrap_reports(
+    previous: &BTreeMap<RoomId, BootstrapReport>,
+    states: BTreeMap<RoomId, super::ScopedSyncingState>,
+    now_ms: Option<u64>,
+) -> BTreeMap<RoomId, BootstrapReport> {
+    use super::ScopedSyncingState::Connecting;
+    states
+        .into_iter()
+        .map(|(room_id, state)| {
+            let before = previous.get(&room_id);
+            let earlier = before.and_then(|report| report.last_attempt_ms);
+            let was_trying = before.is_some_and(|report| report.state == Connecting);
+            let last_attempt_ms = if state == Connecting || was_trying {
+                now_ms.or(earlier)
+            } else {
+                earlier
+            };
+            (
+                room_id,
+                BootstrapReport {
+                    state,
+                    last_attempt_ms,
+                },
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod bootstrap_report_tests {
+    use super::*;
+    use crate::scoped_room::ScopedSyncingState::{Connecting, NoPeerReachable};
+
+    fn room(byte: u8) -> RoomId {
+        RoomId::from_bytes([byte; 32])
+    }
+
+    #[test]
+    fn a_space_keeps_the_time_it_was_last_tried() {
+        let first = merge_bootstrap_reports(
+            &BTreeMap::new(),
+            BTreeMap::from([(room(1), Connecting), (room(2), NoPeerReachable)]),
+            Some(100),
+        );
+        assert_eq!(first[&room(1)].last_attempt_ms, Some(100));
+        assert_eq!(
+            first[&room(2)].last_attempt_ms,
+            None,
+            "a Space nothing was dialed for was never tried"
+        );
+        let stopped = merge_bootstrap_reports(
+            &first,
+            BTreeMap::from([(room(1), NoPeerReachable), (room(2), NoPeerReachable)]),
+            Some(200),
+        );
+        assert_eq!(
+            stopped[&room(1)],
+            BootstrapReport {
+                state: NoPeerReachable,
+                last_attempt_ms: Some(200)
+            },
+            "the attempt ran until the runtime gave it up"
+        );
+        let later = merge_bootstrap_reports(
+            &stopped,
+            BTreeMap::from([(room(1), NoPeerReachable)]),
+            Some(900),
+        );
+        assert_eq!(later[&room(1)].last_attempt_ms, Some(200));
+        assert!(
+            !later.contains_key(&room(2)),
+            "a Space no longer reported is dropped"
+        );
+    }
+
+    #[test]
+    fn a_retry_marks_only_a_reported_space() {
+        let runtime = ScopedRoomRuntime::default();
+        runtime.bootstraps.lock().unwrap().insert(
+            room(1),
+            BootstrapReport {
+                state: NoPeerReachable,
+                last_attempt_ms: None,
+            },
+        );
+        runtime.note_bootstrap_retry(room(1), 500);
+        runtime.note_bootstrap_retry(room(2), 500);
+        assert_eq!(
+            runtime.bootstrap_report(room(1)).unwrap().last_attempt_ms,
+            Some(500)
+        );
+        assert_eq!(runtime.bootstrap_report(room(2)), None);
+    }
 }
 
 #[cfg(test)]

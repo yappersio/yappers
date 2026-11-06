@@ -12,11 +12,12 @@ use hub_core::{
     relationship_policy::{RelationshipLaneOverflowWitnessBody, RelationshipPolicyError},
     relationship_smt::RelationshipLaneFreezeOpening,
     relationship_store::StoredRelationshipLaneQuarantine,
+    wire::SparseMerkleRoot,
 };
 use hub_crypto::verify_relationship_event_signature;
 
 use crate::{
-    governance::{CompleteGovernance, DeviceGenerationState, FreezeConstraint},
+    governance::{CompleteGovernance, DeviceGenerationState, FreezeConstraint, FreezeRestatement},
     manifest_catalog::ManifestCatalog,
 };
 mod authorization;
@@ -187,6 +188,7 @@ pub struct RelationshipLaneReduction {
     governance_heads: Vec<GovernanceOpId>,
     effective_freezes: Vec<EffectiveRelationshipFreeze>,
     verified_freeze_openings: Vec<RelationshipLaneFreezeOpening>,
+    retained_freeze_openings: Vec<RelationshipLaneFreezeOpening>,
     overflow_witness: Option<RelationshipLaneOverflowWitnessBody>,
     verified_event_count: usize,
     selector_evidence_present: bool,
@@ -213,6 +215,7 @@ impl RelationshipLaneReduction {
             governance_heads,
             effective_freezes: Vec::new(),
             verified_freeze_openings: Vec::new(),
+            retained_freeze_openings: Vec::new(),
             overflow_witness: None,
             verified_event_count,
             selector_evidence_present,
@@ -267,6 +270,77 @@ impl RelationshipLaneReduction {
     #[must_use]
     pub fn verified_freeze_openings(&self) -> &[RelationshipLaneFreezeOpening] {
         &self.verified_freeze_openings
+    }
+
+    /// Openings this lane keeps as evidence without applying them: those of the peer account's
+    /// device removals that name a verified event of this lane as its head. A removed requester
+    /// device commits the acceptance lane of each of its requests, which keeps that acceptance's
+    /// consent in pair history but never freezes this lane. See
+    /// [`Self::admit_acceptor_freeze_openings`].
+    #[must_use]
+    pub fn retained_freeze_openings(&self) -> &[RelationshipLaneFreezeOpening] {
+        &self.retained_freeze_openings
+    }
+
+    /// Keeps each of `openings` that authenticates a verified event of this lane under a removal
+    /// in `requester`'s governance: `requester` is this lane's peer account, the removal is one
+    /// of its accepted removals or restatements, and the opening proves the head's
+    /// membership in that removal's relationship lane map. Grants nothing by itself: pair
+    /// history checks the same proof.
+    pub fn admit_acceptor_freeze_openings(
+        &mut self,
+        requester: &CompleteGovernance,
+        openings: &[RelationshipLaneFreezeOpening],
+    ) {
+        if requester.reduction().account_id != self.selector.peer_account {
+            return;
+        }
+        let removals: Vec<_> = requester
+            .reduction()
+            .devices
+            .iter()
+            .flat_map(|device| &device.generations)
+            .flat_map(|generation| {
+                generation.freezes.iter().chain(
+                    generation
+                        .restatements
+                        .iter()
+                        .map(|restatement| &restatement.freeze),
+                )
+            })
+            .collect();
+        for opening in openings {
+            self.retain_freeze_opening(opening, &removals);
+        }
+    }
+
+    /// Keeps `opening` when it names a verified event of this lane as its head and proves it
+    /// under one of `removals`.
+    fn retain_freeze_opening(
+        &mut self,
+        opening: &RelationshipLaneFreezeOpening,
+        removals: &[&FreezeConstraint],
+    ) {
+        let head = &opening.lane_head;
+        let proven = head.account_id == self.selector.event_account
+            && head.peer_account == self.selector.peer_account
+            && head.device_id == self.selector.device_id
+            && head.device_generation == self.selector.device_generation
+            && opening.validate_shape().is_ok()
+            && self
+                .verified_events
+                .iter()
+                .find(|event| event.unsigned.event_id == head.event_id)
+                .is_some_and(|event| head.validate_event(event).is_ok())
+            && removals.iter().any(|freeze| {
+                freeze.governance_op_id == opening.revoke_governance_op_id
+                    && opening
+                        .verify_membership_for_root(freeze.relationship_lane_map_root)
+                        .unwrap_or(false)
+            });
+        if proven && !self.retained_freeze_openings.contains(opening) {
+            self.retained_freeze_openings.push(opening.clone());
+        }
     }
 
     #[must_use]
@@ -494,6 +568,7 @@ pub fn reduce_relationship_lane(
             input.selector,
             graph,
             &generation.freezes,
+            &generation.restatements,
             input.freeze_openings,
             &mut output,
         );
@@ -531,6 +606,7 @@ fn empty_output(
         governance_heads,
         effective_freezes: Vec::new(),
         verified_freeze_openings: Vec::new(),
+        retained_freeze_openings: Vec::new(),
         overflow_witness: None,
         verified_event_count: 0,
         selector_evidence_present: false,
@@ -803,17 +879,22 @@ fn accept_common_heads(
     accept_ids(graph.complete, &prefix, output, reason);
 }
 
+/// Each of `freezes` cuts the lane at the head its own opening names. A lane that holds no
+/// opening of a removal takes the head a restatement of it names instead; an opening of the
+/// removal itself always wins, so a restatement never moves a cutoff a lane already holds.
 fn reduce_frozen(
     selector: RelationshipLaneSelector,
     graph: LaneGraph,
     freezes: &[FreezeConstraint],
+    restatements: &[FreezeRestatement],
     openings: &[RelationshipLaneFreezeOpening],
     output: &mut RelationshipLaneReduction,
 ) {
     let rejected_ids: BTreeSet<_> = output.rejected.iter().map(|item| item.event_id).collect();
-    let freeze_ids: BTreeSet<_> = freezes
+    let roots: BTreeMap<_, _> = freezes
         .iter()
-        .map(|freeze| freeze.governance_op_id)
+        .chain(restatements.iter().map(|restatement| &restatement.freeze))
+        .map(|freeze| (freeze.governance_op_id, freeze.relationship_lane_map_root))
         .collect();
     let mut by_id: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for opening in openings {
@@ -822,7 +903,7 @@ fn reduce_frozen(
             .or_default()
             .push(opening);
     }
-    if by_id.keys().any(|id| !freeze_ids.contains(id))
+    if by_id.keys().any(|id| !roots.contains_key(id))
         || by_id.values().any(|copies| copies.len() != 1)
     {
         reject_all_valid(
@@ -832,13 +913,17 @@ fn reduce_frozen(
         );
         return;
     }
+    let opening_of = |id: GovernanceOpId| by_id.get(&id).and_then(|items| items.first()).copied();
 
+    let mut used = BTreeSet::new();
     let mut selected_heads = Vec::new();
     for freeze in freezes {
-        let Some(opening) = by_id
-            .get(&freeze.governance_op_id)
-            .and_then(|items| items.first())
-        else {
+        let Some(opening) = opening_of(freeze.governance_op_id).or_else(|| {
+            restatements
+                .iter()
+                .filter(|restatement| restatement.restates.contains(&freeze.governance_op_id))
+                .find_map(|restatement| opening_of(restatement.freeze.governance_op_id))
+        }) else {
             buffer_all_valid(
                 output,
                 graph.complete,
@@ -881,12 +966,7 @@ fn reduce_frozen(
             );
             return;
         };
-        if head.validate_event(head_event).is_err()
-            || opening.validate_shape().is_err()
-            || !opening
-                .verify_membership_for_root(freeze.relationship_lane_map_root)
-                .unwrap_or(false)
-        {
+        if !opening_proves(opening, head_event, roots[&opening.revoke_governance_op_id]) {
             reject_all_valid(
                 output,
                 graph.complete,
@@ -894,8 +974,24 @@ fn reduce_frozen(
             );
             return;
         }
+        used.insert(opening.revoke_governance_op_id);
         selected_heads.push(head.event_id);
     }
+    // An opening this lane did not need -- a restatement's where the removal's own is held --
+    // stays as evidence only while it still proves its head.
+    let verified: Vec<_> = openings
+        .iter()
+        .filter(|opening| {
+            used.contains(&opening.revoke_governance_op_id)
+                || graph
+                    .complete
+                    .get(&opening.lane_head.event_id)
+                    .is_some_and(|head_event| {
+                        opening_proves(opening, head_event, roots[&opening.revoke_governance_op_id])
+                    })
+        })
+        .cloned()
+        .collect();
 
     let paths: Vec<_> = selected_heads
         .iter()
@@ -909,7 +1005,18 @@ fn reduce_frozen(
         output,
         RelationshipLaneRejectionReason::FreezeExcluded,
     );
-    output.verified_freeze_openings = openings.to_vec();
+    output.verified_freeze_openings = verified;
+}
+
+/// `opening` names `head_event` and proves it under `root`.
+fn opening_proves(
+    opening: &RelationshipLaneFreezeOpening,
+    head_event: &SignedRelationshipEvent,
+    root: SparseMerkleRoot,
+) -> bool {
+    opening.lane_head.validate_event(head_event).is_ok()
+        && opening.validate_shape().is_ok()
+        && opening.verify_membership_for_root(root).unwrap_or(false)
 }
 
 fn path_to_root(

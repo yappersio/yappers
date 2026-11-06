@@ -7,6 +7,7 @@
 // Space, voice when this device is in it. The card's 160 ms fade is the
 // hover card's.
 
+import { peekLeadFact } from "../../../../app/shell/syncingSpaceModel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
 import { CATALOG_FRAMINGS } from "../art/scenes";
@@ -21,7 +22,7 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
   const shell = messages.shell.peek;
   const text = messages.experienceLens.peek;
   const current = anchor?.getAttribute("aria-current") === "page";
-  const facts = [shell.channels(item.channelCount)];
+  const facts = [peekLeadFact(item, shell.channels, messages.shell.spaceHeader.syncing)];
   if (item.unread !== null && item.unread > 0) facts.push(shell.unread(item.unread));
   if (current) facts.push(text.here);
   else if (item.voiceLive === true) facts.push(shell.voiceHere);

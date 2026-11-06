@@ -556,6 +556,13 @@ impl PairingCatchUpError {
         Self::AccountView(Box::new(error))
     }
 
+    /// Whether a device refused part of the catch-up's document sync, which a resume meets
+    /// again until that device's state changes (0.0.1 test #80).
+    #[must_use]
+    pub fn sync_was_refused(&self) -> bool {
+        matches!(self, Self::DeviceSync(error) if error.is_refusal())
+    }
+
     pub fn history_is_unavailable(&self) -> bool {
         match self {
             Self::PeerGovernanceTargetUnavailable
@@ -586,9 +593,23 @@ impl From<DeviceCatalogError> for PairingCatchUpError {
 #[cfg(test)]
 mod tests {
     use super::PairingCatchUpError;
+    use crate::sync::{DeviceSyncErrorDetail, DeviceSyncNetworkError};
 
     #[test]
     fn missing_account_core_is_unavailable_pairing_history() {
         assert!(PairingCatchUpError::AccountCoreMissing.history_is_unavailable());
+    }
+
+    #[test]
+    fn a_refused_document_sync_is_a_refused_catch_up() {
+        let refused = PairingCatchUpError::device_sync(DeviceSyncNetworkError::RemoteError {
+            code: hub_core::wire::DeviceSyncErrorCode::PROTOCOL,
+            detail: DeviceSyncErrorDetail::Rejected,
+        });
+        assert!(refused.sync_was_refused());
+        assert!(!refused.history_is_unavailable());
+        let lost = PairingCatchUpError::device_sync(DeviceSyncNetworkError::ConnectionTimeout);
+        assert!(!lost.sync_was_refused());
+        assert!(lost.history_is_unavailable());
     }
 }

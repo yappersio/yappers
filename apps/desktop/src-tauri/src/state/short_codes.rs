@@ -152,7 +152,7 @@ fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateErro
     }
 }
 
-fn map_short_code_client_error(error: AccountShortCodeError) -> DesktopStateError {
+pub(super) fn map_short_code_client_error(error: AccountShortCodeError) -> DesktopStateError {
     map_short_code_error(DesktopShortCodeNetworkError::ShortCode(error))
 }
 
@@ -204,7 +204,9 @@ impl DesktopState {
 
     /// The running network's short-code client, once an account is ready;
     /// the `network` lock is held only while it is taken.
-    async fn short_code_client(&self) -> Result<AccountShortCodeClient, DesktopStateError> {
+    pub(super) async fn short_code_client(
+        &self,
+    ) -> Result<AccountShortCodeClient, DesktopStateError> {
         self.require_ready_account().await?;
         // SW-17: before any lock (see `open_network_content`).
         self.open_network_content().await;

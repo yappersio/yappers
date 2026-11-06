@@ -70,7 +70,19 @@ enum Check {
         after: Option<AccountId>,
         restart: bool,
     },
-    BackupPeer(AccountId, AccountId),
+    /// One recovery-list friend; `restart` asks again even within the retry wait.
+    BackupPeer {
+        local: AccountId,
+        peer: AccountId,
+        restart: bool,
+    },
+    /// A device removal committed: its lane cutoffs go to the friends whose pair documents its
+    /// commit wrote openings into (`crate::relationship_freeze_evidence`).
+    RemovalCutoffs {
+        local: AccountId,
+        removal: hub_core::ids::GovernanceOpId,
+        peers: Vec<AccountId>,
+    },
 }
 
 #[derive(Default)]
@@ -165,6 +177,32 @@ impl HubApp {
         self.queue_friend_resync(Check::Peer(local, peer));
     }
 
+    /// Queues sending the lane cutoffs of `removal`, a device removal of `local` just committed,
+    /// to `peers`, the friends whose pair documents it wrote openings into. Without a running
+    /// worker the removal's friends learn nothing from this device until it removes again.
+    pub(crate) fn schedule_removal_cutoffs(
+        &self,
+        local: AccountId,
+        removal: hub_core::ids::GovernanceOpId,
+        peers: Vec<AccountId>,
+    ) {
+        self.queue_friend_resync(Check::RemovalCutoffs {
+            local,
+            removal,
+            peers,
+        });
+    }
+
+    /// Asks recovery-list friend `peer` for a re-sync now, even within its retry wait: a device
+    /// removal waits for it ([`Self::resync_friends_before_removal`]).
+    pub(crate) fn schedule_backup_friend_resync_now(&self, local: AccountId, peer: AccountId) {
+        self.queue_friend_resync(Check::BackupPeer {
+            local,
+            peer,
+            restart: true,
+        });
+    }
+
     pub(crate) fn schedule_backup_friend_resync(&self, local: AccountId, peer: Option<AccountId>) {
         self.queue_friend_resync(peer.map_or(
             Check::Backup {
@@ -172,7 +210,11 @@ impl HubApp {
                 after: None,
                 restart: false,
             },
-            |peer| Check::BackupPeer(local, peer),
+            |peer| Check::BackupPeer {
+                local,
+                peer,
+                restart: false,
+            },
         ));
     }
 
