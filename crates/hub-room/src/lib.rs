@@ -60,7 +60,8 @@ pub use scoped_support_dependency::{
 };
 pub use scoped_support_signature::{
     ScopedSupportSignatureError, VerifiedRoomScopedOperation, VerifiedScopedSupportSignature,
-    verify_scoped_support_signature, verify_signed_before_device_removal,
+    verify_device_past_fix_provenance, verify_scoped_support_signature,
+    verify_signed_before_device_removal,
 };
 pub use scoped_writer_index::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, RoomScopedWriterFrontier, RoomScopedWriterFrontierTip,

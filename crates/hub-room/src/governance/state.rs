@@ -47,7 +47,10 @@ use std::{
 
 use hub_core::{
     governance_checkpoint::CheckpointEntry,
-    ids::{AccountId, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
+        RoomOperationId, RoomScopeId,
+    },
     room::RoomName,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
@@ -105,6 +108,9 @@ impl Member {
         self.admin || self.permissions.grants_report_moderation()
     }
 }
+
+/// A fix of a removed device's past: the device, its generation and the fix's own id.
+type DeviceFixKey = (DeviceId, u32, RoomOperationId);
 
 /// One channel's effective records of one loss for one subject: their ids
 /// and their cutoffs, intersected.
@@ -271,6 +277,9 @@ pub struct GovernanceState {
     denials: Sharded<RoomOperationId, GovernanceDenial>,
     /// Each account an effective denial names, to those denials.
     account_denials: Sharded<AccountId, BTreeSet<RoomOperationId>>,
+    /// ADR 0062 R3: each account's effective fixes of its removed devices' pasts, by (device,
+    /// generation, fix) to the position each names per chain scope.
+    device_fixes: Sharded<AccountId, BTreeMap<DeviceFixKey, BTreeMap<RoomScopeId, u64>>>,
     records: Sharded<(RoomOperationId, RoomChannelId, AccountId), LossRecords>,
     roles: Sharded<RoomOperationId, ScopedSpaceRole>,
     /// Each effective epoch, to its effective announcements.
@@ -385,6 +394,7 @@ impl GovernanceState {
             join_histories: Sharded::default(),
             denials: Sharded::default(),
             account_denials: Sharded::default(),
+            device_fixes: Sharded::default(),
             records: Sharded::default(),
             roles: Sharded::default(),
             epochs: Sharded::default(),
@@ -466,6 +476,7 @@ impl GovernanceState {
             join_histories,
             denials,
             account_denials,
+            device_fixes,
             records,
             roles,
             epochs,
@@ -541,6 +552,8 @@ mod row {
     pub(super) const PERMISSION_OVERRIDE: u8 = 40;
     // ADR 0061.
     pub(super) const PERMISSION_SYNC: u8 = 41;
+    /// ADR 0062 R3: one effective fix of a removed device's past.
+    pub(super) const DEVICE_FIX: u8 = 42;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
 }
 
@@ -683,6 +696,19 @@ impl GovernanceState {
                     .id(denial.subject_account_id.as_bytes())
                     .ids(denial.ended.iter()),
             );
+        }
+        for (account_id, fixes) in self.device_fixes.iter() {
+            for ((device_id, generation, fix_id), tops) in fixes {
+                let mut entry = CheckpointEntry::new(row::DEVICE_FIX)
+                    .id(fix_id.as_bytes())
+                    .id(account_id.as_bytes())
+                    .id(device_id.as_bytes())
+                    .u32(*generation);
+                for (scope_id, seq) in tops {
+                    entry = entry.bytes(scope_id.as_bytes()).u64(*seq);
+                }
+                push(entry);
+            }
         }
         for (role_id, role) in self.roles.iter() {
             push(
@@ -1335,6 +1361,47 @@ impl GovernanceState {
         account_id: AccountId,
     ) -> impl Iterator<Item = RoomOperationId> + '_ {
         self.bans.get(&account_id).into_iter().flatten().copied()
+    }
+
+    /// ADR 0062 R3: the highest position any effective fix of the past of `account_id`'s
+    /// removed `device_id` at `device_generation` names for its chain in `scope_id`: `None`
+    /// while no fix of that device has effect, `Some(0)` when fixes have effect but none names
+    /// the chain.
+    #[must_use]
+    pub fn device_fixed_top(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+        scope_id: RoomScopeId,
+    ) -> Option<u64> {
+        let fixes = self.device_fixes.get(&account_id)?;
+        let mut fixed = false;
+        let mut top = 0;
+        for ((device, generation, _), tops) in fixes {
+            if (*device, *generation) != (device_id, device_generation) {
+                continue;
+            }
+            fixed = true;
+            top = top.max(tops.get(&scope_id).copied().unwrap_or(0));
+        }
+        fixed.then_some(top)
+    }
+
+    /// Whether an effective fix of the past of `account_id`'s removed `device_id` at
+    /// `device_generation` exists (ADR 0062 R3).
+    #[must_use]
+    pub fn device_fixed(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> bool {
+        self.device_fixes.get(&account_id).is_some_and(|fixes| {
+            fixes.keys().any(|(device, generation, _)| {
+                (*device, *generation) == (device_id, device_generation)
+            })
+        })
     }
 
     /// The effective denial `denial_operation_id` names, if any.

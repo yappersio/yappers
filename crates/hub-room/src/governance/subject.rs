@@ -57,7 +57,10 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
-    ids::{AccountId, ChainRef, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId},
+    ids::{
+        AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
+        RoomOperationId,
+    },
     room_category::derive_room_category_id,
     room_scoped_control::{DecodedRoomScopedControlAction, RoomChannelAccessGrantee},
     room_scoped_governance::{
@@ -98,6 +101,8 @@ pub(super) enum SubjectId {
     /// ADR 0061: one target's override of a category.
     CategoryOverride(RoomCategoryId, RoomPermissionOverrideTarget),
     JoinLink(RoomOperationId),
+    /// ADR 0062 R3: the fixes of one removed device's past.
+    DevicePast(AccountId, DeviceId, u32),
     Unknown(u16, UnknownSubjectBody),
 }
 
@@ -158,6 +163,11 @@ impl SubjectId {
                 channel_id,
                 subject_account_id,
             } => Self::Record(loss_operation_id, channel_id, subject_account_id),
+            SubjectKey::DevicePast {
+                account_id,
+                device_id,
+                device_generation,
+            } => Self::DevicePast(account_id, device_id, device_generation),
             SubjectKey::Pin {
                 channel_id,
                 message_create_operation_id,
@@ -291,6 +301,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::MessageApproved(_)
         | Action::SpaceEveryonePermissionsSet(_)
         | Action::MemberPurged(_)
+        | Action::DevicePastFixed(_)
         | Action::ContentPruned(_)
         | Action::ChannelSlowModeSet(_)
         | Action::NewMemberWaitSet(_)
@@ -433,6 +444,11 @@ pub(crate) fn implied_subject_keys<'a>(
             loss_operation_id: cutoff.revocation_id,
             channel_id: channel?,
             subject_account_id: cutoff.subject_account_id,
+        }],
+        Action::DevicePastFixed(fix) => vec![SubjectKey::DevicePast {
+            account_id: fix.subject_account_id,
+            device_id: fix.device_id,
+            device_generation: fix.device_generation,
         }],
         Action::RoleDefined(_) => vec![SubjectKey::Role(operation.unsigned.operation_id)],
         Action::RoleUpdated(update) => vec![SubjectKey::Role(update.role_id)],

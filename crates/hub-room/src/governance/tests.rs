@@ -7677,6 +7677,9 @@ fn new_member_wait_counts_from_the_later_of_invite_and_acceptance() {
 #[path = "group_tests.rs"]
 mod group_tests;
 
+#[path = "device_past_tests.rs"]
+mod device_past_tests;
+
 #[path = "group_approval_tests.rs"]
 mod group_approval_tests;
 

@@ -68,6 +68,7 @@ pub enum DecodedRoomScopedControlAction {
     CategoryPermissionOverrideSet(RoomCategoryPermissionOverrideSetAction),
     ChannelPermissionSyncSet(RoomChannelPermissionSyncSetAction),
     MemberPurged(RoomMemberPurgedAction),
+    DevicePastFixed(RoomDevicePastFixedAction),
     ContentPruned(RoomContentPrunedAction),
     ChannelSlowModeSet(RoomChannelSlowModeSetAction),
     NewMemberWaitSet(RoomNewMemberWaitSetAction),
@@ -197,6 +198,9 @@ impl RoomScopedControlAction {
         body: &RoomChannelPermissionSyncSetAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_PERMISSION_SYNC_SET, body)
+    }
+    pub fn device_past_fixed(body: &RoomDevicePastFixedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::DEVICE_PAST_FIXED, body)
     }
     pub fn member_purged(body: &RoomMemberPurgedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MEMBER_PURGED, body)
@@ -526,6 +530,8 @@ impl RoomScopedControlAction {
             }
             RoomScopedControlKind::MEMBER_PURGED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MemberPurged),
+            RoomScopedControlKind::DEVICE_PAST_FIXED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::DevicePastFixed),
             RoomScopedControlKind::CONTENT_PRUNED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ContentPruned),
             RoomScopedControlKind::CHANNEL_SLOW_MODE_SET => {
@@ -667,6 +673,8 @@ pub fn decode_room_scoped_control_action(
         // the channel's readers, as its name does.
         DecodedRoomScopedControlAction::MemberPurged(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_) => public,
+        // ADR 0062 R3: a device's past fix is Space-wide; it names chains by scope id only.
+        DecodedRoomScopedControlAction::DevicePastFixed(_) => public,
         DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => channel,
         // 6e E1: a join link admits to the whole Space, so its records are

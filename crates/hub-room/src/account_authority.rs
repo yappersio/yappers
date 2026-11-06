@@ -116,6 +116,11 @@ impl AcceptedRoomAccountAuthority {
         self.removals.get(&(device_id, device_generation)).copied()
     }
 
+    /// ADR 0062: every device generation the account removed, with the instant it did.
+    pub fn removed_devices(&self) -> impl Iterator<Item = ((DeviceId, u32), u64)> + '_ {
+        self.removals.iter().map(|(device, at)| (*device, *at))
+    }
+
     #[must_use]
     pub const fn room_id(&self) -> RoomId {
         self.room_id

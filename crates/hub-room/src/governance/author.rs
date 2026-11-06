@@ -194,6 +194,11 @@ fn draft_writes(
             channel_id: in_channel()?,
             subject_account_id: cutoff.subject_account_id,
         }],
+        Action::DevicePastFixed(fix) => vec![SubjectKey::DevicePast {
+            account_id: fix.subject_account_id,
+            device_id: fix.device_id,
+            device_generation: fix.device_generation,
+        }],
         Action::RoleUpdated(update) => vec![SubjectKey::Role(update.role_id)],
         Action::RoleDeleted(deletion) => vec![SubjectKey::Role(deletion.role_id)],
         Action::RoleAssigned(assignment) => vec![SubjectKey::Assign {
@@ -606,10 +611,12 @@ pub fn acceptance_header(
     })
 }
 
-/// Whether `draft` needs no standing of its author at all: a subject's own
-/// record of its leave.
+/// Whether `draft` needs no standing of its author at all: a sibling's fix
+/// of a removed device's past (ADR 0062 R3), and a subject's own record of
+/// its leave.
 fn needs_no_standing(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> bool {
     match draft.action {
+        Action::DevicePastFixed(_) => true,
         Action::RevocationCutoff(record) => {
             let own_chains = ctx.lookup(record.revocation_id).is_some_and(|loss| {
                 matches!(

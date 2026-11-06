@@ -35,7 +35,7 @@ use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
-        RoomOperationId,
+        RoomOperationId, RoomScopeId,
     },
     limits::ROOM_WORD_FILTER_PAGES,
     room_category::derive_room_category_id,
@@ -129,6 +129,8 @@ enum Contribution {
     Accepted(AccountId),
     Epoch(RoomChannelId, Box<ScopedChannelKeyEpoch>),
     Denial(GovernanceDenial),
+    /// ADR 0062 R3: a fix of a removed device's past.
+    DeviceFix(AccountId, DeviceId, u32, BTreeMap<RoomScopeId, u64>),
     LossRecord(RecordKey, ScopedChainCutoffs),
     Statement(RecordKey, ScopedChainCutoffs),
     Role(ScopedSpaceRole),
@@ -695,6 +697,13 @@ impl Book {
                 state.channel_epochs.update(
                     *channel,
                     |epochs| keep(epochs, (epoch.epoch, id), epoch.epoch_id, add),
+                    BTreeMap::is_empty,
+                );
+            }
+            Contribution::DeviceFix(account, device, generation, tops) => {
+                state.device_fixes.update(
+                    *account,
+                    |fixes| keep(fixes, (*device, *generation, id), tops.clone(), add),
                     BTreeMap::is_empty,
                 );
             }
@@ -1407,6 +1416,18 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                     }),
                 ));
             }
+        }
+        (Action::DevicePastFixed(fix), _) if effective => {
+            given.push(Contribution::DeviceFix(
+                fix.subject_account_id,
+                fix.device_id,
+                fix.device_generation,
+                fix.tops
+                    .as_slice()
+                    .iter()
+                    .map(|top| (top.scope_id, top.author_seq))
+                    .collect(),
+            ));
         }
         (Action::Denial(denial), _) if effective => {
             let ended = match denial.grant_operation_id {

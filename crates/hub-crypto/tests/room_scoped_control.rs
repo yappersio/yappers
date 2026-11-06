@@ -427,6 +427,7 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
                 | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_)
                 | DecodedRoomScopedControlAction::MemberPurged(_)
+                | DecodedRoomScopedControlAction::DevicePastFixed(_)
                 | DecodedRoomScopedControlAction::ContentPruned(_)
                 | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
                 | DecodedRoomScopedControlAction::NewMemberWaitSet(_)

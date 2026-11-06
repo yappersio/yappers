@@ -301,6 +301,13 @@ pub enum SubjectKey {
         category_id: RoomCategoryId,
         target: RoomPermissionOverrideTarget,
     },
+    /// `DEVICE_PAST(account, device, generation)` (ADR 0062 R3): the fixes
+    /// of one removed device's past. Tag 27, odd: it changes what counts.
+    DevicePast {
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    },
     /// A subject this build does not know, including unallocated20/22.
     Unknown {
         tag: u16,
@@ -423,8 +430,20 @@ impl SubjectKey {
                 reject_zero_id(channel_id.as_bytes())?;
                 reject_zero_id(revision_operation_id.as_bytes())
             }
+            Self::DevicePast {
+                account_id,
+                device_id,
+                device_generation,
+            } => {
+                reject_zero_id(account_id.as_bytes())?;
+                reject_zero_id(device_id.as_bytes())?;
+                if *device_generation == 0 {
+                    return Err(RoomScopedGovernanceShapeError::ZeroIdentifier);
+                }
+                Ok(())
+            }
             Self::Unknown { tag, .. } => {
-                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24) {
+                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24 | 25 | 27) {
                     return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
                 }
                 Ok(())
@@ -576,6 +595,16 @@ impl Serialize for SubjectKey {
             Self::JoinLink(link_operation_id) => {
                 tuple.serialize_element(&24_u16)?;
                 tuple.serialize_element(&RawBody(link_operation_id.as_bytes()))?;
+            }
+            Self::DevicePast {
+                account_id,
+                device_id,
+                device_generation,
+            } => {
+                let bytes = postcard::to_allocvec(&(account_id, device_id, device_generation))
+                    .map_err(serde::ser::Error::custom)?;
+                tuple.serialize_element(&27_u16)?;
+                tuple.serialize_element(&RawBody(&bytes))?;
             }
             Self::Unknown { tag, body } => {
                 tuple.serialize_element(tag)?;
@@ -740,6 +769,27 @@ impl<'de> Deserialize<'de> for SubjectKey {
                             de::Error::custom("join link subject body is not an id")
                         })?;
                         SubjectKey::JoinLink(RoomOperationId::from_bytes(bytes))
+                    }
+                    27 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let (value, trailing): ((AccountId, DeviceId, u32), &[u8]) =
+                            postcard::take_from_bytes(body.as_slice())
+                                .map_err(de::Error::custom)?;
+                        if !trailing.is_empty()
+                            || postcard::to_allocvec(&value)
+                                .map_err(de::Error::custom)?
+                                .as_slice()
+                                != body.as_slice()
+                        {
+                            return Err(de::Error::custom(
+                                "device past subject body is noncanonical",
+                            ));
+                        }
+                        SubjectKey::DevicePast {
+                            account_id: value.0,
+                            device_id: value.1,
+                            device_generation: value.2,
+                        }
                     }
                     tag => {
                         let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);

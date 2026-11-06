@@ -131,6 +131,29 @@ pub fn verify_signed_before_device_removal(
     }
 }
 
+/// ADR 0062 R3: a sibling's fix of a removed device's past names a device its author's account
+/// removed, as `authority` holds the account's governance. Every other operation passes.
+pub fn verify_device_past_fix_provenance(
+    operation: &SignedRoomScopedOperation,
+    authority: &AcceptedRoomAccountAuthority,
+) -> Result<(), ScopedSupportSignatureError> {
+    let Ok(hub_core::room_scoped_control::DecodedRoomScopedControlAction::DevicePastFixed(fix)) =
+        hub_core::room_scoped_control::decode_room_scoped_control_action(operation)
+    else {
+        return Ok(());
+    };
+    if fix.subject_account_id != authority.account_id() {
+        return Err(ScopedSupportSignatureError::AccountAuthorityMismatch);
+    }
+    if authority
+        .device_removed_at(fix.device_id, fix.device_generation)
+        .is_none()
+    {
+        return Err(ScopedSupportSignatureError::DevicePastFixOfActiveDevice);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedSupportSignatureError {
     #[error("invalid scoped support record")]
@@ -151,4 +174,7 @@ pub enum ScopedSupportSignatureError {
     /// ADR 0062: signed by a removed device at or after its removal.
     #[error("operation is signed by a removed device after its removal")]
     SignedAfterDeviceRemoval,
+    /// ADR 0062 R3: a past fix names a device its account did not remove.
+    #[error("a past fix names a device its account did not remove")]
+    DevicePastFixOfActiveDevice,
 }

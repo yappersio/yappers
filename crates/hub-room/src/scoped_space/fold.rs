@@ -477,11 +477,11 @@ use hub_core::{
         decode_room_scoped_control_action, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_message_unpin_context, validate_ownership_transfer_context,
-        validate_revocation_cutoff_context, validate_role_reference_context,
-        validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        validate_device_past_fixed_context, validate_message_unpin_context,
+        validate_ownership_transfer_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
     room_scoped_governance::decode_governance_record,
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
@@ -680,6 +680,18 @@ enum Unowned {
 
 /// One Space-scope author chain: account, device and device generation.
 type SpaceChain = (AccountId, DeviceId, u32);
+
+/// One effective sibling fix of a removed device's past (ADR 0062 R3): the
+/// device's Space-scope operations in its causal past, and the top it names
+/// for each of the device's chains in channel scopes, by scope id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ScopedDeviceFix {
+    space_past: BTreeSet<RoomOperationId>,
+    tops: BTreeMap<hub_core::ids::RoomScopeId, RoomOperationId>,
+}
+
+/// Every effective fix, by the removed device it fixes and its own id.
+type DeviceFixes = BTreeMap<SpaceChain, BTreeMap<RoomOperationId, ScopedDeviceFix>>;
 
 /// Where one Space-scope operation stands (ADR 0055 plan slice S33a): its
 /// own chain position and, for every Space-scope chain its causal past
@@ -983,6 +995,7 @@ struct ScopedEnforcement {
     role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
     transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
+    device_fixes: DeviceFixes,
 }
 
 impl ScopedEnforcement {
@@ -1049,6 +1062,8 @@ pub struct ScopedSpaceState {
     /// Every effective `CHANNEL_ACCESS_REVOKED`, keyed by its own operation
     /// id (ADR 0055 plan slice S34c): a grant one names is live no more.
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
+    /// Every effective sibling fix of a removed device's past (ADR 0062 R3).
+    device_fixes: DeviceFixes,
     /// (channel, account, membership incarnation) to the set of that writer
     /// lane's device lanes that have an admitted `OPENED` (ADR 0055 plan
     /// slice S34b, owner decision 31).
@@ -1212,6 +1227,7 @@ impl ScopedSpaceState {
             channel_access_grants: BTreeMap::new(),
             shared_access_grants: BTreeMap::new(),
             access_revocations: BTreeMap::new(),
+            device_fixes: DeviceFixes::new(),
             writer_lanes: BTreeMap::new(),
             channel_key_epochs: BTreeMap::new(),
             current_channel_key_epochs: BTreeMap::new(),
@@ -2030,6 +2046,7 @@ impl ScopedSpaceState {
             role_removals: self.role_removals.clone(),
             access_revocations: self.access_revocations.clone(),
             transfers: self.transfers.clone(),
+            device_fixes: self.device_fixes.clone(),
         };
         let admitted = admitted.operations();
         self.enforced
@@ -3089,6 +3106,7 @@ fn admit_enforcing(
             role_removals: attempt.role_removals.clone(),
             access_revocations: attempt.access_revocations.clone(),
             transfers: attempt.transfers.clone(),
+            device_fixes: attempt.device_fixes.clone(),
         };
         passes.push(enforcement);
         if passes.contains(&admitted) || passes.len() == MAX_ENFORCEMENT_PASSES {
@@ -3243,13 +3261,82 @@ pub fn authorize_scoped_operation(
     if body.scope.room_id != state.room_id {
         return ScopedAuthorization::Reject(ScopedRejectReason::WrongRoom);
     }
+    // ADR 0062 R4: never dated before a parent it names, beyond the future-dated slack.
+    let floor = body
+        .created_at_ms
+        .saturating_add(crate::governance::FUTURE_DATED_MS);
+    let dated_before_parent = body
+        .causal_parents
+        .as_slice()
+        .iter()
+        .chain(body.previous_operation_id.as_ref())
+        .filter_map(|parent| state.admitted.get(parent))
+        .any(|parent| parent.unsigned.id_body.created_at_ms > floor);
+    if dated_before_parent {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ClockBeforeParent);
+    }
     match body.operation_kind {
-        RoomOperationKind::GOVERNANCE => authorize_governance(state, operation),
+        RoomOperationKind::GOVERNANCE => match authorize_governance(state, operation) {
+            ScopedAuthorization::Admit => {
+                device_past(state, operation).unwrap_or(ScopedAuthorization::Admit)
+            }
+            verdict => verdict,
+        },
         RoomOperationKind::WRITER_LANE_CONTROL => authorize_writer_lane_control(state, operation),
         RoomOperationKind::MESSAGE => authorize_message(state, operation),
         RoomOperationKind::MODERATION => authorize_moderation(state, operation),
         _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
     }
+}
+
+/// ADR 0062 R3: how the fixes of a removed author device's past judge a
+/// governance operation that would otherwise be admitted with effect:
+/// `None` while no fix of its device is known -- admitted so far or by the
+/// previous pass -- or one keeps it. A fix keeps, in the Space scope, the
+/// device's operations in its own causal past; in a channel's scope, the top
+/// it names there and what that top rests on. Never pending.
+fn device_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    if matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::DevicePastFixed(_))
+    ) {
+        return None;
+    }
+    let device = space_chain(body);
+    let fixes: Vec<&ScopedDeviceFix> = state
+        .device_fixes
+        .get(&device)
+        .into_iter()
+        .chain(state.enforced.device_fixes.get(&device))
+        .flat_map(BTreeMap::values)
+        .collect();
+    if fixes.is_empty() {
+        return None;
+    }
+    let operation_id = operation.unsigned.operation_id;
+    let kept = if body.scope.channel_id.is_none() {
+        fixes
+            .iter()
+            .any(|fix| fix.space_past.contains(&operation_id))
+    } else {
+        let scope_id = hub_core::room_scope::derive_room_scope_id(&body.scope).ok()?;
+        fixes.iter().any(|fix| {
+            fix.tops.get(&scope_id).is_some_and(|top| {
+                *top == operation_id
+                    || state
+                        .admitted
+                        .get(top)
+                        .is_some_and(|top| causal_past(state, top).contains(&operation_id))
+            })
+        })
+    };
+    (!kept).then_some(ScopedAuthorization::NoEffect(
+        ScopedRejectReason::DeviceRevoked,
+    ))
 }
 
 fn authorize_governance(
@@ -3300,6 +3387,13 @@ fn authorize_governance(
         }
     }
     match decoded {
+        DecodedRoomScopedControlAction::DevicePastFixed(_) => {
+            if validate_device_past_fixed_context(operation).is_ok() {
+                ScopedAuthorization::Admit
+            } else {
+                ScopedAuthorization::Reject(ScopedRejectReason::InvalidDevicePastFix)
+            }
+        }
         DecodedRoomScopedControlAction::SpaceCreated(_) => {
             authorize_space_created(state, operation)
         }
@@ -7893,6 +7987,30 @@ fn apply_admitted_governance(
         return;
     };
     match decoded {
+        DecodedRoomScopedControlAction::DevicePastFixed(fix) => {
+            let device = (fix.subject_account_id, fix.device_id, fix.device_generation);
+            let space_past = causal_past(state, operation)
+                .into_iter()
+                .filter(|ancestor_id| {
+                    state.admitted.get(ancestor_id).is_some_and(|ancestor| {
+                        let ancestor = &ancestor.unsigned.id_body;
+                        ancestor.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
+                            && space_chain(ancestor) == device
+                    })
+                })
+                .collect();
+            let tops = fix
+                .tops
+                .as_slice()
+                .iter()
+                .map(|top| (top.scope_id, top.operation_id))
+                .collect();
+            state
+                .device_fixes
+                .entry(device)
+                .or_default()
+                .insert(operation_id, ScopedDeviceFix { space_past, tops });
+        }
         DecodedRoomScopedControlAction::JoinLinkCreated(link) => {
             state
                 .group_links

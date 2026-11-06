@@ -577,6 +577,16 @@ pub enum ScopedRejectReason {
     InvalidReactionTarget,
     #[error("the author device forked its lane chain and no statement's tip keeps the operation")]
     Equivocation,
+    /// ADR 0062 R4: dated before a causal parent or its lane predecessor, beyond the future-dated
+    /// slack.
+    #[error("the operation is dated before a parent it names")]
+    ClockBeforeParent,
+    /// ADR 0062 R3: a removed device's record outside every fix of its past.
+    #[error("the operation's author device was removed and no fix of its past keeps it")]
+    DeviceRevoked,
+    /// ADR 0062 R3: a past fix that is not a sibling's fix of a removed device.
+    #[error("a device's past is fixed only by another active device of its account")]
+    InvalidDevicePastFix,
     #[error("ownership transfer names its own author as the new owner")]
     InvalidOwnershipTransferContext,
     #[error("only the Space owner hands over its ownership, and only once")]

@@ -540,7 +540,8 @@ fn a_future_transfer_once_due_is_judged_in_every_order() {
 }
 
 /// A fork of the transfer resting on a record that is not admitted -- one
-/// the founder's other device dated ahead -- waits for it, and takes no part
+/// the founder's other device dated ahead, and so dated ahead itself (ADR
+/// 0062 R4) -- waits, and takes no part
 /// in the race meanwhile, in either arrival order; once that record is due,
 /// the fork races as any concurrent transfer.
 #[test]
@@ -572,7 +573,8 @@ fn a_transfer_waiting_for_a_parent_does_not_race() {
     // Causal parents are a strictly ascending id set.
     let mut parents = vec![membership, waiting_id];
     parents.sort_unstable();
-    let resting = space.transfer(membership, parents, 401);
+    // ADR 0062 R4: a record is never dated before a parent it names.
+    let resting = space.transfer(membership, parents, DUE + 1);
     let legitimate_id = legitimate.unsigned.operation_id;
     let resting_id = resting.unsigned.operation_id;
     space.history.extend([legitimate, resting]);
@@ -582,7 +584,7 @@ fn a_transfer_waiting_for_a_parent_does_not_race() {
     for evaluator in [&forward, &backward] {
         assert_eq!(
             verdict(evaluator, resting_id),
-            GovernanceVerdict::Pending(GovernanceWait::Dependency)
+            GovernanceVerdict::Pending(GovernanceWait::FutureDated)
         );
         assert_eq!(
             verdict(evaluator, legitimate_id),

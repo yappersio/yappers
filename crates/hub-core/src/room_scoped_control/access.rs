@@ -119,6 +119,65 @@ pub struct RoomRevocationCutoffAction {
     pub ext: OpaqueExtensions,
 }
 
+/// The top of one chain of a removed device a sibling knew in a Space (ADR 0062 R3): the
+/// chain's scope, named by its id so a member that does not read the channel learns nothing of
+/// it, its last `author_seq` the sibling held and that operation's id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomDevicePastTop {
+    pub scope_id: RoomScopeId,
+    pub author_seq: u64,
+    pub operation_id: RoomOperationId,
+}
+
+/// `DEVICE_PAST_FIXED`, in the Space scope (ADR 0062 R3): another active device of
+/// `subject_account_id` fixes the past of its removed `device_id` at `device_generation` in this
+/// Space. Its own causal past bounds the device's Space-scope chain; `tops` bound its chains in
+/// channel scopes and writer lanes, strictly ascending by scope id. A record of the device keeps
+/// its effect only where some fix of it keeps it; several fixes combine by union.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomDevicePastFixedAction {
+    pub version: WireVersion,
+    pub subject_account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub tops: BoundedVec<RoomDevicePastTop, ROOM_DEVICE_PAST_TOPS>,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomDevicePastFixedAction {
+    /// Nonzero identifiers and generation; tops strictly ascending by scope, each with a
+    /// nonzero operation and a position of at least 1.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.subject_account_id.as_bytes() == &[0; 32]
+            || self.device_id.as_bytes() == &[0; 32]
+            || self.device_generation == 0
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        let tops = self.tops.as_slice();
+        if tops.iter().any(|top| {
+            top.author_seq == 0
+                || top.operation_id.as_bytes() == &[0; 32]
+                || top.scope_id.as_bytes() == &[0; 32]
+        }) || tops
+            .windows(2)
+            .any(|pair| pair[0].scope_id >= pair[1].scope_id)
+        {
+            return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
+        }
+        Ok(())
+    }
+
+    /// The top this fix names for the chain in `scope_id`, if any.
+    #[must_use]
+    pub fn top(&self, scope_id: RoomScopeId) -> Option<&RoomDevicePastTop> {
+        let tops = self.tops.as_slice();
+        tops.binary_search_by(|top| top.scope_id.cmp(&scope_id))
+            .ok()
+            .map(|index| &tops[index])
+    }
+}
+
 /// Whom one channel access grant names (ADR 0055 plan slice S34c, owner
 /// decision 32): one membership incarnation of a member -- its
 /// `TARGET_INVITE_ACCEPTED`, the Space genesis for the owner -- with which the

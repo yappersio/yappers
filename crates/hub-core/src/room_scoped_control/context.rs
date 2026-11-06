@@ -235,6 +235,26 @@ pub fn validate_scoped_denial_context(
     Ok(())
 }
 
+/// Binding only (ADR 0062 R3): a device's past is fixed by another device of its own account,
+/// never by the removed device itself. Does not verify that the device was removed, that the
+/// author is active, or the tops against any history.
+pub fn validate_device_past_fixed_context(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedDenialContextError> {
+    let DecodedRoomScopedControlAction::DevicePastFixed(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(RoomScopedDenialContextError::WrongAction);
+    };
+    let body = &operation.unsigned.id_body;
+    let by_fixed_device = body.author_device_id == action.device_id
+        && body.author_device_generation == action.device_generation;
+    if body.author_account_id != action.subject_account_id || by_fixed_device {
+        return Err(RoomScopedDenialContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 /// Binding only (ADR 0055 plan slice S38): an ownership transfer never names
 /// its own author as the new owner. Does not verify the device signature,
 /// that the author owns the Space at the transfer, or that the named

@@ -35,7 +35,7 @@ use crate::{
     fractional_index::OrderKey,
     ids::{
         AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, RoomCategoryId, RoomChannelId,
-        RoomId, RoomOperationId,
+        RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
@@ -44,8 +44,9 @@ use crate::{
         ROOM_CATEGORY_UPDATED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES,
         ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES, ROOM_CHANNEL_ARCHIVED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
-        ROOM_CHANNEL_UPDATED_ACTION_BYTES, ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES,
-        ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_CHANNEL_UPDATED_ACTION_BYTES, ROOM_DEVICE_PAST_FIXED_ACTION_BYTES,
+        ROOM_DEVICE_PAST_TOPS, ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
+        ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
@@ -256,7 +257,10 @@ open_kind!(
     // channel's sync with its category in its own CHANNEL_AUTHORITY scope.
     // Odd codes: they change what members may do.
     CATEGORY_PERMISSION_OVERRIDE_SET = 53,
-    CHANNEL_PERMISSION_SYNC_SET = 55
+    CHANNEL_PERMISSION_SYNC_SET = 55,
+    // ADR 0062 R3: a sibling fixes a removed device's past in SPACE_GOVERNANCE.
+    // Odd: it changes what counts.
+    DEVICE_PAST_FIXED = 57
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -371,6 +375,11 @@ canonical!(
     RoomRevocationCutoffAction,
     "room-revocation-cutoff-action-v1",
     ROOM_REVOCATION_CUTOFF_ACTION_BYTES
+);
+canonical!(
+    RoomDevicePastFixedAction,
+    "room-device-past-fixed-action-v1",
+    ROOM_DEVICE_PAST_FIXED_ACTION_BYTES
 );
 canonical!(
     RoomChannelAccessGrantedAction,

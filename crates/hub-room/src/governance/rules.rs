@@ -13,17 +13,18 @@ use hub_core::{
     ids::{AccountId, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId},
     room_category::derive_room_category_id,
     room_permissions::RoomPermissions,
-    room_scope::RoomScopeKind,
+    room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomGovernanceCheckpointAction, RoomScopedChainCutoffs, RoomScopedDenialKind,
         validate_admin_removal_context, validate_category_created_context,
         validate_channel_access_revocation_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_message_unpin_context,
-        validate_ownership_transfer_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+        validate_channel_key_epoch_context, validate_device_past_fixed_context,
+        validate_message_unpin_context, validate_ownership_transfer_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_acceptance_context,
+        validate_target_invite_cancellation_context,
     },
 };
 
@@ -2802,6 +2803,16 @@ impl<'a> Ctx<'a> {
         if record.body().created_at_ms > self.now_ms.saturating_add(FUTURE_DATED_MS) {
             return Some(GovernanceVerdict::Pending(GovernanceWait::FutureDated));
         }
+        // ADR 0062 R4: a record is never dated before a parent it names, beyond
+        // the future-dated slack: a backdated record cannot name what came
+        // after its claimed time.
+        let floor = record.body().created_at_ms.saturating_add(FUTURE_DATED_MS);
+        if record.parents().into_iter().any(|parent| {
+            self.lookup(parent)
+                .is_some_and(|parent| self.record(parent).body().created_at_ms > floor)
+        }) {
+            return Some(reject(ScopedRejectReason::ClockBeforeParent));
+        }
         // A held parent is stored, and its record in a channel may itself
         // be the one keeping it (erratum E4), so only a parent never admitted
         // makes a record wait.
@@ -2828,7 +2839,7 @@ impl<'a> Ctx<'a> {
     /// once it may, the change to its own verdict judges the race again.
     /// None of this reads a verdict the race decides.
     fn races(&self, rival: NodeId) -> bool {
-        self.gate(rival).is_none()
+        self.gate(rival).is_none() && self.device_past(rival).is_none()
     }
 
     /// A stored record's verdict (see the parent module's documentation).
@@ -2838,6 +2849,11 @@ impl<'a> Ctx<'a> {
         }
         let verdict = match self.rule(node) {
             Ok(verdict) | Err(verdict) => verdict,
+        };
+        let verdict = if verdict.is_effective() {
+            self.device_past(node).unwrap_or(verdict)
+        } else {
+            verdict
         };
         match self.cuts.suppressed(node) {
             Some(reason) if verdict.is_effective() => no_effect(reason),
@@ -2861,6 +2877,60 @@ impl<'a> Ctx<'a> {
         self.bucket(Watch::CriticalUnknown)
             .iter()
             .any(|critical| self.verdict(*critical).is_admitted())
+    }
+
+    /// ADR 0062 R3: a sibling's fix of a removed device's past. It needs no
+    /// standing; one by the removed device itself is invalid.
+    fn device_past_fixed(&self, node: NodeId) -> GovernanceVerdict {
+        if validate_device_past_fixed_context(&self.record(node).operation).is_err() {
+            return reject(ScopedRejectReason::InvalidDevicePastFix);
+        }
+        GovernanceVerdict::Effective
+    }
+
+    /// How the fixes of a removed author device's past judge a record that
+    /// would otherwise be effective (ADR 0062 R3): `None` while no fix of its
+    /// device has effect, or one keeps it. In the Space scope a fix keeps
+    /// what its own causal past holds (a fix is no loss: it takes nothing
+    /// from its account, and has no frontier); in a channel's scope, what the top it
+    /// names for that scope is or rests on. Never held: a record no fix keeps
+    /// has no effect, so nothing waits on a statement.
+    fn device_past(&self, node: NodeId) -> Option<GovernanceVerdict> {
+        let record = self.record(node);
+        if matches!(record.action, Action::DevicePastFixed(_)) {
+            return None;
+        }
+        let body = record.body();
+        let subject = SubjectId::DevicePast(
+            body.author_account_id,
+            body.author_device_id,
+            body.author_device_generation,
+        );
+        let fixes: Vec<NodeId> = self
+            .effective_of(subject)
+            .filter(|fix| *fix != node && !self.cuts.same_component(node, *fix))
+            .collect();
+        if fixes.is_empty() {
+            return None;
+        }
+        let kept = if record.channel().is_none() {
+            fixes.iter().any(|fix| self.graph.reaches(*fix, node))
+        } else {
+            let scope_id = derive_room_scope_id(&body.scope).ok()?;
+            fixes.iter().any(|fix| {
+                let Action::DevicePastFixed(action) = &self.record(*fix).action else {
+                    return false;
+                };
+                let Some(top) = action.top(scope_id) else {
+                    return false;
+                };
+                top.operation_id == record.id()
+                    || self
+                        .lookup(top.operation_id)
+                        .is_some_and(|top| self.graph.reaches(top, node))
+            })
+        };
+        (!kept).then(|| no_effect(ScopedRejectReason::DeviceRevoked))
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -3217,6 +3287,7 @@ impl<'a> Ctx<'a> {
             ),
             Action::MessageApproved(_) => self.message_approved(node),
             Action::MemberPurged(purge) => self.purged(node, purge.subject_account_id),
+            Action::DevicePastFixed(_) => Ok(self.device_past_fixed(node)),
             Action::ContentPruned(_) => self.pruned(node),
             Action::ChannelSlowModeSet(_) => {
                 self.channel_setting(node, Reason::SlowModePermissionDenied)
