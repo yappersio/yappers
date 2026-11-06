@@ -1020,6 +1020,7 @@ fn marker_appearing_after_preflight_fails_closed_before_rebuild() {
     let staged_packet = Arc::new(std::sync::Mutex::new(None));
     let staged_packet_for_hook = Arc::clone(&staged_packet);
     set_after_relationship_publication_preflight_hook(
+        &app,
         local_account,
         Box::new(move |app| {
             pair.import_sender_governance(app.store());

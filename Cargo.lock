@@ -3040,6 +3040,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hpke",
  "hub-core",
+ "hub-crypto",
  "objc2-core-foundation",
  "objc2-security",
  "postcard",
