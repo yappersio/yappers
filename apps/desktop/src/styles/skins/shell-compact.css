@@ -41,6 +41,11 @@
 /* Zoomed desktop windows retain the labelled menu's accessible name while its
  * visible trigger becomes one icon. This reserves the call and caption buttons. */
 .hub-scope-shell.hub-part-root[data-width="compact"] .shell-spaces-menu > span { display: none; }
+/* Pixel's controls stand on the dock plate's line, not the skyline's middle (#90). */
+.hub-exp-pixel .hub-scope-shell.hub-part-root .hub-scope-switcher.hub-part-root[data-presentation="menu"] {
+  align-self: flex-start;
+  margin-block-start: var(--hub-space-4);
+}
 .hub-exp-pixel .hub-scope-shell.hub-part-root .hub-scope-switcher[data-presentation="menu"] > .shell-spaces-menu {
   color: var(--pixel-plate-ink);
   background: var(--pixel-cream);
@@ -59,8 +64,8 @@
 .hub-scope-switcher[data-presentation="menu"] > .shell-spaces-menu {
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-sunken);
-  border-radius: var(--hub-radius-control);
-  min-height: calc(var(--hub-space-8) + var(--hub-space-1));
+  border-radius: var(--hub-titlebar-hit-radius, var(--hub-radius-control));
+  block-size: var(--hub-titlebar-hit, var(--hub-header-control-h));
 }
 
 /* The dock yields width before fixed nav, search, status and caption controls. */
@@ -89,8 +94,14 @@
 /* Below the desktop dock breakpoint (including zoom), the call keeps its named
  * panel button; mute and leave remain available inside that panel. */
 .hub-scope-shell.hub-part-root[data-width="compact"] {
+  /* The navigation folds into More before the call pill gives way; the pill then narrows, never
+   * below its wave and a few letters, so nothing in the middle runs under the search or the
+   * caption buttons (#90). */
+  & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-header-nav {
+    flex: 0 1 auto; min-width: 0;
+  }
   & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip) {
-    flex: 0 0 100px; min-width: 100px; max-width: 100px;
+    flex: 0 1 100px; min-width: 88px; max-width: 100px;
   }
   & .hub-scope-voice-chip.hub-part-root > .hub-scope-icon-button { display: none; }
   & .shell-spaces-menu { gap: var(--hub-space-1); padding-inline: var(--hub-space-2); }

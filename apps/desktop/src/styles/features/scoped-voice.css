@@ -599,16 +599,6 @@
   white-space: nowrap;
 }
 
-.hub-scope-voice-stage.hub-part-title:focus {
-  outline: none;
-}
-
-.hub-scope-voice-stage.hub-part-title:focus-visible {
-  border-radius: var(--hub-radius-xs);
-  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
-  outline-offset: var(--hub-focus-offset);
-}
-
 .hub-scope-voice-stage.hub-part-meta {
   display: flex;
   flex: 1 1000 0;

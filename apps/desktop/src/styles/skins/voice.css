@@ -393,9 +393,11 @@
   :root[data-hub-motion="reduced"] & { transition: none; }
 }
 
+/* A speaker's stub is the branch's own line, same weight and strength; speaking shows on the
+ * rider's ring, never as a heavier track (0.0.1 test #96). */
 .hub-exp-night .hub-scope-voice-participant.hub-part-root[data-speaking="true"] > .hub-part-branch {
   transform: none;
-  opacity: 1;
+  opacity: 0.55;
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-root:hover {

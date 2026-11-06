@@ -413,12 +413,14 @@
     inset-block-end: var(--night-line-end);
   }
 
+  /* The terminus bar is exactly a station's width, so a station at the line's end covers it
+     whole: no stub ever sticks out of the last ring (0.0.1 test #96). */
   .hub-scope-channel-list.hub-part-category:last-of-type::after {
     content: "";
     position: absolute;
-    inset-inline-start: calc(var(--night-rail-x) - 6px - var(--night-rail-w) / 2);
+    inset-inline-start: calc(var(--night-rail-x) - 6px);
     inset-block-end: calc(var(--night-line-end) - var(--night-rail-w));
-    inline-size: calc(12px + var(--night-rail-w));
+    inline-size: 12px;
     block-size: calc(2 * var(--night-rail-w));
     border-radius: var(--night-rail-w);
     background: var(--space-accent, var(--hub-accent));

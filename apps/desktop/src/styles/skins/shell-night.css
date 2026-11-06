@@ -1612,3 +1612,10 @@
   --hub-titlebar-hit-radius: var(--night-radius-nav);
   --hub-titlebar-hit-hover: var(--hub-action-ghost-bg-hover);
 }
+
+/* The channel list's ink insets, which the join-requests notice over it shares (#87). */
+.hub-exp-night {
+  --hub-channel-list-ink-start: 43px;
+  --hub-space-nav-end-offset: 3px;
+  --hub-channel-list-ink-end: 17px;
+}
