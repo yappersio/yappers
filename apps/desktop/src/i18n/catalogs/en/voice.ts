@@ -39,6 +39,8 @@ export const voiceMessages = {
   youTag: "You",
   speaking: "Speaking",
   muted: "Muted",
+  /** A card's state chip, where the room is one compact line. */
+  mutedShort: "Mic muted",
   deafened: "Deafened",
   listening: "Listening",
   linkConnecting: "Connecting\u2026",

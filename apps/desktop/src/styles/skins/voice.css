@@ -3040,11 +3040,11 @@
 /* one gap above it and the same below, over neither.                  */
 
 .hub-scope-voice-tile.hub-part-root[data-live]:is([class*="hub-exp-"] *) > .hub-part-avatar {
-  margin-block-end: var(--hub-space-2);
+  margin-block-end: var(--hub-space-3);
 }
 
 .hub-scope-voice-tile.hub-part-root[data-live]:is([class*="hub-exp-"] *) > .hub-part-live {
-  margin-block: 0 var(--hub-space-2);
+  margin-block: 0 var(--hub-space-3);
 }
 
 .hub-scope-voice-tile.hub-part-root[data-live]:is([class*="hub-exp-"] *) > .hub-part-name {
@@ -3069,6 +3069,7 @@
  * the clock end the first line. */
 .hub-scope-voice-panel.hub-part-top:is([class*="hub-exp-"] *) {
   display: grid;
+  block-size: auto;
   grid-template-areas: none;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
@@ -3096,5 +3097,85 @@
 
 .hub-scope-voice-panel:is(.hub-part-ping, .hub-part-timer):is([class*="hub-exp-"] *) {
   grid-row: 1;
+  grid-column: 3;
   margin: 0 0 0 var(--hub-space-2);
+}
+
+.hub-scope-voice-panel.hub-part-timer:is([class*="hub-exp-"] *) {
+  grid-column: 4;
+}
+
+/* Open Sky in a call: the stage header is the one surface; the heading and its actions are no
+ * pills of their own on it (out of a call, over the stage's art, they keep the concept's pills). */
+.hub-exp-sky .hub-scope-shell.hub-part-stage:not([data-sky-voice-stage])
+  .hub-scope-voice-stage:is(.hub-part-heading, .hub-part-header-actions) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* The room's compact cards, in every look (test 0.0.1 #89, #92): the avatar, the LIVE badge, the
+ * name, the state and the relayed-link chip each hold a place of their own in the card's flow;
+ * the decorations drawn around a large card (corner brackets, the corner line with its device
+ * code, the level bar) are left out, the link standing in the name's path mark. */
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root
+  > :is(.hub-part-frame, .hub-part-topline, .hub-part-level) {
+  display: none;
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root
+  > :is(.hub-part-avatar, .hub-part-live, .hub-part-name, .hub-part-state, .hub-part-relay-chip) {
+  position: relative;
+  inset: auto;
+  transform: none;
+}
+
+/* The avatar keeps room for the speaking ring a look draws outside it, above and below. */
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root > .hub-part-avatar {
+  inline-size: auto;
+  block-size: auto;
+  margin-block: 0 var(--hub-space-3);
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
+  gap: var(--hub-space-1);
+  padding-block: var(--hub-space-5);
+}
+
+/* The card's chips (its state, a relayed link) share one shape and height, on one line, with
+ * room for a Turkish dot or descender inside them. */
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root
+  > :is(.hub-part-state, .hub-part-relay-chip) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  max-inline-size: 100%;
+  min-block-size: var(--hub-control-xs);
+  margin: 0;
+  padding: var(--hub-ink-room) var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-pill);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  box-shadow: none;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
+  line-height: normal;
+  white-space: nowrap;
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root > .hub-part-state:empty {
+  display: none;
+}
+
+/* A line with nothing to say takes no row of the panel's rhythm. */
+.hub-scope-voice-panel.hub-part-line:empty:is([class*="hub-exp-"] *) {
+  display: none;
+}
+
+/* Relay's compact cards are plain: no cut corners, so no chamfer lines at two of them. */
+.hub-exp-relay :is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root {
+  --hub-cut-tr: 0px;
+  --hub-cut-bl: 0px;
 }
