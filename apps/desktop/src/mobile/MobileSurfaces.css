@@ -13,13 +13,6 @@
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-status-control { grid-column: 2; grid-row: 2; position: static; inset: auto; translate: none; align-self: center; justify-self: stretch; display: flex; align-items: center; justify-content: flex-end; gap: var(--hub-space-1); inline-size: auto; max-inline-size: 100%; block-size: 48px; min-inline-size: 48px; min-block-size: 48px; padding: 0; margin: 0; background: transparent; }
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-status-control .hub-part-presence { position: static; inset: auto; flex: none; inline-size: 10px; block-size: 10px; margin: 0; }
   :root[data-mobile-runtime] .mobile-identity-status-label { min-inline-size: 0; font: var(--hub-type-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: end; }
-  :root[data-mobile-runtime] .mobile-context-body .hub-scope-space-members.hub-part-root { min-inline-size: 0; inline-size: 100%; }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-row { align-items: center; gap: var(--hub-space-2); padding-inline: var(--hub-space-3); }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-text { position: static; transform: none; min-inline-size: 0; flex: 1; }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-name { min-inline-size: 0; margin: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-sub { margin: 0; font: var(--hub-type-caption); }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-tools { display: flex; }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-alone { margin-block: var(--hub-space-3); padding-inline: var(--hub-space-3); }
   :root[data-mobile-runtime] { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] body { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] :is(button, a, label, input, textarea, [role="button"], [role="radio"]) { -webkit-tap-highlight-color: transparent; }
@@ -107,38 +100,6 @@
     flex: none;
     align-self: center;
     white-space: nowrap;
-  }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-role-chips {
-    flex-wrap: nowrap;
-    min-inline-size: 0;
-    max-inline-size: 100%;
-  }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-role-chip {
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  :root[data-mobile-runtime] [data-mobile-role-fit] {
-    position: relative;
-    min-block-size: 48px;
-  }
-  :root[data-mobile-runtime] [data-mobile-role-fit] > .hub-part-role-chip {
-    flex: none;
-  }
-  :root[data-mobile-runtime] .mobile-member-role-probe {
-    position: absolute;
-    display: flex;
-    gap: 4px;
-    inline-size: 100%;
-    overflow: hidden;
-    visibility: hidden;
-    pointer-events: none;
-    inset-block-start: 0;
-    inset-inline-start: 0;
-  }
-  :root[data-mobile-runtime] .mobile-member-role-probe > * {
-    flex: none;
   }
   :root[data-mobile-runtime] .hub-scope-shared-item.hub-part-root {
     grid-template-columns: minmax(0, 1fr) auto;

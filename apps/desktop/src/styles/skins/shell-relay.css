@@ -1519,14 +1519,16 @@
   box-shadow: var(--hub-shadow-skins-shell-relay-3);
 }
 
+/* The stage ring keeps Relay's own weight (0.0.1 test #132 follow-up): the list ring's 2 px square
+   and glow, one small gap out, and the outer square close behind it, inside the card. */
 .hub-exp-relay .hub-scope-avatar.hub-part-ring[data-stage] {
-  inset: -9px;
-  box-shadow: var(--hub-shadow-skins-shell-relay-4);
+  inset: -5px;
+  box-shadow: var(--hub-shadow-skins-shell-relay-3);
 }
 
 .hub-exp-relay .hub-scope-avatar.hub-part-ring-outer {
   position: absolute;
-  inset: -18px;
+  inset: -10px;
   z-index: var(--hub-layer-local-raised);
   box-shadow: var(--hub-shadow-skins-shell-relay-5);
   opacity: 0;
