@@ -174,6 +174,7 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
 /** A phone overview is a directory; channel detail belongs inside the Space. */
 function MobileSpaceRow({ accountId, space }: { accountId: string; space: ScopedDashboardSpace }) {
   const { messages, localeTag } = useI18n();
+  const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const travel = useSpaceTravel();
   const prepare = usePortalPrepare(space.spaceId);
   const people = space.channels?.filter(channel => channel.channelType === "voice")
@@ -188,7 +189,7 @@ function MobileSpaceRow({ accountId, space }: { accountId: string; space: Scoped
       <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
       <span className="mobile-space-row-copy mobile-list-copy">
         <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
-        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, new Intl.NumberFormat(localeTag).format(people))}</small>}
+        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, numbers.format(people))}</small>}
       </span>
       <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
       <ChevronRight size={18} aria-hidden="true" /></span>
@@ -218,7 +219,10 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
-  const numbers = new Intl.NumberFormat(localeTag);
+  const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
+  const activityFormat = useMemo(() => new Intl.DateTimeFormat(localeTag, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  }), [localeTag]);
   const travel = useSpaceTravel();
   const prepare = usePortalPrepare(space.spaceId);
   const recent = recentScopedDashboardChannels(space.channels).slice(0, SHOWN_RECENT_CHANNELS);
@@ -229,9 +233,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
   const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
   const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
   const validActivity = at !== null && Number.isFinite(at.getTime());
-  const when = validActivity ? new Intl.DateTimeFormat(localeTag, {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-  }).format(at) : null;
+  const when = validActivity ? activityFormat.format(at) : null;
 
   return <li data-scope="spaces-dashboard" data-part="card" data-space-id={space.spaceId} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-card">
     <article aria-labelledby={`dashboard-space-${space.spaceId}`}>
@@ -310,6 +312,7 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
   localName: string | null; voice: ScopedDashboardVoiceActions;
 }) {
   const { messages, localeTag } = useI18n();
+  const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const connected = voice.connected?.spaceId === spaceId && voice.connected.channelId === channel.channelId;
   const joining = voice.busy && voice.joiningChannelId === channel.channelId;
   const nameOf = (person: ScopedDashboardParticipant) => scopedAuthor(person.accountId, {
@@ -345,8 +348,8 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
     {channel.participants.length === 0 ? <p data-type="caption">{messages.scopedSpaces.dashboardVoiceEmpty}</p> :
       people(channel.participants.slice(0, SHOWN_PARTICIPANTS))}
     {more.length > 0 && <DashboardMoreLink accountId={accountId} to={buildSpaceChannelRoute(spaceId, channel.channelId)}
-      label={`${messages.voice.participantsLabel(channel.name)}: ${messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}`}>
-      {messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}
+      label={`${messages.voice.participantsLabel(channel.name)}: ${messages.scopedSpaces.dashboardPeopleMore(numbers.format(more.length))}`}>
+      {messages.scopedSpaces.dashboardPeopleMore(numbers.format(more.length))}
     </DashboardMoreLink>}
   </li>;
 }

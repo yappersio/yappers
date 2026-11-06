@@ -34,8 +34,13 @@ import { SCOPED_SPACE_LIST_KEY, SCOPED_SPACES_DASHBOARD_KEY, scopedChannelMessag
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
-/** At most this many scenes stay pre-rendered beside the one on screen (design-system 8.6). */
-const HIDDEN_SCENES = 2;
+/**
+ * At most this many scenes stay pre-rendered beside the one on screen (design-system 8.6); none
+ * on a phone, whose memory and single core pay for every hidden scene's renders.
+ */
+function hiddenScenes(): number {
+  return isMobileRuntime() ? 0 : 2;
+}
 
 /** The Space a running portal travels to, while it covers and holds (its scene pre-renders). */
 function useTravelTarget(): string | null {
@@ -56,7 +61,7 @@ function useTravelTarget(): string | null {
  * its create and join items, deep links and direct-message cards reach the
  * create and join dialogs through `SpacesDialogsHost`.
  *
- * Besides the scene on screen, at most two scenes stay pre-rendered in
+ * Besides the scene on screen, at most two scenes (none on a phone) stay pre-rendered in
  * hidden `<Activity>`: the Space just left (instant back navigation, with
  * its scroll, draft, panel and search kept) and a portal's destination
  * while it covers and holds, so the destination is laid out when the
@@ -175,7 +180,7 @@ export function ScopedSpacesRoute({
   const hidden = [target, predecessor]
     .filter(listed)
     .filter((spaceId, index, all) => spaceId !== activeSpaceId && all.indexOf(spaceId) === index)
-    .slice(0, HIDDEN_SCENES);
+    .slice(0, hiddenScenes());
   const scenes = activeSpaceId === null ? hidden : [activeSpaceId, ...hidden];
   const sceneFor = (spaceId: string) => {
     const active = spaceId === activeSpaceId;

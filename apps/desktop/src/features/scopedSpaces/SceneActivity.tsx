@@ -13,6 +13,43 @@ export function ScenePresentation({ children }: { children: ReactNode }) {
     className={anatomyClass("space-scene", "activity-sentinel")}>{children}</div>;
 }
 
+interface SlotWatch {
+  observer: MutationObserver;
+  listeners: Set<() => void>;
+}
+
+const slotWatches = new WeakMap<Node, SlotWatch>();
+
+/**
+ * Calls `listener` after DOM changes that can move a shell slot: the shell root's tree (and its
+ * context motion) and the overlay sheets. Every mounted scene shares one observer, so a DOM
+ * change in the shell is recorded once, not once per pre-rendered scene.
+ */
+function watchShellSlots(root: HTMLElement | null, sheets: HTMLElement | null, listener: () => void) {
+  const key = root ?? sheets;
+  if (key === null) return () => undefined;
+  let watch = slotWatches.get(key);
+  if (watch === undefined) {
+    const listeners = new Set<() => void>();
+    const observer = new MutationObserver(() => {
+      for (const notify of [...listeners]) notify();
+    });
+    if (root !== null) observer.observe(root, { childList: true, subtree: true,
+      attributes: true, attributeFilter: ["data-context-motion"] });
+    if (sheets !== null) observer.observe(sheets, { childList: true, subtree: true });
+    watch = { observer, listeners };
+    slotWatches.set(key, watch);
+  }
+  const held = watch;
+  held.listeners.add(listener);
+  return () => {
+    held.listeners.delete(listener);
+    if (held.listeners.size > 0) return;
+    held.observer.disconnect();
+    slotWatches.delete(key);
+  };
+}
+
 /** Host ownership remains live outside hidden Activity; all scene effects and refs stay inside it. */
 export function SceneActivity({ identity, active, children }: { identity: string; active: boolean; children: ReactNode }) {
   const shell = useContext(RegionHostsContext);
@@ -75,15 +112,11 @@ export function SceneActivity({ identity, active, children }: { identity: string
     doc.addEventListener("scroll", remember, { capture: true, passive: true });
     doc.addEventListener("focusin", remember);
     // Shell slots move when a look or context presentation changes. Only connection identity is read here.
-    const mutations = new MutationObserver(refresh);
-    if (root !== null) mutations.observe(root, { childList: true, subtree: true,
-      attributes: true, attributeFilter: ["data-context-motion"] });
-    // Overlay context lives outside the shell tree in this already-created persistent layer.
-    const sheets = doc.getElementById(layerRootId("sheet"));
-    if (sheets !== null) mutations.observe(sheets, { childList: true, subtree: true });
+    // Overlay context lives outside the shell tree in the already-created persistent sheet layer.
+    const unwatch = watchShellSlots(root, doc.getElementById(layerRootId("sheet")), refresh);
     return () => {
       current = false;
-      mutations.disconnect();
+      unwatch();
       observer.disconnect();
       doc.removeEventListener("scroll", remember, true);
       doc.removeEventListener("focusin", remember);

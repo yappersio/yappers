@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
@@ -36,11 +36,14 @@ export const emojiGraphicsStore = cache.store;
 export const loadEmojiGraphics = cache.load;
 
 export function useEmojiGraphic(char: string): { phase: GraphicsState["phase"]; graphic: EmojiGraphic | null } {
-  const state = useStore(emojiGraphicsStore);
+  // Only this glyph's drawing and the load phase: another glyph arriving does not re-render it.
+  const hex = useMemo(() => normalizedEmojiHex(char), [char]);
+  const phase = useStore(emojiGraphicsStore, (state) => state.phase);
+  const graphic = useStore(emojiGraphicsStore, (state) => state.graphics?.get(hex) ?? null);
   useEffect(() => {
     if (char !== "" && emojiGraphicsStore.getState().phase === "idle") void loadEmojiGraphics().catch(() => undefined);
   }, [char]);
-  return { phase: state.phase, graphic: state.graphics?.get(normalizedEmojiHex(char)) ?? null };
+  return { phase, graphic };
 }
 
 /** Isolated tone/hair components have no Twemoji drawing; their labelled controls use swatches. */

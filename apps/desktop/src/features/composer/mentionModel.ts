@@ -64,22 +64,49 @@ export function mentionMatches(
   limit: number = MENTION_LIST_MAX,
 ): MentionCandidate[] {
   const needle = fold(query);
-  const ranked: { candidate: MentionCandidate; rank: number; folded: string }[] = [];
+  // Only the best `limit` are kept, in order: a keystroke in a Space of thousands sorts a handful.
+  const best: RankedCandidate[] = [];
   for (const candidate of candidates) {
-    const folded = fold(candidate.name);
+    const folded = foldedName(candidate);
     if (folded.length === 0) continue;
-    if (needle === "" || folded.startsWith(needle)) ranked.push({ candidate, rank: 0, folded });
-    else if (folded.includes(` ${needle}`)) ranked.push({ candidate, rank: 1, folded });
+    const rank = needle === "" || folded.startsWith(needle) ? 0
+      : folded.includes(` ${needle}`) ? 1 : -1;
+    if (rank < 0) continue;
+    const entry = { candidate, rank, folded };
+    if (best.length === limit && (limit === 0 || compareRanked(entry, best[limit - 1]!) >= 0)) continue;
+    let index = best.length;
+    while (index > 0 && compareRanked(entry, best[index - 1]!) < 0) index -= 1;
+    best.splice(index, 0, entry);
+    if (best.length > limit) best.pop();
   }
-  ranked.sort((left, right) => {
-    if (left.rank !== right.rank) return left.rank - right.rank;
-    const leftOnline = left.candidate.online === true ? 0 : 1;
-    const rightOnline = right.candidate.online === true ? 0 : 1;
-    if (leftOnline !== rightOnline) return leftOnline - rightOnline;
-    if (left.folded !== right.folded) return left.folded < right.folded ? -1 : 1;
-    return left.candidate.accountId < right.candidate.accountId ? -1 : 1;
-  });
-  return ranked.slice(0, limit).map((entry) => entry.candidate);
+  return best.map((entry) => entry.candidate);
+}
+
+interface RankedCandidate {
+  candidate: MentionCandidate;
+  rank: number;
+  folded: string;
+}
+
+function compareRanked(left: RankedCandidate, right: RankedCandidate): number {
+  if (left.rank !== right.rank) return left.rank - right.rank;
+  const leftOnline = left.candidate.online === true ? 0 : 1;
+  const rightOnline = right.candidate.online === true ? 0 : 1;
+  if (leftOnline !== rightOnline) return leftOnline - rightOnline;
+  if (left.folded !== right.folded) return left.folded < right.folded ? -1 : 1;
+  return left.candidate.accountId < right.candidate.accountId ? -1 : 1;
+}
+
+// A candidate's folded name, once per candidate object rather than once per keystroke.
+const foldedNames = new WeakMap<MentionCandidate, string>();
+
+function foldedName(candidate: MentionCandidate): string {
+  let folded = foldedNames.get(candidate);
+  if (folded === undefined) {
+    folded = fold(candidate.name);
+    foldedNames.set(candidate, folded);
+  }
+  return folded;
 }
 
 /**

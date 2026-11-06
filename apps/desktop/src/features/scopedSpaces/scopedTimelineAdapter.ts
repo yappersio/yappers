@@ -106,6 +106,43 @@ export function groupScopedMessages(
   return groups;
 }
 
+function sameGroup(a: ScopedMessageGroup, b: ScopedMessageGroup): boolean {
+  return a.key === b.key && a.author === b.author && a.startedAtMs === b.startedAtMs &&
+    a.messages.length === b.messages.length &&
+    a.messages.every((message, index) => message === b.messages[index]);
+}
+
+function sameTimelineGroup(a: ScopedTimelineGroup, b: ScopedTimelineGroup): boolean {
+  if (!sameGroup(a, b)) return false;
+  if (a.blocked === null || b.blocked === null) return a.blocked === b.blocked;
+  const other = b.blocked;
+  return a.blocked.length === other.length && a.blocked.every((group, index) => sameGroup(group, other[index]));
+}
+
+/**
+ * `next` with every group whose messages did not change replaced by its `previous` object
+ * (pure; `previous` itself when nothing changed), so the timeline re-renders only the groups
+ * a new message, an edit or a page actually touched.
+ */
+export function reuseScopedGroups(
+  previous: readonly ScopedTimelineGroup[],
+  next: ScopedTimelineGroup[],
+): ScopedTimelineGroup[] {
+  if (previous.length === 0) return next;
+  const byKey = new Map(previous.map((group) => [group.key, group]));
+  let changed = previous.length !== next.length;
+  const reused = next.map((group, index) => {
+    const kept = byKey.get(group.key);
+    if (kept === undefined || !sameTimelineGroup(kept, group)) {
+      changed = true;
+      return group;
+    }
+    if (kept !== previous[index]) changed = true;
+    return kept;
+  });
+  return changed ? reused : (previous as ScopedTimelineGroup[]);
+}
+
 /**
  * Whether a blocked run shows its messages: the reader showed any of them.
  * `revealed` holds message ids, so a run that grows or gains older messages

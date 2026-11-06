@@ -7,6 +7,7 @@ import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 
 import {
   groupScopedMessages,
+  reuseScopedGroups,
   scopedAttachmentCardState,
   scopedAuthor,
   scopedBlockedAuthors,
@@ -433,4 +434,36 @@ it("indexes each immutable member array once, including empty and duplicate name
     { accountId: "a", displayName: " " }, { accountId: "a", displayName: " New " },
     { accountId: "a", displayName: "Later" },
   ])]).toEqual([["a", "New"]]);
+});
+
+describe("reuseScopedGroups", () => {
+  const m1 = message("m1", PEER, BASE);
+  const m2 = message("m2", PEER, BASE + MINUTE);
+  const m3 = message("m3", LOCAL, BASE + 3 * MINUTE);
+
+  it("keeps every group object, and the list, when no message changed", () => {
+    const first = groupScopedMessages([m3, m2, m1], null, NONE_BLOCKED);
+    const again = groupScopedMessages([m3, m2, m1], null, NONE_BLOCKED);
+    expect(reuseScopedGroups(first, again)).toBe(first);
+  });
+
+  it("replaces only the groups a new or edited message touched", () => {
+    const first = groupScopedMessages([m3, m2, m1], null, NONE_BLOCKED);
+    const edited = message("m3", LOCAL, BASE + 3 * MINUTE, {
+      content: { kind: "available", text: "edited", attachments: [] },
+    });
+    const m4 = message("m4", PEER, BASE + 20 * MINUTE);
+    const next = reuseScopedGroups(first, groupScopedMessages([m4, edited, m2, m1], null, NONE_BLOCKED));
+    expect(ids(next)).toEqual([["m1", "m2"], ["m3"], ["m4"]]);
+    expect(next[0]).toBe(first[0]);
+    expect(next[1]).not.toBe(first[1]);
+    expect(next[1].messages[0]).toBe(edited);
+  });
+
+  it("does not reuse an ordinary group for a blocked run with the same messages", () => {
+    const first = groupScopedMessages([m2, m1], null, NONE_BLOCKED);
+    const next = reuseScopedGroups(first, groupScopedMessages([m2, m1], null, new Set([PEER])));
+    expect(next[0]).not.toBe(first[0]);
+    expect(next[0].blocked).not.toBeNull();
+  });
 });

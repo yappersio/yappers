@@ -258,6 +258,18 @@ function standingRank(view: MemberView): number {
   return view.roles.length > 0 ? 2 : 3;
 }
 
+const collators = new Map<string, Intl.Collator>();
+
+/** One collator per locale for the session: building one is slower than a whole sort of names. */
+function nameCollator(locale: string): Intl.Collator {
+  let collator = collators.get(locale);
+  if (collator === undefined) {
+    collator = new Intl.Collator(locale, { sensitivity: "base" });
+    collators.set(locale, collator);
+  }
+  return collator;
+}
+
 function byName(collator: Intl.Collator) {
   return (a: MemberView, b: MemberView) =>
     collator.compare(a.name, b.name) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0);
@@ -282,8 +294,7 @@ export function memberSections(
   locale: string,
   roles: readonly ScopedRoleSummary[],
 ): MemberSection[] {
-  const collator = new Intl.Collator(locale, { sensitivity: "base" });
-  const named = byName(collator);
+  const named = byName(nameCollator(locale));
   const byStanding = (a: MemberView, b: MemberView) => standingRank(a) - standingRank(b) || named(a, b);
   const bySeen = (a: MemberView, b: MemberView) =>
     (b.lastSeenMs ?? -1) - (a.lastSeenMs ?? -1) || named(a, b);

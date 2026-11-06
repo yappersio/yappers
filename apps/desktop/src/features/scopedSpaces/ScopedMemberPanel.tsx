@@ -271,7 +271,7 @@ export function ScopedMemberPanel({
     // The card lists who is here under its own title; a hoisted role's group keeps its heading.
     const here = sections.filter((section) => section.id === "online" || section.id === "role");
     return memberListItems(here, here.some((section) => section.id === "role"));
-  }, [collapsed, dialect.grouping, finding, localeTag, query, roles, views]);
+  }, [collapsed, dialect.grouping, localeTag, roles, views]);
 
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMemo(() => Date.now(), [presence, personPresenceOf]);
@@ -323,8 +323,9 @@ export function ScopedMemberPanel({
       ? "close"
       : dialect.action;
 
-  const mobileItems = useMemo(() => memberListItems(memberSections(views, "presence", localeTag, roles))
-    .filter(item => item.kind !== "head" || item.section !== "all"), [views, query, localeTag, roles]);
+  // The phone's list, built only on a phone (the desktop list above is the other one).
+  const mobileItems = useMemo(() => mobile ? memberListItems(memberSections(views, "presence", localeTag, roles))
+    .filter(item => item.kind !== "head" || item.section !== "all") : [], [mobile, views, localeTag, roles]);
   if (mobile) return <>
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
       searchComplete={!searching || search.complete}
