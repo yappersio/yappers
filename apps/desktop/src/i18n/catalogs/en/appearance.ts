@@ -63,11 +63,8 @@ export const appearanceMessages = {
   schemeLabel: "Light or dark",
   schemeLight: "Light",
   schemeDark: "Dark",
-  schemeSystem: "Match Windows",
-  schemeSystemDevice: "Device",
+  schemeSystem: "Device",
   schemeAlwaysDark: "Always dark",
-  schemeFollowsWindows: "Changes with Windows light and dark mode",
-  schemeFollowsDevice: "Changes with your device's light and dark mode",
   pairingLine: (day: string, night: string) => `${day} in light mode, ${night} in dark mode`,
   dayNightSwitch: "Different look in dark mode",
 

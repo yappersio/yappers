@@ -115,8 +115,24 @@ export function previewPhotos() {
   return Object.fromEntries([...photos(PHOTO_SPECS, 2), ...photos(REQUEST_PREVIEW_SPECS, null)]);
 }
 
+/** Who may request in the `requests=N` preview (README): the two default requests, then three more. */
+const REQUESTERS = ["sam", "aiko-copy", "noah", "riku", "hana"];
+
+/** `requests=N` in the page's address: exactly N pending friend requests (0 to 5); else the default. */
+function requestOverride() {
+  const value = new URLSearchParams(globalThis.location?.search ?? "").get("requests");
+  const count = value === null ? Number.NaN : Number(value);
+  return Number.isInteger(count) && count >= 0 && count <= REQUESTERS.length ? count : null;
+}
+
+function friendState(key) {
+  const count = requestOverride();
+  if (count === null || !REQUESTERS.includes(key)) return PEOPLE[key].friend;
+  return REQUESTERS.indexOf(key) < count ? "pending" : null;
+}
+
 function contactFor(key) {
-  const person = PEOPLE[key];
+  const person = { ...PEOPLE[key], friend: friendState(key) };
   const pending = person.friend === "pending";
   // A pending request shows what its signed request said, and the preview it carried: no card yet.
   const profile =
@@ -145,7 +161,7 @@ function contactFor(key) {
 /** The ready account's contacts: every friend, the pending request, then the blocked account. */
 export function previewContacts() {
   return Object.keys(PEOPLE)
-    .filter((key) => PEOPLE[key].friend !== null)
+    .filter((key) => friendState(key) !== null)
     .map(contactFor);
 }
 

@@ -147,7 +147,7 @@ describe("ExperiencePickerView", () => {
     const segmented = byRole(html, "radiogroup", "Light or dark");
     expect(segmented?.attrs["data-scope"]).toBe("segmented");
     expect(isChecked(html, "Light")).toBe(true);
-    expect(isChecked(html, "Match Windows")).toBe(false);
+    expect(isChecked(html, "Device")).toBe(false);
     expect(html).toContain('data-kind="choice"');
   });
 
@@ -286,7 +286,7 @@ describe("ExperiencePickerView", () => {
   it("Settings in Turkish", () => {
     const html = view(LENS_LIGHT, "settings", { locale: "tr" });
     expect(html).toContain("Koyu modda farkl\u0131 tema");
-    expect(html).toContain("Windows&#x27;a uy");
+    expect(html).toContain(">Cihaz<");
   });
 });
 

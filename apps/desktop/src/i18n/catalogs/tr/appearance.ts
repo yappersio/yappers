@@ -61,11 +61,8 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   schemeLabel: "Açık veya koyu",
   schemeLight: "Açık",
   schemeDark: "Koyu",
-  schemeSystem: "Windows'a uy",
-  schemeSystemDevice: "Cihaz",
+  schemeSystem: "Cihaz",
   schemeAlwaysDark: "Hep koyu",
-  schemeFollowsWindows: "Windows'un açık ve koyu moduyla değişir",
-  schemeFollowsDevice: "Cihazının açık ve koyu moduyla değişir",
   pairingLine: (day: string, night: string) => `Açık modda ${day}, koyu modda ${night}`,
   dayNightSwitch: "Koyu modda farklı tema",
 

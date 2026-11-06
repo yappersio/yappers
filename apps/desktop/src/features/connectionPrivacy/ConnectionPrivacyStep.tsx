@@ -4,6 +4,7 @@ import type { ConnectionPrivacy } from "../../bridge/connectionPrivacyBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { toast } from "../../shared/ui/overlay/toast";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
 import { ConnectionPrivacyCards } from "./ConnectionPrivacyCards";
@@ -28,6 +29,9 @@ export function ConnectionPrivacyStep({ onContinue, onBack }: { onContinue(): vo
     actions={<HubButton variant="primary" busy={busy} disabled={settings === null || busy} onClick={() => void continueStep()}>{messages.onboarding.continue}</HubButton>}>
     <ConnectionPrivacyCards value={value} onChange={setDraft} disabled={busy} labelledBy="connection-privacy-title" />
     <p className="connection-privacy-footer">{copy.footer}</p>
-    {error !== null && <HubButton onClick={() => void loadConnectionPrivacy()}>{messages.common.retry}</HubButton>}
+    {error !== null && (
+      <HubCallout tone="warning" title={copy.loadFailed}
+        actions={<HubButton variant="secondary" size="sm" onClick={() => void loadConnectionPrivacy()}>{messages.common.retry}</HubButton>} />
+    )}
   </OnboardingCard>;
 }

@@ -138,7 +138,7 @@ describe("NetworkSettingsView", () => {
     const html = render();
     expect(option(html, "default")).toContain("Space relays first, then Yappers relays (Europe, US).");
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Yappers sunucuları (Avrupa, ABD).",
+      "Yappers aktarma sunucuları (Avrupa, ABD).",
     );
   });
 
