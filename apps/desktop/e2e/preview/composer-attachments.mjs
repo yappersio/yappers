@@ -1,8 +1,8 @@
 // Pasted and dropped files for the preview (test round 1, wave 4, the composer lane): what
-// `stage_pasted_space_attachment`, `stage_pasted_dm_attachment`, `add_dropped_space_attachments` and
+// `stage_pasted_attachment` (by its target's kind), `add_dropped_space_attachments` and
 // `add_dropped_dm_attachments` do to a selection, over the selection maps `scoped-messages.mjs` and
 // `dm-files-backend.mjs` keep for their pickers. Like the picker's mock, no file is ever read or
-// written: a paste is measured by its base64 length, a dropped path by its last part. The refusals
+// written: a paste is measured by its byte length, a dropped path by its last part. The refusals
 // are the backend's (`composer_attachments.rs`): a stale generation, a full tray, an empty or
 // oversized paste, a path that is no absolute file.
 
@@ -16,11 +16,6 @@ function refuse(code) {
   throw { code };
 }
 
-/** The bytes a base64 text holds. */
-function decodedLength(data) {
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-  return Math.floor((data.length * 3) / 4) - padding;
-}
 
 /** A file name safe as the backend makes one (no folders, no reserved characters). */
 function cleanName(name) {
@@ -31,11 +26,33 @@ function cleanName(name) {
   return cleaned.length === 0 ? "attachment" : cleaned.slice(0, 255);
 }
 
-/** The file a pasted `data` (base64) named `fileName` becomes. */
+const uploads = new Map();
+
+/**
+ * The real command, `stage_pasted_attachment`, takes a paste in pieces: each piece's bytes as the
+ * raw body and its header (`x-yappers-paste`, base64 of JSON) naming the target, the whole size and
+ * the upload the first piece started. `stage` adds the whole paste (the arguments the mocks below
+ * read, with `size`) once its last piece came; until then a piece answers which upload it joined.
+ */
+export function stagePastedPiece(bytes, options, stage) {
+  const header = options?.headers?.["x-yappers-paste"];
+  if (typeof header !== "string") refuse("space_attachment_paste_invalid");
+  const binary = atob(header);
+  const piece = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0))));
+  const upload = piece.upload ?? crypto.randomUUID().replaceAll("-", "");
+  const received = (uploads.get(upload) ?? 0) + (bytes?.byteLength ?? 0);
+  if (received < piece.size) {
+    uploads.set(upload, received);
+    return { kind: "partial", upload };
+  }
+  uploads.delete(upload);
+  const selection = stage({ ...piece.target, base: piece.base, fileName: piece.fileName, size: received });
+  return Promise.resolve(selection).then((value) => ({ kind: "done", selection: value }));
+}
+/** The file a paste of `size` bytes named `fileName` becomes. */
 export function pastedFile(args) {
-  if (typeof args.data !== "string" || args.data.length === 0) refuse("space_attachment_paste_invalid");
-  const size = decodedLength(args.data);
-  if (size <= 0) refuse("space_attachment_paste_invalid");
+  const size = args.size;
+  if (!Number.isSafeInteger(size) || size <= 0) refuse("space_attachment_paste_invalid");
   if (size > PASTE_MAX_BYTES) refuse("space_attachment_paste_too_large");
   return { fileName: cleanName(args.fileName), sizeBytes: String(size) };
 }

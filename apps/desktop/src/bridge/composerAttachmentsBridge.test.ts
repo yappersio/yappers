@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   addDroppedAttachments,
-  bytesToBase64,
+  PASTE_PIECE_BYTES,
   stagePastedAttachment,
   type AttachmentBase,
   type FilesTarget,
@@ -38,53 +38,61 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
 });
 
-describe("bytesToBase64", () => {
-  it("is standard base64, whatever the size", () => {
-    expect(bytesToBase64(new Uint8Array())).toBe("");
-    expect(bytesToBase64(new TextEncoder().encode("png bytes"))).toBe("cG5nIGJ5dGVz");
-    // Far past one chunk: the answer still is what the platform encodes.
-    const large = Uint8Array.from({ length: 100_003 }, (_, index) => (index * 31) % 256);
-    let binary = "";
-    for (const byte of large) binary += String.fromCharCode(byte);
-    expect(bytesToBase64(large)).toBe(btoa(binary));
-    expect(Uint8Array.from(atob(bytesToBase64(large)), (character) => character.charCodeAt(0))).toEqual(large);
-  });
-});
+/** A piece's header, decoded as the backend decodes it. */
+function headerOf(call: unknown[] | undefined): Record<string, unknown> {
+  const options = call?.[2] as { headers: Record<string, string> };
+  const binary = atob(options.headers["x-yappers-paste"]!);
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0))));
+}
+
+const done = (value: unknown) => ({ kind: "done", selection: value });
+const UPLOAD = "ab".repeat(16);
 
 describe("pasted files", () => {
-  it("stages the bytes for a Space channel, starting a selection when the tray is empty", async () => {
-    vi.mocked(invoke).mockResolvedValue({ ...selection, generation: 0 });
-    const answer = await stagePastedAttachment(SPACE, null, "image.png", new TextEncoder().encode("png bytes"));
-    expect(invoke).toHaveBeenCalledWith("stage_pasted_space_attachment", {
-      spaceId: SPACE_ID,
-      channelId: CHANNEL_ID,
-      base: null,
-      fileName: "image.png",
-      data: "cG5nIGJ5dGVz",
+  it("sends a small paste as one raw piece naming the Space channel, starting a selection", async () => {
+    vi.mocked(invoke).mockResolvedValue(done({ ...selection, generation: 0 }));
+    const bytes = new TextEncoder().encode("png bytes");
+    const answer = await stagePastedAttachment(SPACE, null, "image.png", bytes);
+    const call = vi.mocked(invoke).mock.calls[0];
+    expect(call?.[0]).toBe("stage_pasted_attachment");
+    expect(call?.[1]).toEqual(bytes);
+    expect(headerOf(call)).toEqual({
+      target: { kind: "space", spaceId: SPACE_ID, channelId: CHANNEL_ID },
+      base: null, fileName: "image.png", size: 9, upload: null,
     });
     expect(answer.generation).toBe(0);
     expect(answer.files.map((file) => file.fileName)).toEqual(["image.png", "note.txt"]);
   });
 
-  it("stages the bytes for a DM, adding to the selection the tray holds", async () => {
-    vi.mocked(invoke).mockResolvedValue(selection);
-    await stagePastedAttachment(DM, BASE, "message.txt", new TextEncoder().encode("hi"));
-    expect(invoke).toHaveBeenCalledWith("stage_pasted_dm_attachment", {
-      peerAccountId: PEER_ID,
+  it("sends a large paste in pieces, each later one naming the upload the first started", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ kind: "partial", upload: UPLOAD })
+      .mockResolvedValueOnce({ kind: "partial", upload: UPLOAD })
+      .mockResolvedValueOnce(done(selection));
+    const bytes = new Uint8Array(PASTE_PIECE_BYTES * 2 + 5);
+    await stagePastedAttachment(DM, BASE, "\u00e7i\u00e7ek \u{1f338}.png", bytes);
+    const calls = vi.mocked(invoke).mock.calls;
+    expect(calls.map((call) => (call[1] as Uint8Array).length)).toEqual([PASTE_PIECE_BYTES, PASTE_PIECE_BYTES, 5]);
+    expect(calls.map((call) => headerOf(call).upload)).toEqual([null, UPLOAD, UPLOAD]);
+    expect(headerOf(calls[0])).toMatchObject({
+      target: { kind: "dm", peerAccountId: PEER_ID }, fileName: "\u00e7i\u00e7ek \u{1f338}.png", size: bytes.length,
       base: { selectionToken: SELECTION_TOKEN, generation: 2 },
-      fileName: "message.txt",
-      data: "aGk=",
     });
   });
 
   it("sends the base as its token and generation only, whatever else the caller's object holds", async () => {
-    vi.mocked(invoke).mockResolvedValue(selection);
+    vi.mocked(invoke).mockResolvedValue(done(selection));
     const wide = { ...BASE, files: [], expiresAtMs: "1" } as AttachmentBase;
     await stagePastedAttachment(DM, wide, "a.txt", new Uint8Array([1]));
-    const call = vi.mocked(invoke).mock.calls[0];
-    expect((call?.[1] as { base: unknown }).base).toEqual({ selectionToken: SELECTION_TOKEN, generation: 2 });
+    expect(headerOf(vi.mocked(invoke).mock.calls[0]).base).toEqual({ selectionToken: SELECTION_TOKEN, generation: 2 });
   });
 
+  it("refuses an answer that is no progress, or a paste the backend never finished", async () => {
+    vi.mocked(invoke).mockResolvedValue({ kind: "partial", upload: "not hex" });
+    await expect(stagePastedAttachment(DM, null, "a.txt", new Uint8Array([1, 2]))).rejects.toThrow();
+    vi.mocked(invoke).mockResolvedValue({ kind: "partial", upload: UPLOAD });
+    await expect(stagePastedAttachment(DM, null, "a.txt", new Uint8Array([1, 2]))).rejects.toThrow();
+  });
   it("refuses a malformed target or base before anything is sent", async () => {
     const bytes = new Uint8Array([1]);
     await expect(
@@ -109,7 +117,7 @@ describe("pasted files", () => {
   });
 
   it("rejects an answer that is no selection", async () => {
-    vi.mocked(invoke).mockResolvedValue({ ...selection, extra: true });
+    vi.mocked(invoke).mockResolvedValue(done({ ...selection, extra: true }));
     await expect(stagePastedAttachment(DM, null, "a.txt", new Uint8Array([1]))).rejects.toThrow();
   });
 });
