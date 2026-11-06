@@ -101,6 +101,25 @@ export function isUninitializedOnboardingStage(
 }
 
 /**
+ * Whether `stage` belongs to an onboarding whose end -- the finalization card and the handoff -- is
+ * still to play. An account that already reached the product in this window never starts one again:
+ * a snapshot that briefly shows it without its profile is not a new onboarding (0.0.1 test #117).
+ */
+export function startsOnboardingJourney(
+  stage: OnboardingStage,
+  settledAccounts: ReadonlySet<string>,
+): boolean {
+  switch (stage.kind) {
+    case "backup_resume":
+    case "backup_reveal":
+    case "profile_required":
+      return !settledAccounts.has(stage.accountId);
+    default:
+      return isUninitializedOnboardingStage(stage);
+  }
+}
+
+/**
  * The account has no display name (owner, 2026-10-22: onboarding never ends without one). While a
  * hosted recovery is still incomplete the account's own profile may yet arrive, so it waits for it.
  */

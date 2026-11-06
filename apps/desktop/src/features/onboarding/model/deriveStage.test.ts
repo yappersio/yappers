@@ -7,6 +7,7 @@ import type {
 import { createCanonicalStore } from "../../../state/canonical/canonicalStore";
 import {
   deriveOnboardingStage,
+  startsOnboardingJourney,
   type LocalOnboardingState,
 } from "./deriveStage";
 
@@ -53,6 +54,34 @@ const pairingCases: ReadonlyArray<{
     kind: "pairing_failed",
   },
 ];
+
+describe("startsOnboardingJourney", () => {
+  const none = new Set<string>();
+  const settled = new Set(["account-a"]);
+
+  it("opens a journey for every stage before the product", () => {
+    expect(startsOnboardingJourney({ kind: "entry" }, none)).toBe(true);
+    expect(startsOnboardingJourney({ kind: "import" }, none)).toBe(true);
+    expect(startsOnboardingJourney(
+      { kind: "pairing_installing", pairing: { session_id: "s", state: "installing" } }, none)).toBe(true);
+    for (const kind of ["backup_resume", "backup_reveal", "profile_required"] as const) {
+      expect(startsOnboardingJourney({ kind, accountId: "account-a" }, none)).toBe(true);
+    }
+  });
+
+  it("opens none for an account that already reached the product (0.0.1 test #117)", () => {
+    for (const kind of ["backup_resume", "backup_reveal", "profile_required"] as const) {
+      expect(startsOnboardingJourney({ kind, accountId: "account-a" }, settled)).toBe(false);
+      expect(startsOnboardingJourney({ kind, accountId: "account-b" }, settled)).toBe(true);
+    }
+  });
+
+  it("opens none outside onboarding", () => {
+    expect(startsOnboardingJourney({ kind: "startup_loading" }, none)).toBe(false);
+    expect(startsOnboardingJourney({ kind: "startup_error", code: "x" }, none)).toBe(false);
+    expect(startsOnboardingJourney({ kind: "product", accountId: "account-a" }, none)).toBe(false);
+  });
+});
 
 describe("deriveOnboardingStage", () => {
   it("keeps startup and startup failure outside product state", () => {

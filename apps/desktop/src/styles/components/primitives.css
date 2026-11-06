@@ -228,6 +228,12 @@
   place-self: center;
   animation: hub-primitive-indicator-in var(--hub-motion-control) var(--hub-ease-standard);
 }
+/* A busy button's spinner draws in the button's own text colour: the accent it uses elsewhere is
+   a primary button's fill, where it disappeared (0.0.1 test #117). */
+.hub-scope-button.hub-part-root .hub-scope-spinner.hub-part-root { color: inherit; }
+.hub-scope-button.hub-part-root .hub-scope-spinner.hub-part-track {
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+}
 .hub-scope-button.hub-part-trailing {
   display: inline-flex;
   align-items: center;

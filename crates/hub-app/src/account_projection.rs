@@ -163,7 +163,7 @@ impl HubApp {
                 .account_views()
                 .load_current_projection_source(account_id)?),
             Err(error) => {
-                tracing::debug!(
+                tracing::warn!(
                     ?error,
                     "account projection: the account view did not rebuild"
                 );

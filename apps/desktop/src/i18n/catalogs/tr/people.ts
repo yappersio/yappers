@@ -86,6 +86,7 @@ export const peopleMessages: MessageCatalog["people"] = {
     },
   },
   sendRequest: "İstek gönder",
+  requestSent: "İstek gönderildi",
   sendingRequest: "Gönderiliyor…",
   requestSources: {
     groupTitle: "Arkadaşlık istekleri",
