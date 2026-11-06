@@ -1541,9 +1541,13 @@
 
 /* Stepper (6.44; test 0.0.1 #100): one row of dots that scrolls sideways in its viewport and never
    wraps; only the current step's label shows, inline after its dot. */
+/* The viewport scrolls, so it clips: its padding is the room a current dot's ring or glow needs
+   (#112), and the matching negative margin keeps the dots on the content edge. */
 .hub-scope-stepper.hub-part-viewport {
   min-width: 0;
-  max-inline-size: 100%;
+  max-inline-size: calc(100% + var(--hub-space-3) * 2);
+  margin: calc(var(--hub-space-3) * -1);
+  padding: var(--hub-space-3);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;

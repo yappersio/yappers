@@ -44,8 +44,12 @@
   aspect-ratio: 2 / 1;
 }
 
+/* The one sentence that sells a look is never cut in onboarding (test 0.0.1 #112): it wraps as far
+   as it needs, and the cards of a row share the taller height. */
 .hub-scope-experience-picker[data-variant="onboarding"] .hub-part-description[data-truncate] {
-  -webkit-line-clamp: 2;
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
 }
 
 @container hub-picker (max-width: 399.98px) {

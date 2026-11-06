@@ -64,7 +64,6 @@ export const appearanceMessages = {
   schemeLight: "Light",
   schemeDark: "Dark",
   schemeSystem: "Device",
-  schemeAlwaysDark: "Always dark",
   pairingLine: (day: string, night: string) => `${day} in light mode, ${night} in dark mode`,
   dayNightSwitch: "Different look in dark mode",
 

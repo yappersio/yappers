@@ -488,7 +488,9 @@
    hidden word keeps its cell. */
 .hub-scope-onboarding.hub-part-word-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Three columns where a word fits whole, two in a narrow window: a recovery word is never cut
+     (test 0.0.1 #112). */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
   gap: var(--hub-space-2);
   margin: 0;
   padding: 0;
