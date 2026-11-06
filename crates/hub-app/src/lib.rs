@@ -775,6 +775,9 @@ pub struct HubApp {
     /// C25: per account, its last published view's profile operation and that profile's banner
     /// ([`Self::profile_banner`]).
     profile_banners: Mutex<account_view_publication::ProfileBanners>,
+    /// 0.0.1 test #117: per account, the last source its projection read, which serves while its
+    /// view can be neither rebuilt nor folded (`HubApp::project_account`).
+    last_projection_sources: Mutex<account_projection::LastProjectionSources>,
     profile_avatar_refs: Mutex<
         BTreeMap<
             hub_core::ids::AccountId,
@@ -945,6 +948,7 @@ impl HubApp {
             account_maintenance_idle: Mutex::new(BTreeMap::new()),
             account_core_targets: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
+            last_projection_sources: Mutex::new(BTreeMap::new()),
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
             summary_targets: device_catalog::SummaryTargetCache::default(),
             mailbox_catalog: Mutex::new(Default::default()),
