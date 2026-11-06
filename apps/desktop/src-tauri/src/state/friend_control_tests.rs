@@ -142,30 +142,22 @@ pub(super) fn assert_contact_state(state: &DesktopState, expected: &str) {
     );
 }
 
-/// CF3 removes an exactly retired pair from the live projection, while
-/// retaining the original private IGNORE authority for idempotent replay.
-pub(super) async fn assert_retired_ignored(state: &DesktopState, peer: &str, request: &str) {
+/// Test 0.0.1 #62: an ignored request is not retired; it stays on the Ignored list (where it
+/// can still be accepted or removed), and the original private IGNORE replays idempotently.
+pub(super) async fn assert_ignored_listed(state: &DesktopState, peer: &str, request: &str) {
     let peer =
         hub_core::ids::AccountId::from_bytes(super::scoped_spaces::decode_hex_32(peer).unwrap());
     let request = super::parse_request_id(request).unwrap();
     let identity = state.app.store().local_identity().unwrap().unwrap();
     assert!(
-        state
+        !state
             .app
             .store()
             .relationships()
             .peer_is_retired(identity.account_id(), peer)
             .unwrap()
     );
-    let AccountSnapshot::Ready(account) = state.snapshot().unwrap().account else {
-        panic!("friend command account should remain ready");
-    };
-    assert!(
-        serde_json::to_value(account).unwrap()["contacts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_contact_state(state, "ignored");
     let device = state.app.unlock_local_device_platform_user().await.unwrap();
     let outcome = state
         .app

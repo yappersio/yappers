@@ -781,37 +781,47 @@ async fn discard_pending_vaults(root: PendingPlatformVaultRecord, device: Initia
 #[cfg(test)]
 type AfterRelationshipPublicationPreflightHook = Box<dyn FnOnce(&HubApp) + Send + 'static>;
 
+/// The hook is process-global while tests run in parallel and share seeded accounts, so it is
+/// keyed by the app's own data directory as well as the account: another test activating the
+/// same account in its own app must neither consume it nor run it.
+#[cfg(test)]
+type AfterRelationshipPublicationPreflightSlot = (
+    std::path::PathBuf,
+    AccountId,
+    AfterRelationshipPublicationPreflightHook,
+);
+
 #[cfg(test)]
 static AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK: std::sync::OnceLock<
-    std::sync::Mutex<Option<(AccountId, AfterRelationshipPublicationPreflightHook)>>,
+    std::sync::Mutex<Vec<AfterRelationshipPublicationPreflightSlot>>,
 > = std::sync::OnceLock::new();
 
 #[cfg(test)]
 pub(crate) fn set_after_relationship_publication_preflight_hook(
+    app: &HubApp,
     account_id: AccountId,
     hook: AfterRelationshipPublicationPreflightHook,
 ) {
-    *AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK
-        .get_or_init(|| std::sync::Mutex::new(None))
+    AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
         .lock()
-        .expect("account activation test hook lock") = Some((account_id, hook));
+        .expect("account activation test hook lock")
+        .push((app.data_dir().to_path_buf(), account_id, hook));
 }
 
 #[cfg(test)]
 fn run_after_relationship_publication_preflight_hook(app: &HubApp, account_id: AccountId) {
     let hook = {
-        let mut slot = AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK
-            .get_or_init(|| std::sync::Mutex::new(None))
+        let mut slots = AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK
+            .get_or_init(|| std::sync::Mutex::new(Vec::new()))
             .lock()
             .expect("account activation test hook lock");
-        if slot
-            .as_ref()
-            .is_some_and(|(target_account, _)| *target_account == account_id)
-        {
-            slot.take().map(|(_, hook)| hook)
-        } else {
-            None
-        }
+        slots
+            .iter()
+            .position(|(data_dir, target_account, _)| {
+                *target_account == account_id && data_dir == app.data_dir()
+            })
+            .map(|position| slots.swap_remove(position).2)
     };
     if let Some(hook) = hook {
         hook(app);

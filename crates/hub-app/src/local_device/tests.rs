@@ -379,6 +379,7 @@ fn device_unlock_does_not_repeat_account_activation() {
     let activation_count = Arc::new(AtomicUsize::new(0));
     let hook_count = Arc::clone(&activation_count);
     set_after_relationship_publication_preflight_hook(
+        &app,
         identity.account_id(),
         Box::new(move |_| {
             hook_count.fetch_add(1, Ordering::SeqCst);

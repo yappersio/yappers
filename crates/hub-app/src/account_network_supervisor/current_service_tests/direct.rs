@@ -111,7 +111,10 @@ async fn offline_request_and_acceptance(authority_delay: Duration) {
     .unwrap()
     .unwrap();
     // The friend is offline, so the request is held by its mailbox at once.
-    assert_eq!(requested.delivery.path, FriendDeliveryPath::MailboxSubmitted);
+    assert_eq!(
+        requested.delivery.path,
+        FriendDeliveryPath::MailboxSubmitted
+    );
     assert!(
         alice
             .store()
