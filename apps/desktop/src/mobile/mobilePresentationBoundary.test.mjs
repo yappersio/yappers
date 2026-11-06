@@ -12,6 +12,8 @@ const primitives = new Set([
   "features/calls/CallStrip.tsx",
   "features/dock/FolderArt.tsx",
   "features/profile/ProfileBannerArt.tsx",
+  // The motion benchmark's host renders nothing; both shells lend it their navigation.
+  "features/perfDiagnostics/PerfTourHost.tsx",
 ]);
 function files(folder) {
   return readdirSync(folder).flatMap(name => {
