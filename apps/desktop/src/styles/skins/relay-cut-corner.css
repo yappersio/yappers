@@ -21,6 +21,11 @@
   --hub-cut-bl: 0px;
   --_line: var(--hub-line-default);
 }
+/* A notice is framed by the ring alone, in its tone's line (styles/components/primitives.css). */
+.hub-exp-relay .hub-scope-callout.hub-part-root {
+  --_line: var(--_callout-line);
+  box-shadow: none;
+}
 .hub-exp-relay .workspace-material {
   /* The feature layer owns neutral/focused colours; do not reset them here. */
   --_line-w: var(--hub-line-width);

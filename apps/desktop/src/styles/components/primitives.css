@@ -1454,25 +1454,39 @@
   gap: var(--hub-space-1);
 }
 
-/* Callout (6.38) */
+/* Callout (6.38): the one notice. It sits on its container's content edges, framed like the card
+   it sits in (the card's radius; the cut-corner and pixel looks frame it as their cards in
+   styles/skins), a full border on a tinted fill. Title and body keep the settings row's rhythm: a
+   row title, a caption, one fixed gap. Info is quiet (a sunken fill, secondary ink); only warning
+   and danger take a colour. */
 .hub-scope-callout.hub-part-root {
+  --_callout-line: var(--hub-line-default);
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: var(--hub-space-2) var(--hub-space-3);
+  gap: var(--hub-space-1) var(--hub-space-3);
+  margin: 0;
   padding: var(--hub-space-3) var(--hub-space-4);
-  border-radius: var(--hub-radius-md);
-  background: var(--hub-info-soft);
-  color: var(--hub-info-ink);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-sunken);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--_callout-line);
+  color: var(--hub-text-secondary);
 }
-.hub-scope-callout.hub-part-root[data-tone="positive"] { background: var(--hub-positive-soft); color: var(--hub-positive-ink); }
-.hub-scope-callout.hub-part-root[data-tone="warning"] { background: var(--hub-warning-soft); color: var(--hub-warning-ink); }
-.hub-scope-callout.hub-part-root[data-tone="danger"] { background: var(--hub-danger-soft); color: var(--hub-danger-ink); }
-.hub-scope-callout.hub-part-root[data-tone="neutral"] { background: var(--hub-surface-sunken); color: var(--hub-text-secondary); }
-.hub-scope-callout.hub-part-icon { display: grid; place-items: center; }
-.hub-scope-callout.hub-part-title { grid-column: 2; color: inherit; }
-.hub-scope-callout.hub-part-body { grid-column: 2; }
-.hub-scope-callout.hub-part-actions { grid-column: 2; display: flex; gap: var(--hub-space-2); }
+.hub-scope-callout.hub-part-root[data-icon] { grid-template-columns: auto minmax(0, 1fr); }
+.hub-scope-callout.hub-part-root[data-tone="accent"] { --_callout-line: color-mix(in srgb, var(--hub-accent-primary) 45%, transparent); }
+.hub-scope-callout.hub-part-root[data-tone="positive"] { --_callout-line: color-mix(in srgb, var(--hub-positive) 45%, transparent); background: var(--hub-positive-soft); color: var(--hub-positive-ink); }
+.hub-scope-callout.hub-part-root[data-tone="warning"] { --_callout-line: color-mix(in srgb, var(--hub-warning) 55%, transparent); background: var(--hub-warning-soft); color: var(--hub-warning-ink); }
+.hub-scope-callout.hub-part-root[data-tone="danger"] { --_callout-line: color-mix(in srgb, var(--hub-danger) 55%, transparent); background: var(--hub-danger-soft); color: var(--hub-danger-ink); }
+.hub-scope-callout.hub-part-icon { display: grid; place-items: center; color: inherit; }
+.hub-scope-callout.hub-part-root[data-tone="info"] > .hub-part-icon { color: var(--hub-text-muted); }
+.hub-scope-callout.hub-part-title { margin: 0; color: inherit; overflow-wrap: anywhere; }
+.hub-scope-callout.hub-part-root[data-tone="info"] > .hub-part-title { color: var(--hub-text-primary); }
+.hub-scope-callout:is(.hub-part-title, .hub-part-body, .hub-part-actions) { grid-column: -2 / -1; }
+.hub-scope-callout.hub-part-body { margin: 0; color: inherit; }
+.hub-scope-callout.hub-part-body > * { margin: 0; }
+/* An outcome with its own button (Retry, Finish import) keeps the button on the text's line. */
+.hub-scope-callout.hub-part-body:has(> :is(.hub-scope-button, button)) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hub-space-1) var(--hub-space-2); }
+.hub-scope-callout.hub-part-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); margin-block-start: var(--hub-space-1); }
 
 /* Status (6.39): the label is a stack sized by the widest label of its set;
    the active one crossfades in. */
@@ -1835,7 +1849,6 @@
 .hub-scope-field.hub-part-label,
 .hub-scope-radio-group:is(.hub-part-label, .hub-part-item-label),
 .hub-scope-kbd.hub-part-key,
-.hub-scope-callout.hub-part-title,
 .hub-scope-empty-state.hub-part-title,
 .hub-scope-stepper.hub-part-label,
 :where(.hub-scope-disclosure.hub-part-trigger) > [data-type="body"] {
@@ -1857,7 +1870,6 @@
 .hub-scope-list-row:is(.hub-part-label, .hub-part-meta),
 .hub-scope-field.hub-part-label,
 .hub-scope-radio-group.hub-part-item-label,
-.hub-scope-callout.hub-part-title,
 .hub-scope-empty-state.hub-part-title,
 .hub-scope-stepper.hub-part-label,
 :where(.hub-scope-disclosure.hub-part-trigger) > [data-type="body"] {

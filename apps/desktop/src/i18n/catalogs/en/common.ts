@@ -54,7 +54,7 @@ export const commonMessages = {
     },
     contribution: {
       label: "What are copies?",
-      text: "Your device keeps encrypted copies of Space files you open and passes them on to other members, so files still open when their sender is offline.",
+      text: "Your device keeps encrypted copies of Space files you open and passes them on to other members, so files still open when their sender is offline. Direct-message files are never passed on.",
     },
     privateMode: {
       label: "What is private mode?",
