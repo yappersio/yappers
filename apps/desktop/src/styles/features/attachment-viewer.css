@@ -653,6 +653,8 @@
   border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
 }
 .hub-scope-inline-attachment.hub-part-root[data-kind="audio"] { block-size: 156px; }
+/* A failed preview gives its box up: the file card stands alone (#69). */
+.hub-scope-inline-attachment.hub-part-root[data-failed] { block-size: auto; }
 .hub-scope-inline-attachment.hub-part-body {
   display: flex;
   flex-direction: column;
@@ -660,13 +662,16 @@
   gap: var(--hub-space-2);
   block-size: 100%;
 }
+/* A loading preview's slot: a framed well the size of the picture to come. */
 .hub-scope-inline-attachment.hub-part-placeholder {
   display: grid;
   flex: 1;
   min-block-size: 0;
   place-items: center;
   border-radius: inherit;
-  background: var(--hub-surface-reading-solid);
+  background: var(--hub-surface-sunken);
+  outline: var(--hub-line-width) solid var(--hub-line-subtle);
+  outline-offset: calc(-1 * var(--hub-line-width));
   color: var(--hub-text-tertiary);
 }
 .hub-scope-inline-attachment.hub-part-placeholder > svg { inline-size: 32px; block-size: 32px; }

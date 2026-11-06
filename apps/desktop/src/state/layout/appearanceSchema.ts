@@ -5,12 +5,11 @@ import {
   UI_LAYOUT_MAX_RADIUS,
 } from "./limits";
 
-export type AppearanceFrameTint = "neutral" | "accent";
 export type AppearanceBubbleSurface = "neutral" | "soft" | "accent";
 
 export type AppearanceBackground =
   | { kind: "none" }
-  | { kind: "safe-color"; token: "canvas" | "muted" | "accent" }
+  | { kind: "safe-color"; token: "accent" }
   | {
       kind: "managed-image";
       assetId: string;
@@ -22,11 +21,12 @@ export type AppearanceBackground =
       tint: "none" | "dark" | "light";
     };
 
+/**
+ * How a chat draws in a Workspace window (the Canvas): its background and its
+ * bubbles. Every other chat view draws the look's own style.
+ */
 export interface AppearanceConfig {
   background: AppearanceBackground;
-  frameStrength: number;
-  frameTint: AppearanceFrameTint;
-  panelRadius: number;
   incomingBubbleSurface: AppearanceBubbleSurface;
   outgoingBubbleSurface: AppearanceBubbleSurface;
   bubbleRadius: number;
@@ -36,15 +36,13 @@ export type AppearanceOverrides = Partial<AppearanceConfig>;
 
 const APPEARANCE_KEYS = [
   "background",
-  "frameStrength",
-  "frameTint",
-  "panelRadius",
   "incomingBubbleSurface",
   "outgoingBubbleSurface",
   "bubbleRadius",
 ] as const;
 
-export type MessagesAppearanceTarget = { scope: "defaults" | "classic"; accountId: string };
+/** `canvas`: the layer every chat window of the Workspaces shows. */
+export type MessagesAppearanceTarget = { scope: "defaults" | "canvas"; accountId: string };
 export function sameMessagesAppearanceTarget(current: MessagesAppearanceTarget, next: MessagesAppearanceTarget): boolean {
   return current.scope === next.scope && current.accountId === next.accountId;
 }
@@ -52,9 +50,6 @@ export function sameMessagesAppearanceTarget(current: MessagesAppearanceTarget, 
 export function createDefaultAppearance(): AppearanceConfig {
   return {
     background: { kind: "none" },
-    frameStrength: 0.35,
-    frameTint: "neutral",
-    panelRadius: 16,
     // Plain rows by default, as in Spaces and every concept (design-system
     // 10.9); bubbles only when the reader picks them.
     incomingBubbleSurface: "neutral",
@@ -102,20 +97,9 @@ export function parseAppearance(
     if (background === null) return null;
     result.background = background;
   }
-  for (const [key, min, max] of [
-    ["frameStrength", 0, 1],
-    ["panelRadius", 0, UI_LAYOUT_MAX_RADIUS],
-    ["bubbleRadius", 0, UI_LAYOUT_MAX_RADIUS],
-  ] as const) {
-    const value = input[key];
-    if (value !== undefined) {
-      if (!isBoundedNumber(value, min, max)) return null;
-      result[key] = value;
-    }
-  }
-  if (input.frameTint !== undefined) {
-    if (input.frameTint !== "neutral" && input.frameTint !== "accent") return null;
-    result.frameTint = input.frameTint;
+  if (input.bubbleRadius !== undefined) {
+    if (!isBoundedNumber(input.bubbleRadius, 0, UI_LAYOUT_MAX_RADIUS)) return null;
+    result.bubbleRadius = input.bubbleRadius;
   }
   for (const key of ["incomingBubbleSurface", "outgoingBubbleSurface"] as const) {
     const value = input[key];
@@ -140,9 +124,7 @@ function parseBackground(
   if (
     hasOnlyKeys(input, ["kind", "token"]) &&
     input.kind === "safe-color" &&
-    (input.token === "canvas" ||
-      input.token === "muted" ||
-      input.token === "accent")
+    input.token === "accent"
   ) {
     return { kind: "safe-color", token: input.token };
   }

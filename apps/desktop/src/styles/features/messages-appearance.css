@@ -1,68 +1,41 @@
 /*
- * Per-view appearance of Messages (design-system 10.9): the view's
- * background (a colour or the imported picture), the reading plate over it
- * (material, surface opacity, frame strength and tint, radius), and the
- * appearance inspector in the context column. The picture's blur is always
- * baked (ManagedBackgroundLayer); nothing here filters live. Imported into
+ * The chat appearance of the Workspace windows (design-system 10.9): a chat
+ * window's background (a colour or the imported picture) behind its chat,
+ * and the appearance inspector in the context column. The bubbles are in
+ * messages-conversation.css. The picture's blur is always baked
+ * (ManagedBackgroundLayer); nothing here filters live. Imported into
  * hub.features by styles/imports/p6.css.
  */
 
 /* ------------------------------------------------------------------------------------------ */
-/* its panels -- carries its own resolved attributes and inline variables, and each derives    */
-/* its values from its own, so the nearest surface always wins.                                */
+/* A chat window's surface: the chat over its background, which shows through the chat's own   */
+/* fills.                                                                                      */
 
-[data-appearance-background] {
+.hub-scope-canvas-chat.hub-part-root {
   --messages-fill: transparent;
-}
-
-[data-appearance-background="canvas"] {
-  --messages-fill: var(--hub-bg-window);
-}
-
-[data-appearance-background="muted"] {
-  --messages-fill: var(--hub-surface-sunken);
-}
-
-[data-appearance-background="accent"] {
-  --messages-fill: var(--messages-accent-fill, var(--hub-accent-soft));
-}
-
-/* One look-owned panel fill. Legacy per-view opacity/material values still
- * round-trip in the stored UI document, but cannot bypass this uniform readable fill. */
-[data-appearance-background] {
-  --messages-plate: var(--hub-surface-reading);
-  --messages-plate-rim: var(--hub-rim);
-}
-
-[data-appearance-frame-tint] {
-  --messages-frame-color: var(--hub-line-default);
-  --messages-frame: color-mix(in srgb, var(--messages-frame-color) var(--messages-frame-strength-percent, 35%), transparent);
-}
-
-[data-appearance-frame-tint="accent"] {
-  --messages-frame-color: var(--hub-accent);
-}
-
-.hub-scope-messages-surface.hub-part-root {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 0;
   background: var(--messages-fill);
 }
 
-/*
- * The reading plate of the classic view: only over a background, so a plain
- * view reads exactly like a Space's channel. Inset so the background frames it.
- */
-.hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) {
-  padding: var(--hub-space-3);
+.hub-scope-canvas-chat.hub-part-root > :not(.hub-scope-messages-background) {
+  position: relative;
+  min-block-size: 0;
 }
 
-.hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
-  > .hub-scope-messages-conversation {
-  border-radius: var(--messages-plate-radius, var(--messages-panel-radius, var(--hub-radius-panel)));
-  background: var(--messages-plate);
-  outline: var(--hub-line-width) solid var(--messages-frame);
-  outline-offset: calc(-1 * var(--hub-line-width));
-  box-shadow: var(--messages-plate-rim);
-  clip-path: var(--messages-plate-clip, none);
+/* The accent fill: the look's accent washed into the reading surface, strong enough to read as
+   a colour in every look. */
+.hub-scope-canvas-chat.hub-part-root[data-appearance-background="accent"] {
+  --messages-fill: color-mix(in srgb, var(--hub-accent) 22%, var(--hub-surface-reading-solid));
+}
+
+.hub-scope-canvas-chat.hub-part-root:not([data-appearance-background="none"])
+  > :not(.hub-scope-messages-background) {
+  background: transparent;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -149,6 +122,7 @@
 .hub-scope-messages-appearance.hub-part-root {
   display: grid;
   grid-template-rows: auto auto auto;
+  align-content: start;
   min-width: 0;
 }
 

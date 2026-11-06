@@ -159,7 +159,7 @@ describe("account-scoped layout store", () => {
     expect(store.getState().getManagedAssetProtection("account-a")).toBeNull();
     await store.getState().hydrate("account-a");
     await store.getState().commitAppearance(
-      { scope: "classic", accountId: "account-a" },
+      { scope: "canvas", accountId: "account-a" },
       {
         ...createDefaultAppearance(),
         background: managedBackground("current"),
@@ -204,7 +204,7 @@ describe("account-scoped layout store", () => {
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
     await store.getState().commitAppearance(
-      { scope: "classic", accountId: "account-a" },
+      { scope: "canvas", accountId: "account-a" },
       {
         ...createDefaultAppearance(),
         background: managedBackground("current"),
@@ -212,7 +212,7 @@ describe("account-scoped layout store", () => {
     );
     storage.failNextReplacement = true;
     const failure = await store.getState().commitAppearance(
-      { scope: "classic", accountId: "account-a" },
+      { scope: "canvas", accountId: "account-a" },
       {
         ...createDefaultAppearance(),
         background: managedBackground("pending"),
@@ -478,10 +478,10 @@ describe("account-scoped layout store", () => {
       .rememberClassicAccount("peer-a");
     await writeStarted.promise;
     const appearance = store.getState().commitAppearance(
-      { scope: "classic", accountId: "account-a" },
+      { scope: "canvas", accountId: "account-a" },
       {
         ...createDefaultAppearance(),
-        frameTint: "accent",
+        outgoingBubbleSurface: "accent",
       },
     );
     releaseWrite.resolve();
@@ -505,27 +505,27 @@ describe("account-scoped layout store", () => {
     });
     await expect(
       store.getState().commitAppearance(
-        { scope: "classic", accountId: "account-a" },
+        { scope: "canvas", accountId: "account-a" },
         {
           ...createDefaultAppearance(),
-          frameTint: "accent",
+          outgoingBubbleSurface: "accent",
         },
       ),
     ).resolves.toEqual({ status: "committed" });
   });
 
-  it("commits canonical full appearance layers for Classic and defaults", async () => {
+  it("commits canonical full appearance layers for the Canvas and defaults", async () => {
     const store = createUiLayoutStore(createMemoryStorage());
     await store.getState().hydrate("account-a");
     await store.getState().rememberClassicAccount("peer-a");
     const appearance = {
       ...createDefaultAppearance(),
-      frameTint: "accent" as const,
+      outgoingBubbleSurface: "accent" as const,
     };
 
     await expect(
       store.getState().commitAppearance(
-        { scope: "classic", accountId: "account-a" },
+        { scope: "canvas", accountId: "account-a" },
         appearance,
       ),
     ).resolves.toEqual({ status: "committed" });
@@ -539,7 +539,7 @@ describe("account-scoped layout store", () => {
       ),
     ).resolves.toEqual({ status: "committed" });
     expect(store.getState().document?.messages).toMatchObject({
-      classic: { appearance },
+      canvas: { appearance },
       defaults: { appearance },
     });
   });

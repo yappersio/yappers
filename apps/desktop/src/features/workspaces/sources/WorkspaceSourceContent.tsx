@@ -5,6 +5,7 @@ import { placeOfSpace } from "../../../app/shell/spaceTravel";
 import { HubTimelinePolicyContext } from "../../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { ConversationPanel } from "../../messages/ConversationPanel";
+import { CanvasChatSurface } from "../../messages/appearance/CanvasChatSurface";
 import { SpaceReplyJumpProvider } from "../../messageBody/replyJump";
 import { ScopedChannelView } from "../../scopedSpaces/ScopedChannelView";
 import { ScopedChannelSearchPanel } from "../../scopedSpaces/ScopedChannelSearchPanel";
@@ -51,13 +52,16 @@ export function useWorkspaceOnScreen(source: WorkspaceSource | null): void {
   }, [spaceId, channelId]);
 }
 
-/** Only mount for visible windows. Unmounting releases query readers, not the account call. */
+/**
+ * Only mount for visible windows. Unmounting releases query readers, not the account call. A chat
+ * window takes the reader's chat appearance (`CanvasChatSurface`).
+ */
 export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
   const policy = useMemo(() => ({ windowing: "always" as const, announce: props.focused }), [props.focused]);
   const { source } = props;
   return <HubTimelinePolicyContext.Provider value={policy}>
-    {source.kind === "dm" ? <DirectContent {...props} peerId={source.peerId} />
-      : source.kind === "channel" || source.kind === "group" ? <ChannelContent {...props} />
+    {source.kind === "dm" ? <CanvasChatSurface accountId={props.accountId}><DirectContent {...props} peerId={source.peerId} /></CanvasChatSurface>
+      : source.kind === "channel" || source.kind === "group" ? <CanvasChatSurface accountId={props.accountId}><ChannelContent {...props} /></CanvasChatSurface>
       : source.kind === "voice" || source.kind === "stage" ? <WorkspaceVoiceContent {...props} />
       : source.kind === "share" ? <WorkspaceShareContent {...props} />
       : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} />}

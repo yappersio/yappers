@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { Paintbrush, Users } from "lucide-react";
+import { Users } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -24,12 +24,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { shortId } from "../../shared/format/shortId";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
-import type {
-  AppearanceConfig,
-  MessagesAppearanceTarget,
-} from "../../state/layout/appearanceSchema";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { DmCallStageSlot } from "./calls/DmCallStage";
 import { ConversationHeader } from "./ConversationHeader";
@@ -39,35 +35,14 @@ import { MessagesNav } from "./MessagesNav";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
 import { sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
 import { conversationEligibility } from "./messagesModel";
-import { resolveAppearance } from "./appearance/appearanceResolver";
-import {
-  AppearanceSurfaceProvider,
-  appearanceAttributes,
-  useAppearanceSurface,
-  type AppearanceSurfaceScope,
-} from "./appearance/appearancePresentation";
-import { ManagedBackgroundLayer } from "./appearance/ManagedBackgroundLayer";
-import {
-  MessagesAppearanceInspector,
-  allocateAppearanceSessionId,
-} from "./appearance/MessagesAppearanceInspector";
 
 /**
  * What the context column shows (design-system 9.6): the conversation
- * profile by default, the conversation's shared media, files and links
- * (test round 1, T23), or the appearance inspector of one view -- the
- * classic view.
+ * profile by default, or the conversation's shared media, files and links
+ * (test round 1, T23). Chats here draw the look's own style; a chat's
+ * appearance belongs to the Workspace windows (`CanvasChatSurface`).
  */
-type ContextView =
-  | { kind: "profile" }
-  | { kind: "shared" }
-  | {
-      kind: "appearance";
-      key: string;
-      target: MessagesAppearanceTarget;
-      sessionId: number;
-      trigger: HTMLElement | null;
-    };
+type ContextView = { kind: "profile" } | { kind: "shared" };
 
 const PROFILE: ContextView = { kind: "profile" };
 
@@ -96,7 +71,6 @@ export function MessagesRoute({
   const rememberClassicAccount = useUiLayoutStore(
     (state) => state.rememberClassicAccount,
   );
-  const commitAppearance = useUiLayoutStore((state) => state.commitAppearance);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const keyboard = useKeyboardModality();
   const [context, setContext] = useState<ContextView>(PROFILE);
@@ -109,7 +83,7 @@ export function MessagesRoute({
   const routeKey =
     view === "classic" ? `classic:${peerAccountId ?? ""}` : viewKey;
 
-  // Leaving the inbox view closes its appearance inspector.
+  // Leaving the inbox view returns the column to the profile.
   const [contextView, setContextView] = useState(viewKey);
   if (contextView !== viewKey) {
     setContextView(viewKey);
@@ -147,14 +121,6 @@ export function MessagesRoute({
 
   const contextRef = useRef(context);
   contextRef.current = context;
-  const closeAppearance = useCallback(() => {
-    const current = contextRef.current;
-    setContext(PROFILE);
-    // Focus returns to the control that opened the inspector.
-    if (current.kind === "appearance" && current.trigger?.isConnected === true) {
-      current.trigger.focus({ preventScroll: true });
-    }
-  }, []);
 
   // The shared-content panel: the header's button and Ctrl+Shift+F open and close it, in a
   // conversation only.
@@ -200,26 +166,6 @@ export function MessagesRoute({
     [toggleShared],
   );
 
-  const toggleAppearance = useCallback(
-    (key: string, target: MessagesAppearanceTarget, trigger: HTMLElement) => {
-      const current = contextRef.current;
-      if (current.kind === "appearance" && current.key === key) {
-        setContext(PROFILE);
-        return;
-      }
-      setContext({
-        kind: "appearance",
-        key,
-        target,
-        sessionId: allocateAppearanceSessionId(),
-        trigger,
-      });
-      // Only opening shows a hidden column; closing never toggles the shell's state.
-      revealContextColumn();
-    },
-    [],
-  );
-
   if (document === null || document.accountId !== accountId) return null;
 
   if (view === "bare") {
@@ -235,20 +181,6 @@ export function MessagesRoute({
     );
   }
 
-  const appearanceKey = context.kind === "appearance" ? context.key : null;
-  const inspector =
-    context.kind === "appearance" ? (
-      <ContextSlot title={text.appearanceTitle}>
-        <MessagesAppearanceInspector
-          key={context.sessionId}
-          document={document}
-          sessionId={context.sessionId}
-          target={context.target}
-          onClose={closeAppearance}
-        />
-      </ContextSlot>
-    ) : null;
-
   const eligibility = conversationEligibility(contacts, peerAccountId);
   if (eligibility.kind === "ineligible") {
     return (
@@ -259,24 +191,6 @@ export function MessagesRoute({
       />
     );
   }
-  const classicTarget: MessagesAppearanceTarget = { scope: "classic", accountId };
-  const classicAppearance = resolveAppearance(document.messages.classic.appearance);
-  const classicSurface = (children: ReactNode) => (
-    <ViewSurface
-      accountId={accountId}
-      view="classic"
-      scope={{ scope: "classic", accountId }}
-      appearance={classicAppearance}
-      onRemoveBackground={() =>
-        void commitAppearance(classicTarget, {
-          ...document.messages.classic.appearance,
-          background: { kind: "none" },
-        })
-      }
-    >
-      {children}
-    </ViewSurface>
-  );
 
   if (eligibility.kind === "selection") {
     return (
@@ -295,22 +209,11 @@ export function MessagesRoute({
             >
               {text.directMessages}
             </h1>
-            <div data-scope="messages-header" data-part="actions" className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions">
-              <span data-scope="channel-header" data-part="tool" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
-                <HubIconButton
-                  size="md"
-                  label={text.appearanceOpenClassic}
-                  icon={<Paintbrush aria-hidden="true" />}
-                  pressed={appearanceKey === "classic"}
-                  data-focus-origin="messages-appearance-trigger"
-                  onClick={(event) => toggleAppearance("classic", classicTarget, event.currentTarget)}
-                />
-              </span>
-            </div>
           </div>
         </StageHeaderSlot>
-        {classicSurface(<Chooser accountId={accountId} accepted={eligibility.accepted} />)}
-        {inspector}
+        <ViewSurface>
+          <Chooser accountId={accountId} accepted={eligibility.accepted} />
+        </ViewSurface>
       </>
     );
   }
@@ -329,7 +232,6 @@ export function MessagesRoute({
           accountId={accountId}
           contact={contact}
           headingRef={headingRef}
-          appearanceOpen={appearanceKey === "classic"}
           sharedOpen={sharedOpen}
           onShowProfile={() => {
             setContext(PROFILE);
@@ -337,10 +239,9 @@ export function MessagesRoute({
             else revealContextColumn();
           }}
           onToggleShared={toggleShared}
-          onToggleAppearance={(trigger) => toggleAppearance("classic", classicTarget, trigger)}
         />
       </StageHeaderSlot>
-      {classicSurface(<>
+      <ViewSurface>
         <DmCallStageSlot accountId={accountId} peerAccountId={contact.accountId} />
         <ConversationPanel
           accountId={accountId}
@@ -349,13 +250,12 @@ export function MessagesRoute({
           onSnapshot={onSnapshot}
           placement="stage"
         />
-      </>)}
-      {inspector ??
-        (context.kind === "shared" ? (
-          <SharedContext accountId={accountId} contact={contact} onBack={backFromShared} />
-        ) : (
-          <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
-        ))}
+      </ViewSurface>
+      {context.kind === "shared" ? (
+        <SharedContext accountId={accountId} contact={contact} onBack={backFromShared} />
+      ) : (
+        <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
+      )}
     </>
   );
 }
@@ -403,45 +303,17 @@ function ProfileContext({
   );
 }
 
-/**
- * A view's surface on the stage: its appearance (material, frame, bubbles
- * as data attributes and CSS variables), its managed background behind the
- * content, and its registration for the inspector's live preview.
- */
-function ViewSurface({
-  accountId,
-  view,
-  scope,
-  appearance,
-  onRemoveBackground,
-  children,
-}: {
-  accountId: string;
-  view: "classic";
-  scope: AppearanceSurfaceScope;
-  appearance: AppearanceConfig;
-  onRemoveBackground(): void;
-  children: ReactNode;
-}) {
-  const surface = useAppearanceSurface(scope, appearance);
+/** The view's surface on the stage: the conversation (or the chooser), a call above it. */
+function ViewSurface({ children }: { children: ReactNode }) {
   return (
     <section
-      ref={surface.ref}
       {...anatomyProps("section", {
-"data-scope": "messages-surface",
-"data-part": "root",
-"data-view": view,
-"aria-labelledby": "messages-heading",
-...(appearanceAttributes(appearance))
-})}
+        "data-scope": "messages-surface",
+        "data-part": "root",
+        "data-view": "classic",
+        "aria-labelledby": "messages-heading",
+      })}
     >
-      <AppearanceSurfaceProvider value={surface.context}>
-        <ManagedBackgroundLayer
-          accountId={accountId}
-          background={appearance.background}
-          onRemove={onRemoveBackground}
-        />
-      </AppearanceSurfaceProvider>
       {children}
     </section>
   );
@@ -555,7 +427,7 @@ function useKeyboardModality(): RefObject<boolean> {
 
 /**
  * Shows the context column when the user asks for its content (the
- * profile or Appearance buttons) while they had hidden it: presses the
+ * profile button) while they had hidden it: presses the
  * shell's own toggle, the one control that owns that state. Runs after the
  * route's context slot has registered.
  */

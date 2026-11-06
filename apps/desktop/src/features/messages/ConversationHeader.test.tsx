@@ -19,11 +19,9 @@ function render(sharedOpen: boolean, locale: "en" | "tr" = "en") {
       <ConversationHeader
         accountId={"a".repeat(64)}
         contact={contact}
-        appearanceOpen={false}
         sharedOpen={sharedOpen}
         onShowProfile={() => undefined}
         onToggleShared={() => undefined}
-        onToggleAppearance={() => undefined}
         headingRef={null}
       />
     </I18nProvider>,

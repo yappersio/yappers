@@ -8,15 +8,17 @@ describe("Messages layout after Workspace cutover", () => {
     expect(messages.lastDestination).toEqual({ type: "classic" });
     expect(messages.classic.lastAccountId).toBeNull();
   });
-  it("round trips Classic preferences and full appearance", () => {
+  it("round trips Classic preferences and the Canvas appearance", () => {
     const document = createDefaultUiLayout("account-a");
     document.messages.classic.lastAccountId = "peer-a";
-    document.messages.classic.appearance.frameTint = "accent";
+    document.messages.canvas.appearance.incomingBubbleSurface = "soft";
     expect(parseUiLayoutDocument(document, "account-a")).toEqual(document);
   });
   it.each([
     { extra: true },
-    { classic: { lastAccountId: "../peer", appearance: createDefaultMessagesLayout().classic.appearance } },
+    { classic: { lastAccountId: "../peer" } },
+    { classic: { lastAccountId: null, appearance: createDefaultMessagesLayout().canvas.appearance } },
+    { canvas: { appearance: { ...createDefaultMessagesLayout().canvas.appearance, frameTint: "accent" } } },
     { lastDestination: { type: "unknown" } },
     { lastDestination: { type: "canvas", canvasId: "old" } },
     { canvasOrder: ["old"] },
