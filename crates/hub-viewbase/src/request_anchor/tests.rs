@@ -197,9 +197,9 @@ fn historical_anchor_survives_freeze_but_conflicting_authorizations_do_no_closur
                 relationship_lane_map_root: SparseMerkleRoot::from_bytes([0; 32]),
                 room_lane_map_root: None,
                 ext: hub_core::governance::DeviceRevokedExt {
-                revoked_at_ms: Some(1),
-                ..Default::default()
-            },
+                    revoked_at_ms: Some(1),
+                    ..Default::default()
+                },
             })
             .unwrap(),
             vec![active.unsigned.governance_op_id],
