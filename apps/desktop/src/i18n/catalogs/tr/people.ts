@@ -15,10 +15,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   prepareFriendInvite: "Tekrar dene",
   friendInviteUnavailable: "Arkadaş daveti hazırlanamadı.",
   friendInvitePreparing: "Arkadaş daveti hazırlanıyor…",
-  showFriendInviteQr: "Davet QR kodu",
-  friendInviteQr: "Arkadaş daveti QR kodu",
-  friendInviteQrDetail:
-    "Bu QR kodunu yalnızca arkadaş olmak istediğin kişiyle paylaş.",
+  showFriendInviteQr: "QR kodunu göster",
   search: "Kişi ara",
   searchResults: "Kişi arama sonuçları",
   searchResultCount: (count: number) => `${count} sonuç`,

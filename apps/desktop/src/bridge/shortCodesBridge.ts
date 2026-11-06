@@ -5,15 +5,16 @@ import { BridgeValidationError } from "./commandErrors";
 // `src-tauri/src/short_code_commands.rs`, whose DTOs live in
 // `state/short_codes.rs`: `friend_short_code`, `rotate_friend_short_code`,
 // `permanent_friend_code`, `rotate_permanent_friend_code`,
-// `create_space_short_code`, `space_short_codes`, `revoke_space_short_code`,
+// `create_space_short_code`, `space_join_link_code`, `space_short_codes`, `revoke_space_short_code`,
 // `resolve_short_code`, `request_friend_by_code`, `request_friend_from_space`
 // and `join_space_by_code`.
 //
 // A code travels as typed: the backend uppercases it, drops dashes and
 // spaces and reads I/L as 1 and O as 0 (`features/shortCodes/shortCode.ts`
-// does the same for display). Codes coming back are the displayed form,
-// `XXXXX-XXXXX`, in Crockford base32; a permanent friend code is
-// `yapcode1:` and 71 base64url characters (53 bytes). A request or join by code names
+// does the same for display). A daily friend code comes back as
+// `XXXXX-XXXXX`, in Crockford base32; a permanent friend code and a Space
+// code are lookup codes, `YAPPERS:` and 26 uppercase base32 characters (a
+// 128-bit fingerprint, `hub_core::friend_code`). A request or join by code names
 // the account or Space its preview showed; a code that by then stands for
 // another is refused `code_target_changed`. Errors are `CommandError` codes
 // (`code_malformed`, `code_not_found`, `code_expired`, `code_unreachable`,
@@ -38,7 +39,7 @@ import {
 } from "./scopedValidation";
 
 const SHORT_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/u;
-const PERMANENT_CODE_PATTERN = /^yapcode1:[A-Za-z0-9_-]{71}$/u;
+const LOOKUP_CODE_PATTERN = /^YAPPERS:[A-Z2-7]{25}[AEIMQUY4]$/u;
 
 export interface FriendShortCodeResponse {
   code: string;
@@ -66,12 +67,15 @@ export async function currentFriendShortCode(expectedAccountId: string): Promise
   return { accountId: response.accountId, code: response.code };
 }
 
-/** A Space code this device shares: a join link's (`inviteOperationId` null) or an invite's. */
+/**
+ * A Space code this device shares, a lookup code: a join link's (`inviteOperationId` null) or an
+ * invite's. `expiresAtMs` null: it lives until the link or the code is revoked.
+ */
 export interface SpaceShortCode {
   code: string;
   spaceId: string;
   inviteOperationId: string | null;
-  expiresAtMs: number;
+  expiresAtMs: number | null;
 }
 
 function assertCode(value: unknown, pattern: RegExp, field: string): asserts value is string {
@@ -88,7 +92,7 @@ function parseFriendShortCodeResponse(value: unknown): FriendShortCodeResponse {
 function parsePermanentFriendCodeResponse(value: unknown): FriendShortCodeResponse {
   const response = record(value, "Permanent friend code response");
   exactKeys(response, ["code"], "Permanent friend code response");
-  assertCode(response.code, PERMANENT_CODE_PATTERN, "Permanent friend code response code");
+  assertCode(response.code, LOOKUP_CODE_PATTERN, "Permanent friend code response code");
   return { code: response.code };
 }
 
@@ -120,10 +124,10 @@ const SPACE_CODE_KINDS = ["space_invite", "space_join"] as const;
 function parseSpaceShortCode(value: unknown): SpaceShortCode {
   const dto = record(value, "Space short code");
   exactKeys(dto, ["code", "spaceId", "inviteOperationId", "expiresAtMs"], "Space short code");
-  assertCode(dto.code, SHORT_CODE_PATTERN, "Space short code code");
+  assertCode(dto.code, LOOKUP_CODE_PATTERN, "Space short code code");
   assertScopedId(dto.spaceId, "spaceId");
   assertOptionalScopedId(dto.inviteOperationId, "inviteOperationId");
-  assertSafeCount(dto.expiresAtMs, "Space short code expiresAtMs");
+  if (dto.expiresAtMs !== null) assertSafeCount(dto.expiresAtMs, "Space short code expiresAtMs");
   return {
     code: dto.code,
     spaceId: dto.spaceId,
@@ -167,7 +171,7 @@ export async function rotateFriendShortCode(): Promise<FriendShortCodeResponse> 
   return invoke<unknown>("rotate_friend_short_code").then(parseFriendShortCodeResponse);
 }
 
-/** The permanent friend code (`yapcode1:`), made on first use, for QR, link or copy. */
+/** The permanent friend code (`YAPPERS:`), made on first use, for QR, link or copy. */
 export async function permanentFriendCode(): Promise<FriendShortCodeResponse> {
   return invoke<unknown>("permanent_friend_code").then(parsePermanentFriendCodeResponse);
 }
@@ -199,6 +203,16 @@ export async function createSpaceShortCode(
   );
 }
 
+/**
+ * The code of the Space's join link `linkOperationId` (one this device made, still admitting):
+ * the kept one, else a new one; it lives as long as the link.
+ */
+export async function spaceJoinLinkCode(spaceId: string, linkOperationId: string): Promise<SpaceShortCode> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(linkOperationId, "linkOperationId");
+  return invoke<unknown>("space_join_link_code", { spaceId, linkOperationId }).then(parseSpaceShortCode);
+}
+
 /** The live codes this device shares for a Space (local, no network). */
 export async function spaceShortCodes(spaceId: string): Promise<SpaceShortCode[]> {
   assertScopedId(spaceId, "spaceId");
@@ -207,7 +221,7 @@ export async function spaceShortCodes(spaceId: string): Promise<SpaceShortCode[]
 
 /** Stops republishing a Space code, so it dies within minutes; false when it was not shared. */
 export async function revokeSpaceShortCode(code: string): Promise<boolean> {
-  assertCode(code, SHORT_CODE_PATTERN, "code");
+  assertCode(code, LOOKUP_CODE_PATTERN, "code");
   return invoke<unknown>("revoke_space_short_code", { code }).then(parseRevokeResponse);
 }
 

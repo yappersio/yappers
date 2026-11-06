@@ -1,6 +1,6 @@
-// Space short codes for the preview (test round 1, wave 3, T41 and T29f): the three commands the
-// invite dialog calls (`shortCodesBridge.ts`) -- `create_space_short_code`, `space_short_codes` and
-// `revoke_space_short_code` -- over in-memory state, answering the shapes `state/short_codes.rs`
+// Space codes for the preview (test round 1, wave 3, T41 and T29f): the commands the
+// invite dialogs call (`shortCodesBridge.ts`) -- `create_space_short_code`, `space_join_link_code`,
+// `space_short_codes` and `revoke_space_short_code` -- over in-memory state, answering the shapes `state/short_codes.rs`
 // does; and the friend codes (R-FRIEND-1): the short one, the permanent one, and what a typed code
 // stands for (`resolve_short_code`), a friend preview named after its code. A code for one person makes a real invite of the Space (`space.invites`, as
 // `scoped_create_invite_link` does) and is listed only while that invite stands, as the backend
@@ -16,23 +16,31 @@ import { findMember } from "./scoped-state.mjs";
 const CODE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
 /** The most live codes a device shares for one Space (`space_codes_full` past it). */
 const MAX_CODES = 8;
-/** Crockford base32, as the backend shows a code. */
-const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/** RFC 4648 base32, as the backend shows a lookup code. */
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-/** The `n`th code the preview makes, `XXXXX-XXXXX`, the same every run. */
+/**
+ * The `n`th lookup code the preview makes, `YAPPERS:` and 26 base32 characters (128 bits, so the
+ * last leaves two bits zero), the same every run.
+ */
 export function previewCode(n) {
   let seed = (n * 2654435761 + 12345) >>> 0;
-  let text = "";
-  for (let index = 0; index < 10; index += 1) {
+  let text = "YAPPERS:";
+  for (let index = 0; index < 26; index += 1) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    text += ALPHABET[(seed >>> 27) & 31];
-    if (index === 4) text += "-";
+    const value = (seed >>> 27) & 31;
+    text += ALPHABET[index === 25 ? value & 0b11100 : value];
   }
   return text;
 }
 
-/** The preview's permanent friend codes: `yapcode1:` and 70 base64url characters. */
-const PERMANENT_CODES = [`yapcode1:${"Yp".repeat(35)}`, `yapcode1:${"Qz".repeat(35)}`];
+/** The preview's permanent friend codes. */
+const PERMANENT_CODES = [previewCode(1000), previewCode(1001)];
+
+/** A kept code as the backend answers it, without the preview's own link note. */
+function publicCode(code) {
+  return { code: code.code, spaceId: code.spaceId, inviteOperationId: code.inviteOperationId, expiresAtMs: code.expiresAtMs };
+}
 
 export function shortCodeHandlers(context) {
   const codes = [];
@@ -45,7 +53,7 @@ export function shortCodeHandlers(context) {
     return codes.filter(
       (code) =>
         code.spaceId === space.spaceId &&
-        code.expiresAtMs > now &&
+        (code.expiresAtMs === null || code.expiresAtMs > now) &&
         (code.inviteOperationId === null ||
           space.invites.some(
             (invite) => invite.inviteOperationId === code.inviteOperationId && !invite.cancelled,
@@ -109,9 +117,25 @@ export function shortCodeHandlers(context) {
       codes.push(code);
       return { ...code };
     },
+    space_join_link_code(args) {
+      if (context.world.networkStarting) refuse("scoped_network_unavailable");
+      const space = context.memberSpace(args.spaceId);
+      const kept = codes.find((code) => code.linkOperationId === args.linkOperationId);
+      if (kept !== undefined) return publicCode(kept);
+      made += 1;
+      const code = {
+        code: previewCode(made),
+        spaceId: space.spaceId,
+        inviteOperationId: null,
+        expiresAtMs: null,
+        linkOperationId: args.linkOperationId,
+      };
+      codes.push(code);
+      return publicCode(code);
+    },
     space_short_codes(args) {
       const space = context.memberSpace(args.spaceId);
-      return { codes: live(space).map((code) => ({ ...code })) };
+      return { codes: live(space).map(publicCode) };
     },
     revoke_space_short_code(args) {
       const index = codes.findIndex((code) => code.code === args.code);

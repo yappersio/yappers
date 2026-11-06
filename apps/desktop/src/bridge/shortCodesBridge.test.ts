@@ -14,6 +14,7 @@ import {
   revokeSpaceShortCode,
   rotateFriendShortCode,
   rotatePermanentFriendCode,
+  spaceJoinLinkCode,
   spaceShortCodes,
 } from "./shortCodesBridge";
 
@@ -25,7 +26,7 @@ const SPACE_ID = "1".repeat(64);
 const ACCOUNT_ID = "2".repeat(64);
 const OPERATION_ID = "3".repeat(64);
 const SPACE_CODE = {
-  code: "7K2P9-QXMAB",
+  code: "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4",
   spaceId: SPACE_ID,
   inviteOperationId: null,
   expiresAtMs: 1_700_000_000_000,
@@ -53,7 +54,7 @@ describe("the friend code", () => {
 });
 
 describe("the permanent friend code", () => {
-  const PERMANENT = `yapcode1:${"A".repeat(70)}_`;
+  const PERMANENT = "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4";
 
   it("reads and rotates the code as shared", async () => {
     vi.mocked(invoke).mockResolvedValue({ code: PERMANENT });
@@ -64,7 +65,7 @@ describe("the permanent friend code", () => {
   });
 
   it("rejects a short code or a cut permanent one", async () => {
-    for (const code of ["4XH2K-9MQ7R", `yapcode1:${"A".repeat(70)}`, `yapcode1:${"A".repeat(72)}`, `yapcode2:${"A".repeat(71)}`, `hubcode1:${"A".repeat(71)}`]) {
+    for (const code of ["4XH2K-9MQ7R", PERMANENT.slice(0, -1), `${PERMANENT}A`, PERMANENT.toLowerCase(), "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB5", `yapcode1:${"A".repeat(71)}`]) {
       vi.mocked(invoke).mockResolvedValue({ code });
       await expect(permanentFriendCode()).rejects.toThrow("code is invalid");
     }
@@ -138,14 +139,14 @@ describe("Space codes", () => {
       spaceId: SPACE_ID,
       targetAccountId: null,
     });
-    const invite = { ...SPACE_CODE, code: "ABCDE-F0123", inviteOperationId: OPERATION_ID };
+    const invite = { ...SPACE_CODE, code: "YAPPERS:CEIRCEIRCEIRCEIRCEIRCEIRCE", inviteOperationId: OPERATION_ID };
     vi.mocked(invoke).mockResolvedValue({ codes: [SPACE_CODE, invite] });
     await expect(spaceShortCodes(SPACE_ID)).resolves.toEqual([SPACE_CODE, invite]);
     expect(invoke).toHaveBeenCalledWith("space_short_codes", { spaceId: SPACE_ID });
   });
 
   it("creates a code for one person's invite with the target account", async () => {
-    const invite = { ...SPACE_CODE, code: "ABCDE-F0123", inviteOperationId: OPERATION_ID };
+    const invite = { ...SPACE_CODE, code: "YAPPERS:CEIRCEIRCEIRCEIRCEIRCEIRCE", inviteOperationId: OPERATION_ID };
     vi.mocked(invoke).mockResolvedValue(invite);
     await expect(createSpaceShortCode(SPACE_ID, ACCOUNT_ID)).resolves.toEqual(invite);
     expect(invoke).toHaveBeenCalledWith("create_space_short_code", {
@@ -167,8 +168,25 @@ describe("Space codes", () => {
 
   it("revokes by the displayed code", async () => {
     vi.mocked(invoke).mockResolvedValue({ revoked: true });
-    await expect(revokeSpaceShortCode("7K2P9-QXMAB")).resolves.toBe(true);
-    expect(invoke).toHaveBeenCalledWith("revoke_space_short_code", { code: "7K2P9-QXMAB" });
+    await expect(revokeSpaceShortCode("YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4")).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith("revoke_space_short_code", { code: "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4" });
+    await expect(revokeSpaceShortCode("7K2P9-QXMAB")).rejects.toThrow("code is invalid");
+  });
+
+  it("reads a join link's code, which may live until revoked", async () => {
+    const lasting = { ...SPACE_CODE, expiresAtMs: null };
+    vi.mocked(invoke).mockResolvedValue(lasting);
+    await expect(spaceJoinLinkCode(SPACE_ID, OPERATION_ID)).resolves.toEqual(lasting);
+    expect(invoke).toHaveBeenCalledWith("space_join_link_code", {
+      spaceId: SPACE_ID,
+      linkOperationId: OPERATION_ID,
+    });
+    await expect(spaceJoinLinkCode(SPACE_ID, "nope")).rejects.toThrow("linkOperationId is invalid");
+  });
+
+  it("rejects a Space code in the daily code's form", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...SPACE_CODE, code: "7K2P9-QXMAB" });
+    await expect(createSpaceShortCode(SPACE_ID)).rejects.toThrow("code is invalid");
   });
 });
 

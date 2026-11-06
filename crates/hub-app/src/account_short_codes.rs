@@ -257,11 +257,11 @@ impl AccountShortCodeClient {
     }
 
     /// A Space code standing for `link_text`, an invite or join link, until
-    /// `expires_at_ms`.
+    /// `expires_at_ms` (`None`: until revoked).
     pub async fn create_space_code(
         &self,
         link_text: &str,
-        expires_at_ms: u64,
+        expires_at_ms: Option<u64>,
         now_ms: u64,
     ) -> Result<SpaceShortCode, AccountShortCodeError> {
         Ok(self

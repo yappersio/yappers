@@ -1,4 +1,4 @@
-//! Short human codes, and long permanent codes, that stand for long tickets
+//! Short human codes, and one-line lookup codes, that stand for long tickets
 //! (plan slice FF1, ADR 0009 and ADR 0055 amendments of 2026-09-28; P-CR01,
 //! accepted 2026-10-06 with the owner's hybrid option, R-FRIEND-1).
 //!
@@ -41,22 +41,38 @@
 //! future code: a table built for one day serves only the codes that expire
 //! on it, and only in the week before.
 //!
-//! ## The permanent code
+//! ## The lookup code
 //!
-//! [`PermanentCode`]: family byte 1, the publisher's full public key and a random
-//! 16-byte code secret, with a 4-byte checksum, as `yapcode1:` and 71 base64url
-//! characters (80 total). It is shared by QR, link or copy, never typed, and lives
-//! until its publisher rotates it. A resolver checks the ticket against the
-//! very key the code names.
+//! [`PermanentCode`]: `YAPPERS:` and 26 uppercase base32 characters (34 in
+//! all), or the same 26 in the fragment of `https://yappers.io/#`. It stands
+//! for a friend invite until its publisher rotates it, and for a Space join
+//! link or invite while that lives. Its 16 bytes are a fingerprint
+//! ([`PermanentCode::bind`]): the first 16 bytes of BLAKE3
+//! `derive_key("yappers.code.v1.fingerprint", publisher key || secret)`, the
+//! secret being 16 random bytes drawn for the code. The fingerprint is all the
+//! text carries; the sealed ticket carries the publisher key, the secret and
+//! the publisher's signature.
+//!
+//! Opening a ticket checks the signature with the embedded key, then
+//! recomputes the fingerprint from the embedded key and secret and requires it
+//! to equal the code (F01's binding). Whoever knows a code can derive its
+//! record keys and overwrite its records, but a substituted ticket must be
+//! signed by a key `k'` with a secret `r'` such that `fp(k', r')` equals the
+//! code: a second preimage of a 128-bit BLAKE3 output, about 2^128 hashes (and
+//! 2^128 / N against any one of N codes). Without the code the records are
+//! unfindable and unreadable: their addresses and the seal key derive from the
+//! fingerprint, so a captured record costs 2^128 guesses, the same bar the
+//! 16-byte secret set before. No checksum: a mistyped code names records that
+//! do not exist, and the fixed length catches a cut paste.
 //!
 //! ## Derivation
 //!
 //! Every key comes from BLAKE3 `derive_key`. A short code's record `i`'s
 //! Ed25519 signing seed is under `"hub.short-code.v2.sign"` over the code's
 //! ASCII text followed by the byte `i`, its XChaCha20-Poly1305 key under
-//! `"hub.short-code.v2.seal"` over the text. A permanent code's are under
-//! `"hub.permanent-code.v1.sign"` and `"hub.permanent-code.v1.seal"` over
-//! the public key and the secret (and `i`).
+//! `"hub.short-code.v2.seal"` over the text. A lookup code's are under
+//! `"yappers.code.v1.sign"` over the fingerprint followed by `i`, and
+//! `"yappers.code.v1.seal"` over the fingerprint.
 //!
 //! ## The sealed ticket
 //!
@@ -68,7 +84,7 @@
 //! ([`hub_core::request_work::ShortTicketExt`], one zero byte when empty: a
 //! friend ticket's proof-of-work difficulty, backlog item 7h), then the
 //! ticket's binary form. The signature covers `"hub.short-code.v2.ticket"`,
-//! the code form (short or permanent), and every other field. The ciphertext is sealed once, as nonce ||
+//! the code form (short or lookup), and every other field. The ciphertext is sealed once, as nonce ||
 //! ciphertext || tag, with `"hub.short-code.v2"`, the code form and the
 //! chunk count as associated data. It is then split into at most
 //! [`SHORT_CODE_MAX_CHUNKS`] chunks of at most [`SHORT_CODE_CHUNK_BYTES`]
@@ -89,7 +105,7 @@
 //! not prevent offline recovery of previously captured records.
 //!
 //! A code is a bearer secret for reading: anyone who learns it can read the
-//! ticket. Prefer a longer-secret permanent code shared by QR/link for sensitive
+//! ticket. Prefer the 128-bit lookup code shared by QR/link for sensitive
 //! invitations. A code holder can also derive its record keys and overwrite the
 //! records, withholding the ticket until republished, but cannot substitute a
 //! different publisher's ticket. The relay sees ciphertext, record sizes and
@@ -131,8 +147,8 @@ pub const SHORT_CODE_MAX_TICKET_BYTES: usize = SHORT_CODE_MAX_CHUNKS * (SHORT_CO
 pub const SHORT_CODE_MAX_INPUT_CHARS: usize = 32;
 /// The longest a short code may live: as long as a Space invite.
 pub const SHORT_CODE_MAX_LIFETIME_MS: u64 = 7 * DAY_MS;
-/// What a permanent code's text starts with.
-pub use hub_core::friend_code::PERMANENT_CODE_PREFIX;
+/// What a lookup code's text starts with, and its link spelling's prefix.
+pub use hub_core::friend_code::{PERMANENT_CODE_LINK_PREFIX, PERMANENT_CODE_PREFIX};
 mod permanent;
 pub use permanent::PermanentCode;
 
@@ -143,8 +159,9 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v2.sign";
 const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v2.seal";
-const PERMANENT_SIGN_CONTEXT: &str = "hub.permanent-code.v1.sign";
-const PERMANENT_SEAL_CONTEXT: &str = "hub.permanent-code.v1.seal";
+const PERMANENT_FINGERPRINT_CONTEXT: &str = "yappers.code.v1.fingerprint";
+const PERMANENT_SIGN_CONTEXT: &str = "yappers.code.v1.sign";
+const PERMANENT_SEAL_CONTEXT: &str = "yappers.code.v1.seal";
 const AAD_PREFIX: &[u8] = b"hub.short-code.v2";
 const SIGNATURE_PREFIX: &[u8] = b"hub.short-code.v2.ticket";
 /// The binding salt: this prefix, then the expiry day (big endian).
@@ -442,23 +459,25 @@ pub fn seal_short_ticket(
     )
 }
 
-/// Seals `ticket` under the permanent code `code` of `publisher`, and splits
+/// Seals `ticket` under the lookup code `code`, which
+/// [`PermanentCode::bind`] made of `publisher`'s key and `secret`, and splits
 /// it into its chunks, record 0's first. Refused [`ShortCodeError::Unbound`]
-/// when `code` names another publisher, else as [`seal_short_ticket`],
-/// except that a permanent code's ticket need not expire.
+/// when `publisher` and `secret` do not make `code`, else as
+/// [`seal_short_ticket`], except that a lookup code's ticket need not expire.
 pub fn seal_permanent_ticket(
     code: &PermanentCode,
+    secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     ticket: &ShortTicket<'_>,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
-    if publisher.public_key() != code.publisher {
+    if PermanentCode::bind(&publisher.public_key(), secret) != *code {
         return Err(ShortCodeError::Unbound);
     }
     seal(
         CodeForm::Permanent,
         &code.seal_key(),
-        &code.secret,
+        secret,
         publisher,
         ticket,
         entropy,
@@ -578,17 +597,18 @@ pub fn open_short_ticket(
     Ok(opened.ticket)
 }
 
-/// Opens the ticket `chunks`, in record order, carry under the permanent
-/// code `code`, as of `now_ms`; refused as [`open_short_ticket`] is, and
-/// [`ShortCodeError::Unbound`] unless the ticket is signed by the code's own
-/// publisher under its own secret.
+/// Opens the ticket `chunks`, in record order, carry under the lookup code
+/// `code`, as of `now_ms`; refused as [`open_short_ticket`] is, and
+/// [`ShortCodeError::Unbound`] unless the ticket's signature verifies under
+/// the key it embeds and that key and the embedded secret make `code` (the
+/// F01 binding, see the module doc).
 pub fn open_permanent_ticket(
     code: &PermanentCode,
     chunks: &[Vec<u8>],
     now_ms: u64,
 ) -> Result<OpenedShortTicket, ShortCodeError> {
     let opened = open(CodeForm::Permanent, &code.seal_key(), chunks)?;
-    if opened.publisher != code.publisher || opened.secret != code.secret {
+    if PermanentCode::bind(&opened.publisher, &opened.secret) != *code {
         return Err(ShortCodeError::Unbound);
     }
     if opened
@@ -786,10 +806,7 @@ fn aad(form: CodeForm, total: u8) -> Vec<u8> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShortCodeError {
-    /// The reference names a future permanent-code family; it grants no lookup permission.
-    #[error("the permanent code requires a newer application")]
-    UnsupportedCodeFamily,
-    #[error("the code is neither 10 characters of the code alphabet nor a permanent code")]
+    #[error("the code is neither 10 characters of the code alphabet nor a lookup code")]
     Malformed,
     #[error("the ticket is too large for a short code")]
     TooLarge,

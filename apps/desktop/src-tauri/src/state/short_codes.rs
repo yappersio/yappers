@@ -29,7 +29,7 @@ use hub_app::{
 use hub_core::{
     friend_invite::FriendInvite, ids::RoomId, limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
 };
-use hub_crypto::ShortCode;
+use hub_crypto::PermanentCode;
 use serde::Serialize;
 
 use crate::network::DesktopShortCodeNetworkError;
@@ -49,8 +49,8 @@ pub struct FriendShortCodeResponse {
     code: String,
 }
 
-/// The permanent friend code: `yapcode1:` and its body, shared by QR, link
-/// or copy.
+/// The permanent friend code: `YAPPERS:` and 26 base32 characters, shared
+/// by QR, link or copy.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermanentFriendCodeResponse {
@@ -70,12 +70,13 @@ pub struct CurrentFriendShortCodeResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceShortCodeDto {
-    /// As shown: `XXXXX-XXXXX`.
+    /// As shown: `YAPPERS:` and 26 base32 characters.
     code: String,
     space_id: String,
     /// The invite it stands for; null for a join link.
     invite_operation_id: Option<String>,
-    expires_at_ms: u64,
+    /// Null: it lives until revoked.
+    expires_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,7 +114,7 @@ pub enum ResolvedShortCodeResponse {
 
 fn space_short_code_dto(code: SpaceShortCode) -> SpaceShortCodeDto {
     SpaceShortCodeDto {
-        code: code.code.display(),
+        code: code.code.encode(),
         space_id: encode_id(code.room_id.as_bytes()),
         invite_operation_id: code
             .invite_operation_id
@@ -158,9 +159,7 @@ pub(super) fn map_short_code_client_error(error: AccountShortCodeError) -> Deskt
 
 fn map_short_code_use_error(error: ShortCodeUseError) -> DesktopStateError {
     match error {
-        ShortCodeUseError::UnsupportedCodeFamily | ShortCodeUseError::UnsupportedDiscovery => {
-            DesktopStateError::CodeUnsupported
-        }
+        ShortCodeUseError::UnsupportedDiscovery => DesktopStateError::CodeUnsupported,
         ShortCodeUseError::Malformed => DesktopStateError::CodeMalformed,
         // A record its owner did not publish reads as no record at all.
         ShortCodeUseError::NotFound
@@ -291,8 +290,9 @@ impl DesktopState {
     }
 
     /// A Space code for `space_id`: an invite of `target_account_id` when
-    /// given, which expires with the invite, else a join link, for seven
-    /// days. Cancelling the invite, or revoking the code, stops it.
+    /// given, which expires with the invite, else a new join link of seven
+    /// days, which the code lives as long as. Cancelling the invite, revoking
+    /// the link or revoking the code stops it.
     pub async fn create_space_short_code(
         &self,
         space_id: String,
@@ -321,7 +321,40 @@ impl DesktopState {
             .ok_or(DesktopStateError::ShortCodeFailed)?;
         let client = self.short_code_client().await?;
         let code = client
-            .create_space_code(&link_text, expires_at_ms, now_ms()?)
+            .create_space_code(&link_text, Some(expires_at_ms), now_ms()?)
+            .await
+            .map_err(map_short_code_client_error)?;
+        Ok(space_short_code_dto(code))
+    }
+
+    /// The Space code of `space_id`'s join link `link_operation_id`, one this
+    /// device created and which still admits: the kept one, else a new one.
+    /// It lives as long as the link: its own expiry, else until the link or
+    /// the code is revoked.
+    pub async fn space_join_link_code(
+        &self,
+        space_id: String,
+        link_operation_id: String,
+    ) -> Result<SpaceShortCodeDto, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let operation_id = super::scoped_spaces::parse_scoped_operation_id(&link_operation_id)?;
+        let link_text = self
+            .scoped_join_link_text(space_id, link_operation_id)
+            .await?
+            .link_text;
+        let now = now_ms()?;
+        let expires_at_ms = self
+            .app
+            .scoped_rooms()
+            .join_links(room_id, now)
+            .map_err(super::scoped_space_settings::map_scoped_join_link_create_error)?
+            .into_iter()
+            .find(|link| link.link_operation_id == operation_id)
+            .ok_or(DesktopStateError::ShortCodeFailed)?
+            .expires_at_ms;
+        let client = self.short_code_client().await?;
+        let code = client
+            .create_space_code(&link_text, expires_at_ms, now)
             .await
             .map_err(map_short_code_client_error)?;
         Ok(space_short_code_dto(code))
@@ -348,7 +381,7 @@ impl DesktopState {
         &self,
         code: String,
     ) -> Result<RevokeSpaceShortCodeResponse, DesktopStateError> {
-        let code = ShortCode::parse(&code).map_err(|_| DesktopStateError::CodeMalformed)?;
+        let code = PermanentCode::parse(&code).map_err(|_| DesktopStateError::CodeMalformed)?;
         let revoked = self
             .app
             .short_codes()
@@ -502,7 +535,7 @@ mod tests {
             state.current_friend_short_code().await,
             Err(DesktopStateError::FriendNetworkUnavailable)
         ));
-        assert!(!directory.path().join("short-codes.v2").exists());
+        assert!(!directory.path().join("short-codes.v3").exists());
     }
 
     #[tokio::test]
@@ -528,7 +561,7 @@ mod tests {
                 serde_json::json!({"accountId": encode_id(identity.account_id().as_bytes()), "code": null})
             );
         }
-        assert!(!directory.path().join("short-codes.v2").exists());
+        assert!(!directory.path().join("short-codes.v3").exists());
         assert_eq!(
             state
                 .app
@@ -542,7 +575,7 @@ mod tests {
     #[tokio::test]
     async fn current_friend_code_peek_preserves_an_unreadable_book_instead_of_regenerating() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("short-codes.v2");
+        let path = directory.path().join("short-codes.v3");
         let old = b"unreadable existing short code book";
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();

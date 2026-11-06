@@ -89,7 +89,9 @@ describe("the restore step (#32/#34)", () => {
     expect(askCode("4XH2K-9MQ")).toBeNull();
     expect(askCode("")).toBeNull();
     expect(askCode("https://example.com/invite")).toBeNull();
-    expect(askCode("yapcode1:abc")).toBe("yapcode1:abc");
+    expect(askCode("yappers:aaaqeayeaudaocajbifqydiob4")).toBe("YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4");
+    expect(askCode("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4")).toBe("YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4");
+    expect(askCode("YAPPERS:abc")).toBeNull();
   });
 
   it("sums the search up in one word for Settings (#59)", () => {

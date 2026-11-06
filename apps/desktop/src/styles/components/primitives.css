@@ -1524,9 +1524,11 @@
   background: var(--hub-surface-raised);
   box-shadow: var(--hub-shadow-raised);
 }
+/* The quiet zone is the QR's own four white modules (`marginSize={4}` in
+   HubQrFrame), the size the QR standard asks for at any code size. */
 .hub-scope-qr-frame.hub-part-code {
   display: block;
-  padding: var(--hub-space-4);
+  padding: 0;
   line-height: 0;
 }
 

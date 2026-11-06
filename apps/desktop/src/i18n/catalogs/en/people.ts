@@ -14,9 +14,6 @@ export const peopleMessages = {
   friendInviteUnavailable: "The friend invite couldn't be prepared.",
   friendInvitePreparing: "Preparing friend invite…",
   showFriendInviteQr: "Show QR code",
-  friendInviteQr: "Friend invite QR",
-  friendInviteQrDetail:
-    "Share this QR only with the person you want to connect with.",
   search: "Search people",
   searchResults: "People search results",
   searchResultCount: (count: number) =>

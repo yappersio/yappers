@@ -19,7 +19,7 @@ const SPACE_ID = "a".repeat(64);
 const NOW = 1_700_000_000_000;
 const DAY = 86_400_000;
 
-function code(value: string, expiresAtMs: number, inviteOperationId: string | null = null): SpaceShortCode {
+function code(value: string, expiresAtMs: number | null, inviteOperationId: string | null = null): SpaceShortCode {
   return { code: value, spaceId: SPACE_ID, inviteOperationId, expiresAtMs };
 }
 
@@ -35,6 +35,11 @@ describe("pickJoinCode: the join-link code the invite dialog shows", () => {
     const expired = code("DDDD-4444", NOW - 1);
     expect(pickJoinCode([invite, expired], NOW)).toBeNull();
     expect(pickJoinCode([], NOW)).toBeNull();
+  });
+
+  it("takes a code that lives until revoked over one that expires", () => {
+    const lasting = code("FFFF-6666", null);
+    expect(pickJoinCode([code("GGGG-7777", NOW + 5 * DAY), lasting], NOW)).toBe(lasting);
   });
 
   it("does not take a code that ends this very moment", () => {
@@ -89,9 +94,9 @@ describe("InviteCodeView: the code to share yourself", () => {
     expect(byRole(html, "button", "Revoke code")).not.toBeNull();
   });
 
-  it("keeps the long link behind a collapsed Show full link", () => {
+  it("keeps the long link behind a collapsed Full link", () => {
     const html = view();
-    const toggle = byRole(html, "button", "Show full link");
+    const toggle = byRole(html, "button", "Full link");
     expect(toggle?.attrs["aria-expanded"]).toBe("false");
     expect(html).not.toContain("yapjoin1:");
   });
@@ -123,7 +128,7 @@ describe("InviteCodeView: the code to share yourself", () => {
     const html = view({ works: "6 g\u00fcn daha ge\u00e7erli (biti\u015f: 5 Eki)." }, "tr");
     expect(byRole(html, "button", "Daveti kopyala")).not.toBeNull();
     expect(byRole(html, "button", "Kodu iptal et")).not.toBeNull();
-    expect(byRole(html, "button", "Ba\u011flant\u0131y\u0131 g\u00f6ster")).not.toBeNull();
+    expect(byRole(html, "button", "Tam ba\u011flant\u0131")).not.toBeNull();
     expect(html).toContain('aria-label="7K2P-9QXM i\u00e7in QR"');
   });
 });

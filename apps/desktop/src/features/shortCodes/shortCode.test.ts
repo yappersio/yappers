@@ -72,7 +72,7 @@ describe("formatShortCodeInput: a code as it is typed", () => {
   });
 
   it("leaves a long invite and a permanent code exactly as pasted", () => {
-    for (const text of ["hubfriend1:Abc_def-123", "yapjoin1:xYz", "yapcode1:Abc-Def_123"]) {
+    for (const text of ["hubfriend1:Abc_def-123", "yapjoin1:xYz", "yappers:aaaq-eaye"]) {
       expect(formatShortCodeInput(text)).toBe(text);
     }
   });
@@ -86,7 +86,24 @@ describe("parseInviteInput: what a submitted field holds", () => {
   it("tells a code from a long invite or a permanent code", () => {
     expect(parseInviteInput(" 4xh2k 9mq7r ")).toEqual({ kind: "code", code: "4XH2K-9MQ7R" });
     expect(parseInviteInput(" hubfriend1:abc ")).toEqual({ kind: "long", text: "hubfriend1:abc" });
-    expect(parseInviteInput("yapcode1:abc")).toEqual({ kind: "long", text: "yapcode1:abc" });
+    expect(parseInviteInput("yapjoin1:abc")).toEqual({ kind: "long", text: "yapjoin1:abc" });
+  });
+
+  it("reads a lookup code in any case, spacing or link spelling, in its canonical form", () => {
+    const code = "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4";
+    for (const text of [code, ` ${code.toLowerCase()} `, "YAPPERS: AAAQ EAYE AUDA OCAJ BIFQ YDIO B4", "https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4", "yappers.io/#aaaqeayeaudaocajbifqydiob4"]) {
+      expect(parseInviteInput(text)).toEqual({ kind: "code", code });
+    }
+  });
+
+  it("refuses a cut, long or mistyped lookup code without a call", () => {
+    for (const text of ["YAPPERS:", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4A", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB1", "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB5", "https://yappers.io/#abc"]) {
+      expect(parseInviteInput(text)).toEqual({ kind: "malformed" });
+    }
+    // The app's own open-intent scheme is no code.
+    expect(parseInviteInput("yappers://spaces/join?link=yapjoin1%3AAbc").kind).toBe("long");
+    // The code only ever rides in the fragment, never a path.
+    expect(parseInviteInput("https://yappers.io/c/AAAQEAYEAUDAOCAJBIFQYDIOB4").kind).toBe("long");
   });
 
   it("refuses code-like text of another length as malformed, and knows an empty field", () => {

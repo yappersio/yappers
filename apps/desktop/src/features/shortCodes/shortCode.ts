@@ -1,11 +1,14 @@
-// Short codes as people type them (plan slice FF1, R-FRIEND-1). A friend
-// code and a Space code are both 10 characters shown `XXXXX-XXXXX`, in
-// Crockford base32 (0-9 and A-Z without I, L, O, U). The backend reads input
-// forgivingly (uppercase, dashes and spaces dropped, I and L as 1, O as 0);
-// these helpers do the same for what the field shows while the person types,
-// and tell a code from a long invite or a permanent friend code
-// (`hubfriend1:`, `yapinvite1:`, `yapjoin1:`, `yapcode1:`), which always
-// carries a colon and is left exactly as pasted. Besides the plain dash and
+// Codes as people type or paste them (plan slice FF1, R-FRIEND-1). The daily
+// friend code is 10 characters shown `XXXXX-XXXXX`, in Crockford base32 (0-9
+// and A-Z without I, L, O, U). The backend reads input forgivingly
+// (uppercase, dashes and spaces dropped, I and L as 1, O as 0); these helpers
+// do the same for what the field shows while the person types. The one-line
+// lookup code -- a permanent friend code, a Space join or invite code -- is
+// `YAPPERS:` and 26 base32 characters, or the same 26 in the fragment of
+// `https://yappers.io/#`; it is read in any case, with whitespace anywhere,
+// and handed on in its canonical form (`hub_core::friend_code`). A long
+// invite (`hubfriend1:`, `yapinvite1:`, `yapjoin1:`) always carries a colon
+// and is left exactly as pasted. Besides the plain dash and
 // space they take the ones a paste brings (en and em dashes, the
 // non-breaking hyphen, the no-break space), which the backend itself would
 // refuse: a code always goes out in its displayed form.
@@ -14,8 +17,32 @@
 export const SHORT_CODE_LENGTH = 10;
 const GROUP = SHORT_CODE_LENGTH / 2;
 
-/** What a permanent friend code starts with (`hub_crypto::PERMANENT_CODE_PREFIX`). */
-export const PERMANENT_CODE_PREFIX = "yapcode1:";
+/** What a lookup code starts with (`hub_core::friend_code::PERMANENT_CODE_PREFIX`). */
+export const PERMANENT_CODE_PREFIX = "YAPPERS:";
+/** Its link spelling: the code rides in the fragment, which no server receives. */
+export const PERMANENT_CODE_LINK_PREFIX = "https://yappers.io/#";
+/** The base32 body's length: 128 bits. */
+const PERMANENT_CODE_BODY_LENGTH = 26;
+/** The prefixes a lookup code may come behind, uppercased. */
+const LOOKUP_PREFIXES = [PERMANENT_CODE_PREFIX, PERMANENT_CODE_LINK_PREFIX.toUpperCase(), "HTTP://YAPPERS.IO/#", "YAPPERS.IO/#"];
+/** 26 base32 characters whose last leaves the two unused bits zero. */
+const LOOKUP_BODY = /^[A-Z2-7]{25}[AEIMQUY4]$/u;
+
+/**
+ * The lookup code `text` spells (pure): `{ code }` for any spelling of the prefix or the link,
+ * `code` being the canonical code or null when what follows the prefix is no valid code (a cut,
+ * long or mistyped paste); null when `text` is no lookup code at all.
+ */
+function lookupCode(text: string): { code: string | null } | null {
+  if (text.length > 128) return null;
+  const compact = text.replace(/\s/gu, "").toUpperCase();
+  // `yappers://` is the app's own open-intent scheme, not a code.
+  if (compact.startsWith(`${PERMANENT_CODE_PREFIX}//`)) return null;
+  const prefix = LOOKUP_PREFIXES.find((candidate) => compact.startsWith(candidate));
+  if (prefix === undefined) return null;
+  const body = compact.slice(prefix.length);
+  return { code: body.length === PERMANENT_CODE_BODY_LENGTH && LOOKUP_BODY.test(body) ? `${PERMANENT_CODE_PREFIX}${body}` : null };
+}
 
 /**
  * What may stand between a code's groups, as the inside of a character
@@ -86,16 +113,21 @@ export function shortCodeCaret(typed: string, caret: number, shown: string): num
 /** What a submitted invite field holds (pure). */
 export type InviteInput =
   | { kind: "empty" }
-  /** A code of a valid length, in its displayed form (the backend decides what it names). */
+  /**
+   * A code of a valid shape, in its displayed form: a daily code `XXXXX-XXXXX` or a lookup code
+   * `YAPPERS:...` (the backend decides what it names).
+   */
   | { kind: "code"; code: string }
-  /** Code-like text that is not 10 characters: refused as `code_malformed` without a call. */
+  /** Code-like text of a wrong length or alphabet: refused as `code_malformed` without a call. */
   | { kind: "malformed" }
-  /** Anything else: a long invite, link or permanent code, passed on trimmed for its own validation. */
+  /** Anything else: a long invite or link, passed on trimmed for its own validation. */
   | { kind: "long"; text: string };
 
 export function parseInviteInput(text: string): InviteInput {
   const trimmed = text.trim();
   if (trimmed === "") return { kind: "empty" };
+  const lookup = lookupCode(trimmed);
+  if (lookup !== null) return lookup.code === null ? { kind: "malformed" } : { kind: "code", code: lookup.code };
   if (!CODE_TEXT.test(trimmed)) return { kind: "long", text: trimmed };
   const characters = codeCharacters(trimmed);
   if (characters.length === SHORT_CODE_LENGTH) {

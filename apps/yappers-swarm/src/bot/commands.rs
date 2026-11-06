@@ -179,6 +179,33 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.resolve_short_code(a.str("code")?).await?,
         )?),
         "request_friend" => request_friend(bot, &a).await,
+        // The lookup code flows: rotating the permanent friend code (Change
+        // link), a Space's code for its join link or one person's invite,
+        // the code of a join link made earlier, and joining by a code.
+        "rotate_permanent_code" => Ok(to_json(&bot.state.rotate_permanent_friend_code().await?)?),
+        "space_code" => Ok(to_json(
+            &bot.state
+                .create_space_short_code(a.str("spaceId")?, a.opt_str("targetAccountId"))
+                .await?,
+        )?),
+        "space_link_code" => Ok(to_json(
+            &bot.state
+                .space_join_link_code(a.str("spaceId")?, a.str("linkOperationId")?)
+                .await?,
+        )?),
+        "join_space_by_code" => {
+            choose_history(bot, &a).await?;
+            Ok(to_json(
+                &bot.state
+                    .join_space_by_code(
+                        a.str("code")?,
+                        a.opt_str("displayName"),
+                        a.opt_str("note"),
+                        a.str("expectedSpaceId")?,
+                    )
+                    .await?,
+            )?)
+        }
         "contacts" => contacts(bot),
         "accept_friend" => accept_friend(bot, &a).await,
         "decline_friend" => decline_friend(bot, &a).await,

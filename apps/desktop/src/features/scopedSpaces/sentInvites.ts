@@ -56,11 +56,21 @@ export interface SentInviteSources {
 /** Every invite to list, the signed ones newest first, then the codes the read has not reached. */
 export function sentInvites(sources: SentInviteSources): SentInvite[] {
   const { spaceId, rows, book, delivery, nowMs } = sources;
-  const codes = new Map<string, SpaceShortCode>();
+  // An invite's code always ends with the invite.
+  const codes = new Map<string, SpaceShortCode & { expiresAtMs: number }>();
   for (const code of sources.codes) {
-    if (code.spaceId !== spaceId || code.inviteOperationId === null || code.expiresAtMs <= nowMs) continue;
+    if (
+      code.spaceId !== spaceId ||
+      code.inviteOperationId === null ||
+      code.expiresAtMs === null ||
+      code.expiresAtMs <= nowMs
+    ) {
+      continue;
+    }
     const kept = codes.get(code.inviteOperationId);
-    if (kept === undefined || code.expiresAtMs > kept.expiresAtMs) codes.set(code.inviteOperationId, code);
+    if (kept === undefined || code.expiresAtMs > kept.expiresAtMs) {
+      codes.set(code.inviteOperationId, { ...code, expiresAtMs: code.expiresAtMs });
+    }
   }
   const deliveryOf = (id: string): SentInviteDelivery => delivery[id]?.status ?? "unknown";
   const signed = [...rows]

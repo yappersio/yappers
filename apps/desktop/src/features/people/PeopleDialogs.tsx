@@ -19,10 +19,9 @@ import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
+import { PermanentFriendCodeQr } from "./PermanentFriendCodeQr";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import {
@@ -142,47 +141,32 @@ export function FriendRequestModal({
 }
 
 /**
- * Invite QR (design-system 10.11): `HubQrFrame` at 320 px, the invite text
- * below it in a `HubCopyField`.
+ * Contacts' Show QR code (design-system 10.11): the permanent friend code, one line, as a QR and a
+ * code to copy (`PermanentFriendCodeQr`), with the long friend invite behind a collapsed Full link
+ * when this device has one prepared.
  */
-export function FriendInviteQrDialog({
+export function FriendCodeQrDialog({
+  accountId,
   friendInvite,
   onClose,
   origin,
 }: {
-  friendInvite: string;
+  accountId: string;
+  friendInvite: string | null;
   onClose(): void;
   origin?: string;
 }) {
   const { messages } = useI18n();
-  const text = messages.people;
   return (
     <HubDialog
       open
       onClose={onClose}
       size="sm"
-      title={text.friendInviteQr}
+      title={messages.shortCodes.friendCodeQrTitle}
       closeLabel={messages.common.close}
       contentProps={{ "data-people-origin": origin }}
     >
-      <div data-scope="people-qr" data-part="root"
-        className="hub-has-scope hub-scope-people-qr hub-has-part hub-part-root"
-      >
-        <HubQrFrame value={friendInvite} label={text.friendInviteQr} size={320} />
-        <HubCopyField
-          value={friendInvite}
-          label={text.friendInvite}
-          copyLabel={messages.ui.copyField.copy}
-          copiedLabel={messages.ui.copyField.copied}
-          failedLabel={messages.ui.copyField.failed}
-          format="middle"
-        />
-        <p data-scope="people-qr" data-part="detail" data-type="caption"
-          className="hub-has-scope hub-scope-people-qr hub-has-part hub-part-detail"
-        >
-          {text.friendInviteQrDetail}
-        </p>
-      </div>
+      <PermanentFriendCodeQr accountId={accountId} fullInvite={friendInvite} />
     </HubDialog>
   );
 }

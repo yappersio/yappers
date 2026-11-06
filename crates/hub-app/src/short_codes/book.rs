@@ -48,7 +48,8 @@ pub(super) fn encode_ticket(bytes: &mut Vec<u8>, ticket: &[u8]) {
 
 /// The kept-codes file: the magic; the publisher's seed, if any; the friend
 /// entry, if any -- its ticket, label, permanent secret and short code; and
-/// the Space entries, each its kind, short code, Space, invite and ticket.
+/// the Space entries, each its kind, code secret, expiry, Space, invite or
+/// join link and ticket.
 pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
     let mut bytes = Zeroizing::new(BOOK_MAGIC.to_vec());
     match &book.publisher {
@@ -85,15 +86,16 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
     bytes.push(u8::try_from(book.space.len()).unwrap_or(u8::MAX));
     for kept in &book.space {
         bytes.push(kind_code(kept.kind));
-        encode_short(&mut bytes, &kept.short);
-        bytes.extend_from_slice(kept.room_id.as_bytes());
-        match kept.invite_operation_id {
-            Some(operation_id) => {
+        bytes.extend_from_slice(&kept.secret);
+        match kept.expires_at_ms {
+            Some(expiry) => {
                 bytes.push(1);
-                bytes.extend_from_slice(operation_id.as_bytes());
+                bytes.extend_from_slice(&expiry.to_be_bytes());
             }
             None => bytes.push(0),
         }
+        bytes.extend_from_slice(kept.room_id.as_bytes());
+        bytes.extend_from_slice(kept.operation_id.as_bytes());
         encode_ticket(&mut bytes, &kept.ticket);
     }
     bytes
@@ -143,20 +145,24 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
             3 => ShortTicketKind::SpaceJoin,
             _ => return None,
         };
-        let short = reader.short()?;
-        let room_id = RoomId::from_bytes(reader.array::<32>()?);
-        let invite_operation_id = if reader.flag()? {
-            Some(RoomOperationId::from_bytes(reader.array::<32>()?))
+        let secret = reader.array::<SHORT_CODE_SECRET_BYTES>()?;
+        let expires_at_ms = if reader.flag()? {
+            Some(u64::from_be_bytes(reader.array::<8>()?))
         } else {
             None
         };
+        let room_id = RoomId::from_bytes(reader.array::<32>()?);
+        let operation_id = RoomOperationId::from_bytes(reader.array::<32>()?);
         let ticket = reader.ticket()?;
+        let publisher = book.publisher.as_ref()?.public_key();
         book.space.push(KeptSpaceCode {
-            short,
+            code: PermanentCode::bind(&publisher, &secret),
+            secret,
+            expires_at_ms,
             kind,
             ticket,
             room_id,
-            invite_operation_id,
+            operation_id,
         });
     }
     let has_codes = book.friend.is_some() || !book.space.is_empty();

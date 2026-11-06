@@ -64,6 +64,18 @@ pub async fn create_space_short_code(
 }
 
 #[tauri::command]
+pub async fn space_join_link_code(
+    space_id: String,
+    link_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceShortCodeDto, CommandError> {
+    state
+        .space_join_link_code(space_id, link_operation_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn space_short_codes(
     space_id: String,
     state: State<'_, DesktopState>,
