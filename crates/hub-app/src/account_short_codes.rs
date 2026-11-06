@@ -111,7 +111,7 @@ pub struct AccountShortCodeClient {
 
 impl AccountShortCodeClient {
     /// #59 "Get your backup from a trusted friend" by the friend's code: resolves the code,
-    /// imports the friend's current devices and asks them directly for this restored
+    /// imports the friend's current devices and asks them directly for this
     /// account's backup (see [`HubApp::ask_friend_for_restore_backup`]).
     pub async fn ask_restore_backup_by_code(
         &self,
@@ -156,7 +156,7 @@ impl AccountShortCodeClient {
             .await)
     }
 
-    /// #59: asks the known friend `holder` directly for this restored account's backup.
+    /// #59: asks the known friend `holder` directly for this account's backup.
     pub async fn ask_restore_backup_from(
         &self,
         holder: AccountId,

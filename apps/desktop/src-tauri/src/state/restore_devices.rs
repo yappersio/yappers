@@ -5,13 +5,20 @@
 //! progress and, once it installed a copy, applies that copy's native settings and hands the
 //! webview its documents, as an import from a file does (`account_state_import.rs`). The
 //! webview then finishes the import with `finish_account_backup_import`.
+//!
+//! Owner request 2026-11-06: asking a friend outside a restore, on any device, first shows what
+//! the copy would add (`BackupMergeReviewResponse`); `merge_friend_backup` then merges it,
+//! filling only the settings this device has not set, and `decline_friend_backup` drops it.
 use hub_app::{
-    OwnDeviceReview, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
-    RestoreBackupSearchStatus,
+    BackupMergeReview, OwnDeviceReview, RestoreAskPhase, RestoreBackupAskOutcome,
+    RestoreBackupPreview, RestoreBackupSearchStatus,
 };
 use serde::Serialize;
 
-use super::account_state_import::FrontendPreferencesResponse;
+use super::account_state_import::{
+    FrontendPreferenceDocumentResponse, FrontendPreferencesResponse, frontend_preferences,
+    space_names,
+};
 use super::{DesktopState, DesktopStateError, encode_id};
 
 #[derive(Debug, Serialize)]
@@ -85,9 +92,43 @@ impl From<RestoreBackupPreview> for RestoreBackupPreviewResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreBackupAskResponse {
-    /// installed, needs_confirm, no_copy, unreachable, needs_unlock, not_restored or invalid_code.
+    /// installed, needs_confirm, review, no_copy, unreachable, needs_unlock or invalid_code.
     outcome: &'static str,
     status: RestoreBackupSearchResponse,
+    /// With `review`: what the friend's copy would add here.
+    review: Option<BackupMergeReviewResponse>,
+}
+
+/// Owner request 2026-11-06: what a friend's copy would add to this device, before anything
+/// merges. Names only, never ids.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupMergeReviewResponse {
+    holder_name: Option<String>,
+    /// When the copy was made; `null` for a copy without the date.
+    created_at_ms: Option<u64>,
+    /// The friends it brings back, by name; `null` for one this device knows no name of.
+    friends: Vec<Option<String>>,
+    /// The Spaces it brings back, by the copy's name for each; `null` without one.
+    spaces: Vec<Option<String>>,
+    /// The native settings it fills: set in the copy, never set here.
+    settings: usize,
+    /// The copy's webview documents: the webview counts and fills the ones it has not set.
+    documents: Vec<FrontendPreferenceDocumentResponse>,
+}
+
+/// What `merge_friend_backup` added: the friends back (and waiting or not verified yet), the
+/// Spaces back, and the native settings it filled; the webview fills its own documents.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupMergeResponse {
+    contacts: usize,
+    contacts_waiting: usize,
+    contacts_failed: usize,
+    spaces: usize,
+    settings: usize,
+    preferences: FrontendPreferencesResponse,
+    settings_skipped: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -314,17 +355,102 @@ impl DesktopState {
             Some(RestoreBackupAskOutcome::NoCopy) => "no_copy",
             Some(RestoreBackupAskOutcome::Unreachable) => "unreachable",
             Some(RestoreBackupAskOutcome::NeedsUnlock) => "needs_unlock",
-            Some(RestoreBackupAskOutcome::NotRestored) => "not_restored",
             Some(RestoreBackupAskOutcome::NeedsConfirm) => "needs_confirm",
+            Some(RestoreBackupAskOutcome::Review) => "review",
+        };
+        let review = if outcome == "review" {
+            self.app
+                .backup_merge_review()
+                .map(|review| self.merge_review_response(review))
+        } else {
+            None
         };
         Ok(RestoreBackupAskResponse {
             outcome,
             status: self.restore_backup_search().await?,
+            review,
         })
     }
 
-    /// Whether this account was restored from its recovery words on this device: the Settings
-    /// entry "Get your backup from a trusted friend" shows only then.
+    fn merge_review_response(&self, review: BackupMergeReview) -> BackupMergeReviewResponse {
+        let preview = review.preview;
+        let names = space_names(&preview.preferences);
+        BackupMergeReviewResponse {
+            holder_name: review.holder_name,
+            created_at_ms: preview.created_at_ms,
+            friends: preview
+                .friends
+                .into_iter()
+                .map(|friend| friend.name)
+                .collect(),
+            spaces: preview
+                .spaces
+                .iter()
+                .map(|room| names.get(room).cloned())
+                .collect(),
+            settings: self.unset_native_settings(&preview.preferences).len(),
+            documents: frontend_preferences(&preview.preferences).documents,
+        }
+    }
+
+    /// The person's yes to the reviewed copy: it merges, the native settings never set here
+    /// apply, and the import ends at once, so nothing waits to resume. The webview then fills
+    /// the documents it has not set.
+    pub async fn merge_friend_backup(&self) -> Result<BackupMergeResponse, DesktopStateError> {
+        self.require_app_unlocked()?;
+        let review = self
+            .app
+            .backup_merge_review()
+            .ok_or(DesktopStateError::BackupNotPending)?;
+        let adoption = self
+            .app
+            .merge_reviewed_backup()
+            .await
+            .map_err(|error| {
+                tracing::warn!(?error, "backup: the friend's copy was not merged");
+                match error {
+                    hub_app::AccountBackupImportError::WaitingForUnlock => {
+                        DesktopStateError::DeviceAdminUnavailable
+                    }
+                    _ => DesktopStateError::BackupProjection,
+                }
+            })?
+            .ok_or(DesktopStateError::BackupNotPending)?;
+        let added = review.preview.spaces.iter().copied().collect();
+        let mut settings_skipped = Vec::new();
+        let (preferences, settings) = match &adoption.preferences {
+            Some(preferences) => {
+                self.fill_native_preferences(preferences, &added, &mut settings_skipped)
+                    .await
+            }
+            None => (frontend_preferences(&review.preview.preferences), 0),
+        };
+        if let Err(error) = hub_app::run_store_work(|| {
+            self.app
+                .finish_account_backup_adoption(adoption.ciphertext_hash)
+        }) {
+            tracing::warn!(?error, "backup: the merged copy's import did not end");
+        }
+        Ok(BackupMergeResponse {
+            contacts: adoption.contacts,
+            contacts_waiting: adoption.contacts_waiting,
+            contacts_failed: adoption.contacts_failed,
+            spaces: adoption.spaces,
+            settings,
+            preferences,
+            settings_skipped,
+        })
+    }
+
+    /// The person's no to the reviewed copy: it goes.
+    pub fn decline_friend_backup(&self) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        self.app.decline_backup_merge();
+        Ok(())
+    }
+
+    /// Whether this account was restored from its recovery words on this device: "Get your
+    /// backup from a trusted friend" offers itself only then (Settings shows it everywhere).
     pub fn restore_backup_available(&self) -> Result<bool, DesktopStateError> {
         self.require_app_unlocked()?;
         Ok(self

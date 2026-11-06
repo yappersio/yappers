@@ -1,6 +1,6 @@
 // #32/#34: the pure rules of the restore step and the unused-device strip.
 
-import type { DeviceSnapshot, OwnDeviceReview, RestoreAskPhase, RestoreBackupSearch } from "../../bridge/backend";
+import type { BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreAskPhase, RestoreBackupSearch } from "../../bridge/backend";
 import { friendCodeToLookUp } from "../people/friendCodePreview";
 import { parseInviteInput } from "../shortCodes/shortCode";
 
@@ -109,6 +109,20 @@ export function askOffersItself(available: boolean, dismissed: boolean, status: 
   }
 }
 
+/** Whether a restore's search is open: an ask of a friend then installs at once, else it only reviews. */
+export function searchOpen(status: RestoreBackupSearch): boolean {
+  switch (status.kind) {
+    case "searching":
+    case "found":
+    case "needs_unlock":
+    case "confirm_install":
+    case "asking":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** #59: the ask's phase to show: the search's own while it reads `asking`, else still connecting. */
 export function askPhase(status: RestoreBackupSearch | null): RestoreAskPhase {
   return status?.kind === "asking" ? status.phase : "connecting";
@@ -143,4 +157,27 @@ export function searchSummary(status: RestoreBackupSearch | null): SearchSummary
     case "none":
       return "not_found";
   }
+}
+
+/** Owner request 2026-11-06: what a friend's copy would add here, the webview's own settings counted in. */
+export interface MergeSummary {
+  friends: readonly (string | null)[];
+  spaces: readonly (string | null)[];
+  settings: number;
+}
+
+/** What `review` adds once the webview's `unsetDocuments` are counted in, or null when it adds nothing. */
+export function mergeSummary(review: BackupMergeReview, unsetDocuments: number): MergeSummary | null {
+  const settings = review.settings + unsetDocuments;
+  if (review.friends.length === 0 && review.spaces.length === 0 && settings === 0) return null;
+  return { friends: review.friends, spaces: review.spaces, settings };
+}
+
+/** One line of a merge's list: the count, then up to `shown` names and how many more ("5 - Ada, Can +3" with a middle dot). */
+export function mergeNames(names: readonly (string | null)[], shown = 3): string {
+  const named = names.map((name) => name?.trim() ?? "").filter((name) => name !== "");
+  if (named.length === 0) return String(names.length);
+  const head = named.slice(0, shown);
+  const more = names.length - head.length;
+  return `${names.length} \u00b7 ${head.join(", ")}${more > 0 ? ` +${more}` : ""}`;
 }

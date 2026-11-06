@@ -522,8 +522,14 @@ impl<'app> DeviceManagementUseCases<'app> {
         );
         // Friends hold none of the removal's openings: without them they freeze the removed
         // device's lanes, and the friendships with them.
+        let peers = freeze_publications
+            .iter()
+            .map(|publication| publication.descriptor.id_body.peer_account)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         self.app
-            .schedule_removal_cutoffs(prepared.account_id, operation_id);
+            .schedule_removal_cutoffs(prepared.account_id, operation_id, peers);
 
         let account_rebuild_failed = self
             .app

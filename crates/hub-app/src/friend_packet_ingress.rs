@@ -547,8 +547,10 @@ impl FriendPacketIngress {
     }
 
     /// Admits the removal cutoffs `envelope` carries from a friend this device no longer holds
-    /// as an accepted contact, on the proof alone: decrypted under the sender manifest its
-    /// verified authority names, merged with the sender's root-verified `sender` governance.
+    /// as an accepted contact, on the proof alone, when the pair still stands
+    /// ([`HubApp::freeze_evidence_bypass_allowed`]): decrypted under the sender manifest its
+    /// verified authority names; the sender's root-verified `sender` governance is merged only
+    /// once a lane has proved its head against it.
     fn adopt_freeze_evidence_on_proof(
         &self,
         envelope: &hub_core::packet::PacketEnvelope,
@@ -556,6 +558,18 @@ impl FriendPacketIngress {
         sender_manifest: &DeviceManifest,
         now_ms: u64,
     ) {
+        // Decided before any decryption, merge or reduction: a removed, blocked or never
+        // accepted account, or one retried within the window, gets nothing done.
+        if !self
+            .app
+            .freeze_evidence_bypass_allowed(envelope.to_account, envelope.from_account)
+        {
+            tracing::debug!(
+                peer = %crate::latency_trace::Short(envelope.from_account.as_bytes()),
+                "removal cutoffs: not admitted on proof from an account with no standing friendship"
+            );
+            return;
+        }
         let adopted = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,

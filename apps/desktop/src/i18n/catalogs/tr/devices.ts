@@ -214,9 +214,27 @@ export const deviceMessages: MessageCatalog["devices"] = {
         unreachable: "Bu arkadaşına ulaşılamadı. Yappers'ı açmasını iste, sonra tekrar dene.",
         invalid_code: "Bu kod çalışmadı. Kontrol et ya da başka bir arkadaşını dene.",
         needs_unlock: "Yedeğin bulundu. Geri yüklemek için kilidi aç.",
-        not_restored: "Bunu yalnızca bu cihazda kurtarma kelimeleriyle geri yüklenen hesap sorabilir.",
       } as Record<string, string>,
       settingsEntry: "Yedeğimi ara",
+      merge: {
+        title: "Eksikler eklensin mi?",
+        description: "Yedekten yalnızca bu cihazda olmayanlar gelir, buradan hiçbir şey silinmez. Sonradan çıkardığın arkadaşlar ve ayrıldığın Space'ler öyle kalır.",
+        confirm: "Eksikleri ekle",
+        keptBy: "Saklayan",
+        friends: "Arkadaşlar",
+        spaces: "Space'ler",
+        settings: "Ayarlar",
+        nothingTitle: "Bu yedekte yeni bir şey yok",
+        nothingDetail: "İçindeki her şey bu cihazda zaten var.",
+        added: (friends: number, spaces: number, settings: number) => {
+          const parts = [
+            friends > 0 ? `${friends} arkadaş` : null,
+            spaces > 0 ? `${spaces} Space` : null,
+            settings > 0 ? `${settings} ayar` : null,
+          ].filter((part) => part !== null);
+          return parts.length === 0 ? "Yedek birleştirildi" : `${parts.join(", ")} eklendi`;
+        },
+      },
       summary: {
         searching: "Arkadaşlarında hâlâ aranıyor",
         restoring: "Geri yükleniyor…",

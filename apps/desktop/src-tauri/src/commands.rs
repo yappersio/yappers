@@ -1627,7 +1627,24 @@ pub async fn ask_friend_for_restore_backup(
     result.map_err(Into::into)
 }
 
-/// #59: whether the Settings entry for the trusted friend's backup shows.
+/// Owner request 2026-11-06: merges the friend's copy the person reviewed.
+#[tauri::command]
+pub async fn merge_friend_backup(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::BackupMergeResponse, CommandError> {
+    let result = state.merge_friend_backup().await;
+    emit_revision(&app, state.revision());
+    result.map_err(Into::into)
+}
+
+/// Owner request 2026-11-06: drops the friend's copy the person reviewed.
+#[tauri::command]
+pub fn decline_friend_backup(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+    state.decline_friend_backup().map_err(Into::into)
+}
+
+/// #59: whether "Get your backup from a trusted friend" offers itself after a restore.
 #[tauri::command]
 pub fn restore_backup_available(state: State<'_, DesktopState>) -> Result<bool, CommandError> {
     state.restore_backup_available().map_err(Into::into)

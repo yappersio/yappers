@@ -498,6 +498,74 @@ fn proves(
     })
 }
 
+/// Asks the holder at `candidate` for the copy it holds of the root's account, with a request
+/// the root signs for this `claimant` endpoint: the verified copy, or `None` when it holds none.
+async fn fetch_held_copy(
+    endpoint: &IrohEndpoint,
+    candidate: IrohEndpointAddr,
+    root: &RootSigningKey,
+    claimant: IrohEndpointId,
+) -> Result<Option<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
+    let nonce = fresh_nonce()?;
+    let owner = root.account_id();
+    let retrieve = root
+        .sign_backup_retrieve(BackupRetrieveUnsigned {
+            version: WireVersion::new(),
+            owner,
+            holder_endpoint_id: IrohEndpointId::from_bytes(*candidate.id.as_bytes()),
+            claimant_endpoint_id: claimant,
+            nonce,
+            ext: OpaqueExtensions::default(),
+        })
+        .map_err(|_| BackupExchangeError::Invalid)?;
+    let retrieve = request(
+        BackupBuddyRequestKind::RETRIEVE,
+        None,
+        nonce,
+        0,
+        Some(retrieve),
+    );
+    let (response, file) = exchange(endpoint, candidate, &retrieve, None).await?;
+    let (Some(held), Some(file)) = (response.held, file) else {
+        return Ok(None);
+    };
+    let verified = verify_account_backup(&file, owner).map_err(|_| BackupExchangeError::Invalid)?;
+    if verified.envelope().unsigned.metadata.backup_version != held.backup_version
+        || verified.envelope().unsigned.ciphertext_hash != held.ciphertext_hash
+    {
+        return Err(BackupExchangeError::Invalid);
+    }
+    Ok(Some((held, file)))
+}
+
+/// What one ask of a friend's device for this account's copy found, outside a restore.
+pub(crate) enum FetchedBackup {
+    /// The verified copy the friend holds.
+    Copy(Vec<u8>),
+    /// The friend holds no copy.
+    NotHeld,
+    /// The device did not answer, or its answer did not verify.
+    Failed,
+}
+
+/// Asks the holder at `candidate` for the copy it holds of the root's account, as
+/// [`retrieve_backup_for_restore`] does, but keeps nothing: the caller decides what to do with it.
+pub(crate) async fn fetch_backup_copy(
+    endpoint: &IrohEndpoint,
+    candidate: IrohEndpointAddr,
+    root: &RootSigningKey,
+    claimant: IrohEndpointId,
+) -> FetchedBackup {
+    match fetch_held_copy(endpoint, candidate, root, claimant).await {
+        Ok(Some((_, file))) => FetchedBackup::Copy(file),
+        Ok(None) => FetchedBackup::NotHeld,
+        Err(error) => {
+            tracing::info!(%error, "backup: asking a friend's device for the backup failed");
+            FetchedBackup::Failed
+        }
+    }
+}
+
 /// Asks the holder at `candidate` -- found while restoring from the recovery words -- for the
 /// copy it holds of `owner`'s backup, with a request the recovered root signs for this
 /// `claimant` endpoint. A verified copy goes to the adoption journal unless a copy at least
@@ -510,37 +578,10 @@ pub(crate) async fn retrieve_backup_for_restore(
     claimant: IrohEndpointId,
 ) -> RetrieveOutcome {
     let attempt = async {
-        let nonce = fresh_nonce()?;
-        let owner = root.account_id();
-        let retrieve = root
-            .sign_backup_retrieve(BackupRetrieveUnsigned {
-                version: WireVersion::new(),
-                owner,
-                holder_endpoint_id: IrohEndpointId::from_bytes(*candidate.id.as_bytes()),
-                claimant_endpoint_id: claimant,
-                nonce,
-                ext: OpaqueExtensions::default(),
-            })
-            .map_err(|_| BackupExchangeError::Invalid)?;
-        let retrieve = request(
-            BackupBuddyRequestKind::RETRIEVE,
-            None,
-            nonce,
-            0,
-            Some(retrieve),
-        );
-        let (response, file) = exchange(endpoint, candidate, &retrieve, None).await?;
-        let (Some(held), Some(file)) = (response.held, file) else {
+        let Some((held, file)) = fetch_held_copy(endpoint, candidate, root, claimant).await? else {
             tracing::info!("restore: a friend's device holds no copy of this account's backup");
-            return Ok(RetrieveOutcome::NotHeld);
+            return Ok::<_, BackupExchangeError>(RetrieveOutcome::NotHeld);
         };
-        let verified =
-            verify_account_backup(&file, owner).map_err(|_| BackupExchangeError::Invalid)?;
-        if verified.envelope().unsigned.metadata.backup_version != held.backup_version
-            || verified.envelope().unsigned.ciphertext_hash != held.ciphertext_hash
-        {
-            return Err(BackupExchangeError::Invalid);
-        }
         // #64: a copy this very device sealed after its restore is no recovery.
         let own_device = app
             .store()

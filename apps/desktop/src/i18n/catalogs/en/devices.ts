@@ -217,9 +217,28 @@ export const deviceMessages = {
         unreachable: "Couldn't reach this friend. Ask them to open Yappers, then try again.",
         invalid_code: "That code didn't work. Check it, or try another friend.",
         needs_unlock: "Your backup was found. Unlock to restore it.",
-        not_restored: "Only an account restored from its recovery words on this device can ask.",
       } as Record<string, string>,
       settingsEntry: "Get my backup",
+      // Owner request 2026-11-06: a friend's copy on a working device adds only what is missing.
+      merge: {
+        title: "Add what's missing?",
+        description: "Only what this device lacks comes from the backup, and nothing here is removed. Friends you removed and Spaces you left since then stay that way.",
+        confirm: "Add missing",
+        keptBy: "Kept by",
+        friends: "Friends",
+        spaces: "Spaces",
+        settings: "Settings",
+        nothingTitle: "Nothing new in this backup",
+        nothingDetail: "This device already has everything in it.",
+        added: (friends: number, spaces: number, settings: number) => {
+          const parts = [
+            friends > 0 ? `${friends} ${friends === 1 ? "friend" : "friends"}` : null,
+            spaces > 0 ? `${spaces} ${spaces === 1 ? "Space" : "Spaces"}` : null,
+            settings > 0 ? `${settings} ${settings === 1 ? "setting" : "settings"}` : null,
+          ].filter((part) => part !== null);
+          return parts.length === 0 ? "Backup merged" : `Added ${parts.join(", ")}`;
+        },
+      },
       summary: {
         searching: "Still looking with your friends",
         restoring: "Restoring…",

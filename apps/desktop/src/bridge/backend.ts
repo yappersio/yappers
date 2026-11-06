@@ -641,11 +641,40 @@ export type RestoreAskPhase = "connecting" | "found" | "restoring";
 export type RestoreAskOutcome =
   | "installed"
   | "needs_confirm"
+  | "review"
   | "no_copy"
   | "unreachable"
   | "needs_unlock"
-  | "not_restored"
   | "invalid_code";
+
+/**
+ * Asking a friend outside a restore: what their copy would add to this device, by name, before
+ * anything merges. `documents` are the copy's webview settings; the webview fills only the ones it
+ * has not set.
+ */
+export interface BackupMergeReview {
+  holderName: string | null;
+  createdAtMs: number | null;
+  /** One entry per friend it brings back; null where no name is known. */
+  friends: (string | null)[];
+  /** One entry per Space it brings back; null where the copy names none. */
+  spaces: (string | null)[];
+  /** The native settings it fills: set in the copy, never set here. */
+  settings: number;
+  documents: { key: string; value: string }[];
+}
+
+/** What merging a reviewed copy added. */
+export interface BackupMergeResult {
+  contacts: number;
+  contactsWaiting: number;
+  contactsFailed: number;
+  spaces: number;
+  /** The native settings it filled; the webview fills its own documents. */
+  settings: number;
+  preferences: { language: string; theme: string; documents: { key: string; value: string }[] };
+  settingsSkipped: string[];
+}
 
 /** #32: the trusted-friend backup search after a restore from the recovery words. */
 export type RestoreBackupSearch =
@@ -705,12 +734,24 @@ export function confirmRestoreBackup(install: boolean): Promise<RestoreBackupSea
 
 /**
  * #59: asks one trusted friend directly for the backup, by friend code (short or permanent) or by
- * a known friend's account. Runs up to about a minute; meanwhile the search reads `asking`.
+ * a known friend's account. Runs up to about a minute; meanwhile the search reads `asking`. Outside
+ * a restore it installs nothing: `review` says what the copy would add.
  */
 export function askFriendForRestoreBackup(
   target: { code: string } | { accountId: string },
-): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch }> {
-  return invoke<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch }>("ask_friend_for_restore_backup", target);
+): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }> {
+  return invoke<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }>(
+    "ask_friend_for_restore_backup", target);
+}
+
+/** Merges the copy the person reviewed: only what this device lacks joins. */
+export function mergeFriendBackup(): Promise<BackupMergeResult> {
+  return invoke<BackupMergeResult>("merge_friend_backup");
+}
+
+/** Drops the copy the person reviewed. */
+export function declineFriendBackup(): Promise<void> {
+  return invoke<void>("decline_friend_backup");
 }
 
 /** #59: whether this account was restored from its recovery words on this device. */

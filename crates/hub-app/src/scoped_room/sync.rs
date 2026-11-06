@@ -2122,7 +2122,16 @@ async fn run_scoped_sync_loop_body(
     let history_wake = app.scoped_room_runtime.history_backfill().wake(room_id);
     peer.opening = opening;
     peer.serving = serving;
-    send_opening(app, room_id, peer_account_id, queue, gossip, &mut peer).await?;
+    send_opening(
+        app,
+        room_id,
+        peer_account_id,
+        queue,
+        gossip,
+        &mut peer,
+        true,
+    )
+    .await?;
     // SR-A1: this session's part in its room's repairs and topic pulls
     // (`super::repair`), which ask its peer for what they want of it, and
     // which it leaves when it ends.
@@ -2320,7 +2329,16 @@ async fn run_scoped_sync_loop_body(
                     });
                 if changed && peer.opening.status() != OpeningStatus::Unknown {
                     answered_digests.clear();
-                    send_opening(app, room_id, peer_account_id, queue, gossip, &mut peer).await?;
+                    send_opening(
+                        app,
+                        room_id,
+                        peer_account_id,
+                        queue,
+                        gossip,
+                        &mut peer,
+                        false,
+                    )
+                    .await?;
                 } else {
                     peer.opening.clear_refresh();
                 }
@@ -4005,9 +4023,20 @@ async fn send_opening(
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
     peer: &mut PeerKnowledge,
+    first: bool,
 ) -> Result<(), ScopedSyncError> {
     let scopes = visible_scopes_for_peer(app, room_id, peer_account_id)?;
     let topics = scope_topics(&scopes)?;
+    // 0.0.1 test #63: what a session shows its peer, once per session; none shows it nothing.
+    if first {
+        tracing::info!(
+            room = ?room_id,
+            peer = ?peer_account_id,
+            scopes = scopes.len(),
+            topics = topics.len(),
+            "scoped sync: the scopes this session shows its peer"
+        );
+    }
     if topics.len() <= hub_core::room_scoped_session::ROOM_SCOPED_OPENING_MAX_TOPICS {
         use hub_core::room_scoped_session::{
             ROOM_SCOPED_OPENING_PAGE_ENTRIES, RoomScopedOpeningCatalogPage, RoomScopedOpeningEntry,

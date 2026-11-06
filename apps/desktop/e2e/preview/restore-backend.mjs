@@ -1,14 +1,18 @@
-// Mocks the restore step (#32/#34), the ask of a trusted friend (#59) and the message clock notice
-// (#37): `restore_backup_search`, `skip_restore_backup_search`, `confirm_restore_backup`,
-// `ask_friend_for_restore_backup`, `restore_backup_available`, `restore_device_review`,
-// `remove_devices`, `keep_unused_device` and `message_clock_notice`. The URL picks where the device
-// starts:
+// Mocks the restore step (#32/#34), the ask of a trusted friend (#59), its merge on a working device
+// (owner request 2026-11-06) and the message clock notice (#37): `restore_backup_search`,
+// `skip_restore_backup_search`, `confirm_restore_backup`, `ask_friend_for_restore_backup`,
+// `merge_friend_backup`, `decline_friend_backup`, `restore_backup_available`,
+// `restore_device_review`, `remove_devices`, `keep_unused_device` and `message_clock_notice`. The URL
+// picks where the device starts:
 //
 //   ?restore=searching|found|needs_unlock|installed|confirm|confirm_unread|asking
 //                                     the backup search's state (none without)
 //   ?restoreAsk=<outcome>             the device was restored from its words, and an ask of a friend
 //                                     ends with that outcome (installed, no_copy, unreachable,
-//                                     needs_unlock, not_restored, invalid_code)
+//                                     needs_unlock, invalid_code)
+//   ?backupMerge=review|nothing       a working device: an ask of a friend reviews the copy, which
+//                                     adds two friends, two Spaces and a setting (review) or
+//                                     nothing (nothing)
 //   ?askPhaseMs=<ms>                  how long each ask phase lasts (1200 by default)
 //   ?unusedDevices=1                  the laptop is unused (the strip shows)
 //   ?clockOffset=<ms>                 this device's clock is off by that much
@@ -21,6 +25,8 @@ const COMMANDS = [
   "skip_restore_backup_search",
   "confirm_restore_backup",
   "ask_friend_for_restore_backup",
+  "merge_friend_backup",
+  "decline_friend_backup",
   "restore_backup_available",
   "restore_device_review",
   "remove_devices",
@@ -35,6 +41,7 @@ export function readRestoreParams(search) {
   return {
     restore: params.get("restore"),
     restoreAsk: params.get("restoreAsk"),
+    backupMerge: params.get("backupMerge"),
     askPhaseMs: params.has("askPhaseMs") && Number.isFinite(phaseMs) ? phaseMs : 1_200,
     unusedDevices: params.get("unusedDevices") === "1",
     clockOffsetMs: params.has("clockOffset") && Number.isFinite(offset) ? offset : null,
@@ -50,6 +57,18 @@ export function applyRestoreParams(world, params) {
       device.lastActiveAtMs = Date.now() - 20 * DAY_MS;
     }
   }
+}
+
+/** What the friend's copy would add on a working device (`?backupMerge`). */
+function mergeReview(kind, holderName) {
+  const adds = kind !== "nothing";
+  return {
+    holderName, createdAtMs: Date.now() - 2 * DAY_MS,
+    friends: adds ? ["Mara Lindqvist", "Tom\u00e1s Ortega"] : [],
+    spaces: adds ? ["Night Market", "Book club"] : [],
+    settings: adds ? 1 : 0,
+    documents: [],
+  };
 }
 
 function statusOf(kind) {
@@ -88,6 +107,10 @@ export function createRestoreBackend({ params, world, revoke }) {
           const before = status;
           const friend = (world.snapshot?.account?.contacts ?? []).find((contact) => contact.accountId === args.accountId);
           const holderName = args.code !== undefined ? "Kenji Sato" : (friend?.profile?.displayName ?? null);
+          if (params.backupMerge !== null) {
+            await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
+            return { outcome: "review", status: structuredClone(status), review: mergeReview(params.backupMerge, holderName) };
+          }
           const outcome = params.restoreAsk ?? "installed";
           const phases = outcome === "installed" || outcome === "needs_unlock" ? ["connecting", "found", "restoring"] : ["connecting"];
           for (const phase of phases) {
@@ -95,8 +118,13 @@ export function createRestoreBackend({ params, world, revoke }) {
             await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
           }
           status = outcome === "installed" ? statusOf("installed") : outcome === "needs_unlock" ? statusOf("needs_unlock") : before;
-          return { outcome, status: structuredClone(status) };
+          return { outcome, status: structuredClone(status), review: null };
         }
+        case "merge_friend_backup":
+          await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
+          return { contacts: 1, contactsWaiting: 1, contactsFailed: 0, spaces: 2, settings: 1,
+            preferences: { language: "en", theme: "system", documents: [] }, settingsSkipped: [] };
+        case "decline_friend_backup": return null;
         case "restore_device_review":
           return others().map((device, index) => ({
             deviceId: device.deviceId, deviceGeneration: device.deviceGeneration,

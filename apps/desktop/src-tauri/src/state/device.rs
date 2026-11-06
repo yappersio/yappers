@@ -12,6 +12,9 @@ use super::{
     map_platform_vault_error,
 };
 
+/// How long removing devices waits for friends' re-sync acceptances before it removes anyway.
+const REMOVAL_FRIEND_RESYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceRevokeResponse {
@@ -209,6 +212,16 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::DeviceAdminUnavailable)
             .await?;
+        // A friendship that rests only on a device about to go is re-synced first: the friend's
+        // re-sync acceptance anchors it on this device, and its history brings the removed
+        // devices' lanes the friend holds, so the removal's lane map covers them.
+        self.app
+            .resync_friends_before_removal(
+                context.identity.account_id(),
+                &targets,
+                REMOVAL_FRIEND_RESYNC_WAIT,
+            )
+            .await;
         let root = self
             .app
             .unlock_local_root_platform_user()

@@ -23,6 +23,9 @@
 //!   ([`release_root_after_window`]); later the root opens for one retrieve or install and is
 //!   locked again, as at every network start. A root that does not open without the person
 //!   shows [`RestoreBackupSearchStatus::NeedsUnlock`].
+//! - **Outside a restore.** Asking a friend while no search is open, on any device, never
+//!   installs at once: the copy waits in memory with what it would add (`merge`) until the
+//!   person confirms the merge.
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, Weak},
@@ -43,6 +46,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{RestoreCredentials, friends};
 use crate::{HubApp, account_backup_buddies::RetrieveOutcome};
+
+mod merge;
+pub use merge::BackupMergeReview;
 
 /// How long a search stays open after the restore, unless a copy is installed or skipped.
 pub const SEARCH_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
@@ -131,11 +137,12 @@ pub enum RestoreBackupAskOutcome {
     Unreachable,
     /// The account root did not open without the person.
     NeedsUnlock,
-    /// This account was not restored from its recovery words on this device.
-    NotRestored,
     /// The friend's copy is older than a backup this device knows of: it waits for the
     /// person's confirmation ([`RestoreBackupSearchStatus::ConfirmInstall`]).
     NeedsConfirm,
+    /// Outside a restore: the friend's copy waits for the person's review of what it would add
+    /// ([`HubApp::backup_merge_review`]).
+    Review,
 }
 
 /// The journal copy's counter when it is older than the newest backup version this device
@@ -158,6 +165,8 @@ pub(crate) struct SearchState {
     cancel: Mutex<Option<CancellationToken>>,
     /// The installed copy's preferences, until an adoption finishes.
     preferences: Mutex<Option<ExportPreferences>>,
+    /// A friend's copy asked for outside a restore, until the person merges or drops it.
+    merge: Mutex<Option<merge::MergeOffer>>,
 }
 
 /// The search file: when it opened, until when it runs (0: closed), and whether the person
@@ -811,9 +820,10 @@ async fn preview(app: &Arc<HubApp>, identity: LocalIdentity) -> Option<RestoreBa
 
 impl HubApp {
     /// #59 "Get your backup from a trusted friend": asks `holder`'s devices directly for this
-    /// restored account's backup over `endpoint`, and installs a verified copy at once (the
-    /// person asked, so no confirmation follows). Progress shows as
-    /// [`RestoreBackupSearchStatus::Asking`].
+    /// account's backup over `endpoint`. While a restore's search is open, a verified copy
+    /// installs at once (the person asked, so no confirmation follows), and progress shows as
+    /// [`RestoreBackupSearchStatus::Asking`]. On any other device, or after the search, the copy
+    /// only waits for the person's review ([`RestoreBackupAskOutcome::Review`]).
     pub async fn ask_friend_for_restore_backup(
         self: &Arc<Self>,
         endpoint: &IrohEndpoint,
@@ -821,10 +831,12 @@ impl HubApp {
         holder_name: Option<String>,
     ) -> RestoreBackupAskOutcome {
         let Some(identity) = self.store().local_identity().ok().flatten() else {
-            return RestoreBackupAskOutcome::NotRestored;
+            return RestoreBackupAskOutcome::NoCopy;
         };
-        if identity.kind() != hub_store::LocalIdentityKind::Restored {
-            return RestoreBackupAskOutcome::NotRestored;
+        if !self.restore_backup_search_open(identity) {
+            return self
+                .ask_friend_for_backup_merge(endpoint, identity, holder, holder_name)
+                .await;
         }
         let asking = |phase| RestoreBackupSearchStatus::Asking {
             holder_name: holder_name.clone(),

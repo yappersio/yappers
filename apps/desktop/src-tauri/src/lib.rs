@@ -449,6 +449,8 @@ pub fn run() {
             commands::skip_restore_backup_search,
             commands::confirm_restore_backup,
             commands::ask_friend_for_restore_backup,
+            commands::merge_friend_backup,
+            commands::decline_friend_backup,
             commands::restore_backup_available,
             commands::ignore_contact,
             commands::block_contact,

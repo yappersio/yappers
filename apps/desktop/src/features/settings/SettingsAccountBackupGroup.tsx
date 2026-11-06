@@ -39,9 +39,10 @@ function settled<T>(promise: Promise<T>): Promise<Outcome<T>> {
 /**
  * The account backup (P-ACCOUNT-BACKUP): the no-guarantee warning, the unlock password a root
  * signature needs, a fresh backup for the trusted friends, the export file and its import, and
- * the backup buddies -- accepted friends this account trusts with an encrypted copy. On a device
- * restored from the recovery words, "Get my backup" shows the search's state in a word and opens
- * "Get your backup from a trusted friend" (#59). Phones show
+ * the backup buddies -- accepted friends this account trusts with an encrypted copy. "Get my backup"
+ * opens "Get your backup from a trusted friend" on every device (#59; owner request 2026-11-06:
+ * outside a restore it adds only what this device lacks); on a device restored from the recovery
+ * words it also shows the search's state in a word. Phones show
  * the backup and the trusted friends (#30); the file's export and import need the desktop's save
  * and open dialogs, which the phone builds do not register yet.
  */
@@ -67,7 +68,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   const [failure, setFailure] = useState<string | null>(null);
   const generation = useRef(0);
   const restore = useStore(restoreAskStore, (state) => state.accountId === accountId && state.available
-    ? searchSummary(state.status) : undefined);
+    ? searchSummary(state.status) : null);
 
   useEffect(() => {
     generation.current += 1;
@@ -165,10 +166,10 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   return <>
     <BackupProtectionStatus />
     <SettingsGroup title={text.accountBackupTitle} description={text.accountBackupWarning}>
-      {restore !== undefined && <SettingsRow label={messages.devices.restore.ask.settingsEntry}
+      <SettingsRow label={messages.devices.restore.ask.settingsEntry}
         description={restore === null ? undefined : messages.devices.restore.ask.summary[restore]}>
         <HubButton variant="secondary" onClick={openRestoreAsk}>{messages.devices.restore.askFriend}</HubButton>
-      </SettingsRow>}
+      </SettingsRow>
       {status !== null && <p data-scope="settings-page" data-part="note" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
         {ownBackup === null ? text.accountBackupNone : lastBackup === null ? text.accountBackupLast(text.accountBackupJustNow) : text.accountBackupLast(lastBackup)}

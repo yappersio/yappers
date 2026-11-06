@@ -157,7 +157,7 @@ pub(crate) mod restore_backup_selection;
 mod restore_devices;
 pub(crate) use backup_production::PRODUCTION_INTERVAL as BACKUP_PRODUCTION_INTERVAL;
 pub use restore_devices::{
-    OwnDeviceResponse, RestoreBackupAskResponse, RestoreBackupSearchResponse,
+    BackupMergeResponse, OwnDeviceResponse, RestoreBackupAskResponse, RestoreBackupSearchResponse,
 };
 mod device_unlock;
 mod dm_attachments;

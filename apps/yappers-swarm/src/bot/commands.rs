@@ -375,6 +375,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .ask_friend_for_restore_backup(a.opt_str("code"), a.opt_str("accountId"))
                 .await?,
         )?),
+        "restore_decline" => Ok(to_json(&bot.state.confirm_restore_backup(false).await?)?),
+        // Owner request 2026-11-06: merge a friend's copy into a working device.
+        "merge_friend_backup" => Ok(to_json(&bot.state.merge_friend_backup().await?)?),
         "restore_skip" => {
             bot.state.skip_restore_backup_search()?;
             Ok(json!({}))

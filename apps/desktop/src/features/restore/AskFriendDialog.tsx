@@ -3,10 +3,14 @@
 // friend directly for the backup. While the ask runs, the steps follow the search's `asking` phase
 // (connecting, found, restoring); then it says how many friends and Spaces are back, or why it did
 // not work, and lets the person try another friend.
+//
+// Owner request 2026-11-06: outside a restore (on any device), the copy installs nothing here. The
+// owner closes this dialog and asks to merge what it would add; a copy that adds nothing says so
+// here, with when it was made and who keeps it.
 
 import { useId, useState } from "react";
 
-import type { ContactSnapshot, RestoreAskOutcome, RestoreBackupSearch } from "../../bridge/backend";
+import type { BackupMergeReview, ContactSnapshot, RestoreAskOutcome, RestoreBackupSearch } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -20,18 +24,20 @@ import { friendName } from "../people/personName";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import { formatShortCodeInput } from "../shortCodes/shortCode";
 
+import { BackupMergeFacts } from "./BackupMergeFacts";
 import { askCode, askPhase } from "./restoreModel";
 
 export type AskTarget = { code: string } | { accountId: string; name: string };
 
-/** What the ask ended with: an outcome, or a command failure's code. */
-export type AskResult = { outcome: RestoreAskOutcome } | { errorCode: string };
+/** What the ask ended with: an outcome, a command failure's code, or a copy that adds nothing here. */
+export type AskResult = { outcome: RestoreAskOutcome } | { errorCode: string } | { nothing: BackupMergeReview };
 
 type View =
   | { kind: "form"; reason: string | null }
   | { kind: "asking"; name: string | null }
   | { kind: "unlock" }
-  | { kind: "installed" };
+  | { kind: "installed" }
+  | { kind: "nothing"; review: BackupMergeReview };
 
 export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onClose }: {
   /** The search's latest state: `asking` while the ask runs, `installed` once it is back. */
@@ -59,10 +65,16 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
       setView({ kind: "form", reason: messages.devices.error(result.errorCode) });
       return;
     }
+    if ("nothing" in result) {
+      setView({ kind: "nothing", review: result.nothing });
+      return;
+    }
     if (result.outcome === "installed") setView({ kind: "installed" });
     else if (result.outcome === "needs_unlock") setView({ kind: "unlock" });
     // An older copy than one this device knows: the restore step shows what it holds (#64).
     else if (result.outcome === "needs_confirm") onClose();
+    // The owner closed this dialog and asks to merge the copy.
+    else if (result.outcome === "review") return;
     else setView({ kind: "form", reason: ask.reason[result.outcome] ?? null });
   }
 
@@ -94,7 +106,12 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
 
   const footer = view.kind === "installed"
     ? <HubButton variant="primary" onClick={onDone}>{text.continue}</HubButton>
-    : view.kind === "unlock"
+    : view.kind === "nothing"
+      ? <>
+        <HubButton variant="secondary" onClick={() => setView({ kind: "form", reason: null })}>{text.askFriend}</HubButton>
+        <HubButton variant="primary" onClick={onClose}>{messages.common.close}</HubButton>
+      </>
+      : view.kind === "unlock"
       ? <>
         <HubButton variant="secondary" disabled={unlocking} onClick={() => setView({ kind: "form", reason: null })}>{text.askFriend}</HubButton>
         <HubButton variant="primary" busy={unlocking} disabled={unlocking} onClick={() => void unlock()}>{text.restore}</HubButton>
@@ -153,15 +170,22 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
           <h3 data-scope="restore-step" data-part="heading" role="status"
             className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-heading">
             {view.kind === "installed" ? text.installed : view.kind === "unlock" ? text.needsUnlock
-              : phase === "connecting" ? ask.connecting(name) : phase === "found" ? ask.found(name) : ask.restoring}
+              : view.kind === "nothing" ? ask.merge.nothingTitle
+                : phase === "connecting" ? ask.connecting(name) : phase === "found" ? ask.found(name) : ask.restoring}
           </h3>
           {view.kind === "installed" && installed !== null && (
             <p data-scope="restore-step" data-part="detail" className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-detail">
               {ask.back(installed.contacts, installed.spaces)}
             </p>
           )}
+          {view.kind === "nothing" && (
+            <p data-scope="restore-step" data-part="detail" className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-detail">
+              {ask.merge.nothingDetail}
+            </p>
+          )}
         </div>
       )}
+      {view.kind === "nothing" && <BackupMergeFacts review={view.review} summary={null} />}
     </HubDialog>
   );
 }

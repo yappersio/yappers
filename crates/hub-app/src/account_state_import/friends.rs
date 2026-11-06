@@ -1,4 +1,5 @@
-//! A backup's list creates local recovery intent, never accepted relationship state.
+//! A backup's list creates local recovery intent, never accepted relationship state. A merge
+//! (`only`) restricts it to the friends the copy brings back.
 use super::*;
 use hub_core::{
     bounded::BoundedVec,
@@ -14,10 +15,16 @@ impl HubApp {
         identity: LocalIdentity,
         snapshot: &AccountStateExport,
         restored: &hub_core::account_view::AccountViewCheckpoint,
+        only: Option<&BTreeSet<AccountId>>,
     ) -> Result<(usize, usize, usize), AccountBackupImportError> {
         let owner = identity.account_id();
         let mut counts = (0, 0, 0);
         for contact in snapshot.contacts.as_slice() {
+            // A merge touches only the friends it brings back: a friend this device holds a
+            // newer record of (removed since the copy, say) gets no recovery intent.
+            if only.is_some_and(|only| !only.contains(&contact.peer_account)) {
+                continue;
+            }
             let actual = restored
                 .snapshot
                 .id_body

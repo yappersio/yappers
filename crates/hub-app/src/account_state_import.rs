@@ -16,6 +16,9 @@
 //! backup this device knows (comparable apps restore settings from the newest backup only).
 mod freeze_openings;
 mod friends;
+mod merge;
+
+pub use merge::{AccountBackupMergePreview, BackupMergeFriend};
 
 use crate::{
     HubApp, StateInvalidationScope,
@@ -270,6 +273,27 @@ impl HubApp {
         blob: &[u8],
     ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
         let root = root.ok_or(AccountBackupImportError::WaitingForUnlock)?;
+        self.adopt_backup(root, blob, AdoptionMode::Restore)
+    }
+
+    /// A trusted friend's copy pulled on a working device: adopted as
+    /// [`Self::adopt_account_backup`] does, under the same latest-state rules, but only what this
+    /// device lacks joins (`merge`). Its counts are of what it added, and its preferences always
+    /// come back: the caller fills only the settings this device has not set.
+    pub fn merge_account_backup(
+        &self,
+        root: &RootVaultSession,
+        blob: &[u8],
+    ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
+        self.adopt_backup(root, blob, AdoptionMode::Merge)
+    }
+
+    /// Verifies `blob` as this account's backup and decrypts it under `root`.
+    fn open_backup<'blob>(
+        &self,
+        root: &RootVaultSession,
+        blob: &'blob [u8],
+    ) -> Result<OpenedBackup<'blob>, AccountBackupImportError> {
         if blob.len() > MAX_ACCOUNT_BACKUP_BYTES {
             return Err(AccountBackupImportError::TooLarge);
         }
@@ -281,13 +305,8 @@ impl HubApp {
         if root.root().account_id() != owner {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
-        let _operation = self
-            .account_backup_operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let verified = verify_account_backup(blob, owner)?;
-        let unsigned = &verified.envelope().unsigned;
-        if unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
+        if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }
         let plaintext = root.open_account_backup(blob)?;
@@ -301,6 +320,35 @@ impl HubApp {
         if snapshot.owner != owner {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
+        Ok(OpenedBackup {
+            identity,
+            verified,
+            snapshot,
+        })
+    }
+
+    fn adopt_backup(
+        &self,
+        root: &RootVaultSession,
+        blob: &[u8],
+        mode: AdoptionMode,
+    ) -> Result<AccountBackupAdoption, AccountBackupImportError> {
+        let _operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let OpenedBackup {
+            identity,
+            verified,
+            snapshot,
+        } = self.open_backup(root, blob)?;
+        let owner = identity.account_id();
+        // Read before anything merges: what this device lacks is what may join.
+        let returning = match mode {
+            AdoptionMode::Restore => None,
+            AdoptionMode::Merge => Some(merge::Returning::of(self, owner, &snapshot)?),
+        };
+        let unsigned = &verified.envelope().unsigned;
         let version = unsigned.metadata.backup_version;
         let ciphertext_hash = unsigned.ciphertext_hash;
         let floor = self
@@ -423,8 +471,13 @@ impl HubApp {
             "backup: adopted; records and lanes left out, by reason"
         );
         let restored = self.current_account_view(owner)?;
-        let (contacts, contacts_waiting, contacts_failed) =
-            self.restore_backup_contact_list(root, identity, &snapshot, &restored)?;
+        let (contacts, contacts_waiting, contacts_failed) = self.restore_backup_contact_list(
+            root,
+            identity,
+            &snapshot,
+            &restored,
+            returning.as_ref().map(|returning| &returning.friends),
+        )?;
         let _ = self.publish_state_invalidation(
             owner,
             [
@@ -444,6 +497,11 @@ impl HubApp {
             .spaces
             .as_slice()
             .iter()
+            .filter(|space| {
+                returning
+                    .as_ref()
+                    .is_none_or(|returning| returning.spaces.contains(&space.room_id))
+            })
             .filter(|space| {
                 restored
                     .snapshot
@@ -471,7 +529,8 @@ impl HubApp {
             account_records_left: account_records_left + snapshot.omitted.account_records as usize,
             lanes_merged,
             lanes_left,
-            preferences: (relation != AccountBackupVersionRelation::Older)
+            preferences: (mode == AdoptionMode::Merge
+                || relation != AccountBackupVersionRelation::Older)
                 .then_some(snapshot.preferences),
         })
     }
@@ -783,26 +842,7 @@ impl HubApp {
                 }
             }
         }
-        let mut new_lanes = BTreeSet::new();
-        for record in relationship.records.as_slice() {
-            if record.record_kind != hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT { continue; }
-            let event = decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(
-                record.value.as_slice(),
-            )?;
-            if self
-                .store()
-                .relationships()
-                .load_event(owner, event.unsigned.event_id)?
-                .is_none()
-            {
-                let body = event.unsigned.id_body;
-                new_lanes.insert((
-                    body.account_id,
-                    body.author_device_id,
-                    body.author_device_generation,
-                ));
-            }
-        }
+        let new_lanes = self.unheld_relationship_lanes(owner, relationship)?;
         let records: Vec<_> = relationship
             .records
             .as_slice()
@@ -830,6 +870,56 @@ impl HubApp {
         };
         Ok(if changed { new_lanes.len() } else { 0 })
     }
+
+    /// The lanes of `relationship`'s events this device does not hold yet: what merging it can
+    /// add.
+    fn unheld_relationship_lanes(
+        &self,
+        owner: AccountId,
+        relationship: &ExportRelationship,
+    ) -> Result<BTreeSet<RelationshipLane>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut lanes = BTreeSet::new();
+        for record in relationship.records.as_slice() {
+            if record.record_kind != hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT { continue; }
+            let event = decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(
+                record.value.as_slice(),
+            )?;
+            if self
+                .store()
+                .relationships()
+                .load_event(owner, event.unsigned.event_id)?
+                .is_none()
+            {
+                let body = event.unsigned.id_body;
+                lanes.insert((
+                    body.account_id,
+                    body.author_device_id,
+                    body.author_device_generation,
+                ));
+            }
+        }
+        Ok(lanes)
+    }
+}
+
+/// A relationship lane: its author account, device and device generation.
+type RelationshipLane = (AccountId, hub_core::ids::DeviceId, u32);
+
+/// How an adoption treats what this device holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdoptionMode {
+    /// A restore or a file import: the backup's friends become recovery intent, and its
+    /// preferences apply unless it is older than the newest known backup.
+    Restore,
+    /// A trusted friend's copy on a working device ([`HubApp::merge_account_backup`]).
+    Merge,
+}
+
+/// A backup verified as this account's and decrypted under its root.
+struct OpenedBackup<'blob> {
+    identity: LocalIdentity,
+    verified: hub_crypto::account_backup::VerifiedAccountBackup<'blob>,
+    snapshot: AccountStateExport,
 }
 
 /// Whether governance leaves `removal` no other source of its openings: no device of the

@@ -14,6 +14,10 @@ import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 // 4. #59 "Get your backup from a trusted friend" (`AskFriendDialog`): on a device restored from the
 //    recovery words it opens by itself once, over the restore step or at the first start after it,
 //    until the person dismisses or finishes it; the restore step and Settings open it again.
+// 5. Owner request 2026-11-06: Settings opens the same ask on every device. Outside a restore the
+//    friend's copy installs nothing: the person sees what it would add (friends, Spaces, settings)
+//    and confirms, and the merge only fills in what this device lacks. A copy that adds nothing
+//    says so and is dropped.
 //
 // The search's state is read at start and on account invalidations (every change of the search
 // publishes one), and every 2 s while the step shows a running search. Reads never overlap.
@@ -27,8 +31,9 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import {
-  askFriendForRestoreBackup, confirmRestoreBackup, removeDevices, restoreBackupAvailable, restoreBackupSearch, restoreDeviceReview,
-  skipRestoreBackupSearch, type ContactSnapshot, type OwnDeviceReview, type RestoreBackupSearch,
+  askFriendForRestoreBackup, confirmRestoreBackup, declineFriendBackup, mergeFriendBackup, removeDevices, restoreBackupAvailable,
+  restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult, type BackupMergeReview, type ContactSnapshot,
+  type OwnDeviceReview, type RestoreBackupSearch,
 } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { listenForInvalidations } from "../../bridge/stateEvents";
@@ -43,14 +48,16 @@ import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { deviceDisplayName } from "../devices/deviceModel";
-import { completeRestoreBackupInstall } from "../settings/accountStateExport";
+import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments } from "../settings/accountStateExport";
 
 import { AskFriendDialog, type AskResult, type AskTarget } from "./AskFriendDialog";
+import { BackupMergeFacts } from "./BackupMergeFacts";
 import {
   closeRestoreAsk, dismissRestoreAsk, openRestoreAsk, restoreAskDismissed, restoreAskStore,
 } from "./restoreAskStore";
 import {
-  askOffersItself, coalescedReads, preselectedDevices, restorePollMs, restoreStepHolds, type RestorePhase,
+  askOffersItself, coalescedReads, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
+  type MergeSummary, type RestorePhase,
 } from "./restoreModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
@@ -91,7 +98,7 @@ interface RestoreOmissions {
 
 export function RestoreOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
-  const confirmSkip = useConfirm();
+  const confirm = useConfirm();
   const [phase, setPhase] = useState<RestorePhase>("idle");
   const [status, setLocalStatus] = useState<RestoreBackupSearch | null>(null);
   const setStatus = (next: RestoreBackupSearch) => {
@@ -233,6 +240,18 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     try {
       const result = await askFriendForRestoreBackup("code" in target ? { code: target.code } : { accountId: target.accountId });
       await acceptStatus.current(result.status);
+      if (result.outcome === "review" && result.review !== null) {
+        const summary = mergeSummary(result.review, unsetPreferenceDocuments(accountId, result.review.documents));
+        if (summary === null) {
+          void declineFriendBackup().catch(() => undefined);
+          return { nothing: result.review };
+        }
+        closeAsk();
+        void confirmMerge(result.review, summary);
+        return { outcome: "review" };
+      }
+      // Outside a restore no found copy waits for an unlock: the account key did not open here.
+      if (result.outcome === "needs_unlock" && !searchOpen(result.status)) return { errorCode: "device_admin_unavailable" };
       // Closed while it ran: the result still says what came back.
       if (!restoreAskStore.getState().open && result.status.kind === "installed") {
         toast.show({ tone: "positive", title: messages.devices.restore.ask.back(result.status.contacts, result.status.spaces), dedupeKey: "restore-ask" });
@@ -257,6 +276,39 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
   function closeAsk() {
     dismissRestoreAsk(accountId);
     closeRestoreAsk();
+  }
+  // Owner request 2026-11-06: the reviewed copy merges only once the person confirms.
+  async function confirmMerge(review: BackupMergeReview, summary: MergeSummary) {
+    const merge = messages.devices.restore.ask.merge;
+    const answer = await confirm<BackupMergeResult>({
+      title: merge.title,
+      description: merge.description,
+      details: <BackupMergeFacts review={review} summary={summary} />,
+      confirmLabel: merge.confirm,
+      action: async () => {
+        try {
+          return { ok: true, value: await mergeFriendBackup() };
+        } catch (error) {
+          return { ok: false, message: messages.devices.error(commandErrorCode(error)) };
+        }
+      },
+    });
+    if (answer.status !== "confirmed") {
+      void declineFriendBackup().catch(() => undefined);
+      return;
+    }
+    if (answer.value === undefined) return;
+    const merged = answer.value;
+    const filled = completeBackupMerge(accountId, merged);
+    toast.show({
+      tone: "positive",
+      title: merge.added(merged.contacts + merged.contactsWaiting, merged.spaces, filled.settings),
+      dedupeKey: "backup-merge",
+      ...(filled.reload ? { action: { label: messages.settings.accountBackupImportRestart, onAction() { window.location.reload(); } } } : {}),
+    });
+    if (merged.settingsSkipped.length > 0) {
+      toast.show({ tone: "warning", title: messages.settings.accountBackupSettingsSkipped, dedupeKey: "backup-merge-skipped" });
+    }
   }
   function finishAsk() {
     closeAsk();
@@ -297,7 +349,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     return <BackupStep status={status} onAsk={available ? openRestoreAsk : undefined} onSkip={async () => {
       // Skipping is the person's "start fresh": a later backup may replace the old copies.
       const text = messages.devices.restore;
-      const answer = await confirmSkip({ title: text.skipTitle, description: text.skipDescription,
+      const answer = await confirm({ title: text.skipTitle, description: text.skipDescription,
         confirmLabel: text.continueWithoutBackup, tone: "danger" });
       if (answer.status !== "confirmed") return;
       void skipRestoreBackupSearch().catch(() => undefined);

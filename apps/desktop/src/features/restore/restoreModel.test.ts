@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { DeviceSnapshot, RestoreBackupSearch } from "../../bridge/backend";
+import type { BackupMergeReview, DeviceSnapshot, RestoreBackupSearch } from "../../bridge/backend";
 
 import {
-  askCode, askOffersItself, askPhase, coalescedReads, preselectedDevices, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS, restorePollMs,
-  restoreStepHolds, searchSummary, unusedDevices,
+  askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, preselectedDevices, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
+  restorePollMs, restoreStepHolds, searchOpen, searchSummary, unusedDevices,
 } from "./restoreModel";
 
 function device(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
@@ -132,5 +132,31 @@ describe("the restore step (#32/#34)", () => {
     await read();
     await read();
     expect(runs).toBe(2);
+  });
+});
+
+describe("a friend's copy on a working device (owner request 2026-11-06)", () => {
+  const review = (extra: Partial<BackupMergeReview> = {}): BackupMergeReview => ({
+    holderName: "Ada", createdAtMs: 1, friends: [], spaces: [], settings: 0, documents: [], ...extra,
+  });
+
+  it("adds nothing when no friend, Space or setting is missing here", () => {
+    expect(mergeSummary(review(), 0)).toBeNull();
+    expect(mergeSummary(review(), 2)).toEqual({ friends: [], spaces: [], settings: 2 });
+    expect(mergeSummary(review({ settings: 1, spaces: ["Book club"] }), 1)).toEqual({ friends: [], spaces: ["Book club"], settings: 2 });
+  });
+
+  it("asks without installing whenever no restore search is open", () => {
+    expect(searchOpen({ kind: "none" })).toBe(false);
+    expect(searchOpen({ kind: "ended", installed: true })).toBe(false);
+    expect(searchOpen({ kind: "searching", untilMs: 1, foreground: false })).toBe(true);
+    expect(searchOpen({ kind: "asking", holderName: null, phase: "found" })).toBe(true);
+  });
+
+  it("lists the count and the first names, then how many more", () => {
+    expect(mergeNames([])).toBe("0");
+    expect(mergeNames([null, null])).toBe("2");
+    expect(mergeNames(["Ada", " Can "])).toBe("2 \u00b7 Ada, Can");
+    expect(mergeNames(["Ada", null, "Can", "Deniz", "Ece"])).toBe("5 \u00b7 Ada, Can, Deniz +2");
   });
 });

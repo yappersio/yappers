@@ -10,9 +10,12 @@ use super::account_state_export::AccountExportCommandError as Error;
 use super::{
     DesktopState, DesktopStateError, StartupAccount, device_unlock::DeviceUnlockBinding, encode_id,
 };
-use hub_core::account_state_export::ExportPreferences;
+use hub_core::{account_state_export::ExportPreferences, ids::RoomId};
 use serde::Serialize;
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 fn error(code: &'static str) -> Error {
     Error { code }
@@ -56,7 +59,7 @@ pub struct FrontendPreferenceDocumentResponse {
 pub struct FrontendPreferencesResponse {
     language: String,
     theme: String,
-    documents: Vec<FrontendPreferenceDocumentResponse>,
+    pub(super) documents: Vec<FrontendPreferenceDocumentResponse>,
 }
 
 #[derive(Debug, Serialize)]
@@ -200,42 +203,20 @@ impl DesktopState {
         preferences: &ExportPreferences,
         skipped: &mut Vec<String>,
     ) -> FrontendPreferencesResponse {
-        let mut documents = Vec::new();
         for document in preferences.desktop_documents.as_slice() {
             let key = document.key.as_str();
             let value = document.value.as_str();
-            if FRONTEND_DOCUMENTS.contains(&key) {
-                documents.push(FrontendPreferenceDocumentResponse {
-                    key: key.to_owned(),
-                    value: value.to_owned(),
-                });
+            // An absent settings file was exported as null: nothing to apply.
+            if FRONTEND_DOCUMENTS.contains(&key) || value == "null" {
                 continue;
             }
-            // An absent settings file was exported as null: nothing to apply.
-            let applied = value == "null"
-                || match key {
-                    "presence-settings" => match serde_json::from_str(value) {
-                        Ok(settings) => self.set_presence_settings(settings).await.is_ok(),
-                        Err(_) => false,
-                    },
-                    "relay-settings" => match serde_json::from_str(value) {
-                        Ok(setting) => self.set_relay_settings(setting).await.is_ok(),
-                        Err(_) => false,
-                    },
-                    "mailbox-settings" => match serde_json::from_str(value) {
-                        Ok(setting) => self.set_mailbox_settings(setting).await.is_ok(),
-                        Err(_) => false,
-                    },
-                    "content-contribution" => match serde_json::from_str(value) {
-                        Ok(document) => self.restore_content_contribution(document).await.is_ok(),
-                        Err(_) => false,
-                    },
-                    "space-names" => match serde_json::from_str(value) {
-                        Ok(names) => self.syncing_spaces.restore_names(names),
-                        Err(_) => false,
-                    },
-                    _ => false,
-                };
+            let applied = match key {
+                "space-names" => match serde_json::from_str(value) {
+                    Ok(names) => self.syncing_spaces.restore_names(names),
+                    Err(_) => false,
+                },
+                _ => self.apply_native_setting(key, value).await,
+            };
             if !applied {
                 skipped.push(key.to_owned());
             }
@@ -269,11 +250,106 @@ impl DesktopState {
                 skipped.push("friend-request-sources".to_owned());
             }
         }
-        FrontendPreferencesResponse {
-            language: preferences.language.as_str().to_owned(),
-            theme: preferences.theme.as_str().to_owned(),
-            documents,
+        frontend_preferences(preferences)
+    }
+
+    /// One native settings document through its own setter; whether it applied.
+    async fn apply_native_setting(&self, key: &str, value: &str) -> bool {
+        match key {
+            "presence-settings" => match serde_json::from_str(value) {
+                Ok(settings) => self.set_presence_settings(settings).await.is_ok(),
+                Err(_) => false,
+            },
+            "relay-settings" => match serde_json::from_str(value) {
+                Ok(setting) => self.set_relay_settings(setting).await.is_ok(),
+                Err(_) => false,
+            },
+            "mailbox-settings" => match serde_json::from_str(value) {
+                Ok(setting) => self.set_mailbox_settings(setting).await.is_ok(),
+                Err(_) => false,
+            },
+            "content-contribution" => match serde_json::from_str(value) {
+                Ok(document) => self.restore_content_contribution(document).await.is_ok(),
+                Err(_) => false,
+            },
+            _ => false,
         }
+    }
+
+    /// Whether this device never set the native setting `key`: its settings file was never
+    /// written, or its policy never committed. One that cannot be read counts as set.
+    fn native_setting_unset(&self, key: &str) -> bool {
+        let file = match key {
+            "presence-settings" => "presence-settings.json",
+            "relay-settings" => "relay-settings.json",
+            "mailbox-settings" => "mailbox-settings.json",
+            "content-contribution" => {
+                return self
+                    .app
+                    .store()
+                    .content_resource_policy()
+                    .get()
+                    .is_ok_and(|record| record.revision == 0);
+            }
+            _ => return false,
+        };
+        matches!(
+            self.app.store().data_dir().join(file).try_exists(),
+            Ok(false)
+        )
+    }
+
+    /// The native settings a merge of `preferences` fills: set in the copy, never set here.
+    pub(super) fn unset_native_settings<'a>(
+        &self,
+        preferences: &'a ExportPreferences,
+    ) -> Vec<(&'a str, &'a str)> {
+        preferences
+            .desktop_documents
+            .as_slice()
+            .iter()
+            .map(|document| (document.key.as_str(), document.value.as_str()))
+            .filter(|(key, value)| *value != "null" && self.native_setting_unset(key))
+            .collect()
+    }
+
+    /// Owner request 2026-11-06: a merge's settings fill only what this device has not set. The
+    /// native settings never set here apply through their setters; the Spaces the merge brought
+    /// (`added`) get the copy's names and mirrors; the webview's documents go back for it to fill
+    /// the same way. Returns them with how many native settings applied.
+    pub(super) async fn fill_native_preferences(
+        &self,
+        preferences: &ExportPreferences,
+        added: &BTreeSet<RoomId>,
+        skipped: &mut Vec<String>,
+    ) -> (FrontendPreferencesResponse, usize) {
+        let mut filled = 0;
+        for (key, value) in self.unset_native_settings(preferences) {
+            if self.apply_native_setting(key, value).await {
+                filled += 1;
+            } else {
+                skipped.push(key.to_owned());
+            }
+        }
+        let names: BTreeMap<_, _> = space_names(preferences)
+            .into_iter()
+            .filter(|(room, _)| added.contains(room))
+            .map(|(room, name)| (encode_id(room.as_bytes()), name))
+            .collect();
+        if !names.is_empty() && !self.syncing_spaces.restore_names(names) {
+            skipped.push("space-names".to_owned());
+        }
+        let mirrors: Vec<_> = preferences
+            .spaces
+            .as_slice()
+            .iter()
+            .filter(|space| space.mirror && added.contains(&space.room_id))
+            .map(|space| space.room_id)
+            .collect();
+        if !mirrors.is_empty() && !self.restore_mirror_spaces(mirrors).await {
+            skipped.push("space-mirrors".to_owned());
+        }
+        (frontend_preferences(preferences), filled)
     }
 
     /// The webview stored the documents of the import with `ciphertext_hash`: its journal ends.
@@ -298,6 +374,43 @@ impl DesktopState {
             .map(|pending| pending.is_some())
             .map_err(map_import_error)
     }
+}
+
+/// The webview's documents of `preferences`, with its language and theme.
+pub(super) fn frontend_preferences(preferences: &ExportPreferences) -> FrontendPreferencesResponse {
+    FrontendPreferencesResponse {
+        language: preferences.language.as_str().to_owned(),
+        theme: preferences.theme.as_str().to_owned(),
+        documents: preferences
+            .desktop_documents
+            .as_slice()
+            .iter()
+            .filter(|document| FRONTEND_DOCUMENTS.contains(&document.key.as_str()))
+            .map(|document| FrontendPreferenceDocumentResponse {
+                key: document.key.as_str().to_owned(),
+                value: document.value.as_str().to_owned(),
+            })
+            .collect(),
+    }
+}
+
+/// The Space names `preferences` carries ("space-names", by room id); unreadable entries are
+/// left out.
+pub(super) fn space_names(preferences: &ExportPreferences) -> BTreeMap<RoomId, String> {
+    preferences
+        .desktop_documents
+        .as_slice()
+        .iter()
+        .find(|document| document.key.as_str() == "space-names")
+        .and_then(|document| {
+            serde_json::from_str::<BTreeMap<String, String>>(document.value.as_str()).ok()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(room, name)| {
+            super::scoped_spaces::decode_hex_32(&room).map(|room| (RoomId::from_bytes(room), name))
+        })
+        .collect()
 }
 
 pub(super) fn map_import_error(error_value: hub_app::AccountBackupImportError) -> Error {

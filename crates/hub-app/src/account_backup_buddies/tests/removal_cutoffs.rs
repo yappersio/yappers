@@ -132,6 +132,16 @@ async fn removing_a_device_keeps_the_friendships_it_made_at_the_friends() {
     assert!(message(&survivor, &survivor_server, &asked_server).await);
     assert!(message(&survivor, &survivor_server, &asker_server).await);
 
+    // Both friendships rest on the device about to go: the asked friend's acceptance of its
+    // request, and its acceptance of the asker's.
+    let mut resting = survivor
+        .friends_resting_on_devices(local, &[removed])
+        .unwrap();
+    resting.sort();
+    let mut friends = vec![asked_server.account(), asker_server.account()];
+    friends.sort();
+    assert_eq!(resting, friends);
+
     let (reports, failure) = survivor.devices().revoke_many(root(&survivor), &[removed]);
     assert!(failure.is_none(), "{failure:?}");
     let removal = reports[0].governance_op_id;
@@ -142,30 +152,41 @@ async fn removing_a_device_keeps_the_friendships_it_made_at_the_friends() {
     assert!(!accepted(&asked, local));
     assert!(!message(&survivor, &survivor_server, &asked_server).await);
 
-    let evidence =
-        crate::relationship_freeze_evidence::removal_evidence(&survivor, local, removal).unwrap();
-    let (_, asked_evidence) = evidence
-        .iter()
-        .find(|(peer, _)| *peer == asked_server.account())
+    let asked_evidence = crate::relationship_freeze_evidence::peer_evidence(
+        &survivor,
+        local,
+        asked_server.account(),
+        removal,
+    )
+    .unwrap();
+    let asked_evidence = asked_evidence
+        .first()
         .expect("the removal froze the asked friend's acceptance lane");
-    let mut foreign = asked_evidence.clone();
-    let mut openings = foreign.openings.as_slice().to_vec();
-    openings[0].revoke_governance_op_id = hub_core::ids::GovernanceOpId::from_bytes([9; 32]);
-    foreign.openings = hub_core::bounded::BoundedVec::new(openings).unwrap();
-    assert!(
-        asked
-            .adopt_relationship_freeze_evidence(asked_server.account(), local, None, &foreign)
-            .is_err()
-    );
-    let mut forged = asked_evidence.clone();
-    let mut openings = forged.openings.as_slice().to_vec();
-    openings[0].lane_head.event_id = RelationshipEventId::from_bytes([9; 32]);
-    forged.openings = hub_core::bounded::BoundedVec::new(openings).unwrap();
-    assert!(
-        asked
-            .adopt_relationship_freeze_evidence(asked_server.account(), local, None, &forged)
-            .is_err()
-    );
+    let tampered =
+        |tamper: &dyn Fn(&mut hub_core::relationship_smt::RelationshipLaneFreezeOpening)| {
+            let mut evidence = asked_evidence.clone();
+            let mut lanes = evidence.lanes.as_slice().to_vec();
+            let mut openings = lanes[0].openings.as_slice().to_vec();
+            tamper(&mut openings[0]);
+            lanes[0].openings = hub_core::bounded::BoundedVec::new(openings).unwrap();
+            evidence.lanes = hub_core::bounded::BoundedVec::new(lanes).unwrap();
+            evidence
+        };
+    let foreign = tampered(&|opening| {
+        opening.revoke_governance_op_id = hub_core::ids::GovernanceOpId::from_bytes([9; 32]);
+    });
+    let forged = tampered(&|opening| {
+        opening.lane_head.event_id = RelationshipEventId::from_bytes([9; 32]);
+    });
+    let before = asked.store().persisted_rows_fingerprint().unwrap();
+    for evidence in [&foreign, &forged] {
+        assert!(
+            asked
+                .adopt_relationship_freeze_evidence(asked_server.account(), local, None, evidence)
+                .is_err()
+        );
+    }
+    assert_eq!(asked.store().persisted_rows_fingerprint().unwrap(), before);
     assert!(
         !accepted(&asked, local),
         "a refused opening changes nothing"
@@ -176,8 +197,10 @@ async fn removing_a_device_keeps_the_friendships_it_made_at_the_friends() {
         survivor_server.node.signing_device(),
         local,
         removal,
+        &friends,
+        &tokio_util::sync::CancellationToken::new(),
     );
-    assert_eq!(deliveries.len(), evidence.len());
+    assert_eq!(deliveries.len(), 2, "one bundled packet per friend");
     for delivery in &deliveries {
         let receiver = if delivery.envelope.to_account == asked_server.account() {
             &asked_server
@@ -199,4 +222,117 @@ async fn removing_a_device_keeps_the_friendships_it_made_at_the_friends() {
     bounded(asker_server.shutdown()).await;
     bounded(asked_server.shutdown()).await;
     bounded(author_server.shutdown()).await;
+}
+
+/// Sends `owner`'s friend request to `friend`, admitted there and left pending.
+async fn request_only(
+    owner: &HubApp,
+    owner_server: &BuddyServer,
+    friend: &HubApp,
+    friend_server: &BuddyServer,
+) {
+    crate::friend_test_support::know_peer(owner, friend);
+    crate::friend_test_support::know_peer(friend, owner);
+    let card = friend
+        .prepared_local_hub_card(now_ms())
+        .unwrap()
+        .unwrap()
+        .card()
+        .clone();
+    let now = now_ms();
+    let request = owner
+        .friend_authoring()
+        .request(
+            owner_server.node.shared_signing_device(),
+            owner
+                .current_manifest_authority(owner_server.account())
+                .unwrap(),
+            owner.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            &card,
+            hub_core::friend::FriendDisplayName::new("Stranger".to_owned()).unwrap(),
+            now,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    bounded(hub_net::FriendRequestClient::new().send_request(
+        owner_server.node.endpoint(),
+        friend_server.node.endpoint().addr(),
+        &request.request,
+    ))
+    .await
+    .unwrap();
+    crate::friend_test_support::admit_request(
+        friend,
+        friend_server.node.signing_device(),
+        &request.request,
+        owner
+            .current_manifest_authority(owner_server.account())
+            .unwrap()
+            .operations(),
+        now + 1,
+    )
+    .unwrap();
+}
+
+/// Removal cutoffs are admitted on their proof alone only from an account the pair still holds
+/// a standing friendship with: a removed contact, a blocked friend, a pending stranger and an
+/// unknown account get nothing decided, read beyond the pair document, or written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cutoffs_on_proof_need_a_standing_friendship() {
+    let (local, _local_dir) = account();
+    let (removed, _removed_dir) = account();
+    let (blocked, _blocked_dir) = account();
+    let (stranger, _stranger_dir) = account();
+    let (unknown, _unknown_dir) = account();
+    let local_server = bounded(BuddyServer::start(local.clone())).await;
+    let removed_server = bounded(BuddyServer::start(removed.clone())).await;
+    let blocked_server = bounded(BuddyServer::start(blocked.clone())).await;
+    let stranger_server = bounded(BuddyServer::start(stranger.clone())).await;
+    befriend(&local, &local_server, &removed, &removed_server).await;
+    befriend(&local, &local_server, &blocked, &blocked_server).await;
+    request_only(&stranger, &stranger_server, &local, &local_server).await;
+    let account_id = local_server.account();
+    let device = local_server.node.signing_device();
+    let now = now_ms();
+    let card = local.prepared_local_hub_card(now).unwrap().unwrap();
+    local
+        .friend_authoring()
+        .end_friendship(
+            device,
+            local.current_manifest_authority(account_id).unwrap(),
+            card.card(),
+            removed_server.account(),
+            now,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    local
+        .friend_private_decisions()
+        .block(device, blocked_server.account(), now)
+        .unwrap();
+    let unknown_account = unknown
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+
+    let before = local.store().persisted_rows_fingerprint().unwrap();
+    for peer in [
+        removed_server.account(),
+        blocked_server.account(),
+        stranger_server.account(),
+        unknown_account,
+    ] {
+        assert!(
+            !local.freeze_evidence_bypass_allowed(account_id, peer),
+            "no standing friendship with {peer:?}"
+        );
+    }
+    assert_eq!(local.store().persisted_rows_fingerprint().unwrap(), before);
+
+    bounded(stranger_server.shutdown()).await;
+    bounded(blocked_server.shutdown()).await;
+    bounded(removed_server.shutdown()).await;
+    bounded(local_server.shutdown()).await;
 }

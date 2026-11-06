@@ -22,7 +22,10 @@ use crate::HubApp;
 mod protocol;
 mod runtime;
 
-pub(crate) use protocol::{BackupBuddyHandler, RetrieveOutcome, retrieve_backup_for_restore};
+pub(crate) use protocol::{
+    BackupBuddyHandler, FetchedBackup, RetrieveOutcome, fetch_backup_copy,
+    retrieve_backup_for_restore,
+};
 pub(crate) use runtime::BackupBuddyRuntime;
 
 /// One friend this account exchanges backup trust with.

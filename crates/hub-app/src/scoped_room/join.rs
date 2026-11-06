@@ -1687,14 +1687,16 @@ fn awaited_history(
     room: RoomId,
     peer: AccountId,
 ) -> Result<Option<Vec<RoomOperationId>>, ScopedJoinError> {
-    let awaited = if app.scoped_room_runtime.joining_issuer(room) == Some(peer) {
+    let issuer = app.scoped_room_runtime.joining_issuer(room) == Some(peer);
+    let mut friend = false;
+    let awaited = if issuer {
         Some(Vec::new())
     } else {
         // A Space this device only lists takes history from a member its directory entry
         // hints at, or from an accepted friend of this account (a Space the account created
         // names no hint; its friends came back with the backup). Either way the history must
         // carry the listed membership before anything is admitted.
-        let friend = app
+        friend = app
             .store()
             .local_identity()
             .ok()
@@ -1715,14 +1717,29 @@ fn awaited_history(
             })
             .filter(|required| !required.is_empty())
     };
-    if awaited.is_none()
-        || governance::state(app, room)?
-            .genesis_operation_id()
-            .is_some()
+    let Some(required) = awaited else {
+        tracing::debug!(
+            ?room,
+            ?peer,
+            "scoped session: a peer proves first; neither the issuer, a friend nor hinted"
+        );
+        return Ok(None);
+    };
+    if governance::state(app, room)?
+        .genesis_operation_id()
+        .is_some()
     {
         return Ok(None);
     }
-    Ok(awaited)
+    tracing::info!(
+        ?room,
+        ?peer,
+        issuer,
+        friend,
+        required = required.len(),
+        "scoped session: taking a Space this device holds nothing of from a peer"
+    );
+    Ok(Some(required))
 }
 
 /// A returning member learns the admission, or defers this non-member without a protocol penalty.
