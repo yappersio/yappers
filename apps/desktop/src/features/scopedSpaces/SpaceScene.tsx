@@ -837,7 +837,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         accountId={accountId}
         spaceId={spaceId}
         channelId={channel.channelId}
-        onInvite={onInvite}
         canStream={canStream}
         call={call}
       />

@@ -52,6 +52,9 @@ pub(in crate::state) enum DeviceState {
     Ready,
     /// A selected device is missing: the system default stands in for it.
     Fallback,
+    /// The system default found no microphone (only a loopback, or nothing): the call is heard
+    /// and this device stays silent until one is plugged in.
+    NoMicrophone,
     /// No devices open: the media runs on without them, and they are tried
     /// again.
     Lost(VoiceAudioError),
@@ -63,6 +66,7 @@ impl DeviceState {
         match self {
             Self::Ready => "ready",
             Self::Fallback => "fallback",
+            Self::NoMicrophone => "no_microphone",
             Self::Lost(_) => "lost",
         }
     }
@@ -239,7 +243,15 @@ impl Keeper {
             return;
         };
         let listed = voice.listed_devices().await;
-        if present_selection(&self.chosen, listed.as_ref()) == self.chosen {
+        // Without a microphone the streams open again once the system lists one.
+        let back = if *self.state.borrow() == DeviceState::NoMicrophone {
+            listed
+                .as_ref()
+                .is_some_and(|listed| listed.inputs.iter().any(|device| device.is_default))
+        } else {
+            present_selection(&self.chosen, listed.as_ref()) == self.chosen
+        };
+        if back {
             self.stop_streams().await;
             self.attempt().await;
         } else {
@@ -271,12 +283,16 @@ impl Keeper {
                 .await
             {
                 Ok(streams) => {
+                    let microphone = streams.has_microphone();
                     self.running = Some(Running {
                         streams,
                         fault: Some(faults),
                         opened_at: Instant::now(),
                     });
-                    if selection == self.chosen {
+                    if !microphone {
+                        self.set_state(DeviceState::NoMicrophone);
+                        self.schedule();
+                    } else if selection == self.chosen {
                         self.set_state(DeviceState::Ready);
                     } else {
                         self.set_state(DeviceState::Fallback);
@@ -316,6 +332,9 @@ impl Keeper {
             }
             DeviceState::Fallback => {
                 tracing::warn!("voice audio: a selected device is missing; using the default");
+            }
+            DeviceState::NoMicrophone => {
+                tracing::warn!("voice audio: no microphone; the call is heard, this device silent");
             }
             DeviceState::Ready => tracing::info!("voice audio: the selected devices run"),
             DeviceState::Lost(_) => {}
@@ -411,6 +430,7 @@ mod tests {
     fn a_state_crosses_the_bridge_by_its_code() {
         assert_eq!(DeviceState::Ready.code(), "ready");
         assert_eq!(DeviceState::Fallback.code(), "fallback");
+        assert_eq!(DeviceState::NoMicrophone.code(), "no_microphone");
         assert_eq!(
             DeviceState::Lost(VoiceAudioError::DeviceBusy).code(),
             "lost"

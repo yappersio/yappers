@@ -61,7 +61,7 @@ function ConnectedDmCallPanel({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const peerName = usePeerName(call.peerAccountId);
-  const { muted, deafened, mediaError } = useDmCallStore((state) => state.state);
+  const { muted, deafened, mediaError, deviceState } = useDmCallStore((state) => state.state);
   const pending = useDmCallStore((state) => state.pending);
   const pushToTalk = useScopedVoiceStore((state) => state.voice?.pushToTalk ?? false);
   const transmitHeld = useScopedVoiceStore((state) => state.voice?.transmitHeld ?? false);
@@ -77,6 +77,7 @@ function ConnectedDmCallPanel({
       peerName={peerName}
       connectedAtMs={call.connectedAtMs}
       muted={muted}
+      noMicrophone={deviceState === "no_microphone"}
       deafened={deafened}
       mediaError={mediaError}
       pending={pending}
@@ -118,6 +119,7 @@ export function DmCallPanel({
   peerName,
   connectedAtMs,
   muted,
+  noMicrophone = false,
   deafened,
   mediaError,
   pending,
@@ -137,6 +139,8 @@ export function DmCallPanel({
   peerName: string;
   connectedAtMs: number | null;
   muted: boolean;
+  /** The system default found no microphone: Mute stays on, and says so. */
+  noMicrophone?: boolean;
   deafened: boolean;
   mediaError: DmCallMediaError | null;
   pending: DmCallCommand | null;
@@ -273,11 +277,11 @@ export function DmCallPanel({
       >
         <HubIconButton
           data-voice-part="panel-mute"
-          label={voice.mute}
-          pressed={muted}
-          disabled={busy}
+          label={noMicrophone ? voice.noMicrophone : voice.mute}
+          pressed={muted || noMicrophone}
+          disabled={busy || noMicrophone}
           shortcut={voiceShortcut("mute", voice)}
-          icon={muted ? <MicOff size={18} /> : <Mic size={18} />}
+          icon={muted || noMicrophone ? <MicOff size={18} /> : <Mic size={18} />}
           onClick={onToggleMute}
         />
         <HubIconButton

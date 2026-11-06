@@ -1183,9 +1183,9 @@ describe("the camera", () => {
     expect(h.pick.asked[0]).toEqual({
       video: {
         facingMode: { ideal: "user" },
-        width: { ideal: 640, max: 1_280 },
-        height: { ideal: 360, max: 1_280 },
-        frameRate: { ideal: 15, max: 24 },
+        width: { ideal: 1_280, max: 1_280 },
+        height: { ideal: 720, max: 1_280 },
+        frameRate: { ideal: 15, max: 30 },
       },
       audio: false,
     });

@@ -37,11 +37,12 @@ export function ShareViewers({
 "data-scope": "share-live",
 "data-part": "viewers",
 "data-type": "meta",
+"data-numeric": "",
 "data-empty": viewers.length === 0 ? "" : undefined,
 "aria-label": `${text.viewersLabel}: ${text.watchingCount(viewers.length)}`
 })}
           >
-            <Users size={14} aria-hidden="true" />
+            <Users size="1em" aria-hidden="true" />
             <span data-truncate="">{text.watchingShort(viewers.length)}</span>
           </button>
         ),

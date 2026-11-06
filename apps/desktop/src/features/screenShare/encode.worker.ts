@@ -31,7 +31,10 @@ const runtime = createEncodeRuntime({
 
 scope.addEventListener("message", ({ data }) => {
   if (data.type === "start" || data.type === "source") {
-    const { port, ...request } = data;
-    runtime.handle({ ...request, readable: receiveFrameSource(port) });
+    if ("readable" in data) runtime.handle(data);
+    else {
+      const { port, ...request } = data;
+      runtime.handle({ ...request, readable: receiveFrameSource(port) });
+    }
   } else runtime.handle(data);
 });

@@ -1,5 +1,5 @@
 import { useVoicePresence, voiceLinkSignature } from "./voicePresenceStore";
-import { Ellipsis, MessageSquareText, UserPlus, Volume2 } from "lucide-react";
+import { Ellipsis, Volume2 } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -11,11 +11,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useNavigate } from "react-router";
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant, ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
-import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -313,47 +311,33 @@ export const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
 /**
  * The voice stage (design-system 10.3, D9): the voice channel's own screen in
  * the stage, opened by joining and at the channel's route. Reads the stores
- * and hands `ScopedVoiceStageView` what it shows. `onInvite` opens the
- * Space's invite flow, `null` hides it; `canStream` is whether the reader
- * holds `stream` in this channel (7f), which Join with camera waits for;
- * `call` is what the stage shows once this device is in the channel.
+ * and hands `ScopedVoiceStageView` what it shows. `canStream` is whether the
+ * reader holds `stream` in this channel (7f), which Join with camera waits
+ * for; `call` is what the stage shows once this device is in the channel.
  * Memoized: it renders again only when its props change, so the route passes
- * a stable `onInvite` and no `call` while this device is elsewhere.
+ * no `call` while this device is elsewhere.
  */
 export const ScopedVoiceStage = memo(function ScopedVoiceStage({
   accountId,
   spaceId,
   channelId,
-  onInvite,
   canStream,
   call,
 }: {
   accountId: string;
   spaceId: string;
   channelId: string;
-  onInvite: (() => void) | null;
   canStream: boolean;
   call: ReactNode;
 }) {
-  const navigate = useNavigate();
   const view = useVoiceChannelView(accountId, spaceId, channelId);
-  const chatChannel = view.chatChannel;
   return (
     <ScopedVoiceStageView
       view={view}
       spaceId={spaceId}
       channelId={channelId}
-      onInvite={onInvite}
       canStream={canStream}
       call={call}
-      onOpenChat={
-        chatChannel === null
-          ? null
-          : () =>
-              void navigate(buildSpaceChannelRoute(spaceId, chatChannel.channelId), {
-                state: productLocationState(accountId),
-              })
-      }
       onJoin={(video) =>
         void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId,
           undefined, undefined, video)
@@ -405,7 +389,7 @@ export function useEarliestSeen(key: string, value: number | null): number | nul
 /**
  * The stage itself, presentational apart from each tile's own speaking flag.
  * Its header (the channel, "Voice . N connected" once the participants
- * loaded, the links chip, Invite, Chat, More and a live time some dialects
+ * loaded, the links chip, More and a live time some dialects
  * print there) fills the stage header slot in and out of the call. Out of it
  * the body shows the pack's `VoiceStageDecor` behind a top band (the live
  * sign), a scrolling tile area (the tiles: the concept's arrangement up to
@@ -418,22 +402,17 @@ export function ScopedVoiceStageView({
   view,
   spaceId,
   channelId,
-  onInvite,
   canStream,
   call,
-  onOpenChat,
   onJoin,
   onRetryParticipants,
 }: {
   view: VoiceChannelView;
   spaceId: string;
   channelId: string;
-  onInvite: (() => void) | null;
   /** The reader holds `stream` in this channel: Join with camera is offered. */
   canStream: boolean;
   call: ReactNode;
-  /** Opens the call's chat; `null` without one. */
-  onOpenChat: (() => void) | null;
   onJoin(video: boolean): void;
   onRetryParticipants(): void;
 }) {
@@ -584,29 +563,6 @@ export function ScopedVoiceStageView({
                 />
                 <VoiceClock sinceMs={view.liveSinceMs} label={text.liveFor} />
               </span>
-            )}
-            {onInvite !== null && (
-              <HubButton
-                variant="ghost"
-                size="sm"
-                data-voice-part="invite"
-                icon={<UserPlus size={16} aria-hidden="true" />}
-                onClick={onInvite}
-              >
-                {text.invite}
-              </HubButton>
-            )}
-            {view.chatChannel !== null && onOpenChat !== null && (
-              <HubButton
-                variant="ghost"
-                size="sm"
-                data-voice-part="chat"
-                aria-label={text.openChat(view.chatChannel.name)}
-                icon={<MessageSquareText size={16} aria-hidden="true" />}
-                onClick={onOpenChat}
-              >
-                {text.chat}
-              </HubButton>
             )}
             <span data-scope="voice-stage" data-part="more"
               className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-more"

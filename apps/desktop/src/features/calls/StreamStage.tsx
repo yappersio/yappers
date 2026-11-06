@@ -194,13 +194,7 @@ export function StreamStageView({
         "aria-label": text.stageLabel(name),
       })} >
           {info?.audio === true && volume}
-          <HubIconButton
-            data-stage-part="fullscreen"
-            label={fullscreen ? text.exitFullScreen : text.fullScreen}
-            pressed={fullscreen}
-            icon={fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-            onClick={onToggleFullscreen}
-          />
+          <StageFullscreenButton fullscreen={fullscreen} onToggle={onToggleFullscreen} />
           {isMobileRuntime() ? <HubIconButton
             data-stage-part="stop" label={text.stopWatchingLabel(name)}
             icon={<CloseIcon size={20} aria-hidden="true" />} onClick={onStop}
@@ -219,6 +213,22 @@ export function StreamStageView({
         </div>
       )}
     </section>
+  );
+}
+
+/** Full screen and back: the one button a watched stream and an enlarged camera share. */
+export function StageFullscreenButton({ fullscreen, onToggle }: {
+  fullscreen: boolean; onToggle(): void;
+}) {
+  const text = useI18n().messages.screenShare;
+  return (
+    <HubIconButton
+      data-stage-part="fullscreen"
+      label={fullscreen ? text.exitFullScreen : text.fullScreen}
+      pressed={fullscreen}
+      icon={fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+      onClick={onToggle}
+    />
   );
 }
 
@@ -277,6 +287,37 @@ function useStageFullscreen(active: boolean) {
 }
 
 /**
+ * A stage that goes full screen (a watched stream, an enlarged camera): `useStageFullscreen`, and
+ * `present`, which moves what it is given into the full screen layer while full screen lasts (a
+ * phone's sheet, with Escape and Back), keeping Tab among its buttons.
+ */
+export function useFullscreenStage(active: boolean) {
+  const { fullscreen, toggle, close } = useStageFullscreen(active);
+  const layer = useLayerRoot("sheet");
+  const stageRef = useRef<HTMLDivElement>(null);
+  useLayer(isMobileRuntime() && fullscreen, { kind: "sheet", modal: true,
+    element: () => stageRef.current,
+    onDismiss: close, returnFocus: true });
+
+  const present = (content: ReactNode): ReactNode => {
+    if (!fullscreen || layer === null) return content;
+    return createPortal(
+      <div ref={stageRef} {...anatomyProps("div", {
+          "data-scope": "stream-stage",
+          "data-part": "fullscreen-layer",
+          "tabIndex": -1,
+          onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) =>
+            trapTab(event, stageRef.current),
+        })} >
+        {content}
+      </div>,
+      layer,
+    );
+  };
+  return { fullscreen, toggle, present };
+}
+
+/**
  * The stream stage on the real app: it holds the video on while it shows (`holdStage`: ten seconds
  * without a stage, and the sharer stops sending), brings the canvas of the watch, and on Stop
  * watching or Close returns the call to its cameras. `name` is the sharer's name as the host names
@@ -288,19 +329,10 @@ export function StreamStage({ name }: { name: string }) {
   const text = messages.screenShare;
   const watch = useWatchState();
   const healthCause = useWatchHealthCause();
-  const layer = useLayerRoot("sheet");
   const shown = watchStageShown(watch);
-  const { fullscreen, toggle, close } = useStageFullscreen(shown);
-  const stageRef = useRef<HTMLDivElement>(null);
-  useLayer(isMobileRuntime() && fullscreen, { kind: "sheet", modal: true,
-    element: () => stageRef.current,
-    onDismiss: close, returnFocus: true });
+  const { fullscreen, toggle, present } = useFullscreenStage(shown);
 
   useEffect(() => (shown ? watchController.holdStage() : undefined), [shown]);
-
-  useEffect(() => {
-    if (fullscreen) stageRef.current?.focus();
-  }, [fullscreen]);
 
   if (!shown) return null;
   // The frame fits the stage to the picture's shape, so a wide window has no bars above and below.
@@ -332,18 +364,7 @@ export function StreamStage({ name }: { name: string }) {
       {view}
     </div>
   );
-  if (!fullscreen || layer === null) return frame;
-  return createPortal(
-    <div ref={stageRef} {...anatomyProps("div", {
-        "data-scope": "stream-stage",
-        "data-part": "fullscreen-layer",
-        "tabIndex": -1,
-        onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => trapTab(event, stageRef.current),
-      })} >
-      {frame}
-    </div>,
-    layer,
-  );
+  return present(frame);
 }
 
 /** Tab stays among the stage's own buttons while it covers the window. */

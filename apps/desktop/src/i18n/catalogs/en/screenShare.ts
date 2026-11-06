@@ -18,7 +18,6 @@ export const screenShareMessages = {
   stopLabel: "Stop sharing your screen",
   changeSource: "Change source",
   changeSourceLabel: "Choose another screen or window to share",
-  quality: "Quality",
   qualityLabel: "Stream quality",
   qualityHint: "Changes apply live; the stream keeps running.",
   previewLabel: "Preview of what you share",

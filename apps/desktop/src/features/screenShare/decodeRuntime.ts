@@ -14,7 +14,11 @@
 //   - A decoder that fails is made anew and waits for a keyframe; three failures in ten seconds
 //     end the stream as not playable.
 //   - The queue size is reported every half second while a decoder runs.
+//   - A decoded picture is shown on the sharer's clock, a short adaptive moment (40-120 ms, see
+//     `playoutDelay.ts`) after it could be, so uneven arrivals play evenly. At most
+//     `MAX_HELD_PICTURES` wait; past that the oldest shows at once.
 
+import { createPlayoutDelay } from "./playoutDelay";
 import { decoderConfig, type Size } from "./screenSharePresets";
 import type { ScreenShareCodec } from "../../bridge/screenShareFrame";
 
@@ -65,6 +69,8 @@ export interface DecodeScope {
   EncodedVideoChunk: new (init: EncodedVideoChunkInit) => EncodedVideoChunk;
   setInterval(callback: () => void, ms: number): number;
   clearInterval(timer: number): void;
+  setTimeout(callback: () => void, ms: number): number;
+  clearTimeout(timer: number): void;
   /** A clock in milliseconds. */
   now(): number;
 }
@@ -82,6 +88,8 @@ export const QUEUE_REPORT_INTERVAL_MS = 500;
 /** How many decoder failures within `FAILURE_WINDOW_MS` end the stream as not playable. */
 export const MAX_DECODER_FAILURES = 3;
 export const FAILURE_WINDOW_MS = 10_000;
+/** The most decoded pictures that wait for their moment to show. */
+export const MAX_HELD_PICTURES = 6;
 
 export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
   let canvas: OffscreenCanvas | null = null;
@@ -98,6 +106,10 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
   let failures: number[] = [];
   let failed = false;
   let queueTimer: number | null = null;
+  const playout = createPlayoutDelay();
+  /** Decoded pictures waiting for their moment, oldest first, and the timer of the first. */
+  let held: VideoFrame[] = [];
+  let showTimer: number | null = null;
 
   const requestKeyframe = () => {
     const now = scope.now();
@@ -127,6 +139,34 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     }
   };
 
+  /** Shows every held picture that is due, then waits for the next. */
+  const showDue = () => {
+    showTimer = null;
+    while (held.length > 0) {
+      const next = held[0]!;
+      const wait = held.length > MAX_HELD_PICTURES ? 0 : playout.wait(next.timestamp, scope.now());
+      if (wait > 0) {
+        showTimer = scope.setTimeout(showDue, wait);
+        return;
+      }
+      held.shift();
+      draw(next);
+    }
+  };
+
+  const present = (frame: VideoFrame) => {
+    held.push(frame);
+    if (showTimer === null) showDue();
+  };
+
+  const dropHeld = () => {
+    if (showTimer !== null) scope.clearTimeout(showTimer);
+    showTimer = null;
+    for (const frame of held) frame.close();
+    held = [];
+    playout.reset();
+  };
+
   const stopQueueReports = () => {
     if (queueTimer !== null) scope.clearInterval(queueTimer);
     queueTimer = null;
@@ -134,6 +174,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
 
   const closeDecoder = () => {
     stopQueueReports();
+    dropHeld();
     if (decoder !== null && decoder.state !== "closed") decoder.close();
     decoder = null;
   };
@@ -150,7 +191,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     awaitingKeyframe = true;
     lastSequence = null;
     try {
-      decoder = new scope.VideoDecoder({ output: draw, error: onDecoderError });
+      decoder = new scope.VideoDecoder({ output: present, error: onDecoderError });
       decoder.configure(config);
     } catch {
       fail("unsupported");
@@ -235,6 +276,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
       if (config !== null) {
         decoder.reset();
         decoder.configure(config);
+        dropHeld();
       }
     }
     try {
@@ -249,6 +291,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
       onDecoderError();
       return;
     }
+    playout.arrived(frame.timestampUs, scope.now());
     awaitingKeyframe = false;
     lastSequence = frame.sequence;
   };

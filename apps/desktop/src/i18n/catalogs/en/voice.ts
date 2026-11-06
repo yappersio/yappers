@@ -21,6 +21,8 @@ export const voiceMessages = {
   previousCameras: "Previous",
   nextCameras: "Next",
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  cameraFocus: (name: string) => `Enlarge ${name}'s camera`,
+  cameraUnfocus: (name: string) => `Shrink ${name}'s camera`,
   callPeople: (count: number) =>
     count === 1 ? "1 person in this call" : `${count} people in this call`,
 
@@ -50,9 +52,6 @@ export const voiceMessages = {
   // Before this device joins, the count is who is there, never a connection of its own.
   stageMetaHere: (count: number) =>
     count === 1 ? "Voice \u00b7 1 person here" : `Voice \u00b7 ${count} people here`,
-  invite: "Invite",
-  chat: "Chat",
-  openChat: (channel: string) => `Chat: open #${channel}`,
   live: "Live",
   liveFor: (minutes: number) =>
     minutes === 0
@@ -144,6 +143,9 @@ export const voiceMessages = {
   inputDevice: "Input device",
   outputDevice: "Output device",
   systemDefault: "System default",
+  systemDefaultIs: (name: string) => `System default · ${name}`,
+  systemDefaultNoMicrophone: "System default · no microphone",
+  noMicrophone: "No microphone",
   defaultDevice: (name: string) => `${name} (default)`,
   unnamedDevice: "Unnamed device",
   unavailableDevice: "Unavailable device",

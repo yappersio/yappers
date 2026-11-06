@@ -173,6 +173,17 @@ export interface StreamSettings {
   source: StreamSource;
 }
 
+/**
+ * The encoder a share runs on, for the log (test 0.0.1 #47): its WebCodecs codec string, whether
+ * it was asked to run in hardware (a choice the probe made only where the webview has one), and
+ * whether it makes two temporal layers.
+ */
+export interface EncoderReport {
+  codecString: string;
+  hardware: boolean;
+  temporalLayers: boolean;
+}
+
 /** What going live, or changing a live share, asks for. */
 export interface ShareSettings {
   quality: ShareQuality;
@@ -806,13 +817,15 @@ async function stopShare(): Promise<void> {
 export async function startScreenShare(
   settings: ShareSettings,
   handlers: SharerHandlers,
+  encoder: EncoderReport,
 ): Promise<ShareHandle> {
   const argument = shareSettingsArgument(settings);
   const channel = sharerChannel(handlers);
   let generation: string;
   try {
     generation = parseStarted(
-      await invoke<unknown>("screen_share_start", { settings: argument, events: channel.events }),
+      await invoke<unknown>("screen_share_start",
+        { settings: argument, events: channel.events, encoder }),
     );
   } catch (error) {
     channel.refused();

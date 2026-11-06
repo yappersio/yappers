@@ -123,8 +123,12 @@ export interface ScopedVoiceCall {
   notice: ScopedVoiceCallNotice | null;
 }
 
-/** How the devices a running call's media uses stand, a voice channel's or a DM call's. */
-export const AUDIO_DEVICE_STATES = ["ready", "fallback", "lost"] as const;
+/**
+ * How the devices a running call's media uses stand, a voice channel's or a DM call's;
+ * `no_microphone`: the system default found no microphone, so the call is heard and this device
+ * stays silent.
+ */
+export const AUDIO_DEVICE_STATES = ["ready", "fallback", "lost", "no_microphone"] as const;
 
 export type AudioDeviceState = (typeof AUDIO_DEVICE_STATES)[number];
 

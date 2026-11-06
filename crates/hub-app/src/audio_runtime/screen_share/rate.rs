@@ -6,14 +6,18 @@
 //!
 //! Re-checked each second. The encoder follows the majority of the sharer's
 //! own children: it moves down only when at least half of them, or the only
-//! one, could not keep up that second. Down, in order: the bitrate a step
-//! at a time to 40% of the preset's target, at most one change every five
-//! seconds; then half the frame rate; then one size preset down, at most
-//! once every ten seconds. After ten healthy seconds it climbs back one
-//! step, the last one down first, unless the relay tree would no longer fit
-//! at the higher bitrate. A watch the tree has no place for lowers the
-//! bitrate a step at once, which gives every node more places, before it is
-//! refused as full.
+//! one, could not keep up that second -- its queue filled or dropped frames,
+//! it reported skipped frames, or its link lost packets or saw its round
+//! trip grow past its quickest (a queue building on the path, see
+//! [`LinkSample`]). Down, in order: the bitrate a step at a time to 40% of
+//! the preset's target (its floor: a 720p30 camera never goes below 600
+//! kbit/s), at most one change every five seconds; then one size preset
+//! down, at most once every ten seconds; then half the frame rate, never
+//! below 15 fps. After ten healthy seconds it climbs back one step, the last
+//! one down first, unless the relay tree would no longer fit at the higher
+//! bitrate or a child's congestion window would not carry it. A watch the
+//! tree has no place for lowers the bitrate a step at once, which gives
+//! every node more places, before it is refused as full.
 
 use std::time::Duration;
 
@@ -41,6 +45,22 @@ const SIZE_CHANGE_INTERVAL: Duration = Duration::from_secs(10);
 const HEALTHY_CLIMB: Duration = Duration::from_secs(10);
 /// The least time between two keyframes the share asks for.
 pub(crate) const KEYFRAME_INTERVAL: Duration = Duration::from_secs(1);
+/// The least frame rate adaptation leaves a share at.
+const MIN_FPS: u8 = 15;
+/// Packets lost past this share of what a link sent since its last reading, in percent, mean
+/// congestion.
+const LOSS_PERCENT: u64 = 2;
+/// The packet size losses are counted in.
+const PACKET_BYTES: u64 = 1_200;
+/// Less sent than this since the last reading tells no loss from noise.
+const LOSS_MIN_SENT_BYTES: u64 = 32 * 1_024;
+/// A round trip this far past the link's quickest means a queue is building on the path.
+const RTT_GROWTH: Duration = Duration::from_millis(100);
+/// How fast the quickest round trip follows a path that stays slower: this share of the
+/// difference each reading, so a slower path becomes the floor within half a minute.
+const RTT_FLOOR_RISE_DIVISOR: u32 = 16;
+/// The room a congestion window must leave over the bitrate for a climb, in percent.
+const WINDOW_ROOM_PERCENT: u64 = 125;
 
 /// The size a share is encoded at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -201,15 +221,12 @@ impl RateControl {
         *self = Self::new(quality);
     }
 
+    /// The bitrate at this step. Half the frame rate keeps it: the floor stands, and each frame
+    /// gets more of it.
     pub(super) fn bitrate_bps(&self) -> u32 {
         let target = self.quality.target_bps();
         let percent = BITRATE_STEPS_PERCENT[self.bitrate_step];
         let bitrate = u64::from(target) * u64::from(percent) / 100;
-        let bitrate = if self.fps_halved {
-            bitrate / 2
-        } else {
-            bitrate
-        };
         u32::try_from(bitrate).unwrap_or(u32::MAX)
     }
 
@@ -232,19 +249,11 @@ impl RateControl {
 
     /// The bitrate one step up would bring, `None` at the top.
     pub(super) fn bitrate_after_climb(&self) -> Option<u32> {
-        let mut climbed = Self::new(self.quality);
-        climbed.bitrate_step = self.bitrate_step;
-        climbed.fps_halved = self.fps_halved;
-        if self.size_drops > 0 {
+        if self.fps_halved || self.size_drops > 0 {
             return Some(self.bitrate_bps());
         }
-        if self.fps_halved {
-            climbed.fps_halved = false;
-        } else if self.bitrate_step > 0 {
-            climbed.bitrate_step -= 1;
-        } else {
-            return None;
-        }
+        let mut climbed = Self::new(self.quality);
+        climbed.bitrate_step = self.bitrate_step.checked_sub(1)?;
         Some(climbed.bitrate_bps())
     }
 
@@ -278,20 +287,26 @@ impl RateControl {
             }
             return false;
         }
-        if !self.fps_halved {
-            self.fps_halved = true;
-            return true;
+        if self.targets().resolution.smaller().is_some() {
+            if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
+                self.size_drops += 1;
+                self.last_size_change = Some(now);
+                return true;
+            }
+            return false;
         }
-        let smaller = self.targets().resolution.smaller().is_some();
-        if smaller && elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
-            self.size_drops += 1;
-            self.last_size_change = Some(now);
+        if !self.fps_halved && self.quality.frame_rate.fps() / 2 >= MIN_FPS {
+            self.fps_halved = true;
             return true;
         }
         false
     }
 
     fn step_up(&mut self, now: Instant) -> bool {
+        if self.fps_halved {
+            self.fps_halved = false;
+            return true;
+        }
         if self.size_drops > 0 {
             if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
                 self.size_drops -= 1;
@@ -299,10 +314,6 @@ impl RateControl {
                 return true;
             }
             return false;
-        }
-        if self.fps_halved {
-            self.fps_halved = false;
-            return true;
         }
         if self.bitrate_step > 0 && elapsed(self.last_bitrate_change, now, BITRATE_CHANGE_INTERVAL)
         {
@@ -328,6 +339,77 @@ impl RateControl {
 
 fn elapsed(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
     last.is_none_or(|last| now.duration_since(last) >= interval)
+}
+
+/// What a child's link reports now (its `VoiceLinkStats`): whether it runs through a relay, its
+/// round trip and congestion window while a path is selected, and its running loss and send
+/// counters.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LinkReading {
+    pub(super) relayed: bool,
+    pub(super) rtt: Option<Duration>,
+    pub(super) congestion_window_bytes: Option<u64>,
+    pub(super) lost_packets: u64,
+    pub(super) sent_bytes: u64,
+}
+
+impl LinkReading {
+    /// Whether the congestion window carries `bitrate_bps` with room: the window's bytes once
+    /// each round trip. A link that reports neither carries it.
+    pub(super) fn carries(self, bitrate_bps: u32) -> bool {
+        let (Some(window), Some(rtt)) = (self.congestion_window_bytes, self.rtt) else {
+            return true;
+        };
+        let rtt_us = u64::try_from(rtt.as_micros()).unwrap_or(u64::MAX).max(1);
+        let carried_bps = window.saturating_mul(8).saturating_mul(1_000_000) / rtt_us;
+        carried_bps.saturating_mul(100)
+            >= u64::from(bitrate_bps).saturating_mul(WINDOW_ROOM_PERCENT)
+    }
+}
+
+/// A child's link as the sharer last read it: the counters its next reading is measured
+/// against, and the quickest round trip of its path, which follows a path that stays slower
+/// and starts again on a new path.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct LinkSample {
+    relayed: bool,
+    lost_packets: u64,
+    sent_bytes: u64,
+    floor_rtt: Option<Duration>,
+}
+
+impl LinkSample {
+    /// Reads `reading` against this sample: whether the link is congested -- it lost more than
+    /// [`LOSS_PERCENT`] of what it sent, or its round trip grew [`RTT_GROWTH`] past its quickest
+    /// -- and the sample the next reading is measured against.
+    pub(super) fn read(self, reading: LinkReading) -> (bool, Self) {
+        let sent = reading.sent_bytes.saturating_sub(self.sent_bytes);
+        let lost = reading.lost_packets.saturating_sub(self.lost_packets);
+        let lossy = sent >= LOSS_MIN_SENT_BYTES
+            && lost.saturating_mul(PACKET_BYTES).saturating_mul(100)
+                > sent.saturating_mul(LOSS_PERCENT);
+        let floor = if reading.relayed == self.relayed {
+            self.floor_rtt
+        } else {
+            None
+        };
+        let queued = reading
+            .rtt
+            .zip(floor)
+            .is_some_and(|(rtt, floor)| rtt >= floor + RTT_GROWTH);
+        let floor_rtt = match (floor, reading.rtt) {
+            (Some(floor), Some(rtt)) if rtt < floor => Some(rtt),
+            (Some(floor), Some(rtt)) => Some(floor + (rtt - floor) / RTT_FLOOR_RISE_DIVISOR),
+            (floor, rtt) => floor.or(rtt),
+        };
+        let next = Self {
+            relayed: reading.relayed,
+            lost_packets: reading.lost_packets,
+            sent_bytes: reading.sent_bytes,
+            floor_rtt,
+        };
+        (lossy || queued, next)
+    }
 }
 
 /// At most one forced keyframe a second across every viewer, and that one
@@ -377,8 +459,8 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{
-        KeyframeLimiter, RateChange, RateControl, ShareFrameRate, ShareQuality, ShareResolution,
-        children_for, relayed_children_for,
+        KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl, ShareFrameRate,
+        ShareQuality, ShareResolution, children_for, relayed_children_for,
     };
 
     const P1080_30: ShareQuality = ShareQuality {
@@ -450,21 +532,23 @@ mod tests {
             assert_eq!(rate.tick(true, true, at(second)), Some(RateChange::Down));
             assert_eq!(rate.bitrate_bps(), bitrate);
         }
-        // Then half the frame rate, then one size down, and no further.
+        // Then one size down, then half the frame rate (the bitrate stays at its floor), and no
+        // further.
         assert_eq!(rate.tick(true, true, at(16)), Some(RateChange::Down));
-        assert_eq!(rate.targets().fps, 15);
-        assert_eq!(rate.targets().resolution, ShareResolution::P1080);
-        assert_eq!(rate.tick(true, true, at(17)), Some(RateChange::Down));
         assert_eq!(rate.targets().resolution, ShareResolution::P720);
+        assert_eq!(rate.targets().fps, 30);
+        assert_eq!(rate.tick(true, true, at(17)), Some(RateChange::Down));
+        assert_eq!(rate.targets().fps, 15);
+        assert_eq!(rate.bitrate_bps(), 1_000_000);
         assert_eq!(rate.tick(true, true, at(18)), None);
 
         // Ten healthy seconds climb back one step, the last one down first.
         assert_eq!(rate.tick(false, true, at(19)), None);
         assert_eq!(rate.tick(false, true, at(28)), None);
         assert_eq!(rate.tick(false, true, at(29)), Some(RateChange::Up));
-        assert_eq!(rate.targets().resolution, ShareResolution::P1080);
-        assert_eq!(rate.tick(false, true, at(39)), Some(RateChange::Up));
         assert_eq!(rate.targets().fps, 30);
+        assert_eq!(rate.tick(false, true, at(39)), Some(RateChange::Up));
+        assert_eq!(rate.targets().resolution, ShareResolution::P1080);
         assert_eq!(rate.tick(false, true, at(49)), Some(RateChange::Up));
         assert_eq!(rate.bitrate_bps(), 1_375_000);
         // A congested second starts the healthy count again.
@@ -479,6 +563,94 @@ mod tests {
         assert_eq!(rate.tick(false, true, at(81)), Some(RateChange::Up));
         assert_eq!(rate.bitrate_bps(), 1_375_000);
         assert_eq!(RateControl::new(P1080_30).bitrate_after_climb(), None);
+    }
+
+    const P720_30: ShareQuality = ShareQuality {
+        resolution: ShareResolution::P720,
+        frame_rate: ShareFrameRate::Fps30,
+    };
+
+    #[test]
+    fn a_camera_keeps_its_floor_and_never_drops_below_fifteen_fps() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut rate = RateControl::new(P720_30);
+        assert_eq!(rate.bitrate_bps(), 1_500_000);
+        assert_eq!(P720_30.ceiling_bps(), 2_400_000);
+        for second in [0, 5, 10, 15] {
+            assert_eq!(rate.tick(true, true, at(second)), Some(RateChange::Down));
+        }
+        assert_eq!(rate.bitrate_bps(), 600_000);
+        // No size below 720p: the frame rate halves to 15 fps, the bitrate stays at its floor.
+        assert_eq!(rate.tick(true, true, at(16)), Some(RateChange::Down));
+        assert_eq!(rate.targets().fps, 15);
+        assert_eq!(rate.targets().resolution, ShareResolution::P720);
+        assert_eq!(rate.bitrate_bps(), 600_000);
+        assert_eq!(rate.tick(true, true, at(30)), None);
+        assert_eq!(rate.targets().fps, 15);
+
+        // A 15 fps share never halves its frame rate.
+        let mut slow = RateControl::new(ShareQuality {
+            resolution: ShareResolution::P720,
+            frame_rate: ShareFrameRate::Fps15,
+        });
+        for second in [0, 5, 10, 15] {
+            assert_eq!(slow.tick(true, true, at(second)), Some(RateChange::Down));
+        }
+        assert_eq!(slow.tick(true, true, at(20)), None);
+        assert_eq!(slow.targets().fps, 15);
+    }
+
+    fn reading(rtt_ms: u64, lost_packets: u64, sent_bytes: u64) -> LinkReading {
+        LinkReading {
+            relayed: false,
+            rtt: Some(Duration::from_millis(rtt_ms)),
+            congestion_window_bytes: None,
+            lost_packets,
+            sent_bytes,
+        }
+    }
+
+    #[test]
+    fn a_link_is_congested_by_its_losses_or_a_growing_round_trip() {
+        let (congested, sample) = LinkSample::default().read(reading(40, 0, 0));
+        assert!(!congested, "the first reading only sets the floor");
+        // A second's camera at 1.5 Mbit/s with 1% loss: within the limit.
+        let (congested, sample) = sample.read(reading(42, 2, 187_500));
+        assert!(!congested);
+        // 5% loss.
+        let (congested, sample) = sample.read(reading(42, 10, 375_000));
+        assert!(congested);
+        // Too little sent to tell loss from noise.
+        let (congested, sample) = sample.read(reading(42, 20, 380_000));
+        assert!(!congested);
+        // The round trip 100 ms past its quickest: a queue builds.
+        let (congested, sample) = sample.read(reading(145, 20, 600_000));
+        assert!(congested);
+        // A new path starts its floor again.
+        let relayed = LinkReading {
+            relayed: true,
+            ..reading(160, 20, 800_000)
+        };
+        let (congested, sample) = sample.read(relayed);
+        assert!(!congested);
+        let (congested, _) = sample.read(LinkReading {
+            relayed: true,
+            ..reading(170, 20, 1_000_000)
+        });
+        assert!(!congested);
+    }
+
+    #[test]
+    fn a_climb_waits_for_a_congestion_window_that_carries_it() {
+        let window = |bytes: u64, rtt_ms: u64| LinkReading {
+            congestion_window_bytes: Some(bytes),
+            ..reading(rtt_ms, 0, 0)
+        };
+        // 40 KB each 100 ms carries 3.2 Mbit/s: 2.5 Mbit/s fits with room, 3 Mbit/s does not.
+        assert!(window(40_000, 100).carries(2_500_000));
+        assert!(!window(40_000, 100).carries(3_000_000));
+        assert!(reading(100, 0, 0).carries(u32::MAX), "no window: no limit");
     }
 
     #[test]

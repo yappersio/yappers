@@ -13,7 +13,9 @@ mod resampler;
 mod streams;
 mod system_audio;
 
-pub use devices::{AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo};
+pub use devices::{
+    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, is_loopback_input,
+};
 pub use mic_test::{MicTestBridge, MicTestControls};
 pub use native_buffers::{NativeAudioBuffers, NativeBufferSlots};
 pub use pipeline::{AudioPipelineError, AudioPipelineReport, DesktopAudioPipeline};

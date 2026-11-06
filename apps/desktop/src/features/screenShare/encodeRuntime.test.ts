@@ -373,6 +373,21 @@ describe("keyframes", () => {
       false,
     ]);
   });
+
+  it("makes a camera's keyframe every interval of its own clock, and none in between", async () => {
+    const h = harness();
+    const capture = h.start({ keyframeIntervalMs: 100 });
+    await capture.feed(...captured(0, 33_334, 7));
+    expect(h.encoder().encoded.map(({ options }) => options?.keyFrame ?? false)).toEqual([
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+    ]);
+  });
 });
 
 describe("the targets", () => {

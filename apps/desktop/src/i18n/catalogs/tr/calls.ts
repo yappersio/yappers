@@ -94,6 +94,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   noticeAudioDeviceFallback:
     "Ses cihazın gitti. Geri gelene kadar sistemin varsayılan cihazı kullanılıyor.",
   noticeAudioDeviceBack: "Ses cihazın geri geldi.",
+  noticeNoMicrophone: "Mikrofon bulunamadı. Bir mikrofon takana kadar sesin kapalı kalır.",
 
   askLeaveAndCall: (channel: string, name: string) =>
     `${channel} kanalından çıkıp ${name} kişisi aransın mı?`,

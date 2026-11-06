@@ -1,7 +1,7 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { AudioLines, HeadphoneOff, Laptop, MicOff, Smartphone, Waypoints,
   Video } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { memo, type CSSProperties, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -14,7 +14,8 @@ import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import { useNameLook } from "./ScopedRoleName";
-import { VoiceLocalMuteFlag, useVoiceParticipantMenu } from "./ScopedVoiceParticipantMenu";
+import { VoiceLocalMuteFlag, useVoiceParticipantMenu,
+  type VoiceParticipantMenuTargetProps } from "./ScopedVoiceParticipantMenu";
 import {
   voiceDeviceCode,
   voiceTileState,
@@ -156,14 +157,18 @@ function Meter({ bars }: { bars: number }) {
  * device: their volume here, Mute for me and the person actions of `spaceId`.
  * A device that shares its screen wears the LIVE badge under its avatar, with
  * one click to watch (`onWatch`); the tile says `data-live`, for a look whose
- * name rides up over the avatar to step below the badge.
+ * name rides up over the avatar to step below the badge. While the person's
+ * camera shows (`video`), the same card keeps its size and its face becomes the
+ * picture (`data-video`): the picture is the card's one button, which enlarges
+ * it (`data-focused`), with the avatar, name and mute marks over its corner and
+ * this device's own controls over its foot.
  */
 export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   tile,
   speaking,
   spaceId,
   onWatch,
-  picture,
+  video,
   pressable = false,
 }: {
   tile: VoiceTileModel;
@@ -173,7 +178,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   spaceId?: string;
   /** Watches this device's stream; a tile that is live offers it. */
   onWatch?(): void;
-  picture?: ReactNode;
+  /** The person's camera, shown as the card's face. */
+  video?: VoiceTileVideo;
   pressable?: boolean;
 }) {
   const { messages } = useI18n();
@@ -192,6 +198,21 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   const path = voicePathLabel(tile, text);
   const corner = pathShort(tile, text);
   const look = useNameLook(tile.accountId);
+  // The LIVE badge, compact, in the card's flow between the avatar and the name (test 0.0.1
+  // #92), or over a camera picture's corner; one click on it watches.
+  const liveBadge = tile.live && (
+    <span data-scope="voice-tile" data-part="live" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-live">
+      <ParticipantLiveBadge
+        accountId={tile.accountId}
+        deviceId={tile.deviceId}
+        name={tile.name}
+        own={tile.isLocal}
+        blocked={tile.blocked}
+        size="sm"
+        onWatch={onWatch}
+      />
+    </span>
+  );
   // The one place a relayed link shows on the card: a plain detail, never a warning.
   const relayChip = (
     <span data-scope="voice-tile" data-part="relay-chip" data-type="caption" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-chip">
@@ -206,22 +227,6 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
     </span>
   );
 
-  if (picture !== undefined) return (
-    <li className="call-media-tile" data-speaking={shownSpeaking || undefined}
-      aria-label={[tile.name, tile.muted && text.muted, tile.deafened && text.deafened]
-        .filter(Boolean).join(", ")} {...menu.targetProps}>
-      {picture}
-      <span className="call-media-name" dir="auto" style={look.style}>
-        {tile.name}{tile.isLocal && <small>{text.youSuffix}</small>}
-        <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-tile" />
-      </span>
-      <span className="call-media-flags">
-        {tile.muted && <MicOff size={14} aria-label={text.muted} />}
-        {tile.deafened && <HeadphoneOff size={14} aria-label={text.deafened} />}
-      </span>
-      {menu.layer}
-    </li>
-  );
   return (
     <li
       {...anatomyProps("li", {
@@ -232,7 +237,9 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
 "data-local": tile.isLocal ? "" : undefined,
 "data-live": tile.live ? "" : undefined,
 "data-speaking": shownSpeaking ? "" : undefined,
-...(menu.targetProps)
+"data-video": video ? "" : undefined,
+"data-focused": video?.focused ? "" : undefined,
+...(video ? {} : menu.targetProps)
 })}
     >
       <span data-scope="voice-tile" data-part="frame" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-frame">
@@ -274,20 +281,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
             {state === "muted" ? <MicOff size={16} /> : <HeadphoneOff size={16} />}
           </span>
         )}
-        {tile.live && (
-          <span data-scope="voice-tile" data-part="live" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-live">
-            <ParticipantLiveBadge
-              accountId={tile.accountId}
-              deviceId={tile.deviceId}
-              name={tile.name}
-              own={tile.isLocal}
-              blocked={tile.blocked}
-              size="md"
-              onWatch={onWatch}
-            />
-          </span>
-        )}
       </span>
+      {liveBadge}
       {tile.path === "relayed" && relayChip}
       <span data-scope="voice-tile" data-part="name" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name">
         <span
@@ -334,10 +329,60 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       <span data-scope="voice-tile" data-part="level" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-level">
         <i />
       </span>
+      {video && <VoiceVideoFace tile={tile} video={video} menu={menu.targetProps}
+        lookStyle={look.style} live={liveBadge} />}
       {menu.layer}
     </li>
   );
 });
+
+/** A card's camera: the picture, its own controls (this device's), and what enlarging it does. */
+export interface VoiceTileVideo {
+  picture: ReactNode;
+  controls?: ReactNode;
+  focused: boolean;
+  onFocus(): void;
+}
+
+/**
+ * The card's face while the camera shows, and the enlarged card's: the picture is one button that
+ * enlarges the card or returns it (it also takes the person's menu, so the card stays one tab
+ * stop), the corner label says who it is with their mute marks, and this device's controls sit
+ * over the picture's foot.
+ */
+export function VoiceVideoFace({ tile, video, menu, lookStyle, live }: {
+  tile: VoiceTileModel; video: VoiceTileVideo; menu: VoiceParticipantMenuTargetProps;
+  lookStyle: CSSProperties | undefined;
+  /** The LIVE badge of a device that also shares its screen, over the picture's corner. */
+  live?: ReactNode;
+}) {
+  const { messages } = useI18n();
+  const text = messages.voice;
+  const { tabIndex: _tabIndex, ...menuProps } = menu;
+  return <>
+    <button type="button" {...menuProps} data-scope="voice-tile" data-part="video"
+      className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video"
+      aria-pressed={video.focused}
+      aria-label={video.focused ? text.cameraUnfocus(tile.name) : text.cameraFocus(tile.name)}
+      onClick={video.onFocus}>
+      {video.picture}
+    </button>
+    <span data-scope="voice-tile" data-part="video-label" aria-hidden="true"
+      className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-label">
+      <HubAvatar seed={tile.accountId} name={tile.name} size="xs" standalone={false} />
+      <span data-truncate="" data-user-text="" dir="auto" style={lookStyle}>{tile.name}</span>
+      {tile.isLocal && <small>{text.youSuffix}</small>}
+      {tile.deafened ? <HeadphoneOff size={14} /> : tile.muted ? <MicOff size={14} /> : null}
+    </span>
+    {live && <span data-scope="voice-tile" data-part="video-live"
+      className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-live">{live}</span>}
+    {video.controls && <span role="group" aria-label={text.callControls}
+      data-scope="voice-tile" data-part="video-controls"
+      className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-controls">
+      {video.controls}
+    </span>}
+  </>;
+}
 
 /**
  * One participant in the stage's compact list, used past 25 participants

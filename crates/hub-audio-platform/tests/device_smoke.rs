@@ -40,7 +40,7 @@ fn default_devices_open_and_produce_callbacks() {
     let selected = streams.selected_devices().clone();
     println!(
         "input {} at {} Hz, {} channel(s), format {:?}",
-        selected.input_device_id,
+        selected.input_device_id.as_deref().unwrap_or("none"),
         selected.input_sample_rate_hz,
         selected.input_channels,
         selected.input_sample_format,

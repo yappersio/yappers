@@ -107,6 +107,7 @@ export const callsMessages = {
     "Your mic or speaker stopped. It reconnects when it's back.",
   noticeAudioDeviceFallback: "Your audio device is gone. Using the system default until it's back.",
   noticeAudioDeviceBack: "Your audio device is back.",
+  noticeNoMicrophone: "No microphone found. You stay muted until you plug one in.",
 
   // The questions asked before one call ends another (`callArbiter.ts`).
   askLeaveAndCall: (channel: string, name: string) => `Leave ${channel} and call ${name}?`,

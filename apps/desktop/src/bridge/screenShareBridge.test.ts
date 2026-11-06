@@ -66,6 +66,7 @@ const CHANNEL_ID = "2".repeat(64);
 const SHARER: StreamPeer = { accountId: "a".repeat(64), deviceId: "b".repeat(64) };
 const VIEWER: StreamPeer = { accountId: "c".repeat(64), deviceId: "d".repeat(64) };
 const GENERATION = "18446744073709551615";
+const ENCODER = { codecString: "avc1.640028", hardware: true, temporalLayers: false };
 
 const settings: ShareSettings = {
   quality: { resolution: "p1080", frameRate: 30 },
@@ -438,11 +439,12 @@ describe("the events of a share", () => {
 describe("going live", () => {
   it("passes the settings and a channel, and returns the handle", async () => {
     vi.mocked(invoke).mockResolvedValue({ generation: GENERATION });
-    const handle = await startScreenShare(settings, sharerHandlers());
+    const handle = await startScreenShare(settings, sharerHandlers(), ENCODER);
     expect(handle.generation).toBe(GENERATION);
     expect(invoke).toHaveBeenCalledWith("screen_share_start", {
       settings,
       events: expect.objectContaining({ id: lastChannel().id }),
+      encoder: ENCODER,
     });
   });
 
@@ -458,7 +460,7 @@ describe("going live", () => {
       { ...settings, stream: { ...settings.stream, extra: 1 } },
     ]) {
       await expect(
-        startScreenShare(bad as unknown as ShareSettings, sharerHandlers()),
+        startScreenShare(bad as unknown as ShareSettings, sharerHandlers(), ENCODER),
       ).rejects.toThrow();
     }
     expect(invoke).not.toHaveBeenCalled();
@@ -473,7 +475,7 @@ describe("going live", () => {
     vi.mocked(handlers.onKeyframeWanted).mockImplementation(() => void heldBy.push(handle));
     let answer: (value: unknown) => void = () => undefined;
     vi.mocked(invoke).mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    const started = startScreenShare(settings, handlers);
+    const started = startScreenShare(settings, handlers, ENCODER);
     lastChannel().send({ type: "targets", bitrateBps: 2_500_000, fps: 30, resolution: "p1080" });
     lastChannel().send({ type: "keyframe_wanted" });
     await tick();
@@ -499,7 +501,7 @@ describe("going live", () => {
   it("drops a malformed event and calls nothing after the end", async () => {
     const handlers = sharerHandlers();
     vi.mocked(invoke).mockResolvedValue({ generation: GENERATION });
-    const handle = await startScreenShare(settings, handlers);
+    const handle = await startScreenShare(settings, handlers, ENCODER);
     await tick();
     lastChannel().send({ type: "nonsense" });
     lastChannel().send(null);
@@ -522,7 +524,7 @@ describe("going live", () => {
     const handlers = sharerHandlers();
     let answer: (value: unknown) => void = () => undefined;
     vi.mocked(invoke).mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    const started = startScreenShare(settings, handlers);
+    const started = startScreenShare(settings, handlers, ENCODER);
     lastChannel().send({ type: "ended", reason: "app_locked" });
     answer({ generation: GENERATION });
     await started;
@@ -533,7 +535,7 @@ describe("going live", () => {
   it("passes a refusal on and hears nothing of the share that never was", async () => {
     const handlers = sharerHandlers();
     vi.mocked(invoke).mockRejectedValue({ code: "screen_share_not_in_call" });
-    const started = startScreenShare(settings, handlers);
+    const started = startScreenShare(settings, handlers, ENCODER);
     lastChannel().send({ type: "ended", reason: "app_locked" });
     await expect(started).rejects.toEqual({ code: "screen_share_not_in_call" });
     lastChannel().send({ type: "keyframe_wanted" });
@@ -545,7 +547,7 @@ describe("going live", () => {
     const answers = [{ generation: "0" }, { generation: 7 }, { generation: "1", x: 1 }, null];
     for (const answer of answers) {
       vi.mocked(invoke).mockResolvedValue(answer);
-      await expect(startScreenShare(settings, sharerHandlers())).rejects.toThrow();
+      await expect(startScreenShare(settings, sharerHandlers(), ENCODER)).rejects.toThrow();
     }
   });
 });
@@ -553,7 +555,7 @@ describe("going live", () => {
 describe("a share's handle", () => {
   async function live() {
     vi.mocked(invoke).mockResolvedValue({ generation: GENERATION });
-    const handle = await startScreenShare(settings, sharerHandlers());
+    const handle = await startScreenShare(settings, sharerHandlers(), ENCODER);
     await tick();
     vi.mocked(invoke).mockReset();
     return handle;

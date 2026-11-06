@@ -12,7 +12,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   stopLabel: "Ekran paylaşımını durdur",
   changeSource: "Kaynağı değiştir",
   changeSourceLabel: "Paylaşmak için başka bir ekran ya da pencere seç",
-  quality: "Kalite",
   qualityLabel: "Yayın kalitesi",
   qualityHint: "Değişiklik canlı uygulanır; yayın sürer.",
   previewLabel: "Paylaştığının önizlemesi",

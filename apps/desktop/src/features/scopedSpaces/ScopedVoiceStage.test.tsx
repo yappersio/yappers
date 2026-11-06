@@ -119,7 +119,7 @@ function channelView(
 
 function render(
   view: VoiceChannelView,
-  { invite = true, locale = "en" }: { invite?: boolean; locale?: "en" | "tr" } = {},
+  { locale = "en" }: { locale?: "en" | "tr" } = {},
 ) {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -127,10 +127,8 @@ function render(
         view={view}
         spaceId={SPACE_ID}
         channelId={LOUNGE_ID}
-        onInvite={invite ? () => {} : null}
         canStream
         call={<p>the call</p>}
-        onOpenChat={() => {}}
         onJoin={() => {}}
         onRetryParticipants={() => {}}
       />
@@ -154,17 +152,14 @@ function crowd(count: number): ScopedVoiceParticipant[] {
 }
 
 describe("ScopedVoiceStageView", () => {
-  it("keeps its header in the call, with Invite and Chat, and shows the call below it", () => {
+  it("keeps its header in the call, without Invite or Chat, and shows the call below it", () => {
     const html = render(channelView(roster(), voiceState()));
     expect(byRole(html, "heading", "Rooftop")).not.toBeNull();
     expect(html).toContain("Voice \u00b7 3 connected");
-    expect(byRole(html, "button", "Invite")).not.toBeNull();
-    expect(byRole(html, "button", "Chat: open #general")).not.toBeNull();
+    expect(byRole(html, "button", "Invite")).toBeNull();
+    expect(byRole(html, "button", "Chat: open #general")).toBeNull();
     expect(html).toContain("the call");
     expect(byRole(html, "region", "Rooftop")).toBeNull();
-    expect(
-      byRole(render(channelView(roster(), voiceState()), { invite: false }), "button", "Invite"),
-    ).toBeNull();
   });
 
   it("draws the tiles in join order while this device is not in the call", () => {

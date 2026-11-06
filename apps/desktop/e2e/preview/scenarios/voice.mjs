@@ -57,25 +57,83 @@ export const VOICE_SCENARIOS = [
       { kind: "assert-call-media", cameras }] })),
   { id: "call-media-collapsed", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3 },
-    { kind: "wait-for", selector: "[data-call-camera-grid] .hub-camera-peer[data-playing]" },
+    { kind: "wait-for", selector: ".call-surface .hub-camera-peer[data-playing]" },
     { kind: "click-target", selector: "[data-call-strip][data-expanded=true] .call-strip-summary" },
     { kind: "assert-call-media", cameras: 0, collapsed: true },
   ] },
   { id: "call-media-away", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3 },
-    { kind: "wait-for", selector: "[data-call-camera-grid] .hub-camera-peer[data-playing]" },
+    { kind: "wait-for", selector: ".call-surface .hub-camera-peer[data-playing]" },
     { kind: "navigate", route: "/people" },
     { kind: "assert-call-media", cameras: 0, collapsed: true },
   ] },
   { id: "call-media-group", world: "default", route: "/messages", steps: [
     { kind: "seed-call-media", cameras: 3, group: true },
-    { kind: "wait-for", selector: "[data-call-camera-grid] .hub-camera-peer[data-playing]" },
+    { kind: "wait-for", selector: ".call-surface .hub-camera-peer[data-playing]" },
   ] },
   { id: "call-media-consent", world: "default", route: "/messages", steps: [
     { kind: "seed-call-media", cameras: 3, group: true, joined: false },
     { kind: "wait-for", selector: ".group-incoming-call" },
   ] },
 
+  // One grid of the same cards (test 0.0.1 #43): a camera turns a card's face into the picture,
+  // a press enlarges it above a strip of the others, and this device's own card holds its controls.
+  ...[[1, 0], [3, 1], [6, 2]].map(([people, cameras]) => ({ id: `call-media-grid-${people}`,
+    world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras, roster: people - 1 },
+      { kind: "assert-call-roster", count: people },
+      ...(cameras === 0 ? [] : [{ kind: "assert-call-media", cameras }]),
+    ] })),
+  { id: "call-media-grid-self", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 1, roster: 1 }, { kind: "assert-call-media", cameras: 1 },
+    { kind: "click", role: "button", nameKey: "screenShare.cameraOn" },
+    { kind: "wait-for", selector: ".hub-camera-self" }, { kind: "wait", ms: 600 },
+    { kind: "hover-target", selector: "[data-local][data-video] .hub-part-video" },
+  ] },
+  { id: "call-media-focus", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 2, roster: 3 }, { kind: "assert-call-media", cameras: 2 },
+    { kind: "click-target", selector: "[data-video]:not([data-local]) .hub-part-video" },
+    { kind: "wait-for", selector: "[data-call-focus-card] .hub-camera-peer[data-playing]" },
+  ] },
+  { id: "call-media-focus-self", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 1, roster: 2 }, { kind: "assert-call-media", cameras: 1 },
+    { kind: "click", role: "button", nameKey: "screenShare.cameraOn" },
+    { kind: "wait-for", selector: ".hub-camera-self" },
+    { kind: "click-target", selector: "[data-local][data-video] .hub-part-video" },
+    { kind: "wait", ms: 600 },
+    { kind: "hover-target", selector: "[data-call-focus-card] .hub-part-video" },
+  ] },
+  // The enlarged camera in full screen, as a watched stream goes (test 0.0.1 #43).
+  { id: "call-media-focus-fullscreen", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 2, roster: 3 }, { kind: "assert-call-media", cameras: 2 },
+    { kind: "click-target", selector: "[data-video]:not([data-local]) .hub-part-video" },
+    { kind: "wait-for", selector: "[data-call-focus-card] .hub-camera-peer[data-playing]" },
+    { kind: "click-target", selector: '[data-call-focus-card] [data-stage-part="fullscreen"]' },
+    { kind: "wait", ms: 600 },
+    { kind: "hover-target", selector: "[data-call-focus-card] .hub-part-video" },
+  ] },
+  // A phone's portrait camera keeps its shape enlarged and in full screen, letterboxed.
+  ...[false, true].map(fullscreen => ({ id: `call-media-focus-portrait${fullscreen ? "-fullscreen" : ""}`,
+    world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 2, roster: 3 }, { kind: "assert-call-media", cameras: 2 },
+      { kind: "click-target", selector: "[data-video]:not([data-local]):nth-child(2) .hub-part-video" },
+      { kind: "wait-for", selector: "[data-call-focus-card] .hub-camera-peer[data-playing]" },
+      ...(fullscreen ? [
+        { kind: "click-target", selector: '[data-call-focus-card] [data-stage-part="fullscreen"]' },
+        { kind: "wait", ms: 600 },
+      ] : []),
+    ] })),
+  { id: "call-media-focus-self-fullscreen", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE,
+    steps: [
+      { kind: "seed-call-media", cameras: 1, roster: 2 }, { kind: "assert-call-media", cameras: 1 },
+      { kind: "click", role: "button", nameKey: "screenShare.cameraOn" },
+      { kind: "wait-for", selector: ".hub-camera-self" },
+      { kind: "click-target", selector: "[data-local][data-video] .hub-part-video" },
+      { kind: "wait", ms: 600 },
+      { kind: "click-target", selector: '[data-call-focus-card] [data-stage-part="fullscreen"]' },
+      { kind: "wait", ms: 600 },
+      { kind: "hover-target", selector: "[data-call-focus-card] .hub-part-video" },
+    ] },
   {
     id: "voice-stage-not-joined",
     world: "default",

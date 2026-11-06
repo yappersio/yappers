@@ -132,10 +132,23 @@ export function ScopedVoiceSettingsControls({
   const keyLabel = scopedVoiceBindingLabel(shortcut.binding, text);
   const mobile = isMobileRuntime();
 
-  function deviceOptions(list: readonly ScopedVoiceDevice[]): SelectOption[] {
+  /** What "System default" opens: the device it resolves to, or no microphone at all. */
+  function systemDefault(list: readonly ScopedVoiceDevice[], capture: boolean): string {
+    if (devices === null) return text.systemDefault;
+    const resolved = list.find((device) => device.isDefault);
+    if (resolved === undefined) {
+      return capture ? text.systemDefaultNoMicrophone : text.systemDefault;
+    }
+    return text.systemDefaultIs(
+      resolved.name.trim().length > 0 ? resolved.name : text.unnamedDevice,
+    );
+  }
+
+  function deviceOptions(list: readonly ScopedVoiceDevice[], capture: boolean): SelectOption[] {
     return [
       { value: SYSTEM_DEFAULT, label: loading ? text.devicesLoading :
-        devicesStatus === "error" && devices === null ? text.devicesUnavailable : text.systemDefault },
+        devicesStatus === "error" && devices === null ? text.devicesUnavailable
+          : systemDefault(list, capture) },
       ...list.map((device) => {
         const name = device.name.trim().length > 0 ? device.name : text.unnamedDevice;
         return {
@@ -150,6 +163,7 @@ export function ScopedVoiceSettingsControls({
     label: string,
     list: readonly ScopedVoiceDevice[],
     selected: string | null,
+    capture: boolean,
     onChange: (deviceId: string | null) => void,
   ) {
     const stale =
@@ -160,7 +174,7 @@ export function ScopedVoiceSettingsControls({
       <HubSelect
         label={label}
         value={selected ?? SYSTEM_DEFAULT}
-        options={deviceOptions(list)}
+        options={deviceOptions(list, capture)}
         placeholder={text.systemDefault}
         size="sm"
         width="match"
@@ -195,10 +209,10 @@ export function ScopedVoiceSettingsControls({
           {messages.scopedSpaces.errorMessage(devicesErrorCode!)}
         </HubVisuallyHidden>
       )}
-      {deviceSelect(text.inputDevice, devices?.inputs ?? [], input, (deviceId) =>
+      {deviceSelect(text.inputDevice, devices?.inputs ?? [], input, true, (deviceId) =>
         onSelectDevices(deviceId, output),
       )}
-      {deviceSelect(text.outputDevice, devices?.outputs ?? [], output, (deviceId) =>
+      {deviceSelect(text.outputDevice, devices?.outputs ?? [], output, false, (deviceId) =>
         onSelectDevices(input, deviceId),
       )}
       {/* A phone holds its on-screen button instead of a key (#30); the key row stays desktop's. */}
