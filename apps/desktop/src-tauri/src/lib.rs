@@ -56,6 +56,7 @@ mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
 mod network;
+mod notification_gate_log;
 mod projection;
 pub mod push_commands;
 mod received_file_safety;
@@ -478,7 +479,7 @@ pub fn run() {
             window_lifecycle::set_tray_locale,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
-            system_notification::log_notification_gate,
+            notification_gate_log::log_notification_gate,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::clear_system_notifications,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
