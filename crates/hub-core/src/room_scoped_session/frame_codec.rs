@@ -166,5 +166,5 @@ frame_kinds! {
     63 => ReportStatusRelay { topic, entries, ext },
     64 => ReportReceipt { topic, reports, ext },
     65 => ReportExchange { topic, offers, want, ext },
-    66 => AuthorityHeads { heads },
+    66 => AuthorityHeads { heads, ext },
 }

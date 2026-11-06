@@ -4099,3 +4099,26 @@ fn every_frame_kind_keeps_its_pinned_bytes_and_round_trips() {
         );
     }
 }
+
+/// ADR 0062 R6, L5: frame 66 assembled field by field -- V1 byte, kind 66, one head of a 32-byte
+/// account and a 32-byte manifest, then the extension region, empty.
+#[test]
+fn authority_heads_keep_their_golden_bytes() {
+    let value = frame(RoomScopedFrameKind::AuthorityHeads {
+        heads: BoundedVec::new(vec![RoomScopedAuthorityHead {
+            account_id: AccountId::from_bytes([0x61; 32]),
+            manifest_id: ManifestId::from_bytes([0x62; 32]),
+        }])
+        .unwrap(),
+        ext: Default::default(),
+    });
+    let mut golden = vec![0x01, 0x42, 0x01];
+    golden.extend([0x61; 32]);
+    golden.extend([0x62; 32]);
+    golden.push(0x00);
+    assert_eq!(encode_canonical_body(&value).unwrap(), golden);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&golden).unwrap(),
+        value
+    );
+}

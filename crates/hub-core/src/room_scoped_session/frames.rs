@@ -453,6 +453,7 @@ pub enum RoomScopedFrameKind {
     /// removal reaches members that never meet the account's devices.
     AuthorityHeads {
         heads: BoundedVec<RoomScopedAuthorityHead, ROOM_SCOPED_AUTHORITY_HEADS>,
+        ext: OpaqueExtensions,
     },
     /// The answer to one `MemberInviteRequest`, echoing its `nonce`: the
     /// canonical bytes of the peer account's HubCard as its friend invite
@@ -1237,7 +1238,7 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
-            Self::AuthorityHeads { heads } => {
+            Self::AuthorityHeads { heads, .. } => {
                 let heads = heads.as_slice();
                 if heads.iter().any(|head| {
                     all_zero(head.account_id.as_bytes()) || all_zero(head.manifest_id.as_bytes())

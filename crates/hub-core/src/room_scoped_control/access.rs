@@ -131,9 +131,11 @@ pub struct RoomDevicePastTop {
 
 /// `DEVICE_PAST_FIXED`, in the Space scope (ADR 0062 R3): another active device of
 /// `subject_account_id` fixes the past of its removed `device_id` at `device_generation` in this
-/// Space. Its own causal past bounds the device's Space-scope chain; `tops` bound its chains in
-/// channel scopes and writer lanes, strictly ascending by scope id. A record of the device keeps
-/// its effect only where some fix of it keeps it; several fixes combine by union.
+/// Space. `tops` name, strictly ascending by scope id, the last record of each of the device's
+/// chains the author held when it learned of the removal -- the Space scope's, channel scopes'
+/// and writer lanes' alike; a chain with no top keeps nothing (fail-closed). A record of the
+/// device keeps its effect only at or below a top a first fix names -- one that had seen no other
+/// fix of the device; a later fix keeps nothing new.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomDevicePastFixedAction {
     pub version: WireVersion,

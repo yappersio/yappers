@@ -8,7 +8,7 @@ use hub_core::{
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     ids::{
         AccountId, CiphertextBlobHash, DeviceId, ManifestId, RoomBrandingBlobHash, RoomBrandingId,
-        RoomChannelId, RoomId, RoomOperationId,
+        RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
         ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
@@ -3645,4 +3645,45 @@ fn governance_checkpoint_is_kind_forty_fixed_size_and_governance_scoped() {
         ..body
     };
     first.validate_shape().unwrap();
+}
+
+/// ADR 0062 R3, L5: `DEVICE_PAST_FIXED` assembled field by field -- V1 byte, account, device,
+/// generation, one top of scope, position and operation -- and its wrapper as V1 byte, kind 57,
+/// the body's length prefix and the body.
+#[test]
+fn device_past_fixed_matches_its_golden_bytes() {
+    let action = RoomDevicePastFixedAction {
+        version: WireVersion::new(),
+        subject_account_id: AccountId::from_bytes([0xa1; 32]),
+        device_id: DeviceId::from_bytes([0xa2; 32]),
+        device_generation: 2,
+        tops: BoundedVec::new(vec![RoomDevicePastTop {
+            scope_id: RoomScopeId::from_bytes([0xa3; 32]),
+            author_seq: 300,
+            operation_id: RoomOperationId::from_bytes([0xa4; 32]),
+        }])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    let mut body = vec![0x01];
+    body.extend([0xa1; 32]);
+    body.extend([0xa2; 32]);
+    body.extend([0x02, 0x01]);
+    body.extend([0xa3; 32]);
+    body.extend([0xac, 0x02]);
+    body.extend([0xa4; 32]);
+    assert_eq!(encode_canonical_body(&action).unwrap(), body);
+    assert_eq!(
+        decode_canonical_body::<RoomDevicePastFixedAction>(&body).unwrap(),
+        action
+    );
+    let wrapped = RoomScopedControlAction::device_past_fixed(&action).unwrap();
+    assert_eq!(wrapped.kind, RoomScopedControlKind::DEVICE_PAST_FIXED);
+    let mut wrapper = vec![0x01, 57];
+    wrapper.extend(prefixed(&body));
+    assert_eq!(encode_canonical_body(&wrapped).unwrap(), wrapper);
+    assert_eq!(
+        wrapped.decode().unwrap(),
+        DecodedRoomScopedControlAction::DevicePastFixed(action)
+    );
 }

@@ -242,9 +242,10 @@ pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize =
 /// 112 = 7,234.
 pub const ROOM_REVOCATION_CUTOFF_ACTION_BYTES: usize =
     1 + 32 + 32 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
-/// ADR 0062 R3: the chain tops one `DEVICE_PAST_FIXED` names; a sibling that knows more chains
-/// of the removed device authors several fixes, which combine by union.
-pub const ROOM_DEVICE_PAST_TOPS: usize = 64;
+/// ADR 0062 R3: the chain tops one `DEVICE_PAST_FIXED` names. A sibling authors one fix per
+/// removed device and Space, so a removed device's chains past this many in one Space keep
+/// nothing (an accepted residual of the ADR).
+pub const ROOM_DEVICE_PAST_TOPS: usize = 100;
 /// Exact maximum canonical `DEVICE_PAST_FIXED` body: the V1 byte, a 32-byte account, a 32-byte
 /// device, a maximum u32 varint (5), a one-byte length prefix and that many tops of a 32-byte
 /// scope id, a maximum u64 varint (10) and a 32-byte operation id.

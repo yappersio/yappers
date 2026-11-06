@@ -554,3 +554,20 @@ fn governance_header_rejects_zero_authority_id() {
         Err(RoomScopedGovernanceShapeError::ZeroIdentifier)
     ));
 }
+
+/// ADR 0062 R3, L5: the `DEVICE_PAST` subject key, tag 27, assembled field by field -- the tag,
+/// the body's length prefix, then a 32-byte account, a 32-byte device and the generation.
+#[test]
+fn device_past_subject_key_keeps_its_golden_bytes() {
+    let key = SubjectKey::DevicePast {
+        account_id: AccountId::from_bytes(fid(0x91)),
+        device_id: DeviceId::from_bytes(fid(0x92)),
+        device_generation: 3,
+    };
+    let mut golden = vec![27, 65];
+    golden.extend(fid(0x91));
+    golden.extend(fid(0x92));
+    golden.push(3);
+    assert_eq!(encode_canonical_body(&key).unwrap(), golden);
+    assert_eq!(decode_canonical_body::<SubjectKey>(&golden).unwrap(), key);
+}
