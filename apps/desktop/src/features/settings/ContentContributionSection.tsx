@@ -169,11 +169,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       title={isMobileRuntime() ? text.mobileDataStorage : text.contributionTitle}
       description={text.contributionDescription}
     >
-      <p data-scope="settings-page" data-part="note" data-type="caption"
-        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-      >
-        {text.contributionBoundary}
-      </p>
       {loading && settings === null && errorCode === null && (
         <p role="status" data-scope="settings-page" data-part="loading"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"

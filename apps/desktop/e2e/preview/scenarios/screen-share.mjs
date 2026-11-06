@@ -62,7 +62,7 @@ export const SCREEN_SHARE_SCENARIOS = [
     id: "lock-live-confirm",
     world: "screen-share-voice",
     route: TOKYO_LOUNGE_ROUTE,
-    lock: "set",
+    params: { lock: "set" },
     steps: [...GO_LIVE, click("lock.lockNow"), { kind: "wait", ms: 600 }],
   },
 ];

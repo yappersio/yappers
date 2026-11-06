@@ -125,25 +125,23 @@ export function DeadhandView({
         <HubCallout tone="warning" title={text.wipeTitle}>
           {text.wipe}
         </HubCallout>
-        <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-        >
-          {text.diskNote}
-        </p>
+        <HubCallout tone="info">{text.diskNote}</HubCallout>
       </SettingsGroup>
 
       {/* A system-wide shortcut: desktop only. */}
       {!mobile && <>
-      <SettingsGroup title={text.panicTitle}>
+      <SettingsGroup>
         <HubSwitch
           checked={panicOn}
-          label={text.panicSwitch}
+          label={text.panicTitle}
           description={text.panicDescription}
           onCheckedChange={(next) => toggle("panic", next)}
         />
         {panicOn && status.panicShortcut !== null && (
           <>
-            <SettingsRow label={text.shortcutLabel}>
+            <SettingsRow label={text.shortcutLabel}
+              description={shortcut === "unavailable" ? undefined
+                : shortcut === "starting" ? text.shortcutStarting : text.shortcutWorks}>
               <span data-scope="deadhand" data-part="value"
                 className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-value"
               >
@@ -153,34 +151,28 @@ export function DeadhandView({
                 </HubButton>
               </span>
             </SettingsRow>
-            {shortcut === "unavailable" ? (
+            {shortcut === "unavailable" && (
               <SettingsResult tone="warning" icon={<AlertIcon aria-hidden="true" size={17} />}>
                 {text.shortcutUnavailable}
                 <HubButton variant="secondary" size="sm" onClick={onRetryShortcut}>
                   {messages.common.retry}
                 </HubButton>
               </SettingsResult>
-            ) : (
-              <p data-scope="settings-page" data-part="note" data-type="caption"
-                className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-              >
-                {shortcut === "starting" ? text.shortcutStarting : text.shortcutWorks}
-              </p>
             )}
           </>
         )}
       </SettingsGroup>
       </>}
 
-      <SettingsGroup title={text.duressTitle}>
+      <SettingsGroup>
         <HubSwitch
           checked={duressOn}
-          label={text.duressSwitch}
+          label={text.duressTitle}
           description={text.duressDescription}
           onCheckedChange={(next) => toggle("duress", next)}
         />
         {duressOn && (
-          <SettingsRow label={text.duressLabel} description={text.duressIsSet}>
+          <SettingsRow label={text.duressIsSet} description={text.duressHidden}>
             <HubButton size="sm" variant="secondary" onClick={() => onOpen("duress", "change")}>
               {text.duressChange}
             </HubButton>
@@ -188,10 +180,10 @@ export function DeadhandView({
         )}
       </SettingsGroup>
 
-      <SettingsGroup title={text.inactivityTitle}>
+      <SettingsGroup>
         <HubSwitch
           checked={inactivityOn}
-          label={text.inactivitySwitch}
+          label={text.inactivityTitle}
           description={text.inactivityDescription}
           onCheckedChange={(next) => toggle("inactivity", next)}
         />
@@ -210,11 +202,7 @@ export function DeadhandView({
                 </HubButton>
               </span>
             </SettingsRow>
-            <p data-scope="settings-page" data-part="note" data-type="caption"
-              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-            >
-              {text.inactivityClock}
-            </p>
+            <HubCallout tone="info">{text.inactivityClock}</HubCallout>
           </>
         )}
       </SettingsGroup>

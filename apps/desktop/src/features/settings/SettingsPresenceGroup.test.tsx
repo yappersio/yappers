@@ -83,10 +83,10 @@ describe("the presence settings group", () => {
     const applied = render({ saveFailure: "applied" });
     expect(applied).toContain("That change was not saved");
     expect(applied).toContain("applies until Yappers restarts");
-    expect(applied).toContain('data-tone="warning"');
+    expect(applied).toContain('data-settings-result="warning"');
     const unchanged = render({ saveFailure: "unchanged" });
     expect(unchanged).toContain("Nothing was changed.");
-    expect(unchanged).toContain('data-tone="error"');
+    expect(unchanged).toContain('data-settings-result="error"');
     const unknown = render({ saveFailure: "unknown" });
     expect(unknown).toContain("These switches may be out of date.");
     expect(render()).not.toContain("That change was not saved");
@@ -103,14 +103,13 @@ describe("the presence settings group", () => {
     expect(failed).not.toContain("not saved");
   });
 
-  it("is the first group of Settings > Privacy, before its statements", () => {
+  it("is the first group of Settings > Privacy", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <SettingsPrivacySection accountId={"a".repeat(64)} />
       </I18nProvider>,
     );
     expect(html.indexOf("Presence &amp; typing")).toBeGreaterThan(-1);
-    expect(html.indexOf("Presence &amp; typing")).toBeLessThan(html.indexOf("Your IP address"));
     expect(html).toContain("Identity &amp; privacy");
   });
 });

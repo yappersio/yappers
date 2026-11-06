@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getPushSettings, listenForPushSettings, setPushSettings, type PushSettings } from "../../bridge/pushSettingsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { toast } from "../../shared/ui/overlay/toast";
 import { SettingsGroup } from "./SettingsPage";
@@ -61,7 +62,6 @@ export function SettingsPushGroup() {
   return <SettingsGroup>
     <HubSwitch checked={desired ?? settings?.enabled ?? false} onCheckedChange={change}
       label={text.pushLabel} description={<>{text.pushHint}{settings?.defaultReason === "privacy" && <><br />{text.pushPrivacy}</>}</>} />
-    {settings?.state === "unsupported" && <p data-scope="settings-page" data-part="note" data-type="caption"
-      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">{text.pushUnsupported}</p>}
+    {settings?.state === "unsupported" && <HubCallout tone="info">{text.pushUnsupported}</HubCallout>}
   </SettingsGroup>;
 }

@@ -37,7 +37,7 @@ function prompt(overrides: Partial<PanicPromptViewProps> = {}, locale: Locale = 
 }
 
 function wipeButton(html: string) {
-  return byRole(html, "button", "Wipe this device") ?? byRole(html, "button", "Cihaz\u0131 sil");
+  return byRole(html, "button", "Delete data") ?? byRole(html, "button", "Verileri sil");
 }
 
 afterEach(() => panicStore.getState().hide());
@@ -45,8 +45,8 @@ afterEach(() => panicStore.getState().hide());
 describe("the panic prompt", () => {
   it("says in plain words what is lost, asks for the app password and nothing else", () => {
     const html = prompt();
-    expect(html).toContain("Wipe this device?");
-    expect(html).toContain("Erases all Yappers data here.");
+    expect(html).toContain("Delete Yappers data on this device?");
+    expect(html).toContain("Everything Yappers keeps here is deleted.");
     expect(html).toContain("can&#x27;t be undone");
     expect(html).toMatch(/type="password"/u);
     expect(html).toContain("App password");
@@ -114,11 +114,11 @@ describe("the panic prompt", () => {
 
   it("speaks Turkish, with none of the English left", () => {
     const html = prompt({}, "tr");
-    expect(html).toContain("Bu cihaz silinsin mi?");
+    expect(html).toContain("Bu cihazdaki Yappers verileri silinsin mi?");
     expect(html).toContain("Uygulama parolas\u0131");
     expect(wipeButton(html)).not.toBeNull();
     expect(byRole(html, "button", "Vazge\u00e7")).not.toBeNull();
-    expect(html).not.toContain("Wipe this device");
+    expect(html).not.toContain("Delete data");
     expect(html).not.toContain("Cancel");
   });
 });
@@ -128,7 +128,7 @@ describe("the lock layer with the panic prompt", () => {
     expect(render(<LockScreen phase="open" />)).toBe("");
     panicStore.getState().show();
     const html = render(<LockScreen phase="open" />);
-    expect(html).toContain("Wipe this device?");
+    expect(html).toContain("Delete Yappers data on this device?");
     expect(hasPart(html, "panic", "root")).toBe(true);
     // In the look's frame, like the lock screen.
     expect(html).toContain('data-scope="pre-product"');
@@ -138,7 +138,7 @@ describe("the lock layer with the panic prompt", () => {
     panicStore.getState().show();
     for (const phase of ["locked", "sealed"] as const) {
       const html = render(<LockScreen phase={phase} />);
-      expect(html).toContain("Wipe this device?");
+      expect(html).toContain("Delete Yappers data on this device?");
       expect(html).not.toContain("Yappers is locked");
       expect(html).not.toContain("Welcome back");
       expect(html).toContain('data-role="lock"');
@@ -149,7 +149,7 @@ describe("the lock layer with the panic prompt", () => {
     panicStore.getState().show();
     for (const phase of ["unknown", "failed"] as const) {
       const html = render(<LockScreen phase={phase} />);
-      expect(html).toContain("Wipe this device?");
+      expect(html).toContain("Delete Yappers data on this device?");
       expect(html).not.toContain('data-part="cover"');
     }
   });

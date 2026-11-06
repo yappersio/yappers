@@ -113,16 +113,9 @@ export function AppPasswordView({
         {idleSaveFailed && (
           <SettingsResult tone="warning">{text.settings.idleSaveFailed}</SettingsResult>
         )}
-        <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-        >
-          {text.settings.protects}
-        </p>
-        <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-        >
-          {text.fields.deviceOnly}
-        </p>
+        <HubCallout tone="info">
+          {text.settings.protects} {text.fields.deviceOnly}
+        </HubCallout>
       </SettingsGroup>
       <SettingsGroup title={text.settings.changeTitle}>
         <ChangePasswordForm onDone={onNotice} />

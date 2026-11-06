@@ -10,6 +10,7 @@ import { uiSound } from "../../app/sounds/uiSounds";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout, type HubCalloutTone } from "../../shared/ui/primitive/HubCallout";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileSettingsPage, MobileSettingsRow } from "../../mobile/MobileSettingsPage";
@@ -257,7 +258,13 @@ export function SettingsRow({
 
 export type SettingsResultTone = "success" | "warning" | "error";
 
-/** Replaces the repeated `settings-result-*` paragraph every section used to hand-roll. */
+const RESULT_TONE: Record<SettingsResultTone, HubCalloutTone> = {
+  success: "positive",
+  warning: "warning",
+  error: "danger",
+};
+
+/** An outcome in a settings card, in the app's one notice (`HubCallout`, #134). */
 export function SettingsResult({
   tone,
   icon,
@@ -272,21 +279,10 @@ export function SettingsResult({
     if (tone === "success") uiSound("successToast");
   }, [tone]);
   return (
-    <p
-      data-scope="settings-page"
-      data-part="result"
-      data-tone={tone}
-      role={tone === "error" ? "alert" : "status"}
-      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-result"
+    <HubCallout tone={RESULT_TONE[tone]} icon={icon} role={tone === "error" ? "alert" : "status"}
+      data-settings-result={tone}
     >
-      {icon !== undefined && (
-        <span aria-hidden="true" data-scope="settings-page" data-part="result-icon"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-result-icon"
-        >
-          {icon}
-        </span>
-      )}
       {children}
-    </p>
+    </HubCallout>
   );
 }
