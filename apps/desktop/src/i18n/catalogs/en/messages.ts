@@ -5,8 +5,6 @@ export const messagesMessages = {
   navLabel: "Messages",
   directMessages: "Direct messages",
   searchPeople: "Search people",
-  noMatchingPeople: "No one by that name.",
-  noAcceptedPeopleNav: "Friends you accept appear here.",
   goToPeople: "Go to People",
   // Appearance inspector (design-system 10.9).
   appearanceTitle: "Appearance",

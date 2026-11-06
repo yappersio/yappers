@@ -9,24 +9,50 @@
 }
 
 @layer hub.features {
-  /* In the Messages drawer the list follows every drawer's structure: a section-label heading row,
-     rows of a nav-item title over a caption, quiet left-aligned notes (test 0.0.1 #21). */
+  /* The one Chats list (#114): a header row of the section label, the archive toggle and "+", then
+     the search, then the rows. In the Messages drawer the rows are nav items under the drawer's own
+     insets; on the phone they are its list rows. */
   .group-chat-list { display: grid; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4); min-inline-size: 0; }
-  /* Inside the Messages drawer the column's own insets already hold it. */
-  .hub-scope-messages-nav .group-chat-list { padding: 0; }
-  .group-list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--hub-space-2); min-block-size: var(--hub-control-sm); padding-inline: var(--hub-space-2); color: var(--hub-text-tertiary); }
+  .group-list-toolbar { display: flex; align-items: center; gap: var(--hub-space-1); min-block-size: var(--hub-control-sm); padding-inline: var(--hub-space-2); }
+  .chat-list-title { flex: 1; min-inline-size: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--hub-text-tertiary); }
+  /* The archive toggle swaps the list in this same box: the new view fades in on the compositor
+     (instant when motion is reduced, the tokens being 0 then). */
+  .chat-list-view { display: grid; gap: var(--hub-space-1); min-inline-size: 0; animation: chat-list-in var(--hub-motion-control) var(--hub-ease-standard); }
+  @keyframes chat-list-in { from { opacity: 0; } }
   .group-chat-rows,.group-member-list { list-style: none; margin: 0; padding: 0; }
-  .group-chat-row { display: flex; align-items: center; border-block-end: var(--hub-line-width,1px) solid var(--hub-line-subtle); min-inline-size: 0; }
-  .group-chat-link { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: 12px; padding: 14px 2px; color: var(--hub-text-primary); text-decoration: none; }
-  .group-chat-link:focus-visible { outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring); outline-offset: -2px; }
-  .group-row-body { min-inline-size: 0; flex: 1; display: grid; gap: 5px; }
-  .group-row-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .group-row-preview { color: var(--hub-text-secondary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .group-row-flags { display: flex; align-items: center; gap: 6px; min-block-size: 14px; color: var(--hub-text-secondary); }
-  .group-row-meta { align-self: stretch; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 8px; padding-block: 4px; font: var(--hub-type-meta); color: var(--hub-text-secondary); font-variant-numeric: tabular-nums; }
-  .group-unread { display: grid; place-items: center; min-inline-size: 22px; block-size: 22px; padding-inline: 5px; border-radius: var(--hub-radius-badge); background: var(--hub-accent); color: var(--hub-text-on-accent); font: var(--hub-type-badge); }
-  /* The Groups section's archive entry: a nav row drawn on a button. */
-  .group-nav-archive { inline-size: 100%; border: 0; background: transparent; font: inherit; text-align: start; }
+  .group-chat-row { position: relative; min-inline-size: 0; }
+  /* A drawer row: [avatar] [name, time / status or preview, pin, mute, unread]. Each line keeps a
+     trailing slot as wide as the "..." menu, which takes the slots' place while the row is hovered,
+     holds the keyboard focus or has its menu open; the text never runs under it. */
+  .hub-scope-messages-nav .chat-row-line { display: flex; align-items: center; gap: var(--hub-space-2); min-inline-size: 0; }
+  .hub-scope-messages-nav .chat-row-line:first-child { align-items: baseline; }
+  .hub-scope-messages-nav .chat-row-line > .hub-scope-messages-nav { flex: 1; }
+  .hub-scope-messages-nav .chat-row-line > :is(.chat-row-time, .chat-row-marks) { min-inline-size: var(--hub-control-sm); transition: opacity var(--hub-motion-micro) linear; }
+  .chat-row-time { color: var(--hub-text-tertiary); text-align: end; font-variant-numeric: tabular-nums; }
+  .chat-row-marks { display: flex; align-items: center; justify-content: end; gap: var(--hub-space-1); color: var(--hub-text-tertiary); }
+  .chat-row-more { position: absolute; inset-block: 0; inset-inline-end: var(--hub-space-2); display: grid; align-items: center; opacity: 0; pointer-events: none;
+    transition: opacity var(--hub-motion-micro) linear; }
+  .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) > .chat-row-more { opacity: 1; pointer-events: auto; }
+  .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) :is(.chat-row-time, .chat-row-marks) { opacity: 0; }
+  /* The group avatar stack (#114): two or three members, or two and a "+N" frame, in the box a
+     person's avatar takes; each later slot sits over the one before, parted by the presence ring's
+     surface, so it reads the same over every look's row. */
+  .group-avatar-stack { --group-stack: 32px; position: relative; display: block; flex: none; inline-size: var(--group-stack); block-size: var(--group-stack); }
+  .group-avatar-stack[data-size="xl"] { --group-stack: 40px; }
+  .group-avatar-stack[data-slots="1"] { --group-slot: var(--group-stack); }
+  .group-avatar-stack[data-slots="2"] { --group-slot: calc(var(--group-stack) * 0.68); }
+  .group-avatar-stack[data-slots="3"] { --group-slot: calc(var(--group-stack) * 0.58); }
+  .group-avatar-stack > :is(.hub-scope-avatar.hub-part-root, .group-avatar-more) { position: absolute; inline-size: var(--group-slot); block-size: var(--group-slot);
+    border-radius: var(--hub-radius-avatar); box-shadow: 0 0 0 calc(var(--hub-space-px) * 2) var(--hub-avatar-presence-ring, var(--hub-surface-raised)); }
+  .group-avatar-stack[data-slots="1"] > * { inset: 0; box-shadow: none; }
+  .group-avatar-stack[data-slots="2"] > :first-child { inset-block-start: 0; inset-inline-start: 0; }
+  .group-avatar-stack[data-slots="2"] > :last-child { inset-block-end: 0; inset-inline-end: 0; }
+  .group-avatar-stack[data-slots="3"] > :nth-child(1) { inset-block-start: 0; inset-inline-start: calc((var(--group-stack) - var(--group-slot)) / 2); }
+  .group-avatar-stack[data-slots="3"] > :nth-child(2) { inset-block-end: 0; inset-inline-start: 0; }
+  .group-avatar-stack[data-slots="3"] > :nth-child(3) { inset-block-end: 0; inset-inline-end: 0; }
+  .group-avatar-stack .hub-scope-avatar.hub-part-fallback { font: var(--hub-type-badge); }
+  .group-avatar-more { display: grid; place-items: center; overflow: hidden; border: var(--hub-line-width, 1px) solid var(--hub-line-strong);
+    background: var(--hub-avatar-presence-ring, var(--hub-surface-raised)); color: var(--hub-text-secondary); white-space: nowrap; }
   .group-list-empty { margin: 0; padding: var(--hub-space-1) var(--hub-space-2); color: var(--hub-text-tertiary); }
   .group-form { display: grid; gap: 16px; }
   .group-form > label { display: grid; gap: 8px; color: var(--hub-text-primary); font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
@@ -60,7 +86,6 @@
   .group-call-banner > span { flex: 1; }
   [data-platform="mobile"] .group-chat-stage { flex: 1; }
   [data-platform="mobile"] .mobile-header-title { min-inline-size: 0; flex: 1; }
-  .hub-exp-pixel .group-chat-row { border-block-end-width: var(--hub-px); }
 }
 
 @layer hub.features {
@@ -78,6 +103,8 @@
 }
 
 @layer hub.mobile-skins {
+  /* On the phone a group's stack takes the list's avatar box. */
+  :root[data-mobile-runtime] .mobile-list-row > .group-avatar-stack { --group-stack: var(--mobile-list-avatar-size); }
   .mobile-shell[data-platform="mobile"] .mobile-header { position: relative; }
   .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button:last-child,
   .mobile-shell[data-platform="mobile"] .mobile-header-action-space { margin-inline-start: auto; }
