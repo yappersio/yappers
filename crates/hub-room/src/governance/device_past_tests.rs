@@ -28,6 +28,17 @@ fn fix_past(
     story.space_record(author, &control, parents)
 }
 
+/// The cast with a third owner device (5): a second sibling of the removed device 1.
+fn sibling_cast() -> Vec<Author> {
+    let mut cast = cast();
+    cast.push(Author {
+        key: DeviceKeyBundle::generate(1, &mut Entropy(21)).unwrap(),
+        account: OWNER,
+        manifest: super::super::OWNER_MANIFEST,
+    });
+    cast
+}
+
 /// The top a fix names for the chain `record` lies on: `record` itself.
 fn top_of(story: &Story<'_>, record: RoomOperationId) -> RoomDevicePastTop {
     let operation = story
@@ -48,15 +59,15 @@ fn top_of(story: &Story<'_>, record: RoomOperationId) -> RoomDevicePastTop {
 /// no effect in any arrival order, and the Space stays the owner's.
 #[test]
 fn a_removed_owner_devices_transfer_after_the_fix_has_no_effect() {
-    let cast = cast();
+    let cast = sibling_cast();
     let mut story = Story::new(&cast, 71, member_bits());
     let (member, third) = join_both(&mut story);
     let fix = fix_past(&mut story, 0, 1, Vec::new(), vec![member, third]);
     let transfer = story.transfer(1, MEMBER, member, vec![member, third]);
-    // C1: a later fix -- the sibling authoring again after it held the transfer -- keeps
-    // nothing its first fix did not.
+    // C1: a later fix -- another sibling that held the transfer -- keeps nothing the first
+    // fix did not.
     let top = top_of(&story, transfer);
-    let later = fix_past(&mut story, 0, 1, vec![top], vec![fix, transfer]);
+    let later = fix_past(&mut story, 5, 1, vec![top], vec![fix, transfer]);
     let evaluator = assert_order_independent(&story, 71);
     assert_eq!(verdict(&evaluator, fix), GovernanceVerdict::Effective);
     assert_eq!(verdict(&evaluator, later), GovernanceVerdict::Effective);
@@ -132,10 +143,10 @@ fn a_fix_by_the_removed_device_itself_is_invalid() {
 
 /// In a channel's scope a fix keeps the top it names and what that top rests on, and a scope it
 /// names no top for keeps nothing (H2, fail-closed); a later fix that names more keeps nothing
-/// new (C1).
+/// new when another sibling writes it (C1).
 #[test]
 fn a_later_fix_keeps_nothing_new() {
-    let cast = cast();
+    let cast = sibling_cast();
     let mut story = Story::new(&cast, 74, member_bits());
     let (member, third) = join_both(&mut story);
     let (channel, created) = story.create_channel(1);
@@ -154,7 +165,7 @@ fn a_later_fix_keeps_nothing_new() {
         no_effect(ScopedRejectReason::DeviceRevoked)
     );
     let tops = vec![top_of(&story, second)];
-    let full = fix_past(&mut story, 0, 1, tops, vec![narrow]);
+    let full = fix_past(&mut story, 5, 1, tops, vec![narrow]);
     let evaluator = assert_order_independent(&story, 74);
     assert_eq!(verdict(&evaluator, full), GovernanceVerdict::Effective);
     for kept in [created, first] {
@@ -185,8 +196,8 @@ fn a_fix_without_a_channels_top_cuts_the_channel() {
     );
 }
 
-/// H1: a fix signed by a device a fix it had seen fixed -- a removed device -- has no effect,
-/// so a removed device never covers another.
+/// H1, N3: a fix signed by a device any validly bound fix fixes -- a removed device -- has no
+/// effect, whatever it had seen, so a removed device never covers another.
 #[test]
 fn a_removed_devices_fix_has_no_effect() {
     let cast = cast();
@@ -195,14 +206,20 @@ fn a_removed_devices_fix_has_no_effect() {
     let invite = story.invite(3, THIRD, vec![third]);
     let top = top_of(&story, invite);
     let honest = fix_past(&mut story, 2, 3, vec![top], vec![invite]);
-    let cover = fix_past(&mut story, 3, 2, Vec::new(), vec![member, honest]);
+    // N3: the cover need not have seen the honest fix.
+    let cover = fix_past(&mut story, 3, 2, Vec::new(), vec![member, invite]);
     let evaluator = assert_order_independent(&story, 77);
     assert_eq!(
         verdict(&evaluator, cover),
         no_effect(ScopedRejectReason::DeviceRevoked)
     );
     assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+    // Two devices fixing each other void each other here; admission's provenance check never
+    // lets a fix of an active device in, so the honest fix stands where it counts.
+    assert_eq!(
+        verdict(&evaluator, honest),
+        no_effect(ScopedRejectReason::DeviceRevoked)
+    );
 }
 
 /// R4: a record dated more than the future-dated slack before a parent it
@@ -242,4 +259,25 @@ fn a_clock_step_back_on_the_own_chain_is_admitted() {
     evaluator.insert(story.inputs());
     assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
     assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
+}
+
+/// N1: one author's several fixes all count as first, so a sibling names more chains than one
+/// record holds; another author's later fix still keeps nothing new.
+#[test]
+fn one_authors_several_fixes_all_count() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 79, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (first_channel, first_created) = story.create_channel(1);
+    let (second_channel, second_created) = story.create_channel(1);
+    let first_renamed = story.rename_channel(1, first_channel, vec![first_created]);
+    let second_renamed = story.rename_channel(1, second_channel, vec![second_created]);
+    let top = top_of(&story, first_renamed);
+    let one = fix_past(&mut story, 0, 1, vec![top], vec![member, third]);
+    let top = top_of(&story, second_renamed);
+    let two = fix_past(&mut story, 0, 1, vec![top], vec![one]);
+    let evaluator = assert_order_independent(&story, 79);
+    for kept in [one, two, first_renamed, second_renamed] {
+        assert_eq!(verdict(&evaluator, kept), GovernanceVerdict::Effective);
+    }
 }

@@ -2905,10 +2905,11 @@ impl<'a> Ctx<'a> {
     /// device has effect, or one keeps it. A fix keeps, in each scope, the
     /// top it names there and that top's predecessors on the device's own
     /// chain; a scope it names no top for keeps nothing (fail-closed). Only a
-    /// device's first fixes count: one that had seen another fix of the same
-    /// device keeps nothing new (C1). A fix whose own author device a fix in
-    /// its causal past fixed -- a removed device -- has no effect (H1). Never
-    /// held.
+    /// device's first fixes count: one that had seen a fix of the same device
+    /// by another author device keeps nothing new (C1), while one author's
+    /// several fixes all count, so it can name more chains than one record
+    /// holds (N1). A fix whose own author device is the subject of any validly
+    /// bound fix -- a removed device -- has no effect (H1, N3). Never held.
     fn device_past(&self, node: NodeId) -> Option<GovernanceVerdict> {
         let record = self.record(node);
         let body = record.body();
@@ -2921,7 +2922,6 @@ impl<'a> Ctx<'a> {
             );
             let author_removed = self.subject(author).iter().any(|other| {
                 *other != node
-                    && self.graph.reaches(node, *other)
                     && validate_device_past_fixed_context(&self.record(*other).operation).is_ok()
             });
             return author_removed.then_some(cut);
@@ -2941,12 +2941,18 @@ impl<'a> Ctx<'a> {
         let Ok(scope_id) = derive_room_scope_id(&body.scope) else {
             return Some(cut);
         };
+        let author_of = |fix: NodeId| {
+            let body = self.record(fix).body();
+            (body.author_device_id, body.author_device_generation)
+        };
         let kept = fixes
             .iter()
             .filter(|fix| {
-                !fixes
-                    .iter()
-                    .any(|other| other != *fix && self.graph.reaches(**fix, *other))
+                !fixes.iter().any(|other| {
+                    other != *fix
+                        && author_of(*other) != author_of(**fix)
+                        && self.graph.reaches(**fix, *other)
+                })
             })
             .any(|fix| {
                 let Action::DevicePastFixed(action) = &self.record(*fix).action else {

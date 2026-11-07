@@ -684,11 +684,13 @@ type SpaceChain = (AccountId, DeviceId, u32);
 /// One effective sibling fix of a removed device's past (ADR 0062 R3): the
 /// device's Space-scope operations in its causal past, and the top it names
 /// for each of the device's chains (the Space's included), by scope id.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ScopedDeviceFix {
-    /// The other fixes of the same device in this fix's causal past: a fix
-    /// that had seen one keeps nothing new (C1).
+    /// The fixes of the same device by other author devices in this fix's
+    /// causal past: a fix that had seen one keeps nothing new (C1).
     past_fixes: BTreeSet<RoomOperationId>,
+    /// The device that authored the fix.
+    author: SpaceChain,
     tops: BTreeMap<hub_core::ids::RoomScopeId, RoomOperationId>,
 }
 
@@ -3412,13 +3414,11 @@ fn authorize_governance(
             if validate_device_past_fixed_context(operation).is_err() {
                 return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDevicePastFix);
             }
-            // H1: a fix authored by a device a fix in its causal past
-            // fixed -- a removed device -- has no effect.
+            // H1, N3: a fix authored by a device a validly bound fix fixes
+            // -- a removed device -- has no effect.
             let author = space_chain(&operation.unsigned.id_body);
-            let past = causal_past(state, operation);
             let author_removed = state.admitted.values().any(|other| {
                 other.unsigned.operation_id != operation.unsigned.operation_id
-                    && past.contains(&other.unsigned.operation_id)
                     && matches!(
                         decode_room_scoped_control_action(other),
                         Ok(DecodedRoomScopedControlAction::DevicePastFixed(fix))
@@ -8034,10 +8034,11 @@ fn apply_admitted_governance(
             let device = (fix.subject_account_id, fix.device_id, fix.device_generation);
             let known = state.device_fixes.get(&device).cloned().unwrap_or_default();
             let past = causal_past(state, operation);
+            let author = space_chain(body);
             let past_fixes = known
-                .keys()
-                .filter(|other| past.contains(*other))
-                .copied()
+                .iter()
+                .filter(|(other, known)| past.contains(*other) && known.author != author)
+                .map(|(other, _)| *other)
                 .collect();
             let tops = fix
                 .tops
@@ -8045,11 +8046,14 @@ fn apply_admitted_governance(
                 .iter()
                 .map(|top| (top.scope_id, top.operation_id))
                 .collect();
-            state
-                .device_fixes
-                .entry(device)
-                .or_default()
-                .insert(operation_id, ScopedDeviceFix { past_fixes, tops });
+            state.device_fixes.entry(device).or_default().insert(
+                operation_id,
+                ScopedDeviceFix {
+                    past_fixes,
+                    author,
+                    tops,
+                },
+            );
         }
         DecodedRoomScopedControlAction::JoinLinkCreated(link) => {
             state

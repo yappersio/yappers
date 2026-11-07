@@ -1423,11 +1423,17 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 fix.device_id,
                 fix.device_generation,
             );
-            let first = !ctx
-                .subject(subject)
-                .iter()
-                .any(|other| *other != node && graph.reaches(node, *other));
             let body = graph.nodes[node].body();
+            let author = (body.author_device_id, body.author_device_generation);
+            let first = !ctx.subject(subject).iter().any(|other| {
+                let other_body = graph.nodes[*other].body();
+                *other != node
+                    && (
+                        other_body.author_device_id,
+                        other_body.author_device_generation,
+                    ) != author
+                    && graph.reaches(node, *other)
+            });
             given.push(Contribution::DeviceFix(
                 fix.subject_account_id,
                 fix.device_id,
