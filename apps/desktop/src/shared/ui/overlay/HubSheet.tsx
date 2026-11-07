@@ -128,6 +128,11 @@ export interface HubSheetProps {
   footer?: ReactNode;
   /** Overlay only: modal while it holds a dirty form. Live: it may change while the sheet is open. */
   modal?: boolean;
+  /**
+   * Overlay: grow out of the control the reader pressed to open it (the default), or slide in
+   * from the sheet's edge whatever opened it.
+   */
+  origin?: "control" | "edge";
   /** Overlay width: the context column's, or 480 px. */
   width?: "context" | 480;
   /** The edge an overlay slides from. */
@@ -371,6 +376,7 @@ function OverlaySheetLayer({
   modal = false,
   width = "context",
   side = "end",
+  origin = "control",
   closeLabel,
   id,
   contentProps,
@@ -404,8 +410,9 @@ function OverlaySheetLayer({
 
   // React attaches refs child first: when the frame attaches the content
   // exists, the stack re-reads the modal element, the sheet grows out of the
-  // control the reader pressed to open it (else it slides in from its edge),
-  // and focus moves to the title (one opening).
+  // control the reader pressed to open it (else, or for an `edge` sheet, it
+  // slides in from its edge), and focus moves to the title (one opening).
+  const fromControl = origin === "control";
   const focused = useRef(false);
   const morphFrom = useRef<DOMRect | null>(null);
   const attachFrame = useCallback(
@@ -415,15 +422,15 @@ function OverlaySheetLayer({
       const content = frame?.querySelector<HTMLElement>('[data-scope="sheet"][data-part="content"]') ?? null;
       if (frame === null || content === null || focused.current) return;
       focused.current = true;
-      const origin = recentPress((element) => !frame.contains(element));
-      if (origin !== null && document.documentElement.dataset.hubMotion !== "reduced") {
-        morphFrom.current = origin.getBoundingClientRect();
+      const control = fromControl ? recentPress((element) => !frame.contains(element)) : null;
+      if (control !== null && document.documentElement.dataset.hubMotion !== "reduced") {
+        morphFrom.current = control.getBoundingClientRect();
         content.dataset.morph = "";
         playFrameMorph(content, morphFrom.current, "in");
       }
       focusTitle(content);
     },
-    [frameRef],
+    [frameRef, fromControl],
   );
 
   // An end-side sheet covers the stage's end until its exit starts.

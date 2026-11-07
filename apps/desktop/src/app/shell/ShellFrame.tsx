@@ -655,7 +655,10 @@ export const ShellFrame = memo(function ShellFrame({
   const [networkOpen, setNetworkOpen] = useState(false);
   const [dockedHidden, setDockedHidden] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
-  const contextMode: ContextMode = contextTitle === null ? "none" : measured.dockContext ? "docked" : "overlay";
+  // Canvas floats its panels over the windows, so its grid never reflows (0.0.1 test #151).
+  const canvas = route === "workspaces";
+  const contextMode: ContextMode = contextTitle === null ? "none"
+    : measured.dockContext && !canvas ? "docked" : "overlay";
   const contextSuspended = useContextColumnSuspended();
   const contextShown =
     !contextSuspended && (contextMode === "docked" ? !dockedHidden : contextMode === "overlay" && overlayOpen);
@@ -801,8 +804,9 @@ export const ShellFrame = memo(function ShellFrame({
       shown={contextShown}
       onShownChange={contextShownChange}
       regionRef={contextRef}
+      floating={canvas}
     />
-  ), [contextMode, contextRef, contextShown, contextShownChange, contextTitle, contextTitleName, hosts]);
+  ), [canvas, contextMode, contextRef, contextShown, contextShownChange, contextTitle, contextTitleName, hosts]);
   const navRegion = useMemo(() => contentHosts === null ? navNode
     : <RegionMount region="nav" host={contentHosts.nav} holder={root} />, [contentHosts, navNode]);
   const stageRegion = useMemo(() => contentHosts === null ? stageNode
