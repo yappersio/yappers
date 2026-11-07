@@ -18,16 +18,13 @@ import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../../shared/ui/primitive/HubCallout";
 import { HubField } from "../../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../../shared/ui/primitive/HubSecretField";
-import { recoveryClipboard } from "../../recovery/recoveryClipboard";
+import { RecoveryWordsGrid } from "../../recovery/RecoveryWordsGrid";
 import {
   RecoveryWordsButtons,
   RecoveryWordsStatus,
   useRecoveryWordsActions,
 } from "../../recovery/RecoveryWordsActions";
 import { OnboardingCard } from "../OnboardingCard";
-
-/** What a hidden word shows: the same dots whatever its length, so nothing leaks. */
-const HIDDEN_WORD = "\u2022".repeat(6);
 
 type Answers = [string, string, string];
 
@@ -92,40 +89,7 @@ export function BackupReveal({
         </>
       }
     >
-      <ol
-        data-scope="onboarding"
-        data-part="word-grid"
-        data-hidden={hidden ? "" : undefined}
-        aria-label={copy.seedWords}
-        // Words copied by hand from a selection leave the clipboard after a minute too.
-        onCopy={() => recoveryClipboard.watch(window.getSelection()?.toString() ?? "")}
-        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-grid"
-      >
-        {phrase.map((word, index) => (
-          <li key={index} data-scope="onboarding" data-part="word-cell"
-            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-cell"
-          >
-            <span data-scope="onboarding" data-part="word-index" data-type="micro" aria-hidden="true"
-              className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-index"
-            >
-              {index + 1}
-            </span>
-            {hidden ? (
-              <span data-scope="onboarding" data-part="word" data-type="author" aria-hidden="true"
-                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word"
-              >
-                {HIDDEN_WORD}
-              </span>
-            ) : (
-              <span data-scope="onboarding" data-part="word" data-type="author" lang="en"
-                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word"
-              >
-                {word}
-              </span>
-            )}
-          </li>
-        ))}
-      </ol>
+      <RecoveryWordsGrid words={phrase} hidden={hidden} />
       <HubCallout tone="warning" title={copy.backupWarningTitle}>
         {copy.backupWarningBody}
       </HubCallout>

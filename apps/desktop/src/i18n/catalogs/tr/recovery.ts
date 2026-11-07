@@ -2,6 +2,13 @@ import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 export const recoveryMessages: MessageCatalog["recovery"] = {
+  showWords: "Kurtarma kelimelerini göster",
+  showWordsWarning: "Bu kelimeleri gören hesabını ele geçirebilir. Kimsenin görmediğinden emin ol, ekran görüntüsü alma.",
+  showWordsDone: "Bitti",
+  showWordsWrongPassword: "Parola yanlış. Tekrar dene.",
+  showWordsWait: "Parolanı tekrar denemeden önce biraz bekle.",
+  showWordsUnavailable: "Kurtarma kelimeleri yönetici cihazlarında durur.",
+  showWordsFailed: "Kurtarma kelimeleri gösterilemedi. Tekrar dene.",
   startupSchemaTitle: "Desteklenmeyen veri sürümü",
   startupStoreTitle: "Yerel veriler okunamadı",
   startupBackendTitle: "Yappers yanıt vermiyor",

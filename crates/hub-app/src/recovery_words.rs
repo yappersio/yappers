@@ -1,0 +1,120 @@
+use std::fmt;
+
+use hub_crypto::{VaultPassword, VaultProtectorKind, VaultRecordKind};
+use hub_store::{StoreError, VaultKey};
+use serde::{Serialize, Serializer};
+use zeroize::Zeroizing;
+
+use crate::{AppPasswordError, HubApp};
+
+/// The phrase remains zeroizing and Debug-redacted until the IPC serializer needs words.
+pub struct RecoveryWords(Zeroizing<String>);
+
+impl fmt::Debug for RecoveryWords {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RecoveryWords([REDACTED])")
+    }
+}
+
+impl Serialize for RecoveryWords {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let words: Vec<String> = self.0.split_whitespace().map(str::to_owned).collect();
+        let words = Zeroizing::new(words);
+        words.as_slice().serialize(serializer)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RecoveryWordsError {
+    #[error("not_admin_device")]
+    NotAdminDevice,
+    #[error("root_unavailable")]
+    RootUnavailable,
+    #[error("recovery_confirmation_required")]
+    ConfirmationRequired,
+    #[error(transparent)]
+    Password(#[from] AppPasswordError),
+}
+
+impl HubApp {
+    /// Reads only local metadata. Never decrypts a vault or contacts the keystore.
+    #[must_use]
+    pub fn recovery_words_available(&self) -> bool {
+        self.store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| self.has_local_root(identity.account_id()).unwrap_or(false))
+    }
+
+    /// Explicit confirmation is supplied by the warning dialog. With an app password,
+    /// every reveal checks a fresh entry, even when the app is already unlocked.
+    pub async fn reveal_recovery_words(
+        &self,
+        password: Option<Zeroizing<String>>,
+        ui_confirmed: bool,
+        now_ms: u64,
+    ) -> Result<RecoveryWords, RecoveryWordsError> {
+        use RecoveryWordsError::{NotAdminDevice, RootUnavailable};
+        let identity = self
+            .store()
+            .local_identity()
+            .map_err(|_| RootUnavailable)?
+            .ok_or(NotAdminDevice)?;
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        let sealed = self
+            .store()
+            .vault()
+            .load(key)
+            .map_err(|error| match error {
+                StoreError::VaultNotFound => NotAdminDevice,
+                _ => RootUnavailable,
+            })?;
+
+        // Serializes password changes with this check and open, without taking any UI/network lock.
+        let _operation = self.app_password.operations.lock().await;
+        let password_set = self.app_password_status()?.password_set();
+        if password_set {
+            let password = password.as_ref().ok_or(AppPasswordError::CurrentRequired)?;
+            self.unlock_with_app_password(identity, VaultPassword::new(password.as_str()), now_ms)
+                .await?
+                .lock();
+        } else if !hub_crypto::vault::recovery_user_presence()
+            .await
+            .map_err(|_| RootUnavailable)?
+            && !ui_confirmed
+        {
+            return Err(RecoveryWordsError::ConfirmationRequired);
+        }
+
+        // Open the actual local record; a cached root must never mask a lost/corrupt vault.
+        let root = if sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id {
+            let password = password.ok_or(RootUnavailable)?;
+            let store = std::sync::Arc::clone(&self.store);
+            crate::app_password::blocking(move || {
+                store.vault().unlock_root_password(
+                    key,
+                    &VaultPassword::new(password.as_str()),
+                    now_ms,
+                )
+            })
+            .await?
+            .map_err(|_| RootUnavailable)?
+        } else {
+            self.store()
+                .vault()
+                .unlock_root_platform_user(key)
+                .await
+                .map_err(|_| RootUnavailable)?
+        };
+        if root.root().account_id() != identity.account_id()
+            || self.store().local_identity().map_err(|_| RootUnavailable)? != Some(identity)
+        {
+            return Err(RootUnavailable);
+        }
+        Ok(RecoveryWords(root.backup_words()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

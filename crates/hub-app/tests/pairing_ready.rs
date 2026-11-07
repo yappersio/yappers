@@ -59,6 +59,21 @@ const THIRD_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([33; 32]);
 
 struct PatternEntropy(u8);
 
+#[tokio::test]
+async fn recovery_words_paired_device_is_not_admin() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    fixture.install_and_record(&app, &fixture.empty_evidence());
+    app.complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+        .unwrap();
+    assert!(!app.recovery_words_available());
+    assert!(matches!(
+        app.reveal_recovery_words(None, true, 1_000).await,
+        Err(hub_app::RecoveryWordsError::NotAdminDevice)
+    ));
+}
+
 impl EntropySource for PatternEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
         self.0 = self.0.wrapping_add(1);

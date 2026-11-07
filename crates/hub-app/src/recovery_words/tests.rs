@@ -1,0 +1,163 @@
+use std::{
+    io::Write,
+    sync::{Arc, Mutex},
+};
+
+use tracing::instrument::WithSubscriber;
+
+use super::*;
+#[cfg(windows)]
+use crate::InitialVaultProtector;
+
+const WORDS: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const PASSWORD: &str = "recovery reveal test password";
+
+fn secret(value: &str) -> Option<Zeroizing<String>> {
+    Some(Zeroizing::new(value.to_owned()))
+}
+
+fn account(words: &str) -> (tempfile::TempDir, HubApp) {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.create_seeded_password_account_fixture(words, &VaultPassword::new(PASSWORD));
+    (directory, app)
+}
+
+#[tokio::test]
+async fn admin_reveals_exact_original_words_in_order_for_both_lengths() {
+    let long = format!("{}art", "abandon ".repeat(23));
+    for words in [WORDS, long.as_str()] {
+        let (_directory, app) = account(words);
+        assert!(app.recovery_words_available());
+        let revealed = app
+            .reveal_recovery_words(secret(PASSWORD), true, 1_000)
+            .await
+            .unwrap();
+        let response: Vec<String> =
+            serde_json::from_value(serde_json::to_value(&revealed).unwrap()).unwrap();
+        assert!(
+            response
+                .iter()
+                .map(String::as_str)
+                .eq(words.split_whitespace())
+        );
+        assert_eq!(format!("{revealed:?}"), "RecoveryWords([REDACTED])");
+    }
+}
+
+#[tokio::test]
+async fn wrong_or_missing_password_is_refused_even_with_an_open_cached_root() {
+    let (_directory, app) = account(WORDS);
+    assert!(!app.app_password_status().unwrap().keys_sealed());
+    assert!(matches!(
+        app.reveal_recovery_words(None, true, 1_000).await,
+        Err(RecoveryWordsError::Password(
+            AppPasswordError::CurrentRequired
+        ))
+    ));
+    assert!(matches!(
+        app.reveal_recovery_words(secret("wrong password"), true, 1_000)
+            .await,
+        Err(RecoveryWordsError::Password(AppPasswordError::Wrong { .. }))
+    ));
+    assert!(matches!(
+        app.reveal_recovery_words(secret(PASSWORD), true, 1_001)
+            .await,
+        Err(RecoveryWordsError::Password(
+            AppPasswordError::Throttled { .. }
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn corrupt_root_is_unavailable_and_metadata_query_does_not_unlock_it() {
+    let (directory, app) = account(WORDS);
+    let root = std::fs::read_dir(directory.path().join("vault"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with(".root.vault"))
+        .unwrap();
+    std::fs::write(root, b"corrupt root").unwrap();
+    assert!(!app.recovery_words_available());
+    assert!(matches!(
+        app.reveal_recovery_words(secret(PASSWORD), true, 1_000)
+            .await,
+        Err(RecoveryWordsError::RootUnavailable)
+    ));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn platform_root_requires_confirmation_when_no_password_is_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.create_seeded_account_fixture(WORDS, InitialVaultProtector::WindowsUser)
+        .unwrap();
+    assert!(app.recovery_words_available());
+    assert!(matches!(
+        app.reveal_recovery_words(None, false, 1_000).await,
+        Err(RecoveryWordsError::ConfirmationRequired)
+    ));
+    let revealed = app.reveal_recovery_words(None, true, 1_000).await.unwrap();
+    assert!(revealed.0.as_str() == WORDS);
+    app.set_app_password(None, VaultPassword::new(PASSWORD), 2_000)
+        .await
+        .unwrap();
+    assert!(matches!(
+        app.reveal_recovery_words(secret("wrong"), true, 3_000)
+            .await,
+        Err(RecoveryWordsError::Password(AppPasswordError::Wrong { .. }))
+    ));
+    assert!(
+        app.reveal_recovery_words(secret(PASSWORD), true, 4_000)
+            .await
+            .unwrap()
+            .0
+            .as_str()
+            == WORDS
+    );
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn recovery_words_never_appear_in_captured_tracing_even_when_debugged() {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    async {
+        let (_directory, app) = account(WORDS);
+        let words = app
+            .reveal_recovery_words(secret(PASSWORD), true, 1_000)
+            .await
+            .unwrap();
+        tracing::debug!(?words, "recovery response redaction check");
+        let _ = app
+            .reveal_recovery_words(secret("wrong"), true, 2_000)
+            .await;
+    }
+    .with_subscriber(subscriber)
+    .await;
+    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("recovery response redaction check"));
+    for word in WORDS.split_whitespace() {
+        assert!(!logs.contains(word), "recovery word leaked into tracing");
+    }
+}

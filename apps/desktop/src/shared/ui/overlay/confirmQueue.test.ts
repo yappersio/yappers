@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { confirmInitialFocus, createConfirmQueue, typedTextMatches } from "./confirmQueue";
+import { confirmQueue, requestConfirm } from "./useConfirm";
 
 const request = (title: string) => ({
   title,
@@ -9,6 +10,15 @@ const request = (title: string) => ({
 });
 
 describe("confirmation queue", () => {
+  it("never skips a password confirmation with Shift", async () => {
+    const action = vi.fn(async () => ({ ok: true as const }));
+    const result = requestConfirm({ ...request("Show recovery words"), action,
+      password: { label: "Password", revealLabel: "Show password" }, allowShiftSkip: true }, { shiftKey: true });
+    expect(action).not.toHaveBeenCalled();
+    expect(confirmQueue.size()).toBe(1);
+    confirmQueue.drain();
+    await expect(result).resolves.toEqual({ status: "cancelled" });
+  });
   it("shows requests first in, first out and resolves each once", async () => {
     const queue = createConfirmQueue();
     const first = queue.enqueue(request("Delete this message?"));

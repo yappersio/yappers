@@ -119,6 +119,7 @@ mod app_health;
 pub(crate) mod scoped_session_priority;
 pub use app_health::AppHealthResponse;
 mod app_lock;
+mod recovery_words;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
 pub(crate) use app_lock::{AppLockErrorKind, AppUnlock};

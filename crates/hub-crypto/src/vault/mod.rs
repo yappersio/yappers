@@ -53,3 +53,5 @@ pub use types::{
     UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, vault_capabilities,
 };
 pub use verifier::{MAX_PASSWORD_VERIFIER_BYTES, PasswordVerifier};
+mod user_presence;
+pub use user_presence::recovery_user_presence;

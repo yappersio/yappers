@@ -14,6 +14,7 @@ import { commandErrorMessage } from "../../../i18n/commandErrors";
 import { HubButton } from "../primitive/HubButton";
 import { HubField } from "../primitive/HubField";
 import { HubTextField } from "../primitive/HubTextField";
+import { HubSecretField } from "../primitive/HubSecretField";
 import { confirmInitialFocus, typedTextMatches, type QueuedConfirm } from "./confirmQueue";
 import { HubDialog } from "./HubDialog";
 import { toast } from "./toast";
@@ -65,6 +66,7 @@ function ConfirmDialog({
   const { messages, locale } = useI18n();
   const { request } = entry;
   const [typed, setTyped] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusyState] = useState(false);
   /** An action in flight owns the outcome: store changes it causes never invalidate it. */
   const busyRef = useRef(false);
@@ -82,6 +84,7 @@ function ConfirmDialog({
   }
 
   function settle(result: Parameters<QueuedConfirm["settle"]>[0]) {
+    setPassword("");
     controller.current?.abort();
     confirmQueue.settle(entry.id, result);
   }
@@ -109,7 +112,7 @@ function ConfirmDialog({
   useEffect(() => () => controller.current?.abort(), []);
 
   async function confirm() {
-    if (busyRef.current || !typedOk) return;
+    if (busyRef.current || !typedOk || (request.password !== undefined && !password)) return;
     if (invalidateIfStale()) return;
     if (request.action === undefined) {
       settle({ status: "confirmed" });
@@ -119,7 +122,7 @@ function ConfirmDialog({
     controller.current = abort;
     setBusy(true);
     setFailure(null);
-    const result = await request.action(abort.signal).catch(
+    const result = await request.action(abort.signal, request.password === undefined ? undefined : password).catch(
       (error: unknown): { ok: false; message: string } => ({ ok: false, message: commandErrorMessage(locale, commandErrorCode(error)) }),
     );
     if (abort.signal.aborted) return;
@@ -179,7 +182,7 @@ function ConfirmDialog({
             type="button"
             variant={danger ? "danger" : "primary"}
             busy={busy}
-            disabled={!typedOk}
+            disabled={!typedOk || (request.password !== undefined && !password)}
             onClick={() => void confirm()}
           >
             {request.confirmLabel}
@@ -187,6 +190,16 @@ function ConfirmDialog({
         </>
       }
     >
+      {request.password !== undefined && (
+        <HubField label={request.password.label}>
+          <HubSecretField value={password} readOnly={busy} autoComplete="current-password"
+            maxLength={1024} revealLabel={request.password.revealLabel}
+            onChange={(event) => setPassword(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") { event.preventDefault(); void confirm(); }
+            }} />
+        </HubField>
+      )}
       {request.details !== undefined && (
         <div data-scope="confirm" data-part="details"
           className="hub-has-scope hub-scope-confirm hub-has-part hub-part-details"

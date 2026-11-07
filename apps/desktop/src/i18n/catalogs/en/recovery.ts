@@ -1,6 +1,13 @@
 import { commandErrorMessage } from "../../commandErrors";
 // Startup and account recovery (design-system 10.14).
 export const recoveryMessages = {
+  showWords: "Show recovery words",
+  showWordsWarning: "Anyone who sees these words can take your account. Make sure no one is watching and don't take a screenshot.",
+  showWordsDone: "Done",
+  showWordsWrongPassword: "Wrong password. Try again.",
+  showWordsWait: "Wait a moment before trying your password again.",
+  showWordsUnavailable: "Recovery words live on your admin devices.",
+  showWordsFailed: "Couldn't show recovery words. Try again.",
   startupSchemaTitle: "Unsupported data version",
   startupStoreTitle: "Local data could not be read",
   startupBackendTitle: "Yappers isn\u2019t responding",
