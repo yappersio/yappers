@@ -8,6 +8,7 @@ import { useEffect, useMemo, type ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
 import {
   HubContextMenuLayer,
   type ContextMenuPosition,
@@ -78,6 +79,15 @@ export function useScopedMemberMenuItems(
   const moderate = useScopedModeration(spaceId);
   const transfer = useScopedOwnershipTransfer(spaceId, space?.name ?? "");
   const relation = useMemberRelation(accountId, spaceId, localName, acceptSnapshot);
+  // This menu has no panel to hold a refusal: it is raised as a toast with its reason, never dropped
+  // (test 0.0.1 #150; the members panel shows its own).
+  const { failure, dismissFailure } = relation;
+  useEffect(() => {
+    if (failure === null) return;
+    toast.show({ tone: "warning", title: messages.shortCodes.memberRequestFailed(failure.name),
+      description: messages.people.error(failure.errorCode), dedupeKey: `member-friend:${failure.accountId}` });
+    dismissFailure();
+  }, [dismissFailure, failure, messages]);
 
   // The reader's standing (what it may moderate) is read once the menu is asked for.
   useEffect(() => {

@@ -101,7 +101,7 @@ export const securityErrorCopy: readonly (readonly [string, string, string, stri
   ["people.error","own_friend_code","That's your own code.","Bu senin kendi kodun."],
   ["people.error","code_target_changed","This code now leads somewhere else. Look it up again.","Bu kod artık başka bir yeri gösteriyor. Kodu tekrar gir."],
   ["people.error","space_codes_full","You share too many invite codes. Revoke one you no longer need.","Çok fazla davet kodu paylaşıyorsun. Artık gerekmeyen birini iptal et."],
-  ["people.error","member_friend_code_unavailable","They can't get a friend request from here right now.","Şu an buradan arkadaşlık isteği alamıyor."],
+  ["people.error","member_friend_code_unavailable","They can't get a friend request from here right now. Ask them for their friend code.","Şu an buradan arkadaşlık isteği alamıyor. Arkadaş kodunu iste."],
   ["people.error","short_code_failed","The code couldn't be used. Try again.","Kod kullanılamadı. Tekrar dene."],
   ["photos.saveError","profile_avatar_empty","That photo is empty. Try another picture.","Bu fotoğraf boş. Başka bir görsel dene."],
   ["photos.saveError","profile_avatar_too_large","That photo is too large. Try another picture.","Bu fotoğraf çok büyük. Başka bir görsel dene."],

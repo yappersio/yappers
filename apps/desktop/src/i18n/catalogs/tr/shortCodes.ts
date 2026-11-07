@@ -50,6 +50,7 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
   friendFieldHint: "Arkadaş kodu 4XH2K-9MQ7R gibidir ya da YAPPERS: ile başlar. Uzun davet de olur.",
   findPerson: "Bul",
   previewQuestion: "Beklediğin kişi bu mu?",
+  messageFriend: "Mesaj gönder",
   previewUnnamed: "Ad paylaşılmamış",
   friendFieldRequired: "Bir arkadaş kodu gir ya da bir davet yapıştır.",
   wrongKindInFriendField: "Bu bir Space kodu. “Kodla katıl”da kullan.",

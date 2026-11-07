@@ -83,6 +83,7 @@ export function HubPopover({
   portal = true,
   defaultOpen = false,
   ownedElements,
+  lightFocus = false,
 }: {
   label: string;
   trigger: HubPopoverTrigger;
@@ -106,6 +107,12 @@ export function HubPopover({
   defaultOpen?: boolean;
   /** Related portaled notices remain inside for pointer and non-modal focus dismissal. */
   ownedElements?(): Element[];
+  /**
+   * A large non-modal surface (the emoji picker, #139): no focus manager, whose outside marking
+   * writes an attribute on every element of the page at each open; focus leaving the surface
+   * still closes it (the local focus watch), and the portal keeps the tab order.
+   */
+  lightFocus?: boolean;
 }) {
   const staticSpecimen = !portal;
   const [open, setOpenState] = useState(staticSpecimen && defaultOpen);
@@ -234,6 +241,7 @@ export function HubPopover({
               returnToTrigger={returnToTrigger}
               morphFrom={morphFrom}
               ownedElements={ownedElements}
+              lightFocus={lightFocus}
               setOpen={setOpen}
               onExited={() => setSurfaceMounted(false)}
               surface={surface}
@@ -253,6 +261,7 @@ function PopoverSurface({
   returnToTrigger,
   morphFrom,
   ownedElements,
+  lightFocus,
   setOpen,
   onExited,
   surface,
@@ -265,6 +274,7 @@ function PopoverSurface({
   returnToTrigger: RefObject<boolean>;
   morphFrom: boolean;
   ownedElements: (() => Element[]) | undefined;
+  lightFocus: boolean;
   setOpen(next: boolean, focus?: "trigger" | "preserve"): void;
   /** The exit has played: the surface may unmount. */
   onExited(): void;
@@ -301,7 +311,7 @@ function PopoverSurface({
   // therefore use this local focus predicate; every ordinary popover keeps the library policy.
   // Child menus/selects are reached through the controls in this surface, never an entire root.
   useLayoutEffect(() => {
-    if (!open || ownedElements === undefined || dismissLocked) return;
+    if (!open || (ownedElements === undefined && !lightFocus) || dismissLocked) return;
     const inside = (target: Node): boolean => {
       if (trigger.current?.contains(target)) return true;
       const floatingElement = floating.refs.floating.current;
@@ -329,7 +339,7 @@ function PopoverSurface({
     };
     document.addEventListener("focusin", onFocus);
     return () => document.removeEventListener("focusin", onFocus);
-  }, [dismissLocked, floating.refs.floating, open, ownedElements, trigger]);
+  }, [dismissLocked, floating.refs.floating, lightFocus, open, ownedElements, trigger]);
 
   // Initial focus and the morph, once positioned (the first frame the surface shows).
   useLayoutEffect(() => {
@@ -350,7 +360,7 @@ function PopoverSurface({
     <FloatingPortal root={root} preserveTabOrder>
       <FloatingFocusManager
         context={floating.context}
-        disabled={!floating.isPositioned}
+        disabled={!floating.isPositioned || lightFocus}
         modal={false}
         initialFocus={-1}
         returnFocus={false}

@@ -97,6 +97,7 @@ export const peopleMessages = {
     saveFailed: "That change was not saved.",
   },
   aboutLabel: "About",
+  zoomPhoto: "Enlarge profile photo",
   identity: {
     fieldLabel: "Account",
     copyCode: (code: string) => `Account code ${code}, copy the full code`,

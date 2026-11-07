@@ -66,3 +66,9 @@
   gap: var(--hub-space-2);
   inline-size: 100%;
 }
+
+/* A refused Add friend on a person's card: its reason, once, under the actions (#150). */
+.report-profile-actions > .person-card-add-failure {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}

@@ -85,6 +85,7 @@ import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { CallChat } from "./CallChat";
 import { CallSurface } from "../calls/CallSurface";
 import { useScopedVoiceStore } from "./scopedVoiceStore";
+import { SpaceCover } from "./SpaceCover";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
@@ -713,6 +714,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         "data-scope": "space-nav",
         "data-part": "header",
       })} >
+      <SpaceCover spaceId={spaceId} place={place} />
       <SpaceHeader
         space={{ id: spaceId, name, code }}
         place={place}

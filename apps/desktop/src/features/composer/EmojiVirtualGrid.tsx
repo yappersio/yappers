@@ -1,5 +1,5 @@
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { EMOJI_COLUMNS } from "./emojiModel";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
@@ -49,6 +49,14 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
   const mobile = isMobileRuntime();
   const [rowHeight, setRowHeight] = useState(ROW_HEIGHT);
   const [columns, setColumns] = useState(EMOJI_COLUMNS);
+  // The rows mount one frame after the grid (#139): the popover is positioned and painted first,
+  // so neither its placement nor the virtualizer's first measurement waits on a full grid. A
+  // static render (server markup, no document) has no frame to wait for: it draws them at once.
+  const [ready, setReady] = useState(() => typeof document === "undefined");
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
   useLayoutEffect(() => {
     if (!mobile || !scroll.current) return;
     const measure = () => {
@@ -83,7 +91,7 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
   }, [activeRow, rows]);
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows,
-    getScrollElement: () => scroll.current,
+    getScrollElement: () => (ready ? scroll.current : null),
     estimateSize: () => rowHeight,
     getItemKey: (index) => items[index * columns]?.key ?? index,
     initialRect: { width: 336, height: VIEWPORT_HEIGHT },
@@ -131,7 +139,7 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
       style={{ blockSize: virtualizer.getTotalSize() }}
       className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-virtual-space"
     >
-      {virtualizer.getVirtualItems().map((row) => <div key={row.key} role="row"
+      {ready && virtualizer.getVirtualItems().map((row) => <div key={row.key} role="row"
         aria-rowindex={row.index + 1} data-scope="emoji-picker" data-part="row"
         style={{ blockSize: row.size, transform: `translateY(${row.start}px)`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-row"

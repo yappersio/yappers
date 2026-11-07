@@ -1,0 +1,50 @@
+@layer hub.features {
+  /* A profile photo that opens larger (test 0.0.1 #144): the avatar itself is the button. */
+  .profile-photo-trigger {
+    display: inline-grid;
+    padding: 0;
+    border: 0;
+    border-radius: var(--hub-radius-avatar);
+    background: transparent;
+    cursor: zoom-in;
+  }
+
+  .profile-photo-trigger:focus-visible {
+    outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset: var(--hub-focus-offset);
+  }
+
+  /* The enlarged photo over the page's scrim; it grows from the avatar and back (transform and
+     opacity only), and any click or tap closes it. */
+  .profile-photo-zoom {
+    position: fixed;
+    inset: 0;
+    cursor: zoom-out;
+    outline: none;
+  }
+
+  .profile-photo-zoom-backdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--hub-surface-scrim);
+    opacity: 0;
+    transition: opacity var(--hub-motion-utility) var(--hub-ease-standard);
+  }
+
+  .profile-photo-zoom[data-phase="open"] > .profile-photo-zoom-backdrop {
+    opacity: 1;
+  }
+
+  .profile-photo-zoom-image {
+    position: fixed;
+    object-fit: cover;
+    border-radius: var(--hub-radius-avatar);
+    transform-origin: 0 0;
+    transition: transform var(--hub-motion-utility) var(--hub-ease-standard);
+    will-change: transform;
+  }
+
+  :root[data-hub-motion="reduced"] :is(.profile-photo-zoom-backdrop, .profile-photo-zoom-image) {
+    transition: none;
+  }
+}

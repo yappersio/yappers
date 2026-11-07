@@ -2827,3 +2827,73 @@
     }
   }
 }
+
+/* The Space's cover (test 0.0.1 #143): its picture, or the look's art of its place, across the top
+ * of the header with the look's radius; the name and the counts under it as before, and the
+ * header's buttons over its top-right corner, each on a soft chip that keeps it readable on any
+ * picture. In the skins layer, after every look's own header geometry. Night Transit, Pixel City and Relay draw a cover in their own header and hide this one;
+ * the small picture tile beside the name gives way to the cover. */
+.hub-scope-space-nav.hub-part-cover {
+  position: absolute;
+  inset-block-start: var(--space-cover-inset);
+  inset-inline: var(--space-cover-inset);
+  block-size: var(--space-cover-h);
+  overflow: hidden;
+  border-radius: var(--hub-radius-panel, var(--hub-radius-control));
+  background-color: var(--hub-surface-sunken);
+  background-position: center;
+  background-size: cover;
+}
+
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *) {
+  --space-cover-inset: var(--hub-space-2);
+  --space-cover-h: 96px;
+  padding-block-start: calc(var(--space-cover-inset) + var(--space-cover-h) + var(--hub-space-3));
+}
+
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+  > .hub-scope-space-nav.hub-part-actions {
+  position: absolute;
+  inset-block-start: calc(var(--space-cover-inset) + var(--hub-space-1-5));
+  inset-inline-end: calc(var(--space-cover-inset) + var(--hub-space-1-5));
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+}
+
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+  > .hub-scope-space-nav.hub-part-actions > * {
+  grid-area: auto;
+  border-radius: var(--hub-radius-control);
+  background: color-mix(in srgb, var(--hub-surface-raised) 78%, transparent);
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+  :is(.hub-scope-space-header.hub-part-code, .hub-scope-space-header.hub-part-icon) {
+  display: none;
+}
+
+:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) .hub-scope-space-nav.hub-part-cover {
+  display: none;
+}
+
+/* Threshold's place art is ink on ink: its cover is the look's stipple under a hairline, the
+ * Space's picture over it; the name takes the tile's row beside the menu. */
+.hub-exp-terminal .hub-scope-space-nav.hub-part-cover {
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+}
+
+.hub-exp-terminal .hub-scope-space-nav.hub-part-cover::before {
+  content: "";
+  position: absolute;
+  inset: var(--hub-line-width);
+  background: var(--terminal-stipple-fill);
+}
+
+.hub-exp-terminal .hub-scope-space-nav.hub-part-header:has(> .hub-part-cover)
+  .hub-scope-space-header.hub-part-name {
+  grid-column: 1;
+}
