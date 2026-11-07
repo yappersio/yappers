@@ -6,7 +6,7 @@
   /* A window is one of the look's panels: its radius, its panel shadow and ring, its rim. Its frame
      clips header, body and composer to that radius. */
   .workspace-material,.workspace-window { position:absolute; top:0; left:0; transform-origin:0 0; box-sizing:border-box; border-radius:var(--hub-radius-panel); }
-  .workspace-material { z-index:1; pointer-events:none; border:0; background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel); }
+  .workspace-material { z-index:1; pointer-events:none; border:var(--hub-line-width,1px) solid var(--hub-line-subtle); background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel); }
   /* The live glass under the Canvas windows: only with the glass material, on a desktop, in the looks
      whose stage glass blurs. Pixel City, Relay and Threshold blur nothing, so they keep no backdrop
      root (a blur(0px) is one); reduced transparency drops the blur everywhere. */
@@ -18,9 +18,13 @@
   }
   .workspace-material::before,.workspace-material::after { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; }
   .workspace-material::after { box-shadow:var(--hub-rim); }
-  /* The focused window: a quiet accent ring at rest and while typing, the full focus ring while the
-     keyboard moves focus through its controls. */
-  .workspace-material.is-focused::before { box-shadow:inset 0 0 0 var(--hub-line-width,1px) color-mix(in srgb,var(--hub-focus-ring) 55%,transparent); }
+  /* Every window has a faint frame (its border); the focused one a strong frame over it (0.0.1 test
+     #152), and the full focus ring while the keyboard moves focus through its controls. The strong
+     frame is always drawn and only fades in and out, so a focus change never repaints or moves
+     anything but its opacity. */
+  .workspace-material::before { inset:calc(-1 * var(--hub-line-width,1px)); box-shadow:inset 0 0 0 var(--hub-line-width,1px) var(--hub-focus-ring);
+    opacity:0; transition:opacity var(--hub-motion-control) var(--hub-ease-standard); }
+  .workspace-material.is-focused::before { opacity:1; }
   .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"]))::before { box-shadow:inset 0 0 0 var(--hub-focus-width,2px) var(--hub-focus-ring); }
   /* Each window is its own layout and paint island: a new frame (the column folding, #110) re-lays
      out that window alone. */
@@ -102,18 +106,19 @@
     border-block-start:var(--hub-line-width) solid var(--hub-line-subtle);
     border-inline-start:var(--hub-line-width) solid var(--hub-line-subtle); }
   .hub-exp-terminal .workspace-material {
-    box-shadow:inset calc(-1 * var(--hub-line-width)) calc(-1 * var(--hub-line-width)) 0 0 var(--hub-line-subtle); }
+    border:0; box-shadow:inset calc(-1 * var(--hub-line-width)) calc(-1 * var(--hub-line-width)) 0 0 var(--hub-line-subtle); }
   .hub-exp-terminal .workspace-material:is(.is-floating,.is-moving) {
     box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle), var(--hub-shadow-float); }
-  .hub-exp-terminal .workspace-material.is-focused::before {
+  .hub-exp-terminal .workspace-material::before {
     inset:calc(-1 * var(--hub-line-width)) 0 0 calc(-1 * var(--hub-line-width));
     box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-text-primary); }
-  .hub-exp-terminal .workspace-material.is-focused:is(.is-floating,.is-moving)::before { inset:0; }
+  .hub-exp-terminal .workspace-material:is(.is-floating,.is-moving)::before { inset:0; }
   .hub-exp-pixel .workspace-material { backdrop-filter:none; border:var(--hub-line-width,1px) solid var(--hub-line-default); }
   .hub-exp-relay .workspace-material { backdrop-filter:none; --_line:var(--hub-line-default); border:var(--hub-line-width,1px) solid transparent; }
-  .hub-exp-pixel .workspace-material.is-focused { border-color:color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); }
-  .hub-exp-relay .workspace-material.is-focused { --_line:color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); border-color:transparent; }
-  .hub-exp-pixel .workspace-material.is-focused::before,.hub-exp-relay .workspace-material.is-focused::before { box-shadow:none; }
+  /* Pixel City's and Relay's strong frame is their focus colour over the line (Relay's a cut ring,
+     relay-cut-corner.css). */
+  .hub-exp-pixel .workspace-material::before { box-shadow:inset 0 0 0 var(--hub-line-width,1px) color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); }
+  .hub-exp-relay .workspace-material::before { box-shadow:none; }
   .hub-exp-pixel .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])) { border-style:var(--hub-focus-style,solid); border-color:var(--hub-focus-ring); }
   .hub-exp-relay .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])) { border-style:var(--hub-focus-style,solid); --_line:var(--hub-focus-ring); border-color:transparent; }
   .hub-exp-pixel .workspace-material:is(.is-floating,.is-moving),.hub-exp-relay .workspace-material:is(.is-floating,.is-moving) { background:var(--hub-surface-reading-solid); }
@@ -121,7 +126,7 @@
   .hub-exp-relay .workspace-material,.hub-exp-relay .workspace-window { --hub-cut-tl:var(--hub-cut-m); --hub-cut-tr:0px; --hub-cut-br:var(--hub-cut-m); --hub-cut-bl:0px; clip-path:var(--hub-cut-clip); border-radius:0; }
   @container(max-width:340px) { .workspace-window-subtitle { display:none; }.workspace-window-header { gap:5px; padding-inline:7px; }.workspace-window-actions { gap:0; }.workspace-window-actions button { width:22px; min-width:22px; } }
   @media(prefers-reduced-motion:reduce) { .workspace-route * { animation:none; transition:none; scroll-behavior:auto; } }
-  @media(forced-colors:active) { .workspace-material { background:Canvas; border:1px solid CanvasText; backdrop-filter:none; }.workspace-material.is-focused { border:2px solid Highlight; }.workspace-corner::after { border-color:Highlight; } }
+  @media(forced-colors:active) { .workspace-material { background:Canvas; border:1px solid CanvasText; backdrop-filter:none; }.workspace-material.is-focused { border:2px solid Highlight; }.workspace-material::before { display:none; }.workspace-corner::after { border-color:Highlight; } }
 }
 
 /* This density is a Workspace presenter, not a replacement for any look's ordinary chat. */

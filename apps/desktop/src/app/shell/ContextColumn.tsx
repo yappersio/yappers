@@ -35,9 +35,14 @@ export interface ContextColumnProps {
   shown: boolean;
   onShownChange(shown: boolean): void;
   regionRef(element: HTMLDivElement | null): void;
+  /**
+   * The overlay floats over a route that must never reflow under it (Canvas, 0.0.1 test #151):
+   * it slides in from the window's end edge, whichever Canvas window's tool opened it.
+   */
+  floating?: boolean;
 }
 
-export function ContextColumn({ mode, title, titleName, host, shown, onShownChange, regionRef }: ContextColumnProps) {
+export function ContextColumn({ mode, title, titleName, host, shown, onShownChange, regionRef, floating = false }: ContextColumnProps) {
   const dockMotion = useContext(DockMotionContext);
   const retained = mode !== "overlay" && dockMotion?.mounted === true;
   const dockedPresentation = mode === "docked" || (mode === "none" && retained);
@@ -122,9 +127,11 @@ export function ContextColumn({ mode, title, titleName, host, shown, onShownChan
           />}
           closeLabel={text.close}
           width="context"
+          origin={floating ? "edge" : "control"}
+          // A Canvas window's own tools swap the panel in place rather than closing it.
           inside={(target) =>
             target instanceof Element && target.closest(
-              '[data-shell-part="context-toggle"], [data-scope="shell"][data-part="stage-header"] [data-scope="channel-header"]',
+              '[data-shell-part="context-toggle"], [data-scope="shell"][data-part="stage-header"] [data-scope="channel-header"], .workspace-window-actions',
             ) !== null
           }
           // The content's own step back comes first; then Escape closes the sheet.

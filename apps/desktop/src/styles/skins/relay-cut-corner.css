@@ -116,6 +116,14 @@
 .hub-exp-relay .workspace-material::after {
   inset: calc(-1 * var(--hub-cut-frame-inset));
 }
+/* The focused window's strong frame: the same cut ring in the focus colour, over the faint one; it
+   only fades in and out (workspaces.css, 0.0.1 test #152). */
+.hub-exp-relay .workspace-material::before {
+  inset: calc(-1 * var(--hub-cut-frame-inset));
+  z-index: var(--hub-layer-local-overlay);
+  background: color-mix(in srgb, var(--hub-focus-ring) 70%, var(--hub-line-default));
+  clip-path: var(--hub-cut-ring);
+}
 .hub-exp-relay .hub-scope-voice-chip.hub-part-root {
   box-shadow: none;
   --_line: color-mix(in srgb, var(--hub-voice-panel-live) 30%, transparent);

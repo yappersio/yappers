@@ -32,7 +32,8 @@
  * context column takes that room: a chat on the stage (a channel or a conversation) keeps its
  * start edge and gives the covered width up at its end, as beside a docked panel (#56). The
  * sheet sits 8 px in from the window's edge, with 8 px of air before it. A margin, so a composer
- * the look floats over the history narrows with it.
+ * the look floats over the history narrows with it. Canvas windows stay as they are: its panels float
+ * over the windows and the grid never reflows (0.0.1 test #151).
  */
 :root:not([data-mobile-runtime]) body[data-sheet-cover] {
   --messages-sheet-cover: calc(
@@ -43,7 +44,7 @@
     --messages-sheet-cover: calc(min(480px, 100vw - var(--hub-space-4)) + var(--hub-space-4));
   }
 
-  .hub-scope-shell.hub-part-root:not([data-context="docked"])
+  .hub-scope-shell.hub-part-root:not([data-context="docked"], [data-route="workspaces"])
     .hub-scope-shell.hub-part-stage
     :is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
     margin-inline-end: max(0px, min(var(--messages-sheet-cover), 100% - 20rem));
