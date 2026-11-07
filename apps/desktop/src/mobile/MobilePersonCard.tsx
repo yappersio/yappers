@@ -1,7 +1,7 @@
 import { BackupBuddyProfile } from "../shared/backup/BackupBuddyProfile";
 import type { ContactSnapshot } from "../bridge/backend";
 import { useI18n } from "../i18n/I18nProvider";
-import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
+import { ProfileAvatar } from "../features/profile/ProfilePhotoZoom";
 import { HubButton } from "../shared/ui/primitive/HubButton";
 import { AccountIdentity } from "../shared/ui/identity/AccountIdentity";
 import { ProfileBannerArt } from "../features/profile/ProfileBannerArt";
@@ -18,7 +18,7 @@ export function MobilePersonCard({ contact, name, status, presence, busy, onMess
   return <section className="mobile-person-card" aria-labelledby="mobile-person-profile-title">
     <h2 id="mobile-person-profile-title">{messages.messages.profileEyebrow}</h2>
     <ProfileBannerArt accountId={contact.accountId} banner={contact.profile?.banner} />
-    <div className="mobile-person-identity"><HubAvatar seed={contact.accountId} name={shownName} size="xl" standalone={false} presence={presence} />
+    <div className="mobile-person-identity"><ProfileAvatar accountId={contact.accountId} name={shownName} size="xl" presence={presence} />
       <div><h3 dir="auto">{shownName}</h3>{status && <p dir="auto">{status}</p>}</div>
     </div>
     <AccountIdentity accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
@@ -45,7 +45,7 @@ export function MobilePublicProfile({ accountId, name, status, about, banner, pr
   const shownName = useMobilePersonName(name, accountId);
   return <section className="mobile-person-card">
     <ProfileBannerArt accountId={accountId} banner={banner} />
-    <div className="mobile-person-identity"><HubAvatar seed={accountId} name={shownName} size="xl" standalone={false} presence={presence} />
+    <div className="mobile-person-identity"><ProfileAvatar accountId={accountId} name={shownName} size="xl" presence={presence} />
       <div><h3 dir="auto">{shownName}</h3>{status && <p dir="auto">{status}</p>}</div>
     </div>
     <AccountIdentity accountId={accountId} claimedName={name} />

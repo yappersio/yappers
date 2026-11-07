@@ -1,6 +1,9 @@
 import { friendRequestNotice } from "./friendRequestSession";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import { buildConversationRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import {
   commandErrorCode,
@@ -183,8 +186,9 @@ export function FriendCodeQrDialog({
  * (`formatShortCodeInput`). A short code or a friend link is looked up first
  * (Find, `resolve_short_code`): the dialog shows who it stands for -- avatar,
  * signed name and account -- and Send request then goes out through
- * `request_friend_by_code`, naming that account (`friendCodePreview`); any
- * edit of the field drops the preview. A long invite goes out at once
+ * `request_friend_by_code`, naming that account (`friendCodePreview`); when
+ * that account is already a friend, Send message opens their conversation
+ * instead and no request goes out. Any edit of the field drops the preview. A long invite goes out at once
  * (`request_friend`). A code's own failures (malformed, not found, expired,
  * the registry unreachable, a Space code, one's own code, a code that now
  * leads elsewhere) sit in the field's message line, every other failure in
@@ -268,6 +272,12 @@ export function AddFriendDialog({
   const input = parseInviteInput(code);
   const lookupCode = friendCodeToLookUp(input);
   const shown = previewStillShown(preview, input) ? preview : null;
+  // A code that leads to someone already a friend opens their conversation instead of a request.
+  const friend = useCanonicalStore((state) => shown !== null && state.loadState.kind === "ready"
+    && state.loadState.snapshot.account.state === "ready"
+    && state.loadState.snapshot.account.contacts.some((contact) =>
+      contact.accountId === shown.accountId && contact.state === "accepted"));
+  const navigate = useNavigate();
   // A code handed in with the dialog (a link, the empty friends list's field) is looked up at once.
   useEffect(() => {
     if (initialCode !== "" && lookupCode !== null && !connecting) void lookUp(lookupCode);
@@ -292,6 +302,11 @@ export function AddFriendDialog({
       await lookUp(lookupCode);
       return undefined;
     }
+    if (friend) {
+      void navigate(buildConversationRoute(shown.accountId), { state: productLocationState(ownAccountId) });
+      onClose();
+      return undefined;
+    }
     await onSubmit((displayName) => requestFriendByCode(shown.code, displayName, shown.accountId));
     return undefined;
   }
@@ -307,7 +322,9 @@ export function AddFriendDialog({
       submitLabel={
         lookupCode !== null && shown === null
           ? codes.findPerson
-          : busy
+          : friend
+            ? codes.messageFriend
+            : busy
             ? text.sendingRequest
             : text.sendRequest
       }
@@ -359,11 +376,13 @@ export function AddFriendDialog({
             </p>
             <AccountIdentity accountId={shown.accountId} claimedName={shown.displayName} />
           </div>
-          <p data-scope="people-code-preview" data-part="question" data-type="caption"
-            className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-question"
-          >
-            {codes.previewQuestion}
-          </p>
+          {!friend && (
+            <p data-scope="people-code-preview" data-part="question" data-type="caption"
+              className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-question"
+            >
+              {codes.previewQuestion}
+            </p>
+          )}
         </div>
       )}
       <MobileQrScanButton kind="friend" targetKey={scanTargetKey} disabled={busy || lookingUp}

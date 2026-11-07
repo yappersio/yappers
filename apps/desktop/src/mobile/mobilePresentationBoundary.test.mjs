@@ -14,6 +14,8 @@ const primitives = new Set([
   "features/scopedSpaces/RolePills.tsx",
   "features/dock/FolderArt.tsx",
   "features/profile/ProfileBannerArt.tsx",
+  // A profile photo that opens larger is one presentation on every profile (#144).
+  "features/profile/ProfilePhotoZoom.tsx",
   // The motion benchmark's host renders nothing; both shells lend it their navigation.
   "features/perfDiagnostics/PerfTourHost.tsx",
 ]);

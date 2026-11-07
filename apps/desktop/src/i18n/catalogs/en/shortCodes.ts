@@ -48,6 +48,7 @@ export const shortCodesMessages = {
   friendFieldHint: "A friend code looks like 4XH2K-9MQ7R or starts with YAPPERS:. A long invite works too.",
   findPerson: "Find",
   previewQuestion: "Is this who you expect?",
+  messageFriend: "Send message",
   previewUnnamed: "No name shared",
   friendFieldRequired: "Enter a friend code or paste an invite.",
   wrongKindInFriendField: "That's a Space code. Use it in Join with a code or link.",

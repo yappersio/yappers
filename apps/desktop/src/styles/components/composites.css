@@ -452,12 +452,16 @@ button.hub-scope-message-group.hub-part-author:hover {
   isolation: isolate;
 }
 
-/* The hover fill and the jump highlight are pre-painted layers that fade with opacity only. */
+/* The hover fill and the jump highlight are pre-painted layers that fade with opacity only. They
+ * stand inset from the timeline's edges by the same amount on both sides, with the row's radius,
+ * so a band never touches or covers the border of the panel or window it is in (test 0.0.1 #152). */
 .hub-scope-message-row.hub-part-row::before,
 .hub-scope-message-row.hub-part-row::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset-block: 0;
+  inset-inline: var(--hub-message-band-inset, var(--hub-space-1-5));
+  border-radius: var(--hub-radius-row);
   z-index: var(--hub-layer-local-behind);
   opacity: 0;
   pointer-events: none;

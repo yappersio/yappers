@@ -95,6 +95,7 @@ export const peopleMessages: MessageCatalog["people"] = {
     saveFailed: "Bu değişiklik kaydedilmedi.",
   },
   aboutLabel: "Hakkında",
+  zoomPhoto: "Profil fotoğrafını büyüt",
   identity: {
     fieldLabel: "Hesap",
     copyCode: (code: string) => `Hesap kodu ${code}, tam kodu kopyala`,

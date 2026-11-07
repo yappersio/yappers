@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ProfileBannerArt } from "../features/profile/ProfileBannerArt";
-import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
+import { ProfileAvatar } from "../features/profile/ProfilePhotoZoom";
 import "./MobileProfile.css";
 import { BackupProtectionStatus } from "../shared/backup/BackupBuddyProfile";
 
@@ -11,7 +11,7 @@ export function MobileProfileHeader({ accountId, name, banner, label, about, sta
   return <section className="mobile-profile-header" aria-label={label}>
     <div className="mobile-profile-banner"><ProfileBannerArt accountId={accountId} banner={banner} /></div>
     <div className="mobile-profile-photo-row">
-      <HubAvatar seed={accountId} name={name} size="2xl" standalone={false} />
+      <ProfileAvatar accountId={accountId} name={name} size="2xl" />
       <div className="mobile-profile-photo-actions">{children}</div>
     </div>
     <strong className="mobile-profile-name" data-user-text="">{name}</strong>

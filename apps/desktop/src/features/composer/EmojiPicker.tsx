@@ -67,7 +67,7 @@ export function EmojiPicker({ onPick, disabled = false, onOpenChange, portal = t
   if (isMobileRuntime() && portal) return <MobileEmojiPicker onPick={onPick} disabled={disabled}
     onOpenChange={onOpenChange} defaultOpen={defaultOpen} />;
   return <HubPopover label={text.emojiPickerLabel} size="lg" disabled={disabled} portal={portal}
-    defaultOpen={defaultOpen} onOpenChange={onOpenChange} trigger={{ render: (props) => (
+    lightFocus defaultOpen={defaultOpen} onOpenChange={onOpenChange} trigger={{ render: (props) => (
       <button {...anatomyProps("button", {
 ...(props),
 "className": "hub-icon-button hub-icon-button-md",

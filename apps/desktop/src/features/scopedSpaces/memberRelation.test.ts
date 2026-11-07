@@ -114,7 +114,8 @@ describe("Add friend from the member list (plan slice FF1)", () => {
     vi.mocked(requestFriendFromSpace).mockRejectedValue({ code: "member_friend_code_unavailable" });
     const errorCode = await runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", vi.fn());
     expect(errorCode).toBe("member_friend_code_unavailable");
-    expect(TEXT.error(errorCode ?? "")).toBe("They can't get a friend request from here right now.");
+    expect(TEXT.error(errorCode ?? "")).toBe(
+      "They can't get a friend request from here right now. Ask them for their friend code.");
   });
 
   it("asks for a profile first instead of sending without the reader's name", async () => {

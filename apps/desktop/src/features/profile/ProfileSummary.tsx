@@ -1,7 +1,7 @@
 import { BackupBuddyProfile } from "../../shared/backup/BackupBuddyProfile";
 import type { ReactNode } from "react";
 
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { ProfileAvatar } from "./ProfilePhotoZoom";
 import { ProfileBannerArt } from "./ProfileBannerArt";
 
 /**
@@ -41,7 +41,7 @@ export function ProfileSummary({
     <>
       <ProfileBannerArt accountId={accountId} banner={banner} />
       <div data-scope={scope} data-part="identity" className={part("identity")}>
-        <HubAvatar seed={accountId} name={name} presence={presence} size="2xl" standalone={false} />
+        <ProfileAvatar accountId={accountId} name={name} presence={presence} size="2xl" />
         <h3 id={titleId} data-scope={scope} data-part="name" data-type="space-title"
           data-user-text="" className={part("name")}
         >

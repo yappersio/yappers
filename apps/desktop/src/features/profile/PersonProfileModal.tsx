@@ -1,6 +1,6 @@
 import { openReport, profileReport } from "../reporting/reportStore";
 import "../reporting/reporting.css";
-import { MessageCircle } from "lucide-react";
+import { MessageCircle, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -13,7 +13,10 @@ import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceSt
 import { recentPress } from "../../shared/ui/motion/morphOrigin";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import { runMemberFriendRequest } from "../scopedSpaces/memberRelation";
+import { useAccountHints } from "../people/useAccountHints";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, unnamedContactName, useKnownMemberNames } from "../people/personName";
@@ -43,6 +46,9 @@ export function openPersonProfile(peerAccountId: string): void {
  * A person's profile card (C25) as a dialog: the banner, avatar, name, status and about a friend's
  * signed card gives, the name a Space member list gives anyone else, what the reader knows of the
  * account with its code (`AccountIdentity`, which copies the full id), and Message for a friend.
+ * Anyone else the reader shares a Space with gets Add friend, sent through that Space as the
+ * member list's own Add friend is; a refusal stays under the actions with its reason and the
+ * way around it, never dropped (test 0.0.1 #150).
  */
 export function PersonProfileModal({
   accountId,
@@ -71,8 +77,18 @@ export function PersonProfileModal({
   const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
 
   const target = profileReport(peerAccountId, name);
-  const footer = friend !== null || target !== null ? (
+  const add = useProfileAddFriend(peerAccountId, name, contact);
+  const footer = friend !== null || target !== null || add !== null ? (
     <div className="report-profile-actions">
+      {add !== null && (
+        <HubButton variant="primary" icon={<UserPlus aria-hidden="true" />} busy={add.sending}
+          onClick={add.send}>
+          {messages.scopedSpaces.memberAddFriend}
+        </HubButton>
+      )}
+      {add?.failure != null && <p role="alert" data-type="caption" className="person-card-add-failure">
+        {text.error(add.failure)}
+      </p>}
       {friend !== null && (
         <HubButton variant="primary" icon={<MessageCircle aria-hidden="true" />}
           onClick={() => {
@@ -146,4 +162,37 @@ export function PersonProfileModal({
       </section>
     </HubDialog>
   );
+}
+
+/**
+ * Add friend on a person's card: offered for someone who is no friend, no pending request and not
+ * blocked, whom the reader shares a Space with (the request goes through that Space's member card,
+ * `runMemberFriendRequest`). Null when it is not offered. A refusal is kept as its error code.
+ */
+function useProfileAddFriend(peerAccountId: string, name: string, contact: ContactSnapshot | null) {
+  const { messages } = useI18n();
+  const hints = useAccountHints(peerAccountId);
+  const space = hints.find((hint) => hint.kind === "sharedSpaces")?.spaces[0] ?? null;
+  const localName = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
+  const acceptSnapshot = useCanonicalStore((state) => state.acceptSnapshot);
+  const [sending, setSending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const offered = contact === null || contact.state === "ignored";
+  if (!offered || space === null) return null;
+  return {
+    sending,
+    failure,
+    send() {
+      setSending(true);
+      setFailure(null);
+      void runMemberFriendRequest(space.spaceId, peerAccountId, localName, acceptSnapshot)
+        .then((errorCode) => {
+          setSending(false);
+          if (errorCode === null) announceMessage(messages.shortCodes.memberRequestSent(name));
+          else setFailure(errorCode);
+        });
+    },
+  };
 }
