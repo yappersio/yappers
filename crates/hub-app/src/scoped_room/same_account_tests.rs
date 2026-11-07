@@ -3233,8 +3233,8 @@ async fn a_cold_pull_admits_what_others_built_on_a_revoked_devices_operation() {
     );
 }
 
-/// Marks `device` caught up on `room_id`'s Space and every channel it knows, as equal digests
-/// with a peer of another account do.
+/// Marks `device` caught up on `room_id`'s Space and every channel it knows, and its session
+/// opening complete, as equal digests and a whole opening with a peer of another account do.
 fn mark_caught_up(device: &Device, room_id: RoomId) {
     let mut scopes = vec![authoring::space_scope(room_id)];
     for (channel_id, _) in space_state(device, room_id).channels() {
@@ -3247,6 +3247,7 @@ fn mark_caught_up(device: &Device, room_id: RoomId) {
             .scoped_room_runtime
             .note_digest_exchange(room_id, topic, true);
     }
+    device.app.scoped_room_runtime.note_room_opened(room_id);
 }
 
 /// ADR 0062 R1/R2/R3, C1: the builder exception is gone. A removed device's rename signed after
@@ -3336,9 +3337,9 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
         0
     );
 
-    // The sibling that built on it learns of the removal after the remover's fix: its own fix
-    // keeps nothing new, but names the rename, which every member then stores without effect,
-    // so the sibling's chain is not wedged.
+    // N2: the sibling that built on it learns of the removal and fixes too. Its fix names only
+    // records signed before the removal and rests on none signed after it, so the rename stays
+    // refused everywhere and has no effect on the sibling either.
     merge_governance(&third, &first);
     register(&third, &member, room_id);
     import_scope(&first, &third, room_id, space);
@@ -3351,20 +3352,84 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
             .expect("the sibling fixes too"),
         1
     );
-    import_scope(&third, &member, room_id, space);
+    let operations =
+        authoring::fetch_scope_operations(third.app.store(), space).expect("read the Space scope");
+    import_operations_report(&third, &member, room_id, operations);
     let state = space_state(&member, room_id);
-    assert!(state.is_admitted(revoked_rename));
-    assert!(state.is_admitted(rename));
-    assert!(!state.is_effective(revoked_rename));
-    assert!(state.is_effective(rename));
+    assert!(!state.is_admitted(revoked_rename));
+    assert!(!space_state(&third, room_id).is_effective(revoked_rename));
 }
 
-/// ADR 0062 H5: a removed device's rename dated two minutes past the removal (its clock ahead),
-/// which an unaware sibling held when it learned of the removal and fixed, arrives at a member in
-/// one batch with that fix, in either order: the fix names it, so it is never refused, and the
-/// fix -- a first fix -- keeps it.
+/// ADR 0062 N2: a removed device's ownership transfer signed after its removal, which an
+/// unaware sibling admitted before it learned of the removal, has no effect anywhere once that
+/// sibling learns and fixes: the fix names only records signed before the removal and rests on
+/// none signed after it, and every member refuses the transfer.
 #[tokio::test(start_paused = true)]
-async fn a_fixs_top_dated_past_the_removal_is_admitted_in_any_batch_order() {
+async fn a_post_removal_transfer_an_unaware_sibling_held_has_no_effect_anywhere() {
+    let seed = fresh_seed();
+    let first = Device::import("devloss-n2-first", &seed).await;
+    let second = Device::import("devloss-n2-second", &seed).await;
+    let third = Device::import("devloss-n2-third", &seed).await;
+    let member = Device::create("devloss-n2-member").await;
+    pair(&first, &second);
+    pair(&first, &third);
+    pair(&second, &third);
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&first, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    register(&second, &member, room_id);
+    register(&third, &member, room_id);
+    import_scope(&first, &second, room_id, space);
+    import_scope(&first, &third, room_id, space);
+
+    revoke(&first, &second);
+    let transfer = second
+        .app
+        .scoped_rooms()
+        .transfer_ownership(&second.device, room_id, member.account_id(), test_now_ms())
+        .expect("the removed device transfers the Space");
+    import_scope(&second, &third, room_id, space);
+    assert!(space_state(&third, room_id).is_admitted(transfer));
+    merge_governance(&third, &first);
+    mark_caught_up(&third, room_id);
+    assert_eq!(
+        third
+            .app
+            .scoped_rooms()
+            .complete_device_past_fixes(&third.device, room_id, test_now_ms())
+            .expect("the sibling fixes"),
+        1
+    );
+    let third_state = space_state(&third, room_id);
+    assert!(!third_state.is_effective(transfer));
+    assert_eq!(third_state.owner_account_id(), Some(first.account_id()));
+
+    register(&member, &first, room_id);
+    let operations =
+        authoring::fetch_scope_operations(third.app.store(), space).expect("read the Space scope");
+    let report = import_operations_report(&third, &member, room_id, operations);
+    assert!(
+        report
+            .rejected
+            .iter()
+            .any(|rejection| rejection.operation_id == transfer
+                && matches!(
+                    rejection.reason,
+                    admission::ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
+                )),
+        "{report:?}"
+    );
+    let state = space_state(&member, room_id);
+    assert!(!state.is_admitted(transfer));
+    assert_eq!(state.owner_account_id(), Some(first.account_id()));
+}
+
+/// ADR 0062 H5: a removed device's rename signed before the removal, which only an unaware
+/// sibling held, arrives at a member in one batch with that sibling's fix, in either order,
+/// while the remover's own fix -- concurrent, naming no top for it -- is already there: the
+/// sibling's fix is first too, so the rename keeps its effect.
+#[tokio::test(start_paused = true)]
+async fn a_concurrent_fix_naming_a_record_is_admitted_in_any_batch_order() {
     for reversed in [false, true] {
         let seed = fresh_seed();
         let first = Device::import("devloss-h5-first", &seed).await;
@@ -3379,14 +3444,25 @@ async fn a_fixs_top_dated_past_the_removal_is_admitted_in_any_batch_order() {
         let space = authoring::space_scope(room_id);
         import_scope(&first, &second, room_id, space);
         import_scope(&first, &third, room_id, space);
-
-        revoke(&first, &second);
-        let skewed = second
+        register(&third, &member, room_id);
+        let earlier = second
             .app
             .scoped_rooms()
-            .rename_space(&second.device, room_id, "Skewed", test_now_ms() + 120_000)
-            .expect("the removed device renames the Space");
+            .rename_space(&second.device, room_id, "Earlier", base + 1_000)
+            .expect("the device renames the Space before its removal");
         import_scope(&second, &third, room_id, space);
+        revoke(&first, &second);
+        mark_caught_up(&first, room_id);
+        assert_eq!(
+            first
+                .app
+                .scoped_rooms()
+                .complete_device_past_fixes(&first.device, room_id, test_now_ms())
+                .expect("the remover fixes"),
+            1
+        );
+        register(&member, &first, room_id);
+        import_scope(&first, &member, room_id, space);
         merge_governance(&third, &first);
         mark_caught_up(&third, room_id);
         assert_eq!(
@@ -3404,15 +3480,14 @@ async fn a_fixs_top_dated_past_the_removal_is_admitted_in_any_batch_order() {
         if reversed {
             batch.reverse();
         }
-        register(&member, &first, room_id);
         member
             .app
             .scoped_rooms()
             .admit_batch(room_id, batch, Vec::new())
             .expect("admit the batch");
         let state = space_state(&member, room_id);
-        assert!(state.is_admitted(skewed), "reversed {reversed}");
-        assert!(state.is_effective(skewed), "reversed {reversed}");
+        assert!(state.is_admitted(earlier), "reversed {reversed}");
+        assert!(state.is_effective(earlier), "reversed {reversed}");
     }
 }
 

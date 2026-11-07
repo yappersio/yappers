@@ -596,21 +596,21 @@ pub(super) fn causal_parents_excluding(
     Ok(hub_core::bounded::BoundedVec::new(heads)?)
 }
 
-/// ADR 0062 H4: the time an operation of this device in `scope` is signed at: `now_ms`, or
-/// the newest of its previous operation and causal parents -- held in `batch` or the store --
-/// when that is later, so a clock stepping back never dates an own operation before what it
-/// names, which every peer would refuse (`ClockBeforeParent`).
+/// ADR 0062 H4, N4: the time an operation of this device in `scope` is signed at: `now_ms`, or,
+/// when later, the newest of its causal parents -- held in `batch` or the store -- less the
+/// future-dated slack, so a clock stepping back never dates an own operation more than that
+/// slack before what it names, which every peer would refuse (`ClockBeforeParent`). Its own previous operation is no parent R4 judges, so a clock
+/// once far ahead is not carried forward.
 pub(super) fn chain_stamp(
     store: &Store,
     scope: RoomScopeIdBody,
-    previous: Option<RoomOperationId>,
     parents: &RoomOperationCausalParents,
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> Result<u64, ScopedRoomError> {
     let scope_id = derive_room_scope_id(&scope)?;
     let mut stamp = now_ms;
-    for named in parents.as_slice().iter().chain(previous.as_ref()) {
+    for named in parents.as_slice() {
         let created = match batch
             .iter()
             .find(|operation| operation.unsigned.operation_id == *named)
@@ -620,9 +620,92 @@ pub(super) fn chain_stamp(
                 .room_scoped_durable_operation(scope_id, *named)?
                 .map(|operation| operation.unsigned.id_body.created_at_ms),
         };
-        stamp = stamp.max(created.unwrap_or(0));
+        // Only as far as R4 needs: no more than the future-dated slack before a parent, so a
+        // peer whose clock runs a little ahead never moves this one's records past real time.
+        stamp = stamp.max(
+            created
+                .unwrap_or(0)
+                .saturating_sub(hub_room::FUTURE_DATED_MS),
+        );
     }
     Ok(stamp)
+}
+
+/// ADR 0062 N2: a device its account removed at `removed_at_ms`, whose past a fix bounds.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RemovedDevice {
+    pub(super) account_id: AccountId,
+    pub(super) device_id: DeviceId,
+    pub(super) generation: u32,
+    pub(super) removed_at_ms: u64,
+}
+
+impl RemovedDevice {
+    /// Whether `operation` is this device's, signed at or after its removal.
+    fn signed_after(&self, operation: &SignedRoomScopedOperation) -> bool {
+        let body = &operation.unsigned.id_body;
+        body.author_account_id == self.account_id
+            && body.author_device_id == self.device_id
+            && body.author_device_generation == self.generation
+            && body.created_at_ms >= self.removed_at_ms
+    }
+}
+
+/// ADR 0062 N2: `parents` with every record `removed` signed at or after its removal replaced
+/// by what it rests on, so a fix never has such a record in its causal past.
+pub(super) fn parents_before_removal(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    parents: RoomOperationCausalParents,
+    removed: RemovedDevice,
+) -> Result<RoomOperationCausalParents, ScopedRoomError> {
+    let scope_id = derive_room_scope_id(&scope)?;
+    let mut kept = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut work: Vec<RoomOperationId> = parents.as_slice().to_vec();
+    while let Some(operation_id) = work.pop() {
+        if !seen.insert(operation_id) {
+            continue;
+        }
+        match store.room_scoped_durable_operation(scope_id, operation_id)? {
+            Some(operation) if removed.signed_after(&operation) => {
+                let body = &operation.unsigned.id_body;
+                work.extend(body.previous_operation_id);
+                work.extend(body.causal_parents.as_slice().iter().copied());
+            }
+            _ => {
+                kept.insert(operation_id);
+            }
+        }
+    }
+    Ok(BoundedVec::new(kept.into_iter().collect())?)
+}
+
+/// ADR 0062 N2: the newest record of `removed`'s chain in `scope` signed before its removal,
+/// as `(seq, id)`, walking back from the chain's tip this store holds.
+pub(super) fn top_before_removal(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    removed: RemovedDevice,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    let scope_id = derive_room_scope_id(&scope)?;
+    let (_, mut current) = next_author_step(
+        store,
+        scope,
+        removed.account_id,
+        removed.device_id,
+        removed.generation,
+    )?;
+    while let Some(operation_id) = current {
+        let Some(operation) = store.room_scoped_durable_operation(scope_id, operation_id)? else {
+            return Ok(None);
+        };
+        if !removed.signed_after(&operation) {
+            return Ok(Some((operation.unsigned.id_body.author_seq, operation_id)));
+        }
+        current = operation.unsigned.id_body.previous_operation_id;
+    }
+    Ok(None)
 }
 
 /// Every `WRITER_LANE` scope of `channel_id` this store holds, from its

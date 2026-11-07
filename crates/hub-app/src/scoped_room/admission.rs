@@ -866,17 +866,13 @@ fn signed_before_removal(
 }
 
 /// Why an operation of a device its author's account removed is refused here (ADR 0062), if
-/// it is. A record a fix of the device's past names as a chain top -- an effective fix `state`
-/// holds, or one of `batch_tops`, the tops the verified fixes of the same batch name -- is never
-/// refused, so a batch in any order strands no fix (H5); for writer-lane content only a first
-/// fix's top counts, as a later fix keeps nothing new, while a governance record a later fix
-/// names is stored without effect, so a sibling that built on it is never wedged (R2). Else one
-/// at or below the top the
-/// device's first fixes name for its chain is the past a sibling held: the evaluator and the
-/// content index judge it. Above that top a writer-lane operation is refused (R3); a governance
-/// operation, like every operation of a device no fix covers yet, is refused when signed at or
-/// after the removal (R1) -- a record signed before it is stored, with effect only within the
-/// fixes, so nothing another member built on is stranded (R2).
+/// it is. Every operation signed at or after the removal is refused (R1, absolute): a fix names
+/// only records signed before it, and rests on none signed after it (N2). A writer-lane
+/// operation is also refused above the top the device's first fixes name for its lane (R3),
+/// unless a fix names it as a top -- an effective first fix `state` holds, or one of
+/// `batch_tops`, the tops the verified fixes of the same batch name -- so a batch in any order
+/// strands no fix's content (H5). A governance record signed before the removal is stored, with
+/// effect only within the fixes, which the evaluator judges.
 fn removed_device_refusal(
     state: &GovernanceState,
     batch_tops: &BTreeSet<RoomOperationId>,
@@ -891,28 +887,29 @@ fn removed_device_refusal(
         return Ok(None);
     }
     let (account, device, generation) = signer_of(operation);
+    if !signed_before_removal(authority, operation) {
+        return Ok(Some(
+            ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
+                account_id: account,
+                device_id: device,
+                device_generation: generation,
+            },
+        ));
+    }
+    if body.scope.kind != RoomScopeKind::WRITER_LANE {
+        return Ok(None);
+    }
     let operation_id = operation.unsigned.operation_id;
-    let content = body.scope.kind == RoomScopeKind::WRITER_LANE;
     if batch_tops.contains(&operation_id)
-        || state.device_fix_names(account, device, generation, operation_id, content)
+        || state.device_fix_names(account, device, generation, operation_id, true)
     {
         return Ok(None);
     }
     let scope_id = derive_room_scope_id(&body.scope)?;
-    match state.device_fixed_top(account, device, generation, scope_id) {
-        Some(top) if body.author_seq <= top => return Ok(None),
-        Some(_) if content => {
-            return Ok(Some(ScopedAdmissionRejectReason::RefusedAboveCut));
-        }
-        _ => {}
-    }
-    Ok((!signed_before_removal(authority, operation)).then_some(
-        ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
-            account_id: account,
-            device_id: device,
-            device_generation: generation,
-        },
-    ))
+    Ok(state
+        .device_fixed_top(account, device, generation, scope_id)
+        .is_some_and(|top| body.author_seq > top)
+        .then_some(ScopedAdmissionRejectReason::RefusedAboveCut))
 }
 
 /// The fixes of removed devices' pasts among `operations` (ADR 0062 R3).

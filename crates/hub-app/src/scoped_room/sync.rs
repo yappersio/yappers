@@ -2230,6 +2230,10 @@ async fn run_scoped_sync_loop_body(
     // (`session_runtime.rs`'s `commands_closed`/`listener_closed`).
     let mut permit_commands_closed = false;
     loop {
+        if !peer.opening_settled && peer.opening.status() == OpeningStatus::Complete {
+            peer.opening_settled = true;
+            opening_settled(app, device, room_id, peer_account_id);
+        }
         pending_permit_requests.retain(|_, reply| !reply.is_closed());
         if pending_member_invite
             .as_ref()
@@ -5274,12 +5278,26 @@ fn handle_topic_pull_end(
     }
 }
 
-/// ADR 0062 R3, H6: this device just caught up on `topic` of `room_id`; the Space scope's catch-up
-/// completing is when a removed sibling's past gets fixed, never each equal digest.
-fn caught_up_on(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId, topic: RoomScopeId) {
-    if derive_room_scope_id(&super::authoring::space_scope(room_id)).ok() == Some(topic) {
+/// ADR 0062 N1: a session opening of `room_id` completed. With a peer of another account, this
+/// device holds every scope that peer shows it, so a removed sibling's past may be fixed now.
+fn opening_settled(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) {
+    if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id)
+        && app.scoped_room_runtime.note_room_opened(room_id)
+    {
         super::sweep::fix_device_pasts(app, device, room_id);
     }
+}
+
+/// ADR 0062 R3, H6, N1: this device just caught up on `topic` of `room_id`; a topic's catch-up
+/// completing is when a removed sibling's past gets fixed -- once the Space is caught up and every
+/// readable channel's authority scope is held -- never each equal digest.
+fn caught_up_on(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId, _topic: RoomScopeId) {
+    super::sweep::fix_device_pasts(app, device, room_id);
 }
 
 /// ADR 0055 plan slice S46g (the review's B1): whether a pull of `topic`
@@ -7894,6 +7912,8 @@ pub(super) struct AuthorityRelayState {
 #[derive(Default)]
 struct PeerKnowledge {
     opening: Opening,
+    /// ADR 0062 N1: this session's opening completed once already.
+    opening_settled: bool,
     /// SW-18: until when this session serves its peer content, marked on
     /// each permit granted ([`serve_attachment_permit_request`]).
     serving: ServingWindow,

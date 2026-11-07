@@ -1344,7 +1344,33 @@ pub(super) fn sign(
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
-    sign_with_pending(app, device, scope, author, control, batch, now_ms, false)
+    sign_with_pending(
+        app, device, scope, author, control, batch, now_ms, false, None,
+    )
+}
+
+/// [`sign`] for a fix of `removed`'s past (ADR 0062 N2): its causal parents leave out every
+/// record `removed` signed at or after its removal.
+pub(super) fn sign_device_past_fix(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    scope: RoomScopeIdBody,
+    author: &AcceptedRoomAccountAuthority,
+    control: &RoomScopedControlAction,
+    removed: authoring::RemovedDevice,
+    now_ms: u64,
+) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    sign_with_pending(
+        app,
+        device,
+        scope,
+        author,
+        control,
+        &[],
+        now_ms,
+        false,
+        Some(removed),
+    )
 }
 
 #[expect(
@@ -1360,6 +1386,7 @@ fn sign_with_pending(
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
     allow_pending: bool,
+    excluding: Option<authoring::RemovedDevice>,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     let room_id = scope.room_id;
     let account_id = author.account_id();
@@ -1377,6 +1404,12 @@ fn sign_with_pending(
     };
     let (author_seq, previous, causal_parents) =
         authoring::next_step_after(app.store(), scope, account_id, device, batch)?;
+    let causal_parents = match excluding {
+        Some(removed) => {
+            authoring::parents_before_removal(app.store(), scope, causal_parents, removed)?
+        }
+        None => causal_parents,
+    };
     let envelope = match scope.channel_id {
         Some(channel_id) if control.kind != RoomScopedControlKind::CHANNEL_CREATED => {
             authoring::channel_grant_authority(room_id, channel_id)?
@@ -1437,8 +1470,7 @@ fn sign_with_pending(
         action: control,
     };
     // ADR 0062 H4: never dated before what it names, whatever this clock says.
-    let stamp =
-        authoring::chain_stamp(app.store(), scope, previous, &causal_parents, batch, now_ms)?;
+    let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
     let id_body = RoomScopedOperationIdBody {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -2610,7 +2642,9 @@ pub(super) fn sign_group_request(
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
-    sign_with_pending(app, device, scope, author, control, batch, now_ms, true)
+    sign_with_pending(
+        app, device, scope, author, control, batch, now_ms, true, None,
+    )
 }
 
 #[cfg(test)]

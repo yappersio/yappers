@@ -283,6 +283,64 @@ async fn a_restored_device_that_removed_the_creator_device_still_takes_its_space
     let _ = restored_runtime.shutdown().await;
 }
 
+/// ADR 0062 N1: a restored device that removed the founder device and caught up on the Space
+/// before it held the channel's authority scope -- its opening with the member not complete --
+/// writes no fix until it does: its fix then names the founder's channel records, and the
+/// channel the founder created stays on the member.
+#[tokio::test(start_paused = true)]
+async fn a_restored_device_fixes_only_once_it_holds_every_channels_authority_scope() {
+    let seed = fresh_seed();
+    let old = Device::import("n1-founder-old", &seed).await;
+    let restored = Device::import("n1-founder-new", &seed).await;
+    let member = Device::create("n1-founder-member").await;
+    pair(&old, &restored);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _tickets) = room_with_members(&old, &[&member], base);
+    send(&old, room_id, channel_id, "from the founder", base + 100);
+    import_room(&old, &member, room_id, channel_id);
+    sync_account_core(&old, &restored);
+    revoke(&restored, &old);
+    register(&restored, &member, room_id);
+    register(&member, &restored, room_id);
+    let space = authoring::space_scope(room_id);
+    import_scope(&member, &restored, room_id, space);
+    let topic = derive_room_scope_id(&space).expect("the Space topic");
+    restored
+        .app
+        .scoped_room_runtime
+        .note_digest_exchange(room_id, topic, true);
+    let rooms = restored.app.scoped_rooms();
+    assert_eq!(
+        rooms
+            .complete_device_past_fixes(&restored.device, room_id, test_now_ms())
+            .expect("wait for the channel"),
+        0,
+        "no fix before the channel's authority scope is held"
+    );
+    // The opening with the member completes once its channel's scopes are pulled too.
+    import_room(&member, &restored, room_id, channel_id);
+    restored.app.scoped_room_runtime.note_room_opened(room_id);
+    assert_eq!(
+        rooms
+            .complete_device_past_fixes(&restored.device, room_id, test_now_ms())
+            .expect("fix the founder's past"),
+        1
+    );
+    import_scope(&restored, &member, room_id, space);
+    let (account, device, generation) = (
+        restored.account_id(),
+        old.device_id(),
+        old.device.generation(),
+    );
+    assert!(space_state(&member, room_id).device_fixed(account, device, generation));
+    assert!(
+        space_state(&member, room_id)
+            .channels()
+            .any(|(channel, _)| channel == channel_id)
+    );
+    assert!(shows_text(&member, room_id, channel_id, "from the founder"));
+}
+
 /// ADR 0062: the account's second device removes the device that founded the Space and its
 /// channel, and a device paired afterwards, which the removed one never knew, takes the Space
 /// and the channel's whole history from a member.

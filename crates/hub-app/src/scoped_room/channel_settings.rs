@@ -302,6 +302,46 @@ impl ScopedRoomUseCases {
     }
 }
 
+impl ScopedRoomUseCases {
+    /// [`Self::author_space_setting`] for a fix of `removed`'s past (ADR 0062 N2).
+    pub(super) fn author_device_past_fix(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        control: &RoomScopedControlAction,
+        removed: authoring::RemovedDevice,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_live_space(&state)?;
+        let operation = governance::sign_device_past_fix(
+            &self.app,
+            device,
+            authoring::space_scope(room_id),
+            &local_authority,
+            control,
+            removed,
+            now_ms,
+        )?;
+        let operation_id = operation.unsigned.operation_id;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        self.commit_one(
+            room_id,
+            operation,
+            Vec::new(),
+            &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
+        )?;
+        Ok(operation_id)
+    }
+}
+
 /// Refuses anything written to, or read from, a Space its owner deleted
 /// (ADR 0055 owner decision 72): [`ScopedRoomError::SpaceArchived`] once
 /// `state` holds its `SPACE_ARCHIVED`.

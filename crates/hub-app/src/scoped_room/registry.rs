@@ -655,6 +655,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// exchange with a peer of another account found this device holding
     /// every head the peer held; see [`Self::note_digest_exchange`].
     caught_up: Mutex<BTreeMap<RoomId, Arc<BTreeSet<RoomScopeId>>>>,
+    /// ADR 0062 N1: the rooms whose session opening with a peer of another account completed --
+    /// every scope that peer shows this device matched or pulled -- since the store was last
+    /// lost; see [`Self::note_room_opened`].
+    opened_rooms: Mutex<BTreeSet<RoomId>>,
     /// Bounded source receipts for deferred shared permission losses.
     #[expect(
         clippy::type_complexity,
@@ -1556,6 +1560,10 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.caught_up_topics
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1786,6 +1794,25 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         exchanges.get(&(room_id, topic)).copied().unwrap_or(0)
+    }
+
+    /// ADR 0062 N1: a session opening of `room_id` with a peer of another account completed:
+    /// this device holds every scope of the room that peer shows it, every channel authority
+    /// scope it may read among them. Returns whether it is the room's first.
+    pub(super) fn note_room_opened(&self, room_id: RoomId) -> bool {
+        self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(room_id)
+    }
+
+    /// Whether a session opening of `room_id` with a peer of another account completed
+    /// ([`Self::note_room_opened`]).
+    pub(super) fn room_opened(&self, room_id: RoomId) -> bool {
+        self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&room_id)
     }
 
     /// Whether this device's last digest exchange on `topic` of `room_id`

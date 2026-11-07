@@ -18,11 +18,9 @@
 //! another's keeps nothing new, but the governance records it names are stored without effect,
 //! so a sibling that built on one, unaware of the removal, is never wedged.
 
-use std::collections::BTreeMap;
-
 use hub_core::{
     bounded::BoundedVec,
-    ids::{AccountId, DeviceId, RoomId, RoomScopeId},
+    ids::{AccountId, RoomId},
     limits::ROOM_DEVICE_PAST_TOPS,
     room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{RoomDevicePastFixedAction, RoomDevicePastTop, RoomScopedControlAction},
@@ -31,7 +29,6 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
-use crate::StateInvalidationScope;
 
 impl ScopedRoomUseCases {
     /// Authors, as `device`, the fixes of the pasts of its account's removed devices that
@@ -52,83 +49,85 @@ impl ScopedRoomUseCases {
         }
         let state = governance::state(&self.app, room_id)?;
         // The memo (C1, H6): a removed device this device fixed here needs no second fix.
-        let removed: Vec<(DeviceId, u32)> = author
+        let removed: Vec<authoring::RemovedDevice> = author
             .removed_devices()
-            .map(|(removed, _)| removed)
-            .filter(|removed| {
+            .filter(|(removed, _)| {
                 *removed != own && !state.device_fixed_by(account_id, removed.0, removed.1, own)
             })
+            .map(
+                |((device_id, generation), removed_at_ms)| authoring::RemovedDevice {
+                    account_id,
+                    device_id,
+                    generation,
+                    removed_at_ms,
+                },
+            )
             .collect();
         if removed.is_empty() || !state.is_member(account_id) || state.is_archived() {
             return Ok(0);
         }
         let space = authoring::space_scope(room_id);
         let space_id = derive_room_scope_id(&space)?;
-        if !self.app.scoped_room_runtime.caught_up(room_id, space_id) {
+        // N1: caught up on the Space, and every scope a peer of another account shows this
+        // device held -- the channels' authority scopes among them.
+        let runtime = &self.app.scoped_room_runtime;
+        if !runtime.caught_up(room_id, space_id) || !runtime.room_opened(room_id) {
             return Ok(0);
         }
         let store = self.app.store();
+        let known = store.room_scoped_known_scopes(room_id)?;
+        // N1: every channel this account reads has its authority scope held here, so no
+        // channel's founding records go unnamed. A presence check, not a catch-up.
+        let missing = state.channels().any(|(channel_id, _)| {
+            !state.is_channel_archived(channel_id)
+                && state.channel_readers(channel_id).contains(&account_id)
+                && !known.contains(&authoring::channel_scope(room_id, channel_id))
+        });
+        if missing {
+            return Ok(0);
+        }
         let mut scopes = vec![space];
-        scopes.extend(
-            store
-                .room_scoped_known_scopes(room_id)?
-                .into_iter()
-                .filter(|scope| {
-                    scope.channel_id.is_some()
-                        && (scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
-                            || (scope.kind == RoomScopeKind::WRITER_LANE
-                                && scope.subject_account_id == Some(account_id)))
-                }),
-        );
+        scopes.extend(known.into_iter().filter(|scope| {
+            scope.channel_id.is_some()
+                && (scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                    || (scope.kind == RoomScopeKind::WRITER_LANE
+                        && scope.subject_account_id == Some(account_id)))
+        }));
         let mut committed = 0;
-        for (device_id, generation) in removed {
-            let mut tops: BTreeMap<RoomScopeId, RoomDevicePastTop> = BTreeMap::new();
+        for removed in removed {
+            let mut tops: Vec<RoomDevicePastTop> = Vec::new();
             for scope in &scopes {
-                let (next, tip) =
-                    authoring::next_author_step(store, *scope, account_id, device_id, generation)?;
-                if let Some(operation_id) = tip {
-                    let scope_id = derive_room_scope_id(scope)?;
-                    tops.insert(
-                        scope_id,
-                        RoomDevicePastTop {
-                            scope_id,
-                            author_seq: next - 1,
-                            operation_id,
-                        },
-                    );
+                if let Some((author_seq, operation_id)) =
+                    authoring::top_before_removal(store, *scope, removed)?
+                {
+                    tops.push(RoomDevicePastTop {
+                        scope_id: derive_room_scope_id(scope)?,
+                        author_seq,
+                        operation_id,
+                    });
                 }
             }
-            let space_top = tops.remove(&space_id);
-            let mut tops: Vec<RoomDevicePastTop> = tops.into_values().collect();
-            if tops.len() + usize::from(space_top.is_some()) > ROOM_DEVICE_PAST_TOPS {
-                tracing::warn!(
-                    room = ?room_id,
-                    chains = tops.len(),
-                    "scoped rooms: a removed device holds more chains than one fix names; \
-                     the rest keep nothing"
-                );
-                tops.truncate(ROOM_DEVICE_PAST_TOPS - 1);
-            }
-            tops.extend(space_top);
             tops.sort_by_key(|top| top.scope_id);
-            let action = RoomDevicePastFixedAction {
-                version: WireVersion::new(),
-                subject_account_id: account_id,
-                device_id,
-                device_generation: generation,
-                tops: BoundedVec::new(tops)?,
-                ext: Default::default(),
+            // N1: one author's several fixes all count, so every chain gets its top.
+            let chunks: Vec<&[RoomDevicePastTop]> = if tops.is_empty() {
+                vec![&[]]
+            } else {
+                tops.chunks(ROOM_DEVICE_PAST_TOPS).collect()
             };
-            action.validate_shape()?;
-            let control = RoomScopedControlAction::device_past_fixed(&action)?;
-            self.author_space_setting(
-                device,
-                room_id,
-                &control,
-                vec![StateInvalidationScope::Space { room_id }],
-                now_ms,
-            )?;
-            committed += 1;
+            for chunk in chunks {
+                let action = RoomDevicePastFixedAction {
+                    version: WireVersion::new(),
+                    subject_account_id: account_id,
+                    device_id: removed.device_id,
+                    device_generation: removed.generation,
+                    tops: BoundedVec::new(chunk.to_vec())?,
+                    ext: Default::default(),
+                };
+                action.validate_shape()?;
+                let control = RoomScopedControlAction::device_past_fixed(&action)?;
+                self.author_device_past_fix(device, room_id, &control, removed, now_ms)?;
+                committed += 1;
+            }
             tracing::info!(
                 room = ?room_id,
                 "scoped rooms: fixed the past of a device the account removed"
