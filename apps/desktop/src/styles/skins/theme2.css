@@ -188,6 +188,20 @@ html :is(
   --_header-end: var(--hub-inset-page);
 }
 
+/* A narrow stage wraps Create, Join and the sort under the title, never squeezing the title into
+ * a column of letters or pushing the sort past the stage's edge (the doubled part outranks the
+ * shared header row's chooser selector). */
+html .hub-scope-spaces-dashboard.hub-part-header.hub-part-header {
+  flex-wrap: wrap;
+  row-gap: var(--hub-space-2);
+}
+
+html .hub-scope-spaces-dashboard.hub-part-header > .hub-scope-spaces-dashboard.hub-part-actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+
 html :is(
     .hub-scope-people-stage.hub-part-title,
     .hub-scope-activity-header.hub-part-title,

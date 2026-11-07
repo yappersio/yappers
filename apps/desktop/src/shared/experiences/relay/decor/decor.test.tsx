@@ -263,11 +263,8 @@ describe("Relay place card", () => {
     expect(byRole(failed, "button", "Retry")).not.toBeNull();
   });
 
-  it("opens the Space menu from the plate chevron beside the node chip, only when the screen gives one", () => {
+  it("draws no button of its own: the Space menu is the Space nav's, beside Invite (#159)", () => {
     expect(countRole(render(<SpaceHeader {...props} status="ready" />), "button")).toBe(0);
-    const menu = { label: "Tokyo Crew menu", items: [{ id: "invite", label: "Invite", onSelect: () => undefined }] };
-    const withMenu = render(<SpaceHeader {...props} status="ready" menu={menu} />);
-    expect(byRole(withMenu, "button", "Tokyo Crew menu")).not.toBeNull();
   });
 });
 

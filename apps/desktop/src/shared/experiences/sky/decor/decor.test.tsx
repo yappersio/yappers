@@ -65,10 +65,7 @@ describe("Open Sky's Space header", () => {
     expect(byRole(failed, "button", "Tekrar dene")).not.toBeNull();
   });
 
-  it("makes the name the Space menu, its chevron beside it, only when the screen gives one", () => {
+  it("draws the name as plain text: the Space menu is the Space nav's own button (#159)", () => {
     expect(countRole(html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="ready" />), "button")).toBe(0);
-    const menu = { label: "Tokyo Crew menu", items: [{ id: "invite", label: "Invite", onSelect: () => undefined }] };
-    const withMenu = html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="ready" menu={menu} />);
-    expect(byRole(withMenu, "button", "Tokyo Crew menu")).not.toBeNull();
   });
 });

@@ -1,14 +1,13 @@
-import { anatomyProps } from "../../../ui/anatomy";
 // Pixel City's place header (design-system 4.5 "Place header"; the mockup's
 // `.place` and `.place-meta`): the Space's place in 136 px -- an artwork as
 // the mockup frames it -- fading into the panel through
-// a dithered edge, with the name on a cream plate (the Space menu when the
-// screen gives one; its chevron shows only then). A sign states the refresh
+// a dithered edge, with the name on a cream plate (the Space menu and Invite
+// sit at the place's top-right, the Space nav's own buttons). A sign states the refresh
 // state only while it is true ("REFRESHING", "COULDN'T REFRESH" with Retry).
 // Under it the meta line states what the app can prove: members online
 // ("6 here now"), the member count and a syncing state.
 
-import { ChevronDown, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useRef } from "react";
 import { useStore } from "zustand";
 
@@ -18,7 +17,6 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { useCatalogBackground } from "../../../ui/art/useCatalogBackground";
-import { HubMenu } from "../../../ui/primitive/HubMenu";
 
 function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceId: string }) {
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
@@ -26,7 +24,7 @@ function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceI
   return <span ref={art} data-scope="space-header" data-part="art" data-catalog={place.id} aria-hidden="true" style={{backgroundPosition:"0 0",backgroundSize:"100% 100%"}} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art"><SpaceHeaderPhoto spaceId={spaceId}/></span>;
 }
 
-export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
+export function SpaceHeader({ space, place, status, facts, onRetry }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.experiencePixel.place;
   const format = new Intl.NumberFormat(localeTag);
@@ -36,7 +34,6 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
       <h2 data-scope="space-header" data-part="name" data-type="space-title" data-user-text="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
         {space.name}
       </h2>
-      {menu !== undefined && <ChevronDown size={14} aria-hidden="true" data-scope="space-header" data-part="chevron" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-chevron" />}
     </>
   );
   const online = facts?.online ?? null;
@@ -57,29 +54,9 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
             )}
           </p>
         )}
-        {menu !== undefined && menu.items.length > 0 ? (
-          <HubMenu
-            label={menu.label}
-            items={menu.items}
-            trigger={{
-              kind: "custom",
-              render: (props) => (
-                <button {...anatomyProps("button", {
-...(props),
-"aria-label": menu.label,
-"data-scope": "space-header",
-"data-part": "plate"
-})}>
-                  {plate}
-                </button>
-              ),
-            }}
-          />
-        ) : (
-          <div data-scope="space-header" data-part="plate" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-plate">
-            {plate}
-          </div>
-        )}
+        <div data-scope="space-header" data-part="plate" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-plate">
+          {plate}
+        </div>
       </div>
       <p data-scope="space-header" data-part="meta" data-numeric="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta">
         {online !== null && (

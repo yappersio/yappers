@@ -227,13 +227,13 @@ describe("Space peek and header defaults", () => {
         status="error"
         facts={facts}
         onRetry={() => undefined}
-        menu={{ label: "Tokyo Crew menu", items: [{ id: "a", label: "Invite", onSelect: () => undefined }] }}
       />,
     );
     expect(html).toContain("1 member<");
     expect(html).not.toContain("online");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
-    expect(byRole(html, "button", "Tokyo Crew menu")).not.toBeNull();
+    // The Space menu is the Space nav's own button, beside Invite (test 0.0.1 #159).
+    expect(byRole(html, "button", "Tokyo Crew menu")).toBeNull();
     const tr = render(
       <SpaceHeader space={header} place={place} status="ready" facts={{ ...facts, members: 1200, online: 3 }} />,
       "tr",

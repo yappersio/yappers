@@ -46,12 +46,6 @@
     --hub-shadow-skins-shell-night-9: inset 0 0 0 2px var(--_dot, var(--hub-positive)), 0 0 8px var(--_dot, var(--hub-positive));
 }
 
-.hub-exp-night .hub-scope-space-header.hub-part-code {
-
-    --hub-shadow-skins-shell-night-10: inset 0 0 0 3px var(--night-line),
-    0 0 14px color-mix(in srgb, var(--night-line) 55%, transparent);
-}
-
 .hub-exp-night .hub-scope-space-header.hub-part-online-dot {
 
     --hub-shadow-skins-shell-night-11: 0 0 6px var(--night-e2ee-ink);

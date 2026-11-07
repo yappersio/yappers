@@ -12,7 +12,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // framed as the relay jump frames it and scaled to the card, redrawn once a
 // resize settles, so the card shows exactly what the jump bursts out of.
 
-import { ChevronDown, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { createRef, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { useShellDrawer, useShellMetrics } from "../../../../app/shell/RegionSlots";
@@ -25,7 +25,6 @@ import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { HubButton } from "../../../ui/primitive/HubButton";
-import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { SWEEP_KEYS, SWEEP_MS } from "../portal/curves";
 import { drawCover } from "./Texture";
 
@@ -69,7 +68,7 @@ export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeade
 })} />;
 }
 
-export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
+export function SpaceHeader({ space, place, status, facts, onRetry }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.experienceRelay.place;
   const shellText = messages.shell.spaceHeader;
@@ -101,13 +100,6 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
         <span data-scope="space-header" data-part="shade" data-decor="" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-shade" />
         <span ref={sweep} data-scope="space-header" data-part="sweep" data-decor="" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sweep" />
         <div data-scope="space-header" data-part="top" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-top">
-          {menu !== undefined && menu.items.length > 0 && (
-            <HubMenu
-              label={menu.label}
-              items={menu.items}
-              trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={15} /> }}
-            />
-          )}
         </div>
         <div data-scope="space-header" data-part="bottom" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-bottom">
           <SpaceHeaderIcon spaceId={space.id} />

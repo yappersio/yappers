@@ -8,9 +8,10 @@
   background: transparent;
 }
 
-/* Aperture's separate stage is now a panel owner, alongside its aside. */
-:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
-  .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+/* Aperture's separate stage is a panel owner, alongside its aside, and so are Open Sky's and Night
+ * Transit's: their skins paint the stage's plate on every route, so no text or control in it sits
+ * on the bare world (test 0.0.1 #160), and nothing inside paints a second one. */
+:root:is(.hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
   .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-stage {
   background: transparent;
 }
@@ -22,8 +23,7 @@
   background: var(--hub-surface-nav);
 }
 
-:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
-  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+:root:is(.hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
   .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
   .hub-scope-shell.hub-part-root :is(.hub-scope-space-channel.hub-part-root,
     .hub-scope-messages-conversation.hub-part-root,
@@ -37,19 +37,6 @@
 :root .hub-scope-shell.hub-part-root .workspace-route .workspace-window > .workspace-window-body
   :is(.hub-scope-space-channel.hub-part-root, .hub-scope-messages-conversation.hub-part-root) {
   background: transparent;
-}
-
-/* Activity, Devices, Settings and Space edge states need one reading plate in Sky and Night.
- * Lens's stage, Pixel's/Relay's layout and Horizon's stage pane already provide theirs. A Space's
- * edge state (no channels, an error) sits in the live scene's host, never over bare art. */
-:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark)
-  .hub-scope-shell.hub-part-root
-  .hub-scope-shell.hub-part-stage-content:has(
-    > :is(.activity-route, .devices-route, .settings-route),
-    > .hub-scope-spaces-route > .hub-scope-space-edge.hub-part-root,
-    > .hub-scope-space-scene.hub-part-adopt > .hub-scope-space-scene.hub-part-host
-      > .hub-scope-space-edge.hub-part-root) {
-  background: var(--hub-surface-reading);
 }
 
 /* The titlebar is inside the live shell root; WindowChromeStrip is also used

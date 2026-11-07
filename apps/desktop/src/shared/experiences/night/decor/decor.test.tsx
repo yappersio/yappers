@@ -61,10 +61,7 @@ describe("Night Transit's station sign", () => {
     expect(byRole(failed, "button", "Retry")).not.toBeNull();
   });
 
-  it("opens the Space menu from the glass chevron only when the screen gives one", () => {
+  it("draws no button of its own: the Space menu is the Space nav's, beside Invite (#159)", () => {
     expect(countRole(html(<SpaceHeader {...props} status="ready" />), "button")).toBe(0);
-    const menu = { label: "Tokyo Crew menu", items: [{ id: "invite", label: "Invite", onSelect: () => undefined }] };
-    const withMenu = html(<SpaceHeader {...props} status="ready" menu={menu} />);
-    expect(byRole(withMenu, "button", "Tokyo Crew menu")).not.toBeNull();
   });
 });

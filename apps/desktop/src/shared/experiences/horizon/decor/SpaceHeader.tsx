@@ -8,18 +8,17 @@
 // The Space menu ends the name's row; the screen's own actions and member
 // count sit beside the header (the skin places them).
 
-import { ChevronDown, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { HubButton } from "../../../ui/primitive/HubButton";
-import { HubMenu } from "../../../ui/primitive/HubMenu";
 
 /** The id prefix the place line shows (the mockup's coordinates' room). */
 const ID_PREFIX = 8;
 
-export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeaderProps) {
+export function SpaceHeader({ space, status, facts, onRetry }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.experienceHorizon;
   const shellText = messages.shell.spaceHeader;
@@ -40,13 +39,6 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
         >
           {space.name}
         </h2>
-        {menu !== undefined && menu.items.length > 0 && (
-          <HubMenu
-            label={menu.label}
-            items={menu.items}
-            trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={17} /> }}
-          />
-        )}
       </div>
       <p data-scope="space-header" data-part="place" data-numeric=""
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-place"

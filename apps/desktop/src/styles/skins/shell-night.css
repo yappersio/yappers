@@ -42,14 +42,14 @@
   /* .world::after (vignette and top band) */
   --night-vignette: radial-gradient(130% 95% at 50% 38%, transparent 55%, rgba(2, 3, 8, 0.55)),
     linear-gradient(180deg, rgba(3, 5, 11, 0.35), transparent 10%);
-  /* .stage background (the stage's smoked glass) */
-  --night-stage-glass: linear-gradient(180deg, rgba(6, 9, 18, 0.7) 0, rgba(6, 9, 18, 0.88) 150px, rgba(6, 9, 18, 0.9) 320px);
   /* .me background (the identity strip) */
   --night-identity-bg: rgba(4, 7, 15, 0.5);
   /* .chhead background */
   --night-header-bg: linear-gradient(180deg, rgba(12, 18, 36, 0.7), rgba(8, 12, 24, 0.5));
   /* .spacecard__shade */
   --night-sign-shade: linear-gradient(180deg, rgba(4, 6, 14, 0.35) 0%, rgba(4, 6, 14, 0) 26%, rgba(6, 9, 20, 0.5) 60%, rgba(7, 10, 22, 0.97) 100%);
+  /* The Home hero's shade: the city held down to a dim backdrop, never a bright band (#160) */
+  --night-home-shade: linear-gradient(180deg, rgba(4, 6, 14, 0.6) 0%, rgba(4, 6, 14, 0.45) 35%, rgba(6, 9, 20, 0.7) 65%, rgba(7, 10, 22, 0.97) 100%);
   /* .spacecard__name text shadow */
   --night-sign-name-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
   /* .stn__badge glow */
@@ -739,15 +739,12 @@
   height: 17px;
 }
 
-/* The stage (`.stage`): smoked glass, deeper toward the reading area. */
+/* The stage (`.stage`): the rail's own smoked glass on every route, so nothing in it sits on the
+ * bare world (test 0.0.1 #160). Its contents paint no plate of their own (skins/panel-opacity.css). */
 .hub-exp-night .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
   border-radius: var(--hub-radius-stage);
-  background: var(--night-stage-glass);
+  background: var(--hub-surface-nav);
   box-shadow: var(--hub-shadow-panel);
-}
-
-:root[data-hub-material="solid"].hub-exp-night .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
-  background: var(--hub-surface-reading-solid);
 }
 
 /* The channel header's frame (`.chhead`): 56 px, the line's light along its foot. */
@@ -815,17 +812,6 @@
   box-shadow: var(--hub-rim);
 }
 
-.hub-exp-night .hub-scope-space-header.hub-part-root::after {
-  content: "";
-  position: absolute;
-  inset-inline-start: 22px;
-  inset-block-end: 0;
-  width: 4px;
-  height: 12px;
-  background: var(--night-line);
-  opacity: 0.6;
-}
-
 .hub-exp-night .hub-scope-space-header.hub-part-top {
   position: absolute;
   inset-inline: 10px;
@@ -887,30 +873,12 @@
 
 .hub-exp-night .hub-scope-space-header.hub-part-id {
   position: absolute;
-  inset-inline: 11px 12px;
+  inset-inline: 14px 12px;
   inset-block-end: 12px;
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
-
-.hub-exp-night .hub-scope-space-header.hub-part-code {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  padding-top: 1px;
-  border-radius: var(--hub-radius-avatar);
-  background: var(--night-stop-bg);
-  color: var(--hub-text-primary);
-  font: var(--hub-type-badge);
-  font-stretch: var(--hub-type-badge-stretch);
-  letter-spacing: var(--hub-type-badge-tracking);
-  text-transform: var(--hub-type-badge-case);
-  box-shadow:
-    var(--hub-shadow-skins-shell-night-10);
 }
 
 .hub-exp-night .hub-scope-space-header.hub-part-text {
@@ -1513,7 +1481,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--night-sign-shade);
+  background: var(--night-home-shade);
 }
 
 .hub-exp-night .hub-scope-home-hero.hub-part-windows {

@@ -4,15 +4,13 @@
 // the app can prove, and the Space menu. The place itself is drawn by a
 // pack's header; the default shows the surface only.
 
-import { ChevronDown } from "lucide-react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useDecor, type SpaceHeaderProps } from "../../../shared/theme/decorSlots";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
-import { HubMenu } from "../../../shared/ui/primitive/HubMenu";
 import { HubSpinner } from "../../../shared/ui/primitive/HubSpinner";
 
-export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeaderProps) {
+export function SpaceHeader({ space, status, facts, onRetry }: SpaceHeaderProps) {
   const Mark = useDecor("SpaceMark");
   const { localeTag, messages } = useI18n();
   const text = messages.shell.spaceHeader;
@@ -40,13 +38,6 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
         <HubButton variant="quiet" size="sm" onClick={onRetry}>
           {text.retry}
         </HubButton>
-      )}
-      {menu !== undefined && menu.items.length > 0 && (
-        <HubMenu
-          label={menu.label}
-          items={menu.items}
-          trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={18} /> }}
-        />
       )}
       {counts.length > 0 && (
         <p data-scope="space-header" data-part="facts" data-type="meta" data-numeric=""

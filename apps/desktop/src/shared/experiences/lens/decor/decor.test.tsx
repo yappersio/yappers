@@ -166,19 +166,7 @@ describe("Aperture Space identity", () => {
     expect(textContent(findAll(parseMarkup(known), { "data-part": "status" })[0])).toBe("Refreshing\u2026");
   });
 
-  it("makes the name the Space menu's button, named by the menu, with its chevron", () => {
-    const markup = render(
-      <SpaceHeader
-        {...props}
-        status="ready"
-        menu={{ label: "Tokyo Crew menu", items: [{ id: "invite", label: "Invite", onSelect: () => undefined }] }}
-      />,
-    );
-    const title = findAll(parseMarkup(markup), { "data-scope": "space-header", "data-part": "title" })[0];
-    expect(title.tag).toBe("button");
-    expect(title.attrs["aria-label"]).toBe("Tokyo Crew menu");
-    expect(title.attrs["aria-haspopup"]).toBe("menu");
-    expect(hasPart(markup, "space-header", "chevron")).toBe(true);
+  it("draws the name as plain text: the Space menu is the Space nav's own button (#159)", () => {
     const plain = render(<SpaceHeader {...props} status="ready" />);
     expect(findAll(parseMarkup(plain), { "data-scope": "space-header", "data-part": "title" })[0].tag).toBe("div");
     expect(hasPart(plain, "space-header", "meta")).toBe(false);
