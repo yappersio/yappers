@@ -108,6 +108,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   toast: {
     newMessage: "Yeni mesaj",
     newMention: "Yeni bahsetme",
+    inviteLink: "Davet bağlantısı",
     newMessages: (count: string): string => `${count} yeni mesaj`,
     summaryBody: (count: string, text: string): string => `${count} yeni mesaj \u{00b7} ${text}`,
     channelTitle: (spaceName: string, channelName: string): string =>
