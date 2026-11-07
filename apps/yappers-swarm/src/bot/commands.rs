@@ -440,6 +440,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         )
         .await
         .map_err(|e| CmdError::new("backdated", e)),
+        "relay_ops" => {
+            swarm_hooks::relay_operations(&bot.state, a.str("spaceId")?, a.strings("operations"))
+                .map_err(|e| CmdError::new("relay_ops", e))
+        }
         "enable_admin" => {
             bot.state.enable_device_admin(a.str("words")?).await?;
             Ok(json!({}))

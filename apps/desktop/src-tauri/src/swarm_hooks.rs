@@ -573,7 +573,9 @@ fn spawn_backup_production(state: Arc<DesktopState>) {
 pub use crate::state::swarm_coverage::receipt_preference;
 
 pub use crate::state::ConnectionPrivacy;
-pub use crate::state::swarm_coverage::{backdated_record, directory_left_fixture};
+pub use crate::state::swarm_coverage::{
+    backdated_record, directory_left_fixture, relay_operations,
+};
 pub use crate::state::swarm_coverage::{
     effective_space_relays, ensure_space_session, history_evidence, space_message_time,
     word_filter_position,

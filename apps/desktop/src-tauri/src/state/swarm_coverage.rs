@@ -407,7 +407,29 @@ pub async fn backdated_record(
     let operation = sign();
     hub_app::set_swarm_hooks_historical_signer(false);
     let operation = operation?;
-    Ok(serde_json::json!({ "operationId": super::encode_id(operation.as_bytes()) }))
+    let operations = rooms
+        .swarm_export_space_operations(room, operation)
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(serde_json::json!({
+        "operationId": super::encode_id(operation.as_bytes()),
+        "operations": operations,
+    }))
+}
+
+/// ADR 0062 round 3: admits `operations` (hex canonical bytes, from `backdated_record`) into
+/// `space` as if a session peer had relayed them.
+pub fn relay_operations(
+    state: &DesktopState,
+    space: String,
+    operations: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let room =
+        super::scoped_spaces::parse_scoped_room_id(&space).map_err(|_| "invalid Space ID")?;
+    state
+        .app
+        .scoped_rooms()
+        .swarm_relay_operations(room, &operations)
+        .map_err(|e| format!("{e:?}"))
 }
 
 #[cfg(test)]

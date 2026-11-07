@@ -4,6 +4,53 @@ use hub_core::ids::{RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 
 impl ScopedRoomUseCases {
+    /// ADR 0062 round 3: the canonical bytes, hex, of `room`'s Space-scope operation
+    /// `operation_id`, for a real-network run to hand it to other devices as a relaying member
+    /// would.
+    pub fn swarm_export_space_operations(
+        &self,
+        room: RoomId,
+        operation_id: RoomOperationId,
+    ) -> Result<Vec<String>, ScopedRoomError> {
+        let operations = super::authoring::fetch_scope_operations(
+            self.app.store(),
+            super::authoring::space_scope(room),
+        )?;
+        let mut out = Vec::new();
+        for operation in operations {
+            if operation.unsigned.operation_id == operation_id {
+                let bytes = hub_core::codec::encode_canonical_body(&operation)?;
+                out.push(bytes.iter().map(|byte| format!("{byte:02x}")).collect());
+            }
+        }
+        Ok(out)
+    }
+
+    /// ADR 0062 round 3: admits `operations` (hex canonical bytes) into `room` as if a session
+    /// peer had relayed them, and tells what admission made of each.
+    pub fn swarm_relay_operations(
+        &self,
+        room: RoomId,
+        operations: &[String],
+    ) -> Result<serde_json::Value, ScopedRoomError> {
+        let mut decoded = Vec::new();
+        for hex in operations {
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .filter_map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+                .collect();
+            decoded.push(hub_core::codec::decode_canonical_body::<
+                hub_core::room_scoped_operation::SignedRoomScopedOperation,
+            >(&bytes)?);
+        }
+        let report = self.import_operations(room, decoded, Vec::new())?;
+        Ok(serde_json::json!({
+            "admitted": report.admitted.len(),
+            "pending": report.pending.iter().map(|p| format!("{:?}", p.reason)).collect::<Vec<_>>(),
+            "rejected": report.rejected.iter().map(|r| format!("{:?}", r.reason)).collect::<Vec<_>>(),
+        }))
+    }
+
     /// Signed read floors from the same governance state the readers use.
     pub fn swarm_history_evidence(
         &self,
