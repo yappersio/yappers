@@ -100,7 +100,7 @@ impl DesktopAppLock {
 
     /// How many locks this process made so far: a password change takes it
     /// before it checks that the app is unlocked.
-    fn locks(&self) -> u64 {
+    pub(super) fn locks(&self) -> u64 {
         self.state().locks
     }
 

@@ -30,6 +30,20 @@ pub struct CommandError {
 
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
 
+#[tauri::command]
+pub fn recovery_words_available(state: State<'_, DesktopState>) -> bool {
+    state.recovery_words_available()
+}
+
+#[tauri::command]
+pub async fn reveal_recovery_words(
+    password: Option<String>,
+    ui_confirmed: bool,
+    state: State<'_, DesktopState>,
+) -> Result<hub_app::RecoveryWords, CommandError> {
+    state.reveal_recovery_words(password, ui_confirmed).await
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveSpaceAttachmentSelectionFileResponse {

@@ -28,7 +28,9 @@ export interface ConfirmRequest<R = void> {
   /** Only message delete: Shift+click skips the dialog (the caller passes the click as `from`). */
   allowShiftSkip?: boolean;
   /** Runs while the dialog stays open, busy; a failure message shows in its feedback slot. */
-  action?: (signal: AbortSignal) => Promise<ConfirmActionResult<R>>;
+  action?: (signal: AbortSignal, password?: string) => Promise<ConfirmActionResult<R>>;
+  /** A short-lived password entry, owned and cleared by the confirmation host. */
+  password?: { label: string; revealLabel: string };
   /** Stale-target guard, re-checked on store changes; `invalidatedMessage` explains in a toast. */
   target?: { key: string; isCurrent(): boolean; invalidatedMessage?: string };
 }

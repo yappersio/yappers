@@ -1,4 +1,5 @@
 import { Check, RotateCcw } from "lucide-react";
+import { RecoveryWordsRow } from "./RecoveryWordsRow";
 import { useEffect, useState, type FormEvent } from "react";
 import { useStore } from "zustand";
 
@@ -359,6 +360,7 @@ export function SettingsProfileSection({
               copyLabel={messages.settings.profileAccountIdCopy} copiedLabel={messages.settings.profileAccountIdCopied}
               failedLabel={messages.settings.profileAccountIdCopyFailed} format="middle" />
           </SettingsRow>
+          <RecoveryWordsRow key={accountId} accountId={accountId} />
         </SettingsGroup>
         <SettingsGroup>
           <BackdropPicker key={`${accountId}:${look}`} look={look}

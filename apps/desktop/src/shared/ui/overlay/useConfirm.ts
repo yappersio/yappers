@@ -40,7 +40,7 @@ export function requestConfirm<R>(request: ConfirmRequest<R>, from?: ConfirmOrig
   if (request.target !== undefined && !request.target.isCurrent()) {
     return Promise.resolve({ status: "invalidated" });
   }
-  if (request.allowShiftSkip === true && from?.shiftKey === true) return runSkipped(request);
+  if (request.password === undefined && request.allowShiftSkip === true && from?.shiftKey === true) return runSkipped(request);
   return confirmQueue.enqueue(request);
 }
 

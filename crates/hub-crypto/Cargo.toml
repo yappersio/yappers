@@ -9,6 +9,9 @@ rust-version.workspace = true
 [features]
 internal-test-hooks = []
 
+[build-dependencies]
+cc = "=1.2.66"
+
 [dependencies]
 argon2.workspace = true
 bip39.workspace = true

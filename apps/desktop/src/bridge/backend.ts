@@ -22,6 +22,14 @@ export {
 
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
+
+export function recoveryWordsAvailable(): Promise<boolean> {
+  return invoke<boolean>("recovery_words_available");
+}
+
+export function revealRecoveryWords(password?: string): Promise<string[]> {
+  return invoke<string[]>("reveal_recovery_words", { password: password ?? null, uiConfirmed: true });
+}
 import { listen } from "@tauri-apps/api/event";
 import type { NativeSessionBinding } from "./sessionBinding";
 import {

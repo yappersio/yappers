@@ -28,6 +28,8 @@ mod account_friendship;
 mod action_limits;
 pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};
 mod account_initialization;
+mod recovery_words;
+pub use recovery_words::{RecoveryWords, RecoveryWordsError};
 mod account_join_preview;
 mod account_network_runtime;
 mod account_network_supervisor;

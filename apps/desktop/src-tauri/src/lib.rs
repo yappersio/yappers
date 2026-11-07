@@ -406,6 +406,8 @@ pub fn run() {
             commands::import_account,
             commands::abandon_account_restore,
             commands::enable_device_admin,
+            commands::recovery_words_available,
+            commands::reveal_recovery_words,
             commands::start_device_pairing,
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
