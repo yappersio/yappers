@@ -120,6 +120,31 @@ describe("a direct message notice", () => {
   });
 });
 
+describe("a Space invite or join link in a notice", () => {
+  const invite = `yapinvite1:${"A".repeat(40)}`;
+  const join = `yapjoin1:${"B".repeat(40)}`;
+  const deepLink = `yappers://spaces/join?link=${invite}`;
+
+  it("shows as words, never as the link", () => {
+    expect(directNotice(en, { sender: "Alice", text: invite, showContent: true }).body).toBe("Invite link");
+    expect(directNotice(en, { sender: "Alice", text: `join us: ${join} tonight`, showContent: true }).body).toBe(
+      "join us: Invite link tonight",
+    );
+    expect(channelNotice(en, channelInput({ text: `here ${deepLink}.` })).body).toBe("Alice: here Invite link.");
+    expect(directNotice(tr, { sender: "Alice", text: invite, showContent: true }).body).toBe("Davet bağlantısı");
+  });
+
+  it("leaves the hidden-content notice as it was", () => {
+    expect(directNotice(en, { sender: "Alice", text: invite, showContent: false }).body).toBe("New message");
+  });
+
+  it("never lets the link's characters through, however long the message", () => {
+    const body = directNotice(en, { sender: "Alice", text: `${"x ".repeat(70)}${invite}`, showContent: true }).body;
+    expect(body).not.toContain("yapinvite1");
+    expect(body).not.toContain("AAAA");
+  });
+});
+
 describe("friend notices", () => {
   it("name the person", () => {
     expect(friendRequestNotice(en, "Alice")).toEqual({

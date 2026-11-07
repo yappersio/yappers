@@ -8,9 +8,12 @@
 //   - Anything while the app is locked (test round 1, T30): one fixed notice that tells of news
 //     and nothing of it -- no person, Space, channel or text.
 // Text is folded to one line and cut, so a long message or an attachment list stays a notification.
+// A Space invite or join link in the text is a capability: it becomes the words "Invite link",
+// never notice text a lock screen shows.
 // A notice may also name the conversation a click on it opens (`noticeTarget.ts`); the watchers add
 // it beside these words, and the locked notice names none.
 
+import { findSpaceLinkAtoms } from "../../features/messageBody/spaceLinks";
 import type { MessageCatalog } from "../../i18n/types";
 import { notificationsMessages as en } from "../../i18n/catalogs/en/notifications";
 import { notificationsMessages as tr } from "../../i18n/catalogs/tr/notifications";
@@ -43,6 +46,22 @@ export function noticeExcerpt(text: string, max: number = MAX_NOTICE_BODY): stri
   return `${characters.slice(0, max - 1).join("").trimEnd()}${ELLIPSIS}`;
 }
 
+/** `text` with each Space invite or join link replaced by `label`. */
+function withoutSpaceLinks(text: string, label: string): string {
+  let out = "";
+  let cursor = 0;
+  for (const atom of findSpaceLinkAtoms(text)) {
+    out += `${text.slice(cursor, atom.start)}${label}`;
+    cursor = atom.end;
+  }
+  return `${out}${text.slice(cursor)}`;
+}
+
+/** The text a notice may show of a message: links hidden, one line, cut; empty when hidden. */
+function messageExcerpt(copy: NotificationCopy, text: string, showContent: boolean): string {
+  return showContent ? noticeExcerpt(withoutSpaceLinks(text, copy.inviteLink)) : "";
+}
+
 export interface ChannelNoticeInput {
   /** `null` while the Space's name is not known. */
   spaceName: string | null;
@@ -60,7 +79,7 @@ export function channelNotice(copy: NotificationCopy, input: ChannelNoticeInput)
     input.spaceName === null || input.spaceName.trim().length === 0
       ? copy.channelOnlyTitle(input.channelName)
       : copy.channelTitle(input.spaceName, input.channelName);
-  const text = input.showContent ? noticeExcerpt(input.text) : "";
+  const text = messageExcerpt(copy, input.text, input.showContent);
   if (text.length === 0) return { title, body: input.mention ? copy.newMention : copy.newMessage };
   const sender = input.sender?.trim() ?? "";
   if (sender.length === 0) return { title, body: text };
@@ -75,7 +94,7 @@ export interface DirectNoticeInput {
 }
 
 export function directNotice(copy: NotificationCopy, input: DirectNoticeInput): Notice {
-  const text = input.showContent ? noticeExcerpt(input.text) : "";
+  const text = messageExcerpt(copy, input.text, input.showContent);
   return { title: input.sender, body: text.length > 0 ? text : copy.newMessage };
 }
 
