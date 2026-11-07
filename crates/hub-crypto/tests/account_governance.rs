@@ -151,6 +151,7 @@ fn governance_envelope(root: &hub_crypto::RootSigningKey) -> GovernanceEnvelope 
         None,
         GovernanceRefs::new(Vec::new()).unwrap(),
         0,
+        1,
     )
     .unwrap()
 }

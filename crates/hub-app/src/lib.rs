@@ -179,6 +179,8 @@ mod stream_runtime;
 mod supported_friend_content;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
+#[cfg(feature = "swarm-hooks")]
+pub use scoped_room::set_swarm_hooks_historical_signer;
 pub mod sync;
 
 pub use archive_scan::{
@@ -563,11 +565,11 @@ pub use scoped_room::{
     ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
     ScopedPermissionSource,
 };
+pub use scoped_room::{ScopedDeviceMessage, ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
 };
-pub use scoped_room::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
 pub use scoped_room::{SpaceRelayTrust, canonical_space_relays};
 pub use scoped_session_priorities::{

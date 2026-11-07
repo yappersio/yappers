@@ -50,9 +50,9 @@ mod profile;
 pub use fingerprint::content_fingerprint;
 #[cfg(any(test, feature = "fold-oracle"))]
 pub use fold::{
-    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedDeviceLoss, ScopedRevocationRecord,
-    ScopedSpaceDenial, ScopedSpaceError, ScopedSpaceJoinPolicyState, ScopedSpaceReduction,
-    ScopedSpaceState, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
+    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedRevocationRecord, ScopedSpaceDenial,
+    ScopedSpaceError, ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceState,
+    authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
     reduce_scoped_space_extensible,
 };
 pub use judge::{
@@ -575,18 +575,18 @@ pub enum ScopedRejectReason {
     AttachPermissionDenied,
     #[error("reaction does not name a message create of its own channel")]
     InvalidReactionTarget,
-    #[error("device loss is not authored by another device of the account it names")]
-    InvalidDeviceLossContext,
-    #[error("device loss names an account that never joined the Space")]
-    DeviceLossNotMember,
-    #[error("a loss of the operation's author device cut its chain before the operation")]
-    DeviceRevoked,
-    #[error("the device loss follows an effective loss of the same device")]
-    DeviceAlreadyLost,
-    #[error("the device's own account records its loss in a channel it reads")]
-    DeviceLossRecordNotOwed,
     #[error("the author device forked its lane chain and no statement's tip keeps the operation")]
     Equivocation,
+    /// ADR 0062 R4: dated before a causal parent or its lane predecessor, beyond the future-dated
+    /// slack.
+    #[error("the operation is dated before a parent it names")]
+    ClockBeforeParent,
+    /// ADR 0062 R3: a removed device's record outside every fix of its past.
+    #[error("the operation's author device was removed and no fix of its past keeps it")]
+    DeviceRevoked,
+    /// ADR 0062 R3: a past fix that is not a sibling's fix of a removed device.
+    #[error("a device's past is fixed only by another active device of its account")]
+    InvalidDevicePastFix,
     #[error("ownership transfer names its own author as the new owner")]
     InvalidOwnershipTransferContext,
     #[error("only the Space owner hands over its ownership, and only once")]

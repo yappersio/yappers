@@ -467,3 +467,20 @@
   margin: 0;
   color: var(--hub-text-secondary);
 }
+
+/* ------------------------------------------------------------------ */
+/* The revoke dialog's cleanup option. */
+
+.device-cleanup {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.device-cleanup-label {
+  color: var(--hub-text-primary);
+}
+
+.device-cleanup-count {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}

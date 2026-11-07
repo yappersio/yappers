@@ -30,6 +30,7 @@ fn advanced_ops(f: &Fixture) -> Vec<GovernanceEnvelope> {
                 ])
                 .unwrap(),
                 3,
+                1,
             )
             .unwrap(),
     );
@@ -123,6 +124,7 @@ fn deriving_the_author_anchor_after_freeze_retains_history_without_admitting_pen
                 ])
                 .unwrap(),
                 54,
+                1,
             )
             .unwrap(),
     );

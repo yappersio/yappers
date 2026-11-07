@@ -446,7 +446,6 @@ fn reach(
 fn reason(graph: &Graph, cutter: NodeId) -> ScopedRejectReason {
     let taken = |action: &Action| match action {
         Action::Denial(_) => ScopedRejectReason::AfterDenialCutoff,
-        Action::DeviceRevoked(_) => ScopedRejectReason::DeviceRevoked,
         Action::ChannelAccessRevoked(_) => ScopedRejectReason::ChannelAccessRevoked,
         _ => ScopedRejectReason::PermissionRevoked,
     };
@@ -474,13 +473,43 @@ fn cuts(graph: &Graph, cutter: NodeId, cut: NodeId) -> bool {
     !graph.contains(frontier, cut) && takes_source(graph, cutter, cut, false)
 }
 
+/// Whether the denial `denial` races the handover `transfer` makes (plan
+/// slice S38): it denies the transfer's new owner, had not seen the
+/// incarnation the transfer hands the Space over under, is signed no later
+/// than that incarnation's founding record -- as a loss taking an
+/// acceptance's invite must be (see `Ctx::takes_at`) -- and is not signed by
+/// the transfer's own author, whose ownership the transfer takes. Such a
+/// denial races the join the transfer rests on (see `Ctx::join_standing`):
+/// it cuts the transfer and does not meet its new owner. Any other denial
+/// of the new owner meets it, and never voids a handover it did not race.
+pub(super) fn races_handover(graph: &Graph, denial: NodeId, transfer: NodeId) -> bool {
+    let (from, to) = (&graph.nodes[denial], &graph.nodes[transfer]);
+    let (Action::Denial(denied), Action::OwnershipTransferred(handover)) =
+        (&from.action, &to.action)
+    else {
+        return false;
+    };
+    let (Some(membership), Some(frontier)) = (
+        graph.get(handover.new_owner_membership_operation_id),
+        from.frontier.as_ref(),
+    ) else {
+        return false;
+    };
+    denied.subject_account_id == handover.new_owner_account_id
+        && from.author() != to.author()
+        && !graph.contains(frontier, membership)
+        && from.body().created_at_ms <= graph.nodes[membership].body().created_at_ms
+}
+
 /// Whether the loss `taker` takes a source the record `cut` names: its
 /// author's incarnation, an assignment, appointment or role version, its
 /// author's device, its author's ownership -- but from another transfer of
 /// that ownership, which the conflict order decides instead (plan slice
 /// S38) -- or, only `through_record`, as a channel's record of it, an access
-/// grant. A denial of a transfer's new owner is no cut: only one in the
-/// transfer's own causal past counts against it.
+/// grant. A denial of a transfer's new owner cuts the transfer only when it
+/// races the handover (see [`races_handover`]). Any other denial of the new
+/// owner is no cut: only one in the transfer's own causal past counts
+/// against it.
 fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool) -> bool {
     let record = &graph.nodes[cut];
     let body = record.body();
@@ -509,10 +538,11 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
     match &graph.nodes[taker].action {
         Action::Denial(denial) => {
             let subject = denial.subject_account_id;
-            subject == body.author_account_id
+            let author_taken = subject == body.author_account_id
                 && denial
                     .grant_operation_id
-                    .is_none_or(|membership| stands_on(subject, membership))
+                    .is_none_or(|membership| stands_on(subject, membership));
+            author_taken || races_handover(graph, taker, cut)
         }
         Action::RoleUnassigned(unassignment) => {
             authority.contains(&unassignment.assignment_operation_id)
@@ -520,11 +550,6 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
         Action::AdminRemoved(removal) => authority.contains(&removal.appointment_operation_id),
         Action::RoleDeleted(deletion) => names_assignment_of(deletion.role_id),
         Action::RoleUpdated(update) => names_assignment_of(update.role_id),
-        Action::DeviceRevoked(loss) => {
-            loss.subject_account_id == body.author_account_id
-                && loss.device_id == body.author_device_id
-                && loss.device_generation == body.author_device_generation
-        }
         Action::ChannelAccessRevoked(revocation) => {
             through_record && authority.contains(&revocation.grant_operation_id)
         }

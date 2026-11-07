@@ -444,7 +444,7 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
     let mut writes = known.header.writes.as_slice().to_vec();
     writes.push(SubjectWrite {
         subject: SubjectKey::Unknown {
-            tag: 25,
+            tag: 40,
             body: UnknownSubjectBody::new(&[1, 2]).unwrap(),
         },
         supersedes: BoundedVec::new(Vec::new()).unwrap(),
@@ -460,7 +460,7 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
         decoded,
         DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction {
             kind: action_space_archived().kind,
-            part: UnknownGovernancePart::Subject(25),
+            part: UnknownGovernancePart::Subject(40),
         })
     );
 }
@@ -470,11 +470,6 @@ fn subject_key_rejects_zero_identifiers() {
     let cases = [
         SubjectKey::Member(AccountId::from_bytes([0; 32])),
         SubjectKey::Admin(RoomOperationId::from_bytes([0; 32])),
-        SubjectKey::Device {
-            account_id: AccountId::from_bytes(fid(1)),
-            device_id: DeviceId::from_bytes(fid(1)),
-            device_generation: 0,
-        },
         SubjectKey::Access {
             channel_id: RoomChannelId::from_bytes(fid(1)),
             grantee: RoomChannelAccessGrantee::Member {
@@ -558,4 +553,21 @@ fn governance_header_rejects_zero_authority_id() {
         header.validate_shape(),
         Err(RoomScopedGovernanceShapeError::ZeroIdentifier)
     ));
+}
+
+/// ADR 0062 R3, L5: the `DEVICE_PAST` subject key, tag 27, assembled field by field -- the tag,
+/// the body's length prefix, then a 32-byte account, a 32-byte device and the generation.
+#[test]
+fn device_past_subject_key_keeps_its_golden_bytes() {
+    let key = SubjectKey::DevicePast {
+        account_id: AccountId::from_bytes(fid(0x91)),
+        device_id: DeviceId::from_bytes(fid(0x92)),
+        device_generation: 3,
+    };
+    let mut golden = vec![27, 65];
+    golden.extend(fid(0x91));
+    golden.extend(fid(0x92));
+    golden.push(3);
+    assert_eq!(encode_canonical_body(&key).unwrap(), golden);
+    assert_eq!(decode_canonical_body::<SubjectKey>(&golden).unwrap(), key);
 }

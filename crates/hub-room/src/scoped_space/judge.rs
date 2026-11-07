@@ -132,13 +132,6 @@ pub trait GovernanceView {
         membership: RoomOperationId,
     ) -> bool;
 
-    /// Every loss of one of `account_id`'s devices with effect, as the loss's
-    /// id, the revoked device and its generation.
-    fn account_device_losses(
-        &self,
-        account_id: AccountId,
-    ) -> impl Iterator<Item = (RoomOperationId, DeviceId, u32)>;
-
     /// `channel_id`'s statement of the loss `loss_id` for `account_id`, its
     /// concurrent records intersected; `None` while the channel holds none.
     fn statement(
@@ -422,29 +415,20 @@ impl LaneStanding {
 /// `reading` (ADR 0055 plan slice S46b): today's lane standing at that
 /// position ([`lane_permission_at`]), mapped to each need; content a voice
 /// channel carries none of is refused whatever the lane's standing
-/// (`VoiceChannelContent`, plan milestone M12); and last the losses of the
-/// author's device, which cut only what would otherwise be admitted, or
-/// what no anchor covers ([`lane_device_cut`]).
+/// (`VoiceChannelContent`, plan milestone M12). A removed device's past is
+/// never judged again (ADR 0062): its records signed after the removal are
+/// refused before they reach governance.
 pub fn lane_standing_at<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
     position: &LanePosition,
     reading: StatementReading,
 ) -> LaneStanding {
-    let cut = lane_device_cut(view, anchors, position, reading);
-    let unanchored = ScopedAuthorization::NoEffect(ScopedRejectReason::Unanchored);
-    let verdicts = need_verdicts(view, anchors, position, reading).map(|verdict| match verdict {
-        ScopedAuthorization::Admit => cut.clone().unwrap_or(ScopedAuthorization::Admit),
-        // A device loss decides before the missing anchor a cut of the
-        // chain's anchor leaves.
-        verdict if verdict == unanchored => cut.clone().unwrap_or(verdict),
-        verdict => verdict,
-    });
-    LaneStanding(verdicts)
+    LaneStanding(need_verdicts(view, anchors, position, reading))
 }
 
-/// [`lane_standing_at`] before the device cut: each need's verdict from the
-/// lane's standing and the channel's type alone.
+/// [`lane_standing_at`]'s verdicts: each need's verdict from the lane's
+/// standing and the channel's type alone.
 pub(super) fn need_verdicts<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
@@ -715,40 +699,6 @@ fn lane_access<G: GovernanceView>(
         ));
     }
     Err(ScopedAuthorization::Pending {
-        missing: Vec::new(),
-    })
-}
-
-/// How the losses of `position`'s device judge a position that would
-/// otherwise be admitted with effect (ADR 0055 plan slice S37g, owner
-/// decision 88): `None` while no loss of that device reaches it or every one
-/// keeps it, each by its statement's lane cutoff in the channel; waiting
-/// while one has no statement there in the `Kept` reading. A cut wins over a
-/// missing statement, since a statement can only lower what another keeps.
-pub(super) fn lane_device_cut<G: GovernanceView>(
-    view: &G,
-    anchors: &ChainAnchors,
-    position: &LanePosition,
-    reading: StatementReading,
-) -> Option<ScopedAuthorization> {
-    let chain = &position.chain;
-    let device = (chain.device_id, chain.device_generation);
-    let mut missing = false;
-    for (loss_id, device_id, generation) in view.account_device_losses(chain.account_id) {
-        if (device_id, generation) != device {
-            continue;
-        }
-        match record_verdict(view, anchors, position, loss_id, reading) {
-            RecordVerdict::Keeps => {}
-            RecordVerdict::Missing => missing = true,
-            RecordVerdict::Cuts => {
-                return Some(ScopedAuthorization::NoEffect(
-                    ScopedRejectReason::DeviceRevoked,
-                ));
-            }
-        }
-    }
-    missing.then_some(ScopedAuthorization::Pending {
         missing: Vec::new(),
     })
 }

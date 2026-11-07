@@ -446,6 +446,8 @@ pub fn run() {
             commands::retry_delivery,
             commands::cancel_delivery,
             commands::revoke_device,
+            commands::count_device_messages,
+            commands::delete_device_messages,
             commands::remove_devices,
             commands::restore_device_review,
             commands::keep_unused_device,

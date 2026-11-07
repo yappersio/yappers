@@ -289,7 +289,10 @@ impl PeerGovernanceService for DelayedPeerGovernanceService {
 
 fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
-        ext: Default::default(),
+        ext: hub_core::governance::DeviceRevokedExt {
+            revoked_at_ms: Some(1),
+            ..Default::default()
+        },
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -321,7 +324,10 @@ fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope 
 
 fn authority(request: &CatalogRequest) -> (ManifestAuthorityCarrier, ManifestAuthorityPage) {
     let payload = DeviceRevokedWithLanesPayload {
-        ext: Default::default(),
+        ext: hub_core::governance::DeviceRevokedExt {
+            revoked_at_ms: Some(1),
+            ..Default::default()
+        },
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([21; 32]),
         device_generation: 1,

@@ -329,54 +329,12 @@ pub(super) type Headers = BTreeMap<[u8; 32], Pending>;
 #[derive(Clone)]
 pub(super) enum DeviceExposureMemo {
     Clear,
-    RoomLoss(hub_core::ids::RoomOperationId),
     AccountRevocation(std::sync::Arc<AccountRevocationExposure>),
     Unavailable(u64),
 }
 
 fn unavailable<T>() -> Result<T, ScopedRoomError> {
     Err(ScopedRoomError::Pending { missing: 1 })
-}
-
-/// A present effective loss must still have its exact signed ORIGINAL.
-fn loss_original(
-    app: &HubApp,
-    state: &GovernanceState,
-    id: hub_core::ids::RoomOperationId,
-) -> Result<Option<hub_room::GovernanceDeviceLoss>, ScopedRoomError> {
-    let Some(loss) = state.device_loss(id) else {
-        return Ok(None);
-    };
-    let scope = authoring::space_scope(state.room_id());
-    let Some(operation) = app
-        .store()
-        .room_scoped_durable_operation(hub_core::room_scope::derive_room_scope_id(&scope)?, id)?
-    else {
-        return Ok(None);
-    };
-    if operation.validate_integrity().is_err()
-        || !governance::exact_effective_original(app, state.room_id(), &operation)?
-        || operation.unsigned.operation_id != id
-        || operation.unsigned.id_body.scope != scope
-    {
-        return Ok(None);
-    }
-    let Ok(DecodedRoomScopedControlAction::DeviceRevoked(action)) =
-        decode_room_scoped_control_action(&operation)
-    else {
-        return Ok(None);
-    };
-    if action.subject_account_id != loss.subject_account_id
-        || action.device_id != loss.device_id
-        || action.device_generation != loss.device_generation
-        || action.revoking_manifest_id != loss.revoking_manifest_id
-    {
-        return Ok(None);
-    }
-    // The operation id commits the entire canonical action/cutoffs. The
-    // reducer may additionally derive the Space-chain cutoffs, so its map
-    // is intentionally not reconstructed from current lane rows.
-    Ok(Some(loss.clone()))
 }
 
 /// Signed Original plus its exact account incarnation, not current rows.
@@ -501,24 +459,6 @@ fn recipient_in_bundle(
     Ok(Some(Some(incarnation)))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn device_in_bundle(
-    app: &HubApp,
-    state: &GovernanceState,
-    epoch: &ScopedChannelKeyEpoch,
-    action: &ChannelKeyEpochAnnouncementAction,
-    grantor: KeyGrantor,
-    account: hub_core::ids::AccountId,
-    device: DeviceId,
-    generation: u32,
-    supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
-) -> Result<Option<bool>, ScopedRoomError> {
-    Ok(recipient_in_bundle(
-        app, state, epoch, action, grantor, account, device, generation, supplied,
-    )?
-    .map(|incarnation| incarnation.is_some()))
-}
-
 /// Before any device-exposure positive, refresh the current epoch and its
 /// signed Root. Only checked negatives are memoized across sends; a positive
 /// also rechecks the exact current loss ORIGINAL before it may rotate.
@@ -537,7 +477,7 @@ pub(super) fn current_device_exposure(
     if epoch.epoch_id != expected.epoch_id || epoch.operation_id != expected.operation_id {
         return unavailable();
     }
-    let Some((action, grantor)) = epoch_original(app, &fresh, epoch)? else {
+    let Some((action, _)) = epoch_original(app, &fresh, epoch)? else {
         return unavailable();
     };
     if action.ext.key_bundle.is_none() {
@@ -582,12 +522,6 @@ pub(super) fn current_device_exposure(
                     )));
                 }
             }
-            DeviceExposureMemo::RoomLoss(id) => {
-                if loss_original(app, &fresh, id)?.is_none() {
-                    return unavailable();
-                }
-                return Ok(Some(DeviceExposureProof::RoomLoss(id)));
-            }
             DeviceExposureMemo::AccountRevocation(proof) => {
                 if account_exposure_result
                     .as_ref()
@@ -610,13 +544,13 @@ pub(super) fn current_device_exposure(
             DeviceExposureMemo::Unavailable(_) => {}
         }
     }
-    let result = derive_device_exposure(app, &fresh, epoch, &action, grantor, None);
-    if matches!(&result, Err(ScopedRoomError::Pending { .. })) {
+    // ADR 0062: a removed device's exposure is its account's signed removal alone; no Space
+    // record of it exists.
+    if !governance::remember_clear_device_exposure(app, &fresh, epoch.epoch_id)? {
         governance::remember_unavailable_device_exposure(app, &fresh, epoch.epoch_id)?;
+        return unavailable();
     }
-    if matches!(&result, Ok(None) | Err(ScopedRoomError::Pending { .. }))
-        && let Some(proof) = account_exposure_result?
-    {
+    if let Some(proof) = account_exposure_result? {
         if !confirm_current_account_exposure(app, &fresh, channel, epoch, &proof)?
             || !governance::remember_account_revocation_exposure(app, &fresh, proof.clone())?
         {
@@ -626,52 +560,8 @@ pub(super) fn current_device_exposure(
             std::sync::Arc::new(proof),
         )));
     }
-    result
-}
-fn derive_device_exposure(
-    app: &HubApp,
-    state: &GovernanceState,
-    epoch: &ScopedChannelKeyEpoch,
-    action: &ChannelKeyEpochAnnouncementAction,
-    grantor: KeyGrantor,
-    supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
-) -> Result<Option<DeviceExposureProof>, ScopedRoomError> {
-    for id in governance::bundle_loss_ids(app, state.room_id())?.iter() {
-        let Some(loss) = loss_original(app, state, *id)? else {
-            return unavailable();
-        };
-        match device_in_bundle(
-            app,
-            state,
-            epoch,
-            action,
-            grantor,
-            loss.subject_account_id,
-            loss.device_id,
-            loss.device_generation,
-            supplied,
-        )? {
-            Some(true) => {
-                if !governance::remember_bundle_device_exposure(
-                    app,
-                    state,
-                    epoch.epoch_id,
-                    Some(*id),
-                )? {
-                    return unavailable();
-                }
-                return Ok(Some(DeviceExposureProof::RoomLoss(*id)));
-            }
-            Some(false) => {}
-            None => return unavailable(),
-        }
-    }
-    if !governance::remember_bundle_device_exposure(app, state, epoch.epoch_id, None)? {
-        return unavailable();
-    }
     Ok(None)
 }
-
 /// The caller already validated ORIGINAL/HPKE/key commitment. We check
 /// exact source/hash and current loss again, retaining only the result;
 /// no other reader's grant or chunk is persisted with an own part.
@@ -683,17 +573,9 @@ pub(super) fn note_verified_own_chunk(
     chunk: &KeyBundleChunk,
     bytes: &[u8],
 ) -> Result<(), ScopedRoomError> {
-    let Some((action, grantor)) = original(app, state, epoch)? else {
+    if original(app, state, epoch)?.is_none() {
         return unavailable();
-    };
-    let _ = derive_device_exposure(
-        app,
-        state,
-        epoch,
-        &action,
-        grantor,
-        Some((header, chunk, bytes)),
-    );
+    }
     let fresh = governance::state(app, state.room_id())?;
     let _ = app
         .scoped_room_runtime
@@ -704,12 +586,11 @@ pub(super) fn note_verified_own_chunk(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DeviceExposureProof {
-    RoomLoss(hub_core::ids::RoomOperationId),
     AccountRevocation(std::sync::Arc<AccountRevocationExposure>),
 }
 
-/// A Root-account revocation is independent of a Space DEVICE_REVOKED
-/// Original. In particular, receiving a key never requires a Room chain.
+/// A Root-account revocation (ADR 0062: the only record of a device's
+/// removal). In particular, receiving a key never requires a Room chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AccountRevocationExposure {
     pub account: hub_core::ids::AccountId,

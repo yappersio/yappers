@@ -41,7 +41,26 @@ pub struct DeviceRevokedWithLanesPayload {
     pub frozen_head: Option<OperationId>,
     pub relationship_lane_map_root: SparseMerkleRoot,
     pub room_lane_map_root: Option<SparseMerkleRoot>,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: DeviceRevokedExt,
+}
+
+crate::codec::extensions! {
+    /// The fields of a device removal beyond its freeze point.
+    pub struct DeviceRevokedExt {
+        /// ADR 0062: when the account removed the device (the removing device's wall clock,
+        /// milliseconds). A Space record the device signed at or after it is never admitted.
+        /// Mandatory: a removal without it is invalid.
+        2 => revoked_at_ms: u64,
+    }
+}
+
+impl DeviceRevokedWithLanesPayload {
+    /// ADR 0062: the instant from which the removed device's Space records are refused. Every
+    /// removal names it: one without it is not a valid removal ([`Self::validate_freeze_point`]).
+    #[must_use]
+    pub fn revoked_at_ms(&self) -> u64 {
+        self.ext.revoked_at_ms.unwrap_or(u64::MAX)
+    }
 }
 
 /// The explicit v1 governance signer tag. Device=0 and Root=1 are frozen wire codes.
@@ -131,6 +150,10 @@ pub struct SignedOp {
 
 impl DeviceRevokedWithLanesPayload {
     pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
+        // ADR 0062 R5: the removal's instant is mandatory and nonzero.
+        if self.ext.revoked_at_ms.is_none_or(|at| at == 0) {
+            return Err(GovernanceShapeError::InvalidFreezePoint);
+        }
         validate_revoke_shape(
             self.device_id,
             self.device_generation,

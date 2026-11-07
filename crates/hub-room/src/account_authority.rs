@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    governance::GovernanceEnvelope,
-    ids::{AccountId, RoomId},
+    codec::decode_canonical_body,
+    governance::{DeviceRevokedWithLanesPayload, GovernanceActionKind, GovernanceEnvelope},
+    ids::{AccountId, DeviceId, RoomId},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
 };
@@ -21,6 +22,9 @@ pub struct AcceptedRoomAccountAuthority {
     manifests: ManifestCatalog,
     current_manifest: DeviceManifest,
     historical_manifests: Vec<DeviceManifest>,
+    /// ADR 0062: each removed device generation and the earliest instant the account's accepted
+    /// governance removed it at.
+    removals: BTreeMap<(DeviceId, u32), u64>,
 }
 
 impl AcceptedRoomAccountAuthority {
@@ -91,6 +95,7 @@ impl AcceptedRoomAccountAuthority {
             .validate_and_insert_from_trusted_anchor_batch(&historical_manifests, &anchor)
             .map_err(|_| RoomAccountAuthorityError::InvalidHistoricalManifest)?;
 
+        let removals = removals_of(&governance_envelopes, &governance);
         Ok(Self {
             room_id,
             account_id,
@@ -100,7 +105,20 @@ impl AcceptedRoomAccountAuthority {
             manifests,
             current_manifest,
             historical_manifests,
+            removals,
         })
+    }
+
+    /// ADR 0062: when the account removed `device_id` at `device_generation`, if it did -- the
+    /// earliest `revoked_at_ms` of its accepted removals, 0 for one that names no instant.
+    #[must_use]
+    pub fn device_removed_at(&self, device_id: DeviceId, device_generation: u32) -> Option<u64> {
+        self.removals.get(&(device_id, device_generation)).copied()
+    }
+
+    /// ADR 0062: every device generation the account removed, with the instant it did.
+    pub fn removed_devices(&self) -> impl Iterator<Item = ((DeviceId, u32), u64)> + '_ {
+        self.removals.iter().map(|(device, at)| (*device, *at))
     }
 
     #[must_use]
@@ -142,6 +160,39 @@ impl AcceptedRoomAccountAuthority {
     pub fn historical_manifests(&self) -> &[DeviceManifest] {
         &self.historical_manifests
     }
+}
+
+/// Every device generation an accepted `REVOKE_WITH_LANES` of `governance` removes, at the
+/// earliest instant one names.
+fn removals_of(
+    envelopes: &[GovernanceEnvelope],
+    governance: &CompleteGovernance,
+) -> BTreeMap<(DeviceId, u32), u64> {
+    let accepted: std::collections::BTreeSet<_> = governance
+        .reduction()
+        .accepted
+        .iter()
+        .map(|node| node.governance_op_id)
+        .collect();
+    let mut removals = BTreeMap::new();
+    for envelope in envelopes {
+        let unsigned = &envelope.unsigned;
+        if unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES
+            || !accepted.contains(&unsigned.governance_op_id)
+        {
+            continue;
+        }
+        let Ok(payload) = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
+            unsigned.id_body.action_payload.as_slice(),
+        ) else {
+            continue;
+        };
+        removals
+            .entry((payload.device_id, payload.device_generation))
+            .and_modify(|at: &mut u64| *at = (*at).min(payload.revoked_at_ms()))
+            .or_insert(payload.revoked_at_ms());
+    }
+    removals
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

@@ -58,7 +58,6 @@ pub enum DecodedRoomScopedControlAction {
     SpaceArchived(RoomSpaceArchivedAction),
     MessagePinned(RoomMessagePinnedAction),
     MessageUnpinned(RoomMessageUnpinnedAction),
-    DeviceRevoked(RoomDeviceRevokedAction),
     OwnershipTransferred(RoomOwnershipTransferredAction),
     WordFilterSet(RoomWordFilterSetAction),
     WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
@@ -69,6 +68,7 @@ pub enum DecodedRoomScopedControlAction {
     CategoryPermissionOverrideSet(RoomCategoryPermissionOverrideSetAction),
     ChannelPermissionSyncSet(RoomChannelPermissionSyncSetAction),
     MemberPurged(RoomMemberPurgedAction),
+    DevicePastFixed(RoomDevicePastFixedAction),
     ContentPruned(RoomContentPrunedAction),
     ChannelSlowModeSet(RoomChannelSlowModeSetAction),
     NewMemberWaitSet(RoomNewMemberWaitSetAction),
@@ -164,33 +164,6 @@ impl RoomObservedUnbanAction {
     }
 }
 
-impl RoomDeviceRevokedAction {
-    /// Every identifier is nonzero and the generation too; the cutoffs are
-    /// shape-valid, and each names the revoked device's own chain in the
-    /// enclosing scope -- no other device, generation or writer lane -- so a
-    /// strictly ascending list holds at most one.
-    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.subject_account_id.as_bytes() == &[0; 32]
-            || self.device_id.as_bytes() == &[0; 32]
-            || self.device_generation == 0
-            || self.revoking_manifest_id.as_bytes() == &[0; 32]
-        {
-            return Err(RoomScopedControlShapeError::ZeroIdentifier);
-        }
-        validate_chain_cutoffs(&self.cutoffs)?;
-        let own_chain = (None, self.device_id, self.device_generation);
-        if self
-            .cutoffs
-            .as_slice()
-            .iter()
-            .any(|cutoff| cutoff.chain() != own_chain)
-        {
-            return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
-        }
-        Ok(())
-    }
-}
-
 impl RoomRevocationCutoffAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         if self.revocation_id.as_bytes() == &[0; 32]
@@ -225,6 +198,9 @@ impl RoomScopedControlAction {
         body: &RoomChannelPermissionSyncSetAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_PERMISSION_SYNC_SET, body)
+    }
+    pub fn device_past_fixed(body: &RoomDevicePastFixedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::DEVICE_PAST_FIXED, body)
     }
     pub fn member_purged(body: &RoomMemberPurgedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MEMBER_PURGED, body)
@@ -367,9 +343,6 @@ impl RoomScopedControlAction {
     }
     pub fn message_unpinned(body: &RoomMessageUnpinnedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MESSAGE_UNPINNED, body)
-    }
-    pub fn device_revoked(body: &RoomDeviceRevokedAction) -> Result<Self, CanonicalWireError> {
-        Self::encode(RoomScopedControlKind::DEVICE_REVOKED, body)
     }
     pub fn ownership_transferred(
         body: &RoomOwnershipTransferredAction,
@@ -523,8 +496,6 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::MessagePinned),
             RoomScopedControlKind::MESSAGE_UNPINNED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MessageUnpinned),
-            RoomScopedControlKind::DEVICE_REVOKED => decode_canonical_body(self.body.as_slice())
-                .map(DecodedRoomScopedControlAction::DeviceRevoked),
             RoomScopedControlKind::OWNERSHIP_TRANSFERRED => {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::OwnershipTransferred)
@@ -559,6 +530,8 @@ impl RoomScopedControlAction {
             }
             RoomScopedControlKind::MEMBER_PURGED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MemberPurged),
+            RoomScopedControlKind::DEVICE_PAST_FIXED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::DevicePastFixed),
             RoomScopedControlKind::CONTENT_PRUNED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ContentPruned),
             RoomScopedControlKind::CHANNEL_SLOW_MODE_SET => {
@@ -686,10 +659,6 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::MessageUnpinned(_) => channel,
         DecodedRoomScopedControlAction::SpaceUpdated(_)
         | DecodedRoomScopedControlAction::SpaceArchived(_) => public,
-        // ADR 0055 plan slice S37g, owner decision 88: a device loss states
-        // the revoked device's Space-scope chain only; its channels' records
-        // carry the rest, as a denial's do.
-        DecodedRoomScopedControlAction::DeviceRevoked(_) => public,
         // ADR 0055 plan slice S38: ownership is Space-wide, like the Admin
         // class only the owner appoints.
         DecodedRoomScopedControlAction::OwnershipTransferred(_) => public,
@@ -704,6 +673,8 @@ pub fn decode_room_scoped_control_action(
         // the channel's readers, as its name does.
         DecodedRoomScopedControlAction::MemberPurged(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_) => public,
+        // ADR 0062 R3: a device's past fix is Space-wide; it names chains by scope id only.
+        DecodedRoomScopedControlAction::DevicePastFixed(_) => public,
         DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => channel,
         // 6e E1: a join link admits to the whole Space, so its records are

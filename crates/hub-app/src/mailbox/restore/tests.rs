@@ -332,7 +332,10 @@ fn gathered_publisher_revocation_requires_fresh_secret_reconciliation() {
                 frozen_head: None,
                 relationship_lane_map_root: SparseMerkleRoot::from_bytes([0; 32]),
                 room_lane_map_root: None,
-                ext: Default::default(),
+                ext: hub_core::governance::DeviceRevokedExt {
+                    revoked_at_ms: Some(1),
+                    ..Default::default()
+                },
             })
             .unwrap(),
         )

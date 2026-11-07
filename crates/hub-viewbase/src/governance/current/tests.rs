@@ -45,7 +45,10 @@ fn pending_device_requires_its_accepted_activation_and_revocation_survives_union
                 frozen_head: None,
                 relationship_lane_map_root: SparseMerkleRoot::from_bytes([0; 32]),
                 room_lane_map_root: None,
-                ext: Default::default(),
+                ext: hub_core::governance::DeviceRevokedExt {
+                    revoked_at_ms: Some(1),
+                    ..Default::default()
+                },
             })
             .unwrap(),
             vec![active.unsigned.governance_op_id],

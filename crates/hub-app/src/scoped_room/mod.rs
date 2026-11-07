@@ -122,6 +122,9 @@ mod denial_tests;
 // count and which attachments each message references, derived once from
 // what it decrypts and kept beside the content index.
 mod derived;
+mod device_cleanup;
+mod device_past;
+pub use device_cleanup::ScopedDeviceMessage;
 // OR-3: shows content dated ahead of this device's clock once it is due,
 // beside each scoped session runtime.
 mod due_content;
@@ -4453,11 +4456,14 @@ impl ScopedRoomUseCases {
     ) -> Result<Arc<AcceptedRoomAccountAuthority>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
         if account_id == local_account_id {
-            return self.local_account_authority(room_id);
+            let authority = self.local_account_authority(room_id)?;
+            self.app.scoped_room_runtime.note_removal_head(&authority);
+            return Ok(authority);
         }
         if let Some(authority) =
             self.durable_peer_account_authority(room_id, local_account_id, account_id)?
         {
+            self.app.scoped_room_runtime.note_removal_head(&authority);
             return Ok(authority);
         }
         self.app
@@ -5521,4 +5527,22 @@ pub(crate) fn lab_pending_reason(
 #[cfg(feature = "scale-lab")]
 pub(crate) fn lab_session_events() -> String {
     metrics::session_events().to_string()
+}
+
+/// ADR 0062 round 3, swarm hooks only: while set, this process signs Space governance as a
+/// thief's modified client would -- under the newest manifest that still lists the device, and
+/// kept even when this device's own evaluator gives it no effect -- so real-network runs can
+/// show what every member does with a removed device's backdated record.
+#[cfg(any(test, feature = "swarm-hooks"))]
+static HISTORICAL_SIGNER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets the historical signer ([`HISTORICAL_SIGNER`]).
+#[cfg(feature = "swarm-hooks")]
+pub fn set_swarm_hooks_historical_signer(on: bool) {
+    HISTORICAL_SIGNER.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(any(test, feature = "swarm-hooks"))]
+fn swarm_hooks_historical_signer() -> bool {
+    HISTORICAL_SIGNER.load(std::sync::atomic::Ordering::SeqCst)
 }

@@ -22,10 +22,10 @@ pub use content_moderation::{
 };
 pub use governance::{
     BundleEpochStanding, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDenial,
-    GovernanceDeviceLoss, GovernanceDraft, GovernanceDraftError, GovernanceEvaluator,
-    GovernanceInput, GovernanceJoinLink, GovernanceLossRecord, GovernanceReference,
-    GovernanceRefusal, GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub,
-    GovernanceVerdict, GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    GovernanceDraft, GovernanceDraftError, GovernanceEvaluator, GovernanceInput,
+    GovernanceJoinLink, GovernanceLossRecord, GovernanceReference, GovernanceRefusal,
+    GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub, GovernanceVerdict,
+    GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
     HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES, MEMBER_COUNT_CACHE_BYTES,
     MemberCountCache, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
     governance_chain_ref, has_frontier,
@@ -49,9 +49,9 @@ pub use scoped_space::{
 /// only.
 #[cfg(any(test, feature = "fold-oracle"))]
 pub use scoped_space::{
-    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedDeviceLoss, ScopedRevocationRecord,
-    ScopedSpaceDenial, ScopedSpaceError, ScopedSpaceJoinPolicyState, ScopedSpaceReduction,
-    ScopedSpaceState, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
+    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedRevocationRecord, ScopedSpaceDenial,
+    ScopedSpaceError, ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceState,
+    authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
     reduce_scoped_space_extensible,
 };
 pub use scoped_support_dependency::{
@@ -60,7 +60,8 @@ pub use scoped_support_dependency::{
 };
 pub use scoped_support_signature::{
     ScopedSupportSignatureError, VerifiedRoomScopedOperation, VerifiedScopedSupportSignature,
-    verify_device_loss_provenance, verify_scoped_support_signature,
+    verify_device_past_fix_provenance, verify_scoped_support_signature,
+    verify_signed_before_device_removal,
 };
 pub use scoped_writer_index::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, RoomScopedWriterFrontier, RoomScopedWriterFrontierTip,

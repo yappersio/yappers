@@ -115,11 +115,6 @@ pub(super) struct PendingScopedOperation {
     /// no authority this device holds for that account shows (see
     /// [`PendingWait`]); `None` while it waits on anything else.
     pub(super) stale: Option<PendingWait>,
-    /// ADR 0055 plan slice S37g: how long and how often the operation has
-    /// waited for a loss of its revoked signing device, which no authority
-    /// brings, so no authority is asked for it; `None` while it waits on
-    /// anything else.
-    pub(super) uncut: Option<PendingWait>,
     /// ADR 0055 plan slice S46m: the peer whose session it arrived over, if
     /// any, whose budget of rejected governance records its rejection spends
     /// when a later admission releases it (`super::governance::admit`).
@@ -516,6 +511,9 @@ pub(crate) struct ScopedRoomRuntime {
     #[cfg(test)]
     local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
+    /// ADR 0062 R6: per room, each account this device holds a device removal of, to its current
+    /// manifest -- what `AuthorityHeads` tells session peers.
+    removal_heads: Mutex<BTreeMap<RoomId, BTreeMap<AccountId, hub_core::ids::ManifestId>>>,
     /// R-SYNC-6: the authorities of `Requester` and `Invitee` peers, which the store keeps only
     /// once their account is admitted; see [`Self::hold_unadmitted`].
     unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
@@ -657,6 +655,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// exchange with a peer of another account found this device holding
     /// every head the peer held; see [`Self::note_digest_exchange`].
     caught_up: Mutex<BTreeMap<RoomId, Arc<BTreeSet<RoomScopeId>>>>,
+    /// ADR 0062 N1: the rooms whose session opening with a peer of another account completed --
+    /// every scope that peer shows this device matched or pulled -- since the store was last
+    /// lost; see [`Self::note_room_opened`].
+    opened_rooms: Mutex<BTreeSet<RoomId>>,
     /// Bounded source receipts for deferred shared permission losses.
     #[expect(
         clippy::type_complexity,
@@ -1013,7 +1015,51 @@ impl ScopedRoomRuntime {
             })
     }
 
+    /// ADR 0062 R6: remembers `authority`'s current manifest for its room when its account
+    /// removed a device, the newest [`hub_core::room_scoped_session::ROOM_SCOPED_AUTHORITY_HEADS`]
+    /// accounts by id kept.
+    pub(super) fn note_removal_head(&self, authority: &AcceptedRoomAccountAuthority) {
+        if authority.removed_devices().next().is_none() {
+            return;
+        }
+        let mut heads = self
+            .removal_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let room = heads.entry(authority.room_id()).or_default();
+        room.insert(
+            authority.account_id(),
+            authority.current_manifest().manifest_id,
+        );
+        while room.len() > hub_core::room_scoped_session::ROOM_SCOPED_AUTHORITY_HEADS {
+            room.pop_first();
+        }
+    }
+
+    /// ADR 0062 R6: the removal heads of `room_id` ([`Self::note_removal_head`]).
+    pub(super) fn removal_heads(
+        &self,
+        room_id: RoomId,
+    ) -> Vec<hub_core::room_scoped_session::RoomScopedAuthorityHead> {
+        let heads = self
+            .removal_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        heads
+            .get(&room_id)
+            .into_iter()
+            .flatten()
+            .map(|(account_id, manifest_id)| {
+                hub_core::room_scoped_session::RoomScopedAuthorityHead {
+                    account_id: *account_id,
+                    manifest_id: *manifest_id,
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
+        self.note_removal_head(&authority);
         let key = (authority.room_id(), authority.account_id());
         let mut authorities = self
             .authorities
@@ -1514,6 +1560,10 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.caught_up_topics
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1638,18 +1688,25 @@ impl ScopedRoomRuntime {
     /// `equal`, it held every head the peer held of the topic, which a device
     /// loss waits for (`super::denial`'s "Device losses"). A sibling's digest
     /// is never noted: a fresh device of the same account can be as far
-    /// behind as this one.
-    pub(super) fn note_digest_exchange(&self, room_id: RoomId, topic: RoomScopeId, equal: bool) {
+    /// behind as this one. Returns whether the exchange found `topic` caught up where the last
+    /// one had not.
+    pub(super) fn note_digest_exchange(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        equal: bool,
+    ) -> bool {
         let mut caught_up = self
             .caught_up
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let topics = Arc::make_mut(caught_up.entry(room_id).or_default());
-        if equal {
-            topics.insert(topic);
+        let newly = if equal {
+            topics.insert(topic)
         } else {
             topics.remove(&topic);
-        }
+            false
+        };
         drop(caught_up);
         if equal {
             let mut exchanges = self
@@ -1659,6 +1716,7 @@ impl ScopedRoomRuntime {
             let count = exchanges.entry((room_id, topic)).or_default();
             *count = count.saturating_add(1);
         }
+        newly
     }
 
     /// P-SPACE-SCALE SS5: notes that the index wrote the key-grant rows of a seal of `room_id`,
@@ -1736,6 +1794,25 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         exchanges.get(&(room_id, topic)).copied().unwrap_or(0)
+    }
+
+    /// ADR 0062 N1: a session opening of `room_id` with a peer of another account completed:
+    /// this device holds every scope of the room that peer shows it, every channel authority
+    /// scope it may read among them. Returns whether it is the room's first.
+    pub(super) fn note_room_opened(&self, room_id: RoomId) -> bool {
+        self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(room_id)
+    }
+
+    /// Whether a session opening of `room_id` with a peer of another account completed
+    /// ([`Self::note_room_opened`]).
+    pub(super) fn room_opened(&self, room_id: RoomId) -> bool {
+        self.opened_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&room_id)
     }
 
     /// Whether this device's last digest exchange on `topic` of `room_id`

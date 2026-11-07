@@ -1,5 +1,15 @@
 use super::*;
 
+/// ADR 0062 R6: one account's current manifest, as a peer holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedAuthorityHead {
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+}
+
+/// ADR 0062 R6: the most account heads one `AuthorityHeads` frame carries.
+pub const ROOM_SCOPED_AUTHORITY_HEADS: usize = 64;
+
 /// Session-frame tags. Serde enum ordinals are never relied on -- the manual
 /// tagged-tuple encoding below matches the one `room_scoped_support_fetch`'s
 /// request/response kinds already use. The tag is open (P-FORWARD-COMPAT D3,
@@ -436,6 +446,14 @@ pub enum RoomScopedFrameKind {
     /// device decides.
     MemberInviteRequest {
         nonce: [u8; 16],
+    },
+    /// ADR 0062 R6: the current manifest of each account the sender holds a
+    /// removal of a device for (at most [`ROOM_SCOPED_AUTHORITY_HEADS`]). A
+    /// peer that holds an older authority of one fetches the newer one, so a
+    /// removal reaches members that never meet the account's devices.
+    AuthorityHeads {
+        heads: BoundedVec<RoomScopedAuthorityHead, ROOM_SCOPED_AUTHORITY_HEADS>,
+        ext: OpaqueExtensions,
     },
     /// The answer to one `MemberInviteRequest`, echoing its `nonce`: the
     /// canonical bytes of the peer account's HubCard as its friend invite
@@ -1215,6 +1233,18 @@ impl RoomScopedFrameKind {
                 if entries
                     .iter()
                     .any(|entry| entry.request.validate_shape().is_err())
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::AuthorityHeads { heads, .. } => {
+                let heads = heads.as_slice();
+                if heads.iter().any(|head| {
+                    all_zero(head.account_id.as_bytes()) || all_zero(head.manifest_id.as_bytes())
+                }) || heads
+                    .windows(2)
+                    .any(|pair| pair[0].account_id >= pair[1].account_id)
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }

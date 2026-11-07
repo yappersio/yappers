@@ -130,6 +130,7 @@ impl RootSigningKey {
             None,
             parents,
             logical_height,
+            1,
         )
     }
 
@@ -144,9 +145,13 @@ impl RootSigningKey {
         room_lane_map_root: Option<SparseMerkleRoot>,
         parents: GovernanceRefs,
         logical_height: u64,
+        revoked_at_ms: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
         let payload = DeviceRevokedWithLanesPayload {
-            ext: Default::default(),
+            ext: hub_core::governance::DeviceRevokedExt {
+                revoked_at_ms: Some(revoked_at_ms),
+                ..Default::default()
+            },
             version: WireVersion::new(),
             device_id,
             device_generation,

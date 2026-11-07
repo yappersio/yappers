@@ -431,6 +431,39 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .unwrap_or_default();
             Ok(to_json(&bot.state.remove_devices(targets).await?)?)
         }
+        "backdated" => swarm_hooks::backdated_record(
+            &bot.state,
+            a.str("kind")?,
+            a.str("spaceId")?,
+            a.str("target")?,
+            a.u64_or("createdAtMs", 0),
+        )
+        .await
+        .map_err(|e| CmdError::new("backdated", e)),
+        "relay_ops" => {
+            swarm_hooks::relay_operations(&bot.state, a.str("spaceId")?, a.strings("operations"))
+                .map_err(|e| CmdError::new("relay_ops", e))
+        }
+        "enable_admin" => {
+            bot.state.enable_device_admin(a.str("words")?).await?;
+            Ok(json!({}))
+        }
+        "count_device_messages" | "delete_device_messages" => {
+            let device = a.str("deviceId")?;
+            let generation = u32::try_from(a.u64_or("deviceGeneration", 1))
+                .map_err(|_| CmdError::bad_args("deviceGeneration"))?;
+            let window = a.u64_or("windowMs", 3_600_000);
+            let count = if cmd == "count_device_messages" {
+                bot.state
+                    .count_device_messages(device, generation, window)
+                    .await?
+            } else {
+                bot.state
+                    .delete_device_messages(device, generation, window)
+                    .await?
+            };
+            Ok(json!({ "count": count }))
+        }
         "restore_finish" => {
             swarm_hooks::restore_finish(&bot.state, a.str("accountId")?, a.str("hash")?)
                 .await

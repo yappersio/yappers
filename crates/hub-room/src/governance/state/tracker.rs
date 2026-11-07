@@ -48,9 +48,9 @@ use hub_core::{
 };
 
 use super::{
-    GovernanceDenial, GovernanceDeviceLoss, GovernanceJoinLink, GovernanceState,
-    GovernanceWordFilterPart, GovernanceWordFilterVersion, LiveGrant, LossRecords, Member,
-    conflict_key, current, effective_of,
+    GovernanceDenial, GovernanceJoinLink, GovernanceState, GovernanceWordFilterPart,
+    GovernanceWordFilterVersion, LiveGrant, LossRecords, Member, conflict_key, current,
+    effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
@@ -129,7 +129,8 @@ enum Contribution {
     Accepted(AccountId),
     Epoch(RoomChannelId, Box<ScopedChannelKeyEpoch>),
     Denial(GovernanceDenial),
-    DeviceLoss(GovernanceDeviceLoss),
+    /// ADR 0062 R3: a fix of a removed device's past.
+    DeviceFix(AccountId, DeviceId, u32, super::DeviceFixRecord),
     LossRecord(RecordKey, ScopedChainCutoffs),
     Statement(RecordKey, ScopedChainCutoffs),
     Role(ScopedSpaceRole),
@@ -699,6 +700,13 @@ impl Book {
                     BTreeMap::is_empty,
                 );
             }
+            Contribution::DeviceFix(account, device, generation, tops) => {
+                state.device_fixes.update(
+                    *account,
+                    |fixes| keep(fixes, (*device, *generation, id), tops.clone(), add),
+                    BTreeMap::is_empty,
+                );
+            }
             Contribution::Denial(denial) => {
                 let subject = denial.subject_account_id;
                 set(&mut state.denials, id, denial.clone(), add);
@@ -714,15 +722,6 @@ impl Book {
                     BTreeSet::is_empty,
                 );
                 self.dirty.insert(Part::Account(subject));
-            }
-            Contribution::DeviceLoss(loss) => {
-                set(&mut state.device_losses, id, loss.clone(), add);
-                let device = (loss.device_id, loss.device_generation);
-                Arc::make_mut(&mut state.view).device_losses.update(
-                    loss.subject_account_id,
-                    |losses| keep(losses, id, device, add),
-                    BTreeMap::is_empty,
-                );
             }
             Contribution::LossRecord(key, stated) => state.records.update(
                 *key,
@@ -1246,13 +1245,6 @@ impl Book {
                 }
             }
         }
-        for loss in ctx.bucket(Watch::DevicesOf(account)) {
-            if graph.nodes[*loss].verdict.is_effective()
-                && matches!(graph.nodes[*loss].action, Action::DeviceRevoked(_))
-            {
-                takes.push((graph.nodes[*loss].id(), account, incarnation_id, None));
-            }
-        }
     }
 }
 
@@ -1425,6 +1417,39 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 ));
             }
         }
+        (Action::DevicePastFixed(fix), _) if effective => {
+            let subject = super::super::subject::SubjectId::DevicePast(
+                fix.subject_account_id,
+                fix.device_id,
+                fix.device_generation,
+            );
+            let body = graph.nodes[node].body();
+            let author = (body.author_device_id, body.author_device_generation);
+            let first = !ctx.subject(subject).iter().any(|other| {
+                let other_body = graph.nodes[*other].body();
+                *other != node
+                    && (
+                        other_body.author_device_id,
+                        other_body.author_device_generation,
+                    ) != author
+                    && graph.reaches(node, *other)
+            });
+            given.push(Contribution::DeviceFix(
+                fix.subject_account_id,
+                fix.device_id,
+                fix.device_generation,
+                super::DeviceFixRecord {
+                    author: (body.author_device_id, body.author_device_generation),
+                    first,
+                    tops: fix
+                        .tops
+                        .as_slice()
+                        .iter()
+                        .map(|top| (top.scope_id, (top.author_seq, top.operation_id)))
+                        .collect(),
+                },
+            ));
+        }
         (Action::Denial(denial), _) if effective => {
             let ended = match denial.grant_operation_id {
                 Some(membership) => BTreeSet::from([membership]),
@@ -1439,33 +1464,13 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 kind: denial.kind,
                 subject_account_id: denial.subject_account_id,
                 cutoffs: ScopedChainCutoffs::from_list(&denial.cutoffs)
-                    .with_scope_chains(frontier_held(ctx, node, denial.subject_account_id, None)),
+                    .with_scope_chains(frontier_held(ctx, node, denial.subject_account_id)),
                 ended,
                 issuer_account_id: graph.nodes[node].author(),
             }));
         }
-        (Action::DeviceRevoked(loss), _) if effective => {
-            let device = (loss.device_id, loss.device_generation);
-            given.push(Contribution::DeviceLoss(GovernanceDeviceLoss {
-                subject_account_id: loss.subject_account_id,
-                device_id: loss.device_id,
-                device_generation: loss.device_generation,
-                revoking_manifest_id: loss.revoking_manifest_id,
-                cutoffs: ScopedChainCutoffs::from_list(&loss.cutoffs).with_scope_chains(
-                    frontier_held(ctx, node, loss.subject_account_id, Some(device)),
-                ),
-            }));
-        }
         (Action::RevocationCutoff(cutoff), Some(channel)) if effective => {
             let key = (cutoff.revocation_id, channel, cutoff.subject_account_id);
-            let device =
-                ctx.lookup(cutoff.revocation_id)
-                    .and_then(|loss| match &graph.nodes[loss].action {
-                        Action::DeviceRevoked(revoked) => {
-                            Some((revoked.device_id, revoked.device_generation))
-                        }
-                        _ => None,
-                    });
             let stated = ScopedChainCutoffs::from_list(&cutoff.cutoffs);
             given.push(Contribution::LossRecord(
                 key,
@@ -1473,7 +1478,6 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                     ctx,
                     node,
                     cutoff.subject_account_id,
-                    device,
                 )),
             ));
             given.push(Contribution::Statement(key, stated));
@@ -1899,7 +1903,6 @@ fn frontier_held(
     ctx: &Ctx<'_>,
     node: NodeId,
     subject: AccountId,
-    device: Option<(DeviceId, u32)>,
 ) -> Vec<(DeviceId, u32, u64, RoomOperationId)> {
     let graph = ctx.graph();
     let Some(frontier) = &graph.nodes[node].frontier else {
@@ -1910,9 +1913,7 @@ fn frontier_held(
         .into_iter()
         .filter_map(|(chain, (seq, tip))| {
             let chain = &graph.chains[chain];
-            let other_device =
-                device.is_some_and(|device| device != (chain.device, chain.generation));
-            if chain.account != subject || other_device {
+            if chain.account != subject {
                 return None;
             }
             Some((chain.device, chain.generation, seq, tip))

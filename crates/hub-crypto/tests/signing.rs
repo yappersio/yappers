@@ -319,7 +319,10 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
 
 fn governance_unsigned(account_id: hub_core::ids::AccountId) -> GovernanceUnsigned {
     let payload = DeviceRevokedWithLanesPayload {
-        ext: Default::default(),
+        ext: hub_core::governance::DeviceRevokedExt {
+            revoked_at_ms: Some(1),
+            ..Default::default()
+        },
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([9; 32]),
         device_generation: 1,

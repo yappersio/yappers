@@ -88,16 +88,12 @@ impl GovernanceEvaluator {
                 owed.insert(account);
             }
         }
-        // A device revocation takes from its account's standing too, but
-        // whether that device held this bundle is the exact chunk proof's
-        // question (hub-app `key_bundle::current_device_exposure`), never
-        // inferred here: only a loss of a member's own standing counts.
+        // Only a loss of a member's own standing counts; whether a removed
+        // device held this bundle is the exact chunk proof's question (hub-app
+        // `key_bundle::current_device_exposure`).
         let exposed = state.takes.iter().any(|(loss, takes)| {
             takes.channel.is_none_or(|channel| channel == line)
                 && !before(*loss)
-                && !self.graph.get(*loss).is_some_and(|node| {
-                    matches!(self.graph.nodes[node].action, Action::DeviceRevoked(_))
-                })
                 && takes
                     .accounts
                     .values()

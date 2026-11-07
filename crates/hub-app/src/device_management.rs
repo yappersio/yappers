@@ -437,6 +437,11 @@ impl<'app> DeviceManagementUseCases<'app> {
             .collect::<Vec<_>>();
         let lane_map = RelationshipLaneMap::from_heads(&lane_heads)?;
         let lane_map_root = lane_map.root();
+        // ADR 0062: the removal's own instant closes the device's future in every Space.
+        let revoked_at_ms = self
+            .app
+            .message_clock()
+            .now_ms(hub_core::time::unix_now_ms_saturating());
         let operation = root.root().revoke_device_with_lanes(
             prepared.target_device_id,
             prepared.target_device_generation,
@@ -446,6 +451,7 @@ impl<'app> DeviceManagementUseCases<'app> {
             None,
             parents,
             logical_height,
+            revoked_at_ms,
         )?;
 
         let mut candidate = prepared.governance.operations().to_vec();

@@ -194,10 +194,10 @@ fn draft_writes(
             channel_id: in_channel()?,
             subject_account_id: cutoff.subject_account_id,
         }],
-        Action::DeviceRevoked(loss) => vec![SubjectKey::Device {
-            account_id: loss.subject_account_id,
-            device_id: loss.device_id,
-            device_generation: loss.device_generation,
+        Action::DevicePastFixed(fix) => vec![SubjectKey::DevicePast {
+            account_id: fix.subject_account_id,
+            device_id: fix.device_id,
+            device_generation: fix.device_generation,
         }],
         Action::RoleUpdated(update) => vec![SubjectKey::Role(update.role_id)],
         Action::RoleDeleted(deletion) => vec![SubjectKey::Role(deletion.role_id)],
@@ -611,18 +611,18 @@ pub fn acceptance_header(
     })
 }
 
-/// Whether `draft` needs no standing of its author at all: a device loss,
-/// and a subject's own record of its leave or of its device's loss.
+/// Whether `draft` needs no standing of its author at all: a sibling's fix
+/// of a removed device's past (ADR 0062 R3), and a subject's own record of
+/// its leave.
 fn needs_no_standing(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> bool {
     match draft.action {
-        Action::DeviceRevoked(_) => true,
+        Action::DevicePastFixed(_) => true,
         Action::RevocationCutoff(record) => {
             let own_chains = ctx.lookup(record.revocation_id).is_some_and(|loss| {
-                match &ctx.record(loss).action {
-                    Action::DeviceRevoked(_) => true,
-                    Action::Denial(denial) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
-                    _ => false,
-                }
+                matches!(
+                    &ctx.record(loss).action,
+                    Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+                )
             });
             record.subject_account_id == draft.author_account_id && own_chains
         }

@@ -2230,6 +2230,10 @@ async fn run_scoped_sync_loop_body(
     // (`session_runtime.rs`'s `commands_closed`/`listener_closed`).
     let mut permit_commands_closed = false;
     loop {
+        if !peer.opening_settled && peer.opening.status() == OpeningStatus::Complete {
+            peer.opening_settled = true;
+            opening_settled(app, device, room_id, peer_account_id);
+        }
         pending_permit_requests.retain(|_, reply| !reply.is_closed());
         if pending_member_invite
             .as_ref()
@@ -2860,6 +2864,26 @@ async fn handle_inbound_frame(
         }
         // ADR 0055 plan slice S27a: see the module doc's "Account
         // authority relay" for the full request/serve/validate picture.
+        // ADR 0062 R6: a peer's removal heads; an authority this device holds
+        // older than one of them is fetched from the peer.
+        RoomScopedFrameKind::AuthorityHeads { heads, .. } => {
+            let local = app.scoped_rooms().local_account_id().ok();
+            for head in heads.into_inner() {
+                if Some(head.account_id) == local || head.account_id == peer_account_id {
+                    continue;
+                }
+                let Ok(held) = app.scoped_rooms().resolve_authority(room_id, head.account_id)
+                else {
+                    continue;
+                };
+                let newer = held.current_manifest().manifest_id != head.manifest_id
+                    && held.manifests().manifest(head.manifest_id).is_none();
+                if newer {
+                    request_authority_if_needed(queue, head.account_id, authority_relay)?;
+                }
+            }
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::AuthorityRequest { account_id, nonce } => {
             serve_authority_request(app, room_id, peer_account_id, queue, account_id, nonce)
                 .await?;
@@ -3613,6 +3637,18 @@ pub(super) fn retry_stale_authority_requests(
     // resolve below alone would forget them -- after one more authority
     // round, which drops every such operation past its bound.
     let stale = app.scoped_rooms().stale_authority_round(room_id)?;
+    // ADR 0062 R6: tell the peer which accounts removed a device, by their
+    // current manifest, so a peer holding an older authority fetches it.
+    let heads = app.scoped_room_runtime.removal_heads(room_id);
+    if !heads.is_empty() {
+        queue.enqueue_control(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::AuthorityHeads {
+                heads: hub_core::bounded::BoundedVec::new(heads)?,
+                ext: Default::default(),
+            },
+        })?;
+    }
     // Every account this session ever asked about is in `attempts`, the
     // outstanding ones included, and every stale author joins them. Each
     // tick gives every one still unresolved locally, or still waited on as
@@ -4234,14 +4270,7 @@ fn send_all_digests(
 /// `peer`, so those heads are never taken for a nudge (plan slice P1). An
 /// equal digest is delivery evidence for the local account's writer lanes of
 /// `topic` (plan slice M07e1), read only the first time the session finds it
-/// equal ([`delivery::SessionDelivery::awaits_digest`]). ADR 0055 plan
-/// slice S37g: a digest of a peer of another account, equal or not, is
-/// noted as this device's last exchange on `topic`
-/// ([`super::registry::ScopedRoomRuntime::note_digest_exchange`]), and an
-/// equal one states, as `device`, what its account's revoked devices owe the
-/// room once it caught up on every topic a loss waits for
-/// ([`super::ScopedRoomUseCases::complete_caught_up_device_losses`]), a
-/// failure logged, never ending the session.
+/// equal ([`delivery::SessionDelivery::awaits_digest`]).
 // Keep peer knowledge, delivery and gossip budgets explicit for this authenticated digest.
 #[allow(clippy::too_many_arguments)]
 async fn handle_heads_digest(
@@ -4262,15 +4291,17 @@ async fn handle_heads_digest(
         return Ok(());
     }
     let own = gossip.heads_digest(app.store(), room_id, topic)?;
-    let other_account = app.scoped_rooms().local_account_id().ok() != Some(peer_account_id);
-    // Review round 1 fix round 2: the S37g in-memory record stays other-account-only (a
-    // sibling's own digest can never itself evidence a device loss), but the M8 catch-up marker
+    // A sibling's own digest is no evidence of catching up on what other accounts hold, so the
+    // in-memory record stays other-account-only; the M8 catch-up marker
     // (`note_topic_exchange`) fires for an equal digest with any peer, a sibling device of the
-    // same account included -- the design's own scenario for it is exactly a sibling syncing a
-    // Space.
-    if other_account {
-        app.scoped_room_runtime
-            .note_digest_exchange(room_id, topic, own == digest);
+    // same account included.
+    let other_account = app.scoped_rooms().local_account_id().ok() != Some(peer_account_id);
+    if other_account
+        && app
+            .scoped_room_runtime
+            .note_digest_exchange(room_id, topic, own == digest)
+    {
+        caught_up_on(app, device, room_id, topic);
     }
     note_topic_exchange(app, room_id, topic, own == digest);
     if own == digest {
@@ -4285,9 +4316,6 @@ async fn handle_heads_digest(
         if delivery.awaits_digest(topic, own) {
             let scopes = known_topic_scopes(app.store(), room_id, topic)?;
             note_delivery_evidence(delivery.digest_matched(app, topic, own, &scopes));
-        }
-        if other_account {
-            state_caught_up_device_losses(app, room_id, device);
         }
         return Ok(());
     }
@@ -4314,25 +4342,6 @@ async fn handle_heads_digest(
         peer.digest_sent(topic);
     }
     Ok(())
-}
-
-/// ADR 0055 plan slice S37g: states, as `device`, what its account's revoked
-/// devices owe the room once it caught up on every topic a loss waits for
-/// ([`super::ScopedRoomUseCases::complete_caught_up_device_losses`]); a
-/// failure is logged, never ending the session, and the next catch-up
-/// retries.
-fn state_caught_up_device_losses(app: &Arc<HubApp>, room_id: RoomId, device: &DeviceKeyBundle) {
-    if let Ok(now_ms) = system_now_ms()
-        && let Err(error) = app
-            .scoped_rooms()
-            .complete_caught_up_device_losses(device, room_id, now_ms)
-    {
-        tracing::warn!(
-            room = ?room_id,
-            ?error,
-            "scoped sync: stating the account's device losses failed; the next catch-up retries"
-        );
-    }
 }
 
 fn heads_digest_frame(
@@ -5187,9 +5196,8 @@ fn send_pull_end(
 /// is done, and the heads it parked are asked for
 /// ([`release_parked_heads`]). A complete pull of a topic's operations from
 /// a peer of another account is a catch-up on the topic (design section
-/// 3.7), like an equal digest -- the registry notes it, and this device
-/// states what its account's revoked devices owe the room -- only when
-/// this device is caught up indeed ([`pull_caught_up`]); else the next
+/// 3.7), like an equal digest -- the registry notes it -- only when this
+/// device is caught up indeed ([`pull_caught_up`]); else the next
 /// equal digest decides. An objects-only pull goes on with the topic's
 /// publications past those it named. SR-A1: a pull that ends leaves the
 /// topic to the room's other sessions again ([`RepairSession::release_pull`]).
@@ -5257,16 +5265,39 @@ fn handle_topic_pull_end(
                 .runtime_events()
                 .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
         }
-        // Review round 1 fix round 2: the M8 catch-up marker fires for any peer's completed pull
-        // (see the digest call site's own comment); the S37g record and the device-loss
-        // statement stay other-account-only.
+        // The M8 catch-up marker fires for any peer's completed pull (see the digest call
+        // site's own comment); the in-memory record stays other-account-only.
         note_topic_exchange(app, room_id, topic, true);
-        if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id) {
-            app.scoped_room_runtime
-                .note_digest_exchange(room_id, topic, true);
-            state_caught_up_device_losses(app, room_id, device);
+        if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id)
+            && app
+                .scoped_room_runtime
+                .note_digest_exchange(room_id, topic, true)
+        {
+            caught_up_on(app, device, room_id, topic);
         }
     }
+}
+
+/// ADR 0062 N1: a session opening of `room_id` completed. With a peer of another account, this
+/// device holds every scope that peer shows it, so a removed sibling's past may be fixed now.
+fn opening_settled(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) {
+    if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id)
+        && app.scoped_room_runtime.note_room_opened(room_id)
+    {
+        super::sweep::fix_device_pasts(app, device, room_id);
+    }
+}
+
+/// ADR 0062 R3, H6, N1: this device just caught up on `topic` of `room_id`; a topic's catch-up
+/// completing is when a removed sibling's past gets fixed -- once the Space is caught up and every
+/// readable channel's authority scope is held -- never each equal digest.
+fn caught_up_on(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId, _topic: RoomScopeId) {
+    super::sweep::fix_device_pasts(app, device, room_id);
 }
 
 /// ADR 0055 plan slice S46g (the review's B1): whether a pull of `topic`
@@ -7881,6 +7912,8 @@ pub(super) struct AuthorityRelayState {
 #[derive(Default)]
 struct PeerKnowledge {
     opening: Opening,
+    /// ADR 0062 N1: this session's opening completed once already.
+    opening_settled: bool,
     /// SW-18: until when this session serves its peer content, marked on
     /// each permit granted ([`serve_attachment_permit_request`]).
     serving: ServingWindow,
@@ -8967,11 +9000,6 @@ fn inbound_outcome(
                     unknown_author_authorities.insert(*account_id);
                 }
             }
-            // ADR 0055 plan slice S37g: a revoked device's loss is an
-            // ordinary Space-scope operation the scope's heads bring, and
-            // another device's operation naming this one releases it; no
-            // peer holds anything else that would.
-            admission::ScopedAdmissionPendingReason::RevokedDeviceUncut { .. } => {}
         }
     }
     // SYNC-ROBUST: past its bounds the chase backs off for the rest of the

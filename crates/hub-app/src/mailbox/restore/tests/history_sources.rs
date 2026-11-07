@@ -147,6 +147,7 @@ fn a_backup_revocation_of_the_record_publisher_blocks_both_selection_capabilitie
                 )
                 .unwrap(),
                 height,
+                1,
             )
             .unwrap(),
     );

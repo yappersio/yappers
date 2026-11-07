@@ -77,6 +77,7 @@ fn installing_own_revocation_erases_only_the_removed_peers_frozen_source() {
                 )
                 .unwrap(),
                 height,
+                1,
             )
             .unwrap(),
     );

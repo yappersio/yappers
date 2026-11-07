@@ -142,6 +142,8 @@ pub use composer_attachments::{
 };
 mod connected_peers;
 mod device;
+// ADR 0062: the removal's cleanup of a removed device's recent messages.
+mod device_cleanup;
 pub use connected_peers::ConnectedPeersResponse;
 pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;

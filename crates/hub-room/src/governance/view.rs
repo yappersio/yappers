@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    ids::{AccountId, DeviceId, RoomChannelId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomOperationId},
     room_permissions::RoomPermissions,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
 };
@@ -68,9 +68,6 @@ pub struct GovernanceSnapshot {
     /// incarnation), with those grants.
     pub(super) ineffective_member_grants:
         Sharded<RoomChannelId, BTreeMap<(AccountId, RoomOperationId), BTreeSet<RoomOperationId>>>,
-    /// Each account's effective device losses, to the device and generation
-    /// each revokes.
-    pub(super) device_losses: Sharded<AccountId, BTreeMap<RoomOperationId, (DeviceId, u32)>>,
     /// Each (loss, channel, account) to its valid records' cutoffs.
     pub(super) statements: Sharded<(RoomOperationId, RoomChannelId, AccountId), Statements>,
     /// Every admitted loss that states nothing in channels (P-SPACE-AUTHZ).
@@ -93,7 +90,6 @@ impl GovernanceSnapshot {
             lost_ownerships: BTreeMap::new(),
             access: Sharded::default(),
             ineffective_member_grants: Sharded::default(),
-            device_losses: Sharded::default(),
             statements: Sharded::default(),
             statement_free: Sharded::default(),
         }
@@ -124,7 +120,6 @@ impl GovernanceSnapshot {
             lost_ownerships,
             access,
             ineffective_member_grants,
-            device_losses,
             statements,
             statement_free,
         );
@@ -285,17 +280,6 @@ impl GovernanceView for GovernanceSnapshot {
         self.ineffective_member_grants
             .get(&channel_id)
             .is_some_and(|grants| grants.contains_key(&(account_id, membership)))
-    }
-
-    fn account_device_losses(
-        &self,
-        account_id: AccountId,
-    ) -> impl Iterator<Item = (RoomOperationId, DeviceId, u32)> {
-        self.device_losses
-            .get(&account_id)
-            .into_iter()
-            .flatten()
-            .map(|(loss_id, (device_id, generation))| (*loss_id, *device_id, *generation))
     }
 
     fn statement(

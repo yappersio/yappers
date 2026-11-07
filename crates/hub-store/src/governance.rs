@@ -1133,6 +1133,7 @@ mod tests {
                 Some(SparseMerkleRoot::from_bytes([33; 32])),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
+                1,
             )
             .unwrap();
 

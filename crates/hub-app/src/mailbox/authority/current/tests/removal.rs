@@ -80,6 +80,7 @@ async fn case(content: Content) {
                 .max()
                 .unwrap()
                 + 1,
+            1,
         )
         .unwrap();
     super::union::install(&app, account, revoke);

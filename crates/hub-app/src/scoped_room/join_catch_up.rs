@@ -535,7 +535,7 @@ fn verifies(
         operation_id: op.unsigned.operation_id,
     };
     hub_room::verify_scoped_support_signature(&record, op, authority).is_ok()
-        && hub_room::verify_device_loss_provenance(op, authority).is_ok()
+        && hub_room::verify_signed_before_device_removal(op, authority).is_ok()
 }
 
 /// Whether `op` is a target invite, which every ticket carries whole: no proof of history.

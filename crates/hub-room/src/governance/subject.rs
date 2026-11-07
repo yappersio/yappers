@@ -86,7 +86,6 @@ pub(super) enum SubjectId {
     Role(RoomOperationId),
     Assign(RoomOperationId, RoomOperationId),
     Admin(RoomOperationId),
-    Device(AccountId, DeviceId, u32),
     Category(RoomCategoryId),
     Channel(RoomChannelId),
     ChannelField(RoomChannelId, u16),
@@ -102,6 +101,8 @@ pub(super) enum SubjectId {
     /// ADR 0061: one target's override of a category.
     CategoryOverride(RoomCategoryId, RoomPermissionOverrideTarget),
     JoinLink(RoomOperationId),
+    /// ADR 0062 R3: the fixes of one removed device's past.
+    DevicePast(AccountId, DeviceId, u32),
     Unknown(u16, UnknownSubjectBody),
 }
 
@@ -143,11 +144,6 @@ impl SubjectId {
                 role_id,
             } => Self::Assign(membership_operation_id, role_id),
             SubjectKey::Admin(membership) => Self::Admin(membership),
-            SubjectKey::Device {
-                account_id,
-                device_id,
-                device_generation,
-            } => Self::Device(account_id, device_id, device_generation),
             SubjectKey::Category(category_id) => Self::Category(category_id),
             SubjectKey::Channel(channel_id) => Self::Channel(channel_id),
             SubjectKey::ChannelField { channel_id, field } => {
@@ -167,6 +163,11 @@ impl SubjectId {
                 channel_id,
                 subject_account_id,
             } => Self::Record(loss_operation_id, channel_id, subject_account_id),
+            SubjectKey::DevicePast {
+                account_id,
+                device_id,
+                device_generation,
+            } => Self::DevicePast(account_id, device_id, device_generation),
             SubjectKey::Pin {
                 channel_id,
                 message_create_operation_id,
@@ -198,7 +199,6 @@ impl SubjectId {
             Self::Record(_, channel_id, account_id) => {
                 vec![Watch::RecordsFor(channel_id, account_id)]
             }
-            Self::Device(account_id, _, _) => vec![Watch::DevicesOf(account_id)],
             Self::Access(channel_id, _) => vec![Watch::AccessOf(channel_id)],
             Self::Override(channel_id, _) => vec![Watch::OverridesOf(channel_id)],
             Self::CategoryOverride(category_id, _) => {
@@ -223,7 +223,6 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::RoleDeleted(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-            | DecodedRoomScopedControlAction::DeviceRevoked(_)
             | DecodedRoomScopedControlAction::RevocationCutoff(_)
             | DecodedRoomScopedControlAction::OwnershipTransferred(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
@@ -297,12 +296,12 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::SpaceUpdated(_)
         | Action::SpaceArchived(_)
         | Action::MessagePinned(_)
-        | Action::DeviceRevoked(_)
         | Action::WordFilterSet(_)
         | Action::WordFilterEntriesSet(_)
         | Action::MessageApproved(_)
         | Action::SpaceEveryonePermissionsSet(_)
         | Action::MemberPurged(_)
+        | Action::DevicePastFixed(_)
         | Action::ContentPruned(_)
         | Action::ChannelSlowModeSet(_)
         | Action::NewMemberWaitSet(_)
@@ -446,10 +445,10 @@ pub(crate) fn implied_subject_keys<'a>(
             channel_id: channel?,
             subject_account_id: cutoff.subject_account_id,
         }],
-        Action::DeviceRevoked(loss) => vec![SubjectKey::Device {
-            account_id: loss.subject_account_id,
-            device_id: loss.device_id,
-            device_generation: loss.device_generation,
+        Action::DevicePastFixed(fix) => vec![SubjectKey::DevicePast {
+            account_id: fix.subject_account_id,
+            device_id: fix.device_id,
+            device_generation: fix.device_generation,
         }],
         Action::RoleDefined(_) => vec![SubjectKey::Role(operation.unsigned.operation_id)],
         Action::RoleUpdated(update) => vec![SubjectKey::Role(update.role_id)],
@@ -739,7 +738,6 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::TargetInviteCancelled(_)
         | Action::ChannelAccessRevoked(_)
         | Action::MessageUnpinned(_)
-        | Action::DeviceRevoked(_)
         | Action::JoinLinkRevoked(_)
         | Action::SpaceArchived(_)
         | Action::ChannelArchived(_)

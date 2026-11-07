@@ -237,19 +237,18 @@ async fn a_restored_device_admits_no_history_that_lacks_its_listed_membership() 
     let _ = restored_runtime.shutdown().await;
 }
 
-/// The account's old device created a Space and wrote in its channel; the restored device
-/// removed it from the account, then took the Space from a member. The loss of the creator
-/// device it states waits until it caught up on the channel too, so the creator's message
-/// stays, here and on the member.
+/// 0.0.1 #113, ADR 0062: the account's old device created a Space and wrote in its channel;
+/// the restored device removed it from the account, then took the Space from a member. A
+/// removal never judges the old device's past again, so the channel it founded and its message
+/// arrive whole, here and on the member.
 #[tokio::test(start_paused = true)]
-#[ignore = "open (0.0.1 #113): a loss of the device that founded a channel holds the channel back; its record there cannot be signed"]
 async fn a_restored_device_that_removed_the_creator_device_still_takes_its_space() {
     let seed = fresh_seed();
     let old = Device::import("t63-creator-old", &seed).await;
     let restored = Device::import("t63-creator-new", &seed).await;
     let member = Device::create("t63-creator-member").await;
     pair(&old, &restored);
-    let base = test_now_ms();
+    let base = test_now_ms() - 60_000;
     let (room_id, channel_id, _tickets) = room_with_members(&old, &[&member], base);
     send(&old, room_id, channel_id, "from the creator", base + 100);
     import_room(&old, &member, room_id, channel_id);
@@ -263,63 +262,187 @@ async fn a_restored_device_that_removed_the_creator_device_still_takes_its_space
     let restored_runtime = spawn_runtime(&restored, &network);
     let member_runtime = spawn_runtime(&member, &network);
     wait_for(|| shows_text(&restored, room_id, channel_id, "from the creator")).await;
+    // ADR 0062 R3: caught up, the restored device fixes the old device's past, which reaches
+    // the member, and the old device's message keeps showing on both.
     let (account, device, generation) = (
         restored.account_id(),
         old.device_id(),
         old.device.generation(),
     );
     wait_for(|| {
-        governance::state(&restored.app, room_id)
-            .is_ok_and(|state| state.device_lost(account, device, generation))
+        [&restored, &member].iter().all(|holder| {
+            governance::state(&holder.app, room_id)
+                .is_ok_and(|state| state.device_fixed(account, device, generation))
+        })
     })
     .await;
-    // On failure, what each side shows instead -- held content (`ContentPending`), a key it
-    // lost (`KeyPending`) or no message -- and whether its channel holds the loss's record.
-    let seen = |holder: &Device| {
-        let contents: Vec<_> = holder
-            .app
-            .scoped_rooms()
-            .messages(
-                &holder.device,
-                room_id,
-                channel_id,
-                ScopedMessagePageRequest {
-                    before: None,
-                    limit: 50,
-                },
-            )
-            .map(|page| page.messages.into_iter().map(|view| view.content).collect())
-            .unwrap_or_default();
-        let state = space_state(holder, room_id);
-        let recorded: Vec<bool> = state
-            .device_losses()
-            .filter(|(_, loss)| loss.device_id == device)
-            .map(|(loss_id, _)| {
-                state
-                    .revocation_record(loss_id, channel_id, account)
-                    .is_some()
-            })
-            .collect();
-        format!("contents {contents:?}, loss recorded in the channel {recorded:?}")
-    };
-    // The loss's cutoff record follows the loss; the message comes back with it.
-    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
-    while tokio::time::Instant::now() < until
-        && ![&restored, &member]
-            .iter()
-            .all(|holder| shows_text(holder, room_id, channel_id, "from the creator"))
-    {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
     for holder in [&restored, &member] {
-        assert!(
-            shows_text(holder, room_id, channel_id, "from the creator"),
-            "{}",
-            seen(holder)
-        );
+        assert!(shows_text(holder, room_id, channel_id, "from the creator"));
     }
     let _ = member_runtime.shutdown().await;
     let _ = restored_runtime.shutdown().await;
+}
+
+/// ADR 0062 N1: a restored device that removed the founder device and caught up on the Space
+/// before it held the channel's authority scope -- its opening with the member not complete --
+/// writes no fix until it does: its fix then names the founder's channel records, and the
+/// channel the founder created stays on the member.
+#[tokio::test(start_paused = true)]
+async fn a_restored_device_fixes_only_once_it_holds_every_channels_authority_scope() {
+    let seed = fresh_seed();
+    let old = Device::import("n1-founder-old", &seed).await;
+    let restored = Device::import("n1-founder-new", &seed).await;
+    let member = Device::create("n1-founder-member").await;
+    pair(&old, &restored);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _tickets) = room_with_members(&old, &[&member], base);
+    send(&old, room_id, channel_id, "from the founder", base + 100);
+    import_room(&old, &member, room_id, channel_id);
+    sync_account_core(&old, &restored);
+    revoke(&restored, &old);
+    register(&restored, &member, room_id);
+    register(&member, &restored, room_id);
+    let space = authoring::space_scope(room_id);
+    import_scope(&member, &restored, room_id, space);
+    let topic = derive_room_scope_id(&space).expect("the Space topic");
+    restored
+        .app
+        .scoped_room_runtime
+        .note_digest_exchange(room_id, topic, true);
+    let rooms = restored.app.scoped_rooms();
+    assert_eq!(
+        rooms
+            .complete_device_past_fixes(&restored.device, room_id, test_now_ms())
+            .expect("wait for the channel"),
+        0,
+        "no fix before the channel's authority scope is held"
+    );
+    // The opening with the member completes once its channel's scopes are pulled too.
+    import_room(&member, &restored, room_id, channel_id);
+    restored.app.scoped_room_runtime.note_room_opened(room_id);
+    assert_eq!(
+        rooms
+            .complete_device_past_fixes(&restored.device, room_id, test_now_ms())
+            .expect("fix the founder's past"),
+        1
+    );
+    import_scope(&restored, &member, room_id, space);
+    let (account, device, generation) = (
+        restored.account_id(),
+        old.device_id(),
+        old.device.generation(),
+    );
+    assert!(space_state(&member, room_id).device_fixed(account, device, generation));
+    assert!(
+        space_state(&member, room_id)
+            .channels()
+            .any(|(channel, _)| channel == channel_id)
+    );
+    assert!(shows_text(&member, room_id, channel_id, "from the founder"));
+}
+
+/// ADR 0062: the account's second device removes the device that founded the Space and its
+/// channel, and a device paired afterwards, which the removed one never knew, takes the Space
+/// and the channel's whole history from a member.
+#[tokio::test(start_paused = true)]
+async fn a_device_paired_after_the_founder_device_was_removed_takes_the_whole_channel() {
+    let seed = fresh_seed();
+    let founder = Device::import("devloss-paired-founder", &seed).await;
+    let second = Device::import("devloss-paired-second", &seed).await;
+    let member = Device::create("devloss-paired-member").await;
+    pair(&founder, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _tickets) = room_with_members(&founder, &[&member], base);
+    send(
+        &founder,
+        room_id,
+        channel_id,
+        "from the founder",
+        base + 100,
+    );
+    send(&member, room_id, channel_id, "from the member", base + 200);
+    import_room(&member, &founder, room_id, channel_id);
+    import_room(&founder, &member, room_id, channel_id);
+    import_room(&founder, &second, room_id, channel_id);
+    assert!(shows_text(&second, room_id, channel_id, "from the founder"));
+    record_directory(&founder);
+    sync_account_core(&founder, &second);
+    revoke(&second, &founder);
+
+    // The founder is gone for good; the second device and the member stay online.
+    let fresh = Device::import("devloss-paired-fresh", &seed).await;
+    pair(&second, &fresh);
+    sync_account_core(&founder, &fresh);
+    assert!(holds_nothing(&fresh, room_id));
+    let network = MemoryNetwork::new();
+    let fresh_runtime = spawn_runtime(&fresh, &network);
+    let second_runtime = spawn_runtime(&second, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    wait_for(|| {
+        shows_text(&fresh, room_id, channel_id, "from the founder")
+            && shows_text(&fresh, room_id, channel_id, "from the member")
+    })
+    .await;
+    assert!(shows_text(&member, room_id, channel_id, "from the founder"));
+    let _ = member_runtime.shutdown().await;
+    let _ = second_runtime.shutdown().await;
+    let _ = fresh_runtime.shutdown().await;
+}
+
+/// A device paired to an account, with no removal anywhere, takes the channel of a Space of
+/// three accounts whole: the owner's and both members' messages, from the online holders.
+#[tokio::test(start_paused = true)]
+async fn a_paired_device_takes_the_whole_channel_of_a_multi_member_space() {
+    let seed = fresh_seed();
+    let owner = Device::import("pair-multi-owner", &seed).await;
+    let first = Device::create("pair-multi-first").await;
+    let second = Device::create("pair-multi-second").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _tickets) = room_with_members(&owner, &[&first, &second], base);
+    let texts = [
+        (&owner, channel_id, "owner here"),
+        (&first, channel_id, "first here"),
+        (&second, channel_id, "second here"),
+    ];
+    for (index, (device, channel, text)) in texts.iter().enumerate() {
+        send(
+            device,
+            room_id,
+            *channel,
+            text,
+            base + 1_000 + index as u64 * 100,
+        );
+    }
+    for (from, to) in [
+        (&first, &owner),
+        (&second, &owner),
+        (&owner, &first),
+        (&owner, &second),
+    ] {
+        import_room(from, to, room_id, channel_id);
+    }
+    record_directory(&owner);
+
+    let fresh = Device::import("pair-multi-fresh", &seed).await;
+    pair(&owner, &fresh);
+    sync_account_core(&owner, &fresh);
+    assert!(holds_nothing(&fresh, room_id));
+    let network = MemoryNetwork::new();
+    let runtimes = [
+        spawn_runtime(&fresh, &network),
+        spawn_runtime(&owner, &network),
+        spawn_runtime(&first, &network),
+        spawn_runtime(&second, &network),
+    ];
+    wait_for(|| {
+        texts
+            .iter()
+            .all(|(_, channel, text)| shows_text(&fresh, room_id, *channel, text))
+    })
+    .await;
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
 }
 
 /// A Space the account created is recorded in its directory hinting at nobody; once a member

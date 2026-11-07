@@ -8,7 +8,7 @@ use hub_core::{
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     ids::{
         AccountId, CiphertextBlobHash, DeviceId, ManifestId, RoomBrandingBlobHash, RoomBrandingId,
-        RoomChannelId, RoomId, RoomOperationId,
+        RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
         ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
@@ -16,8 +16,8 @@ use hub_core::{
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES,
-        ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
+        ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
@@ -1743,7 +1743,7 @@ fn space_join_policy_set_kind_code_is_sixteen() {
 
 #[test]
 fn retired_channel_key_epoch_sealed_code_seventeen_is_reserved() {
-    assert_eq!(RoomScopedControlKind::RESERVED, &[17, 26]);
+    assert_eq!(RoomScopedControlKind::RESERVED, &[17, 26, 34]);
     assert!(RoomScopedControlKind::is_reserved(17));
     for code in [16, 18] {
         assert!(!RoomScopedControlKind::is_reserved(code));
@@ -3033,283 +3033,17 @@ fn channel_and_space_setting_kind_codes_are_twenty_eight_to_thirty_three() {
         assert_eq!(kind.code(), code);
         assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
     }
-    // Code 34 is DEVICE_REVOKED as of plan slice S37g and 35
+    // Code 34 is retired (ADR 0062) and 35 is
     // OWNERSHIP_TRANSFERRED as of plan slice S38 -- see
     // `ownership_transferred_kind_code_is_thirty_five` for the next
     // unassigned one.
 }
 
-// ADR 0055 plan slice S37g, owner decision 88: a device loss.
-
-/// Account `[8; 32]`'s loss of device `[10; 32]` at generation 1, revoked in
-/// manifest `[12; 32]`, whose author had admitted that device's Space-scope
-/// chain up to `author_seq` 3.
-fn device_revoked() -> RoomDeviceRevokedAction {
-    RoomDeviceRevokedAction {
-        version: WireVersion::new(),
-        subject_account_id: AccountId::from_bytes([8; 32]),
-        device_id: DeviceId::from_bytes([10; 32]),
-        device_generation: 1,
-        revoking_manifest_id: ManifestId::from_bytes([12; 32]),
-        cutoffs: cutoffs(vec![chain(None, 10, 3)]),
-        ext: Default::default(),
-    }
-}
-
-/// The body assembled field by field -- V1 byte, subject, device, generation
-/// varint, revoking manifest, then the cutoff list's length prefix and its
-/// one entry (no writer lane, device, generation, sequence, tip) -- matches the
-/// golden vector, and its wrapper is V1 byte, kind 34, the body's length
-/// prefix and the body. A maximal body reaches the exact bound.
 #[test]
-fn device_revoked_matches_its_golden_vector_at_its_exact_bound() {
-    let mut body = vec![0x01];
-    body.extend([8; 32]);
-    body.extend([10; 32]);
-    body.push(0x01);
-    body.extend([12; 32]);
-    body.extend([0x01, 0x00]);
-    body.extend([10; 32]);
-    body.extend([0x01, 0x03]);
-    body.extend([31; 32]);
-    assert_eq!(body, vector("device_revoked.payload"));
-    assert_eq!(encode_canonical_body(&device_revoked()).unwrap(), body);
-    assert_eq!(
-        decode_canonical_body::<RoomDeviceRevokedAction>(&body).unwrap(),
-        device_revoked()
-    );
-    let action = RoomScopedControlAction::device_revoked(&device_revoked()).unwrap();
-    assert_eq!(action.kind, RoomScopedControlKind::DEVICE_REVOKED);
-    let mut wrapper = vec![0x01, 34];
-    wrapper.extend(prefixed(&body));
-    assert_eq!(wrapper, vector("device_revoked.wrapper"));
-    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
-    assert_eq!(
-        action.decode().unwrap(),
-        DecodedRoomScopedControlAction::DeviceRevoked(device_revoked())
-    );
-
-    // The one chain a device holds in the Space scope, at its largest
-    // generation and sequence.
-    let device = DeviceId::from_bytes([10; 32]);
-    let longest = RoomDeviceRevokedAction {
-        device_generation: u32::MAX,
-        cutoffs: cutoffs(vec![RoomScopedChainCutoff {
-            writer_membership_operation_id: None,
-            device_id: device,
-            device_generation: u32::MAX,
-            author_seq: u64::MAX,
-            last_operation_id: RoomOperationId::from_bytes([31; 32]),
-        }]),
-        ..device_revoked()
-    };
-    let bytes = encode_canonical_body(&longest).unwrap();
-    assert_eq!(bytes.len(), ROOM_DEVICE_REVOKED_ACTION_BYTES);
-    assert_eq!(
-        decode_canonical_body::<RoomDeviceRevokedAction>(&bytes).unwrap(),
-        longest
-    );
-    // Nothing of the device admitted: its chain is cut at 0.
-    let empty = RoomDeviceRevokedAction {
-        cutoffs: cutoffs(Vec::new()),
-        ..device_revoked()
-    };
-    empty.validate_shape().unwrap();
-    assert_eq!(
-        encode_canonical_body(&empty).unwrap().len(),
-        body.len() - 67
-    );
-}
-
-/// A device loss names nonzero identifiers and a nonzero generation, and
-/// cuts only the revoked device's own Space-scope chain; every malformed or
-/// noncanonical body fails to decode.
-#[test]
-fn device_revoked_rejects_malformed_bodies() {
-    device_revoked().validate_shape().unwrap();
-    let zero = [
-        RoomDeviceRevokedAction {
-            subject_account_id: AccountId::from_bytes([0; 32]),
-            ..device_revoked()
-        },
-        RoomDeviceRevokedAction {
-            device_id: DeviceId::from_bytes([0; 32]),
-            ..device_revoked()
-        },
-        RoomDeviceRevokedAction {
-            device_generation: 0,
-            ..device_revoked()
-        },
-        RoomDeviceRevokedAction {
-            revoking_manifest_id: ManifestId::from_bytes([0; 32]),
-            ..device_revoked()
-        },
-    ];
-    for invalid in zero {
-        assert_eq!(
-            invalid.validate_shape(),
-            Err(RoomScopedControlShapeError::ZeroIdentifier)
-        );
-        assert!(encode_canonical_body(&invalid).is_err());
-        assert!(RoomScopedControlAction::device_revoked(&invalid).is_err());
-    }
-    // Another device's chain, another generation's, a writer lane, the
-    // device's chain twice, a zero sequence.
-    for entries in [
-        vec![chain(None, 11, 3)],
-        vec![RoomScopedChainCutoff {
-            device_generation: 2,
-            ..chain(None, 10, 3)
-        }],
-        vec![chain(Some(14), 10, 3)],
-        vec![chain(None, 10, 3), chain(None, 10, 4)],
-        vec![chain(None, 10, 0)],
-    ] {
-        let invalid = RoomDeviceRevokedAction {
-            cutoffs: cutoffs(entries),
-            ..device_revoked()
-        };
-        assert_eq!(
-            invalid.validate_shape(),
-            Err(RoomScopedControlShapeError::InvalidChainCutoffs)
-        );
-        assert!(encode_canonical_body(&invalid).is_err());
-    }
-
-    let body = vector("device_revoked.payload");
-    let rejects = |input: &[u8]| decode_canonical_body::<RoomDeviceRevokedAction>(input).is_err();
-    let mut wrong_version = body.clone();
-    wrong_version[0] = 2;
-    assert!(rejects(&wrong_version));
-    assert!(rejects(&body[..body.len() - 1]));
-    let mut trailing = body.clone();
-    trailing.push(0);
-    assert!(rejects(&trailing));
-    // A generation varint padded to two bytes is noncanonical.
-    let mut overlong = body.clone();
-    overlong[65] |= 0x80;
-    overlong.insert(66, 0);
-    assert!(rejects(&overlong));
-    // The cutoff's chain names device 11 instead of the revoked one.
-    let mut other_device = body.clone();
-    other_device[100..132].fill(11);
-    assert!(rejects(&other_device));
-    // A writer lane tag in the Space-scope cutoff.
-    let mut lane = body.clone();
-    lane[99] = 0x01;
-    lane.splice(100..100, [14; 32]);
-    assert!(rejects(&lane));
-    // A zero revoking manifest.
-    let mut zero_manifest = body;
-    zero_manifest[66..98].fill(0);
-    assert!(rejects(&zero_manifest));
-}
-
-/// A device loss lives in the Space scope and is authored by another device
-/// of the account it names, never by the revoked device or another account.
-#[test]
-fn device_revoked_lives_in_the_space_scope_and_binds_a_sibling_author() {
-    // `envelope` authors as account [2; 32] on device [5; 32], generation 1.
-    let loss = |subject: u8, device: u8, generation: u32| {
-        let action = RoomDeviceRevokedAction {
-            subject_account_id: AccountId::from_bytes([subject; 32]),
-            device_id: DeviceId::from_bytes([device; 32]),
-            device_generation: generation,
-            cutoffs: cutoffs(vec![RoomScopedChainCutoff {
-                device_generation: generation,
-                ..chain(None, device, 3)
-            }]),
-            ..device_revoked()
-        };
-        RoomScopedControlAction::device_revoked(&action).unwrap()
-    };
-    let sibling = loss(2, 10, 1);
-    assert!(decode_room_scoped_control_action(&envelope(&sibling, false)).is_ok());
-    assert!(matches!(
-        decode_room_scoped_control_action(&envelope(&sibling, true)),
-        Err(RoomScopedControlDecodeError::WrongScope)
-    ));
-    validate_device_revoked_context(&envelope(&sibling, false)).unwrap();
-    // The author's own device at another generation is another device.
-    validate_device_revoked_context(&envelope(&loss(2, 5, 2), false)).unwrap();
-    for invalid in [loss(8, 10, 1), loss(2, 5, 1)] {
-        assert!(matches!(
-            validate_device_revoked_context(&envelope(&invalid, false)),
-            Err(RoomScopedDenialContextError::BindingMismatch)
-        ));
-    }
-    assert!(matches!(
-        validate_device_revoked_context(&envelope(
-            &RoomScopedControlAction::denial(&ban()).unwrap(),
-            false
-        )),
-        Err(RoomScopedDenialContextError::WrongAction)
-    ));
-}
-
-/// A channel's record of a device loss names the loss's account and lists
-/// the revoked device's chains alone -- its channel-authority chain and its
-/// writer lanes -- and the revoked device never records its own loss.
-#[test]
-fn revocation_cutoff_context_binds_a_record_to_a_device_loss() {
-    // `envelope` authors every operation as account [2; 32] on device
-    // [5; 32]: the loss names that account's device [10; 32].
-    let account = AccountId::from_bytes([2; 32]);
-    let action = RoomDeviceRevokedAction {
-        subject_account_id: account,
-        ..device_revoked()
-    };
-    let loss = envelope(
-        &RoomScopedControlAction::device_revoked(&action).unwrap(),
-        false,
-    );
-    let record_of = |subject: AccountId, entries: Vec<RoomScopedChainCutoff>| {
-        let record = RoomRevocationCutoffAction {
-            version: WireVersion::new(),
-            revocation_id: loss.unsigned.operation_id,
-            subject_account_id: subject,
-            cutoffs: cutoffs(entries),
-            ext: Default::default(),
-        };
-        envelope(
-            &RoomScopedControlAction::revocation_cutoff(&record).unwrap(),
-            true,
-        )
-    };
-    for entries in [
-        vec![],
-        vec![chain(None, 10, 2)],
-        vec![chain(None, 10, 2), chain(Some(14), 10, 5)],
-    ] {
-        validate_revocation_cutoff_context(&loss, &record_of(account, entries)).unwrap();
-    }
-    let mut by_revoked_device = record_of(account, vec![chain(None, 10, 2)]);
-    by_revoked_device.unsigned.id_body.author_device_id = DeviceId::from_bytes([10; 32]);
-    by_revoked_device.unsigned.operation_id =
-        derive_room_scoped_operation_id(&by_revoked_device.unsigned.id_body).unwrap();
-    let mut foreign_room = record_of(account, vec![]);
-    move_to_room(&mut foreign_room, RoomId::from_bytes([22; 32]));
-    for record in [
-        record_of(AccountId::from_bytes([8; 32]), vec![]),
-        record_of(account, vec![chain(None, 11, 2)]),
-        record_of(account, vec![chain(None, 10, 2), chain(Some(14), 11, 5)]),
-        by_revoked_device,
-        foreign_room,
-    ] {
-        assert!(matches!(
-            validate_revocation_cutoff_context(&loss, &record),
-            Err(RoomScopedDenialContextError::BindingMismatch)
-        ));
-    }
-}
-
-#[test]
-fn device_revoked_kind_code_is_thirty_four() {
-    assert_eq!(RoomScopedControlKind::DEVICE_REVOKED.code(), 34);
-    assert_eq!(
-        RoomScopedControlKind::from_code(34).unwrap(),
-        RoomScopedControlKind::DEVICE_REVOKED
-    );
+fn device_revoked_code_thirty_four_is_retired() {
+    // ADR 0062: a room-level device loss no longer exists; its code never decodes again.
+    assert!(RoomScopedControlKind::is_reserved(34));
+    assert!(RoomScopedControlKind::from_code(34).is_err());
 }
 
 // ADR 0055 plan slice S38: ownership transfer.
@@ -3911,4 +3645,45 @@ fn governance_checkpoint_is_kind_forty_fixed_size_and_governance_scoped() {
         ..body
     };
     first.validate_shape().unwrap();
+}
+
+/// ADR 0062 R3, L5: `DEVICE_PAST_FIXED` assembled field by field -- V1 byte, account, device,
+/// generation, one top of scope, position and operation -- and its wrapper as V1 byte, kind 57,
+/// the body's length prefix and the body.
+#[test]
+fn device_past_fixed_matches_its_golden_bytes() {
+    let action = RoomDevicePastFixedAction {
+        version: WireVersion::new(),
+        subject_account_id: AccountId::from_bytes([0xa1; 32]),
+        device_id: DeviceId::from_bytes([0xa2; 32]),
+        device_generation: 2,
+        tops: BoundedVec::new(vec![RoomDevicePastTop {
+            scope_id: RoomScopeId::from_bytes([0xa3; 32]),
+            author_seq: 300,
+            operation_id: RoomOperationId::from_bytes([0xa4; 32]),
+        }])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    let mut body = vec![0x01];
+    body.extend([0xa1; 32]);
+    body.extend([0xa2; 32]);
+    body.extend([0x02, 0x01]);
+    body.extend([0xa3; 32]);
+    body.extend([0xac, 0x02]);
+    body.extend([0xa4; 32]);
+    assert_eq!(encode_canonical_body(&action).unwrap(), body);
+    assert_eq!(
+        decode_canonical_body::<RoomDevicePastFixedAction>(&body).unwrap(),
+        action
+    );
+    let wrapped = RoomScopedControlAction::device_past_fixed(&action).unwrap();
+    assert_eq!(wrapped.kind, RoomScopedControlKind::DEVICE_PAST_FIXED);
+    let mut wrapper = vec![0x01, 57];
+    wrapper.extend(prefixed(&body));
+    assert_eq!(encode_canonical_body(&wrapped).unwrap(), wrapper);
+    assert_eq!(
+        wrapped.decode().unwrap(),
+        DecodedRoomScopedControlAction::DevicePastFixed(action)
+    );
 }

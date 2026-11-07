@@ -126,8 +126,6 @@ pub(super) struct RoomGovernance {
     /// Derived from ORIGINAL governance; invalidated on every verdict flip.
     line_cache: BTreeMap<(RoomChannelId, RoomChannelId, Vec<RoomOperationId>), RoomChannelId>,
     bundle_cache: BTreeMap<hub_core::ids::ChannelKeyEpochId, Option<hub_room::BundleEpochStanding>>,
-    // One shared loss-id snapshot per ORIGINAL revision, not per reader/send.
-    bundle_loss_ids: Option<Arc<Vec<RoomOperationId>>>,
     // Only checked ciphertext-derived absence/reach proofs; never an unknown.
     bundle_device_exposure:
         BTreeMap<hub_core::ids::ChannelKeyEpochId, super::key_bundle::DeviceExposureMemo>,
@@ -152,7 +150,6 @@ impl RoomGovernance {
         if !report.changed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
-            self.bundle_loss_ids = None;
             self.bundle_device_exposure.clear();
         }
         report
@@ -163,7 +160,6 @@ impl RoomGovernance {
         if !report.changed.is_empty() || !report.removed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
-            self.bundle_loss_ids = None;
             self.bundle_device_exposure.clear();
         }
         report
@@ -246,7 +242,6 @@ impl RoomGovernance {
         if !changed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
-            self.bundle_loss_ids = None;
             self.bundle_device_exposure.clear();
         }
         changed
@@ -973,7 +968,6 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         authored_changed: BTreeSet::new(),
         line_cache: BTreeMap::new(),
         bundle_cache: BTreeMap::new(),
-        bundle_loss_ids: None,
         bundle_device_exposure: BTreeMap::new(),
         #[cfg(test)]
         line_walks: 0,
@@ -1326,7 +1320,6 @@ fn own_membership(action: &DecodedRoomScopedControlAction, author: AccountId) ->
         DecodedRoomScopedControlAction::Denial(denial) => {
             denial.kind == RoomScopedDenialKind::MEMBER_LEFT && denial.subject_account_id == author
         }
-        DecodedRoomScopedControlAction::DeviceRevoked(loss) => loss.subject_account_id == author,
         DecodedRoomScopedControlAction::RevocationCutoff(record) => {
             record.subject_account_id == author
         }
@@ -1351,7 +1344,33 @@ pub(super) fn sign(
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
-    sign_with_pending(app, device, scope, author, control, batch, now_ms, false)
+    sign_with_pending(
+        app, device, scope, author, control, batch, now_ms, false, None,
+    )
+}
+
+/// [`sign`] for a fix of `removed`'s past (ADR 0062 N2): its causal parents leave out every
+/// record `removed` signed at or after its removal.
+pub(super) fn sign_device_past_fix(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    scope: RoomScopeIdBody,
+    author: &AcceptedRoomAccountAuthority,
+    control: &RoomScopedControlAction,
+    removed: authoring::RemovedDevice,
+    now_ms: u64,
+) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    sign_with_pending(
+        app,
+        device,
+        scope,
+        author,
+        control,
+        &[],
+        now_ms,
+        false,
+        Some(removed),
+    )
 }
 
 #[expect(
@@ -1367,6 +1386,7 @@ fn sign_with_pending(
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
     allow_pending: bool,
+    excluding: Option<authoring::RemovedDevice>,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     let room_id = scope.room_id;
     let account_id = author.account_id();
@@ -1384,6 +1404,12 @@ fn sign_with_pending(
     };
     let (author_seq, previous, causal_parents) =
         authoring::next_step_after(app.store(), scope, account_id, device, batch)?;
+    let causal_parents = match excluding {
+        Some(removed) => {
+            authoring::parents_before_removal(app.store(), scope, causal_parents, removed)?
+        }
+        None => causal_parents,
+    };
     let envelope = match scope.channel_id {
         Some(channel_id) if control.kind != RoomScopedControlKind::CHANNEL_CREATED => {
             authoring::channel_grant_authority(room_id, channel_id)?
@@ -1443,6 +1469,8 @@ fn sign_with_pending(
         header,
         action: control,
     };
+    // ADR 0062 H4: never dated before what it names, whatever this clock says.
+    let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
     let id_body = RoomScopedOperationIdBody {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -1450,12 +1478,12 @@ fn sign_with_pending(
         author_account_id: account_id,
         author_device_id: device.device_id(),
         author_device_generation: device.generation(),
-        author_manifest_id: author.current_manifest().manifest_id,
+        author_manifest_id: signing_manifest(author, device),
         author_seq,
         previous_operation_id: previous,
         causal_parents,
         authority: envelope,
-        created_at_ms: now_ms,
+        created_at_ms: stamp,
         operation_kind: RoomOperationKind::GOVERNANCE,
         operation_body: BoundedBytes::new(encode_canonical_body(&record)?)?,
     };
@@ -1479,6 +1507,8 @@ fn sign_with_pending(
             == Some(&GovernanceVerdict::NoEffect(
                 ScopedRejectReason::GroupApprovalRequired,
             ));
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let pending_allowed = pending_allowed || super::swarm_hooks_historical_signer();
     if !report.refused.is_empty()
         || (verdict != Some(&GovernanceVerdict::Effective) && !pending_allowed)
     {
@@ -1490,6 +1520,37 @@ fn sign_with_pending(
     governance.authored.insert(operation_id, input);
     governance.authored_changed.extend(report.changed);
     Ok(signed)
+}
+
+/// The manifest `device` signs under: the account's current one. Under the swarm hooks'
+/// historical signer (ADR 0062 round 3, a removed device as a thief's modified client would sign)
+/// it is the newest manifest that still lists the device.
+fn signing_manifest(
+    author: &AcceptedRoomAccountAuthority,
+    device: &DeviceKeyBundle,
+) -> hub_core::ids::ManifestId {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    if super::swarm_hooks_historical_signer()
+        && let Some(manifest) = author
+            .manifests()
+            .all_manifests()
+            .filter(|manifest| {
+                author
+                    .manifests()
+                    .active_device(
+                        author.account_id(),
+                        manifest.manifest_id,
+                        device.device_id(),
+                        device.generation(),
+                    )
+                    .is_some()
+            })
+            .max_by_key(|manifest| manifest.id_body.generation)
+    {
+        return manifest.manifest_id;
+    }
+    let _ = device;
+    author.current_manifest().manifest_id
 }
 
 /// The checkpoint `placeholder` names, with the commitments of the causal
@@ -2441,25 +2502,6 @@ pub(super) fn bundle_reader_owed(
     })
 }
 
-pub(super) fn bundle_loss_ids(
-    app: &HubApp,
-    room: RoomId,
-) -> Result<Arc<Vec<RoomOperationId>>, ScopedRoomError> {
-    with(app, room, |governance| {
-        if let Some(ids) = &governance.bundle_loss_ids {
-            return Ok(Arc::clone(ids));
-        }
-        let ids = Arc::new(
-            governance
-                .state()
-                .device_losses()
-                .map(|(id, _)| id)
-                .collect(),
-        );
-        governance.bundle_loss_ids = Some(Arc::clone(&ids));
-        Ok(ids)
-    })
-}
 pub(super) fn bundle_device_exposure_memo(
     app: &HubApp,
     state: &GovernanceState,
@@ -2471,11 +2513,10 @@ pub(super) fn bundle_device_exposure_memo(
             .flatten())
     })
 }
-pub(super) fn remember_bundle_device_exposure(
+pub(super) fn remember_clear_device_exposure(
     app: &HubApp,
     state: &GovernanceState,
     epoch: hub_core::ids::ChannelKeyEpochId,
-    loss: Option<RoomOperationId>,
 ) -> Result<bool, ScopedRoomError> {
     with(app, state.room_id(), |governance| {
         if !std::ptr::eq(governance.state().as_ref(), state) {
@@ -2484,13 +2525,9 @@ pub(super) fn remember_bundle_device_exposure(
         if governance.bundle_device_exposure.len() >= 4096 {
             governance.bundle_device_exposure.clear();
         }
-        governance.bundle_device_exposure.insert(
-            epoch,
-            match loss {
-                Some(id) => super::key_bundle::DeviceExposureMemo::RoomLoss(id),
-                None => super::key_bundle::DeviceExposureMemo::Clear,
-            },
-        );
+        governance
+            .bundle_device_exposure
+            .insert(epoch, super::key_bundle::DeviceExposureMemo::Clear);
         Ok(true)
     })
 }
@@ -2605,7 +2642,9 @@ pub(super) fn sign_group_request(
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
-    sign_with_pending(app, device, scope, author, control, batch, now_ms, true)
+    sign_with_pending(
+        app, device, scope, author, control, batch, now_ms, true, None,
+    )
 }
 
 #[cfg(test)]

@@ -687,7 +687,7 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
         room_id,
         channel_id,
         "a big scam",
-        base + 12 * MINUTE_MS,
+        base + DAY_MS + 22 * MINUTE_MS,
     );
     assert!(
         matches!(
@@ -701,7 +701,7 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
         room_id,
         channel_id,
         "all good",
-        base + 13 * MINUTE_MS,
+        base + DAY_MS + 23 * MINUTE_MS,
     );
     assert!(matches!(
         member.rooms().edit_text(
@@ -710,7 +710,7 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
             channel_id,
             clean,
             "scam after all",
-            base + 14 * MINUTE_MS,
+            base + DAY_MS + 24 * MINUTE_MS,
         ),
         Err(ScopedRoomError::WordFilterBlocked { .. })
     ));

@@ -211,7 +211,6 @@ fn verified_entry(owner: &TestAccount) -> (RoomId, registry::PendingScopedOperat
         token: Some(token),
         objects: Vec::new(),
         stale: None,
-        uncut: None,
         origin: None,
         waits_on: Vec::new(),
     };

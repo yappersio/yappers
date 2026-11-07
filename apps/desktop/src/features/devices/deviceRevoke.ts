@@ -1,8 +1,10 @@
 import {
   commandErrorCode,
+  deleteDeviceMessages,
   getAppSnapshot,
   revokeDevice,
   type AppSnapshot,
+  type DeviceCleanupWindowMs,
   type DeviceRevokeResponse,
   type DeviceSnapshot,
 } from "../../bridge/backend";
@@ -19,6 +21,16 @@ import {
 } from "./deviceModel";
 import { revokeProjectionDegraded, revokeResponseMatchesTarget } from "./governanceModel";
 
+/**
+ * The cleanup the person picked in the revoke dialog, read by the action when it runs: the window
+ * (null: none) and, once the revocation went through, how many messages were deleted (null: none
+ * were asked for, or the cleanup did not finish).
+ */
+export interface DeviceCleanupChoice {
+  windowMs: DeviceCleanupWindowMs | null;
+  deleted: number | null;
+}
+
 /** What one revocation needs from the app around it. */
 export interface DeviceRevokeContext {
   accountId: string;
@@ -29,6 +41,8 @@ export interface DeviceRevokeContext {
    * revocation). */
   pending?: boolean;
   text: MessageCatalog["devices"];
+  /** Set for an active device: the dialog's cleanup choice, read when the action runs. */
+  cleanup?: DeviceCleanupChoice;
   /** Hands a newer snapshot to the canonical store. */
   onSnapshot(snapshot: AppSnapshot): void;
 }
@@ -69,6 +83,7 @@ export async function revokeDeviceAction({
   accountId,
   target,
   text,
+  cleanup,
   onSnapshot,
 }: DeviceRevokeContext): Promise<ConfirmActionResult<DeviceRevokeResponse>> {
   try {
@@ -131,6 +146,14 @@ export async function revokeDeviceAction({
         },
         text.revokeCommittedDegraded,
       );
+    }
+    if (cleanup?.windowMs != null) {
+      // The revocation is committed; a cleanup that fails leaves the toast without a count.
+      cleanup.deleted = await deleteDeviceMessages(
+        target.deviceId,
+        target.deviceGeneration,
+        cleanup.windowMs,
+      ).catch(() => null);
     }
     uiSound("deleted");
     return { ok: true, value: response };
