@@ -152,6 +152,6 @@ export const securityErrorCopy: readonly (readonly [string, string, string, stri
   ["shortCodes.shortCodeErrorMessage","own_friend_code","That's your own code.","Bu senin kendi kodun."],
   ["shortCodes.shortCodeErrorMessage","code_target_changed","This code now leads somewhere else. Look it up again.","Bu kod artık başka bir yeri gösteriyor. Kodu tekrar gir."],
   ["shortCodes.shortCodeErrorMessage","space_codes_full","You share too many invite codes. Revoke one you no longer need.","Çok fazla davet kodu paylaşıyorsun. Artık gerekmeyen birini iptal et."],
-  ["shortCodes.shortCodeErrorMessage","member_friend_code_unavailable","They can't get a friend request from here right now.","Şu an buradan arkadaşlık isteği alamıyor."],
+  ["shortCodes.shortCodeErrorMessage","member_friend_code_unavailable","They can't get a friend request from here right now. Ask them for their friend code.","Şu an buradan arkadaşlık isteği alamıyor. Arkadaş kodunu iste."],
   ["shortCodes.shortCodeErrorMessage","short_code_failed","The code couldn't be used. Try again.","Kod kullanılamadı. Tekrar dene."],
 ];
