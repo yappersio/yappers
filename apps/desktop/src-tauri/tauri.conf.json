@@ -37,7 +37,7 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "android": { "minSdkVersion": 26 },
-    "iOS": { "minimumSystemVersion": "16.4", "bundleVersion": "3" },
+    "iOS": { "minimumSystemVersion": "16.4", "bundleVersion": "4" },
     "targets": ["nsis"],
     "icon": [
       "icons/icon.png",
