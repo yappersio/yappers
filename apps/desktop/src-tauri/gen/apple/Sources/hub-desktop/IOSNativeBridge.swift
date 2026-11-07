@@ -209,7 +209,14 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     case "notifications.takeClicks":
       let account = notificationContext["accountId"] as? String
       let unlocked = notificationContext["locked"] as? Bool == false
-      let clicks = unlocked ? pendingClicks.filter { $0["accountId"] as? String == account } : []
+      let now = Date().timeIntervalSince1970
+      // A tap on the generic push alert names no account: it opens this account's newest arrival.
+      let clicks: [[String: Any]] = unlocked ? pendingClicks.compactMap { click in
+        if click["newest"] as? Bool == true {
+          return (click["expires"] as? TimeInterval ?? 0) > now ? ["accountId": account ?? "", "newest": true] : nil
+        }
+        return click["accountId"] as? String == account ? click : nil
+      } : []
       if unlocked { pendingClicks.removeAll() }
       reply(Self.ok(clicks))
     case "notifications.settings": Self.openSettings(); reply(Self.ok([String: Any]()))
@@ -246,14 +253,31 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     content.body = locked ? genericBody : (notificationContext["showContent"] as? Bool == true
       ? bounded(args["body"] as? String ?? "", 240)
       : bounded(notificationContext["hiddenBody"] as? String ?? genericBody, 240))
-    if notificationContext["sounds"] as? Bool == true { content.sound = .default }
+    // In the background the app plays no sound of its own, so the system one always sounds.
+    if UIApplication.shared.applicationState != .active
+      || (notificationContext["sounds"] as? Bool == true && args["quiet"] as? Bool != true) {
+      content.sound = .default
+    }
+    if let conversation = args["target"] as? String { content.threadIdentifier = conversation }
     let token = UUID().uuidString
     content.userInfo = ["hubReceipt": token]
     receipts.append(["token": token, "accountId": account, "target": args["target"] ?? NSNull(),
       "expires": Date().addingTimeInterval(24 * 3600).timeIntervalSince1970])
     if receipts.count > 128 { receipts.removeFirst(receipts.count - 128) }
     persistReceipts()
-    centerAdd(content, token: token) { success in reply(Self.ok(["shown": success])) }
+    centerAdd(content, token: token) { success in
+      if success { Self.removeDeliveredWakeAlerts() }
+      reply(Self.ok(["shown": success]))
+    }
+  }
+
+  // The real notice replaces the generic push alert that woke the app: one notice per message.
+  private static func removeDeliveredWakeAlerts() {
+    let center = UNUserNotificationCenter.current()
+    center.getDeliveredNotifications { delivered in
+      let wakes = delivered.filter { $0.request.content.threadIdentifier == "wake" }.map { $0.request.identifier }
+      if !wakes.isEmpty { center.removeDeliveredNotifications(withIdentifiers: wakes) }
+    }
   }
 
   private func centerAdd(_ content: UNMutableNotificationContent, token: String, done: @escaping (Bool) -> Void) {
@@ -279,7 +303,14 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     withCompletionHandler completionHandler: @escaping () -> Void) {
     DispatchQueue.main.async {
       defer { completionHandler() }
-      guard let token = response.notification.request.content.userInfo["hubReceipt"] as? String,
+      let userInfo = response.notification.request.content.userInfo
+      if userInfo["hubReceipt"] == nil && userInfo["w"] != nil {
+        self.pendingClicks.append(["newest": true, "expires": Date().timeIntervalSince1970 + 600])
+        self.pendingClicks = Array(self.pendingClicks.suffix(8))
+        self.webView?.evaluateJavaScript("window.dispatchEvent(new Event('hub:notification-click'))")
+        return
+      }
+      guard let token = userInfo["hubReceipt"] as? String,
         let index = self.receipts.firstIndex(where: { $0["token"] as? String == token }) else { return }
       let receipt = self.receipts.remove(at: index)
       self.persistReceipts()
