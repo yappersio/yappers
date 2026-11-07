@@ -47,7 +47,6 @@ import type { WorldHandle } from "../../shared/theme/themePack";
 import { portalStore, setPortalRegions } from "../../shared/ui/portal/portalStore";
 import { portalNavTargets } from "./portalNavTargets";
 import { registerPortalWorld } from "../../shared/ui/portal/worldSlots";
-import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { useHomePlace, useSpaceArt, type PlaceRef } from "../../state/appearance/spaceArtStore";
 import { CommandSurface, toggleCommandPalette } from "../command/CommandSurface";
 import { buildSettingsRoute, productLocationState } from "../router/routeDescriptors";
@@ -206,8 +205,6 @@ declare module "../../shared/theme/decorSlots" {
     facts?: SpaceHeaderFacts;
     /** Retries the failed load behind `status: "error"`. */
     onRetry?(): void;
-    /** The Space menu (invite, settings, channels, backdrop...), with its accessible name. */
-    menu?: { label: string; items: readonly HubMenuEntry[] };
   }
   interface OnboardingStageProps {
     step: string;

@@ -17,7 +17,7 @@
 
 import { canReportSpace, openReport } from "../reporting/reportStore";
 import {
-  Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Network, Plus, Settings, UserPlus,
+  ChevronDown, Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Network, Plus, Settings, UserPlus,
 } from "lucide-react";
 import {
   lazy,
@@ -60,6 +60,7 @@ import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
 import { ScopedSharedContent } from "../messages/sharedContent/ScopedSharedContent";
@@ -714,17 +715,13 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         "data-scope": "space-nav",
         "data-part": "header",
       })} >
-      <SpaceCover spaceId={spaceId} place={place} />
+      <SpaceCover spaceId={spaceId} code={code} place={place} />
       <SpaceHeader
         space={{ id: spaceId, name, code }}
         place={place}
         status={status}
         facts={facts}
         onRetry={retryChannels}
-        menu={{
-          label: name.length > 0 ? text.spaceMenu(name) : text.spaceMenuUnnamed,
-          items: menuEntries,
-        }}
       />
       <div {...anatomyProps("div", {
         "data-scope": "space-nav",
@@ -750,6 +747,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             onClick={() => scopedJoinsStore.getState().openSheet(spaceId)}
           />
         )}
+        {!canOpenSettings && space?.isMember && !space.archived && !updateRequired && (
+          <HubIconButton label={text.relays.title} size="md" icon={<Network aria-hidden="true" />}
+            data-space-relays-view="" onClick={() => setRelaysOpen(true)} />
+        )}
         {canInvite && (
           <HubIconButton
             label={text.invitePeople}
@@ -758,9 +759,13 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             onClick={openInvite}
           />
         )}
-        {!canOpenSettings && space?.isMember && !space.archived && !updateRequired && (
-          <HubIconButton label={text.relays.title} size="md" icon={<Network aria-hidden="true" />}
-            data-space-relays-view="" onClick={() => setRelaysOpen(true)} />
+        {/* Invite, then the Space menu last, at the cover's top-right in every look (#159). */}
+        {menuEntries.length > 0 && (
+          <HubMenu
+            label={name.length > 0 ? text.spaceMenu(name) : text.spaceMenuUnnamed}
+            items={menuEntries}
+            trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={18} /> }}
+          />
         )}
       </div>
     </div>

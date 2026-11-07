@@ -1,23 +1,21 @@
 // Night Transit station sign (design-system 4.2 "Station sign"; the
-// mockup's `.spacecard`): the Space's place as a banner under a shade, the
-// Space menu's own glass chevron at its top (from `menu`), the line badge
-// with the Space's two-character code and the name in condensed 28, and
-// under the name the online, member and syncing facts the app can prove,
-// where the mockup's facts line sits. The rail of the channel line starts
-// under the badge. A failed load offers Retry beside the Space menu.
+// mockup's `.spacecard`; test 0.0.1 #159): the Space's place as a banner under
+// a shade, the name in condensed 28 at its bottom-left with the online, member
+// and syncing facts the app can prove under it; Invite and the Space menu sit
+// at its top-right (the Space nav's own buttons, spaces.css). No line badge,
+// and the channel line's rail starts under the sign. A failed load offers
+// Retry at the top.
 
-import { ChevronDown, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import type { CSSProperties } from "react";
 
 import { SCOPED_SPACE_LIST_KEY } from "../../../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../../../../features/scopedSpaces/scopedSpaceQueryStore";
-import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { spaceCodes } from "../../../ui/art/spaceCode";
 import { HubButton, HubIconButton } from "../../../ui/primitive/HubButton";
-import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubSpinner } from "../../../ui/primitive/HubSpinner";
 import { lineColor } from "../palettes";
 import { NightPlace } from "./WorldBackdrop";
@@ -36,7 +34,7 @@ export function lineCode(spaceId: string, name: string): string {
   return spaceCodes(spaces, { length: 2 }).get(spaceId) ?? "";
 }
 
-export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
+export function SpaceHeader({ space, place, status, facts, onRetry }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const shellText = messages.shell.spaceHeader;
   const format = new Intl.NumberFormat(localeTag);
@@ -76,28 +74,11 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
               {shellText.retry}
             </HubButton>
           ))}
-          {menu !== undefined && menu.items.length > 0 && (
-            <HubMenu
-              label={menu.label}
-              items={menu.items}
-              trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={15} /> }}
-            />
-          )}
         </div>
       </div>
       <div data-scope="space-header" data-part="id"
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-id"
       >
-        <span
-          data-scope="space-header"
-          data-part="code"
-          aria-hidden="true"
-          data-user-text=""
-          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-code"
-        >
-          {lineCode(space.id, space.name)}
-          <SpaceImageLayer spaceId={space.id} />
-        </span>
         <div data-scope="space-header" data-part="text"
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-text"
         >

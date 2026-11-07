@@ -1305,6 +1305,14 @@
   padding: var(--hub-space-6) var(--hub-space-4) var(--hub-space-3);
 }
 
+/* A Space with no picture of its own shows its initials over the band's art: the look's soft
+ * accent sits on the raised surface, never alone, so the mark is no faint ghost on a picture
+ * (test 0.0.1 #160). */
+.hub-scope-spaces-dashboard.hub-part-identity > .hub-scope-avatar.hub-part-root[data-source="initials"] {
+  background: linear-gradient(var(--hub-accent-soft), var(--hub-accent-soft)), var(--hub-surface-raised);
+  text-shadow: none;
+}
+
 /* A Space's name is one line (UI polish pass); the ink room keeps accents above and below whole. */
 .hub-scope-spaces-dashboard.hub-part-identity h2 {
   min-inline-size: 0;

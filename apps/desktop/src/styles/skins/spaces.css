@@ -2828,11 +2828,13 @@
   }
 }
 
-/* The Space's cover (test 0.0.1 #143): its picture, or the look's art of its place, across the top
- * of the header with the look's radius; the name and the counts under it as before, and the
- * header's buttons over its top-right corner, each on a soft chip that keeps it readable on any
- * picture. In the skins layer, after every look's own header geometry. Night Transit, Pixel City and Relay draw a cover in their own header and hide this one;
- * the small picture tile beside the name gives way to the cover. */
+/* The Space's cover (test 0.0.1 #143, #159), as Pixel City's place header draws it: the Space's
+ * picture, or the look's art of its place picked by the Space id, fills the top of the header in
+ * the look's frame; the name and the member line sit on it at its bottom-left over a soft scrim
+ * that keeps them readable on any picture, and the Space menu and Invite sit inside its top-right
+ * corner. Night Transit, Pixel City and Relay draw this cover in their own header and hide this
+ * one; the small picture tile beside the name gives way to it. In the skins layer, after every
+ * look's own header geometry. */
 .hub-scope-space-nav.hub-part-cover {
   position: absolute;
   inset-block-start: var(--space-cover-inset);
@@ -2845,17 +2847,77 @@
   background-size: cover;
 }
 
-.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *) {
-  --space-cover-inset: var(--hub-space-2);
-  --space-cover-h: 96px;
-  padding-block-start: calc(var(--space-cover-inset) + var(--space-cover-h) + var(--hub-space-3));
+/* The scrim: darker where the text is, clear at the top; never a black band. */
+.hub-scope-space-nav.hub-part-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgb(0 0 0 / 0.66) 0%, rgb(0 0 0 / 0.42) 45%,
+    rgb(0 0 0 / 0) 80%);
+  pointer-events: none;
 }
 
-.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
-  > .hub-scope-space-nav.hub-part-actions {
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *) {
+  --space-cover-inset: var(--hub-space-2);
+  --space-cover-h: 132px;
+  display: block;
+  block-size: auto;
+  min-block-size: calc(var(--space-cover-h) + 2 * var(--space-cover-inset));
+  padding: 0;
+}
+
+/* The name and the member line, on the cover's bottom-left. */
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *) > .hub-scope-space-header.hub-part-root {
   position: absolute;
-  inset-block-start: calc(var(--space-cover-inset) + var(--hub-space-1-5));
-  inset-inline-end: calc(var(--space-cover-inset) + var(--hub-space-1-5));
+  inset-block: auto calc(var(--space-cover-inset) + var(--hub-space-2-5));
+  inset-inline: calc(var(--space-cover-inset) + var(--hub-space-3));
+  z-index: var(--hub-layer-local-raised);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hub-space-0-5);
+  margin: 0;
+  padding: 0;
+  color: var(--hub-text-on-art);
+  text-shadow: var(--hub-text-on-art-shadow);
+}
+
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+  > .hub-scope-space-header.hub-part-root > * {
+  grid-area: auto;
+  min-inline-size: 0;
+  margin: 0;
+  color: inherit;
+}
+
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+  > .hub-scope-space-header.hub-part-root :is(.hub-part-title, .hub-part-name, .hub-part-meta,
+    .hub-part-facts, .hub-part-members, .hub-part-online, .hub-part-here, .hub-part-syncing,
+    .hub-part-sep, .hub-part-status) {
+  color: var(--hub-text-on-art);
+}
+
+/* On the cover the name and the member line are the Space's; its code line stays off it. */
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+  > .hub-scope-space-header.hub-part-root > .hub-part-place {
+  display: none;
+}
+
+/* Relay's cover is its own place card: the small picture tile beside the name gives way. */
+.hub-exp-relay .hub-scope-space-nav.hub-part-header .hub-scope-space-header.hub-part-icon {
+  display: none;
+}
+
+/* The Space menu and Invite, inside the cover's top-right, each on a soft chip. */
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *) > .hub-scope-space-nav.hub-part-actions {
+  position: absolute;
+  inset-block-start: calc(var(--space-cover-inset) + var(--hub-space-2));
+  inset-inline-end: calc(var(--space-cover-inset) + var(--hub-space-2));
   z-index: var(--hub-layer-local-raised);
   display: flex;
   gap: var(--hub-space-1);
@@ -2863,15 +2925,22 @@
   padding: 0;
 }
 
-.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
-  > .hub-scope-space-nav.hub-part-actions > * {
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *) > .hub-scope-space-nav.hub-part-actions > * {
   grid-area: auto;
-  border-radius: var(--hub-radius-control);
-  background: color-mix(in srgb, var(--hub-surface-raised) 78%, transparent);
-  color: var(--hub-text-primary);
 }
 
-.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+.hub-scope-space-nav.hub-part-header.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
+  > .hub-scope-space-nav.hub-part-actions .hub-scope-icon-button.hub-part-root {
+  border-radius: var(--hub-radius-control);
+  /* The look's scrim over a fixed shade: a light look's thin scrim alone fades on a bright picture. */
+  background: linear-gradient(rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.45)), var(--hub-surface-scrim);
+  color: var(--hub-text-on-art);
+}
+
+.hub-scope-space-nav.hub-part-header:has(> .hub-part-cover):not(
+    :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) *)
   :is(.hub-scope-space-header.hub-part-code, .hub-scope-space-header.hub-part-icon) {
   display: none;
 }
@@ -2880,9 +2949,11 @@
   display: none;
 }
 
-/* Threshold's place art is ink on ink: its cover is the look's stipple under a hairline, the
- * Space's picture over it; the name takes the tile's row beside the menu. */
+/* Threshold's place art is ink on ink: its cover is the look's stipple under a hairline, with
+ * the Space's own mark (the dock's) in its middle and the picture over both when there is one. */
 .hub-exp-terminal .hub-scope-space-nav.hub-part-cover {
+  display: grid;
+  place-items: center;
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
 }
 
@@ -2893,7 +2964,54 @@
   background: var(--terminal-stipple-fill);
 }
 
-.hub-exp-terminal .hub-scope-space-nav.hub-part-header:has(> .hub-part-cover)
-  .hub-scope-space-header.hub-part-name {
-  grid-column: 1;
+.hub-scope-space-nav.hub-part-cover-mark {
+  display: none;
+}
+
+.hub-exp-terminal .hub-scope-space-nav.hub-part-cover-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  place-self: start center;
+  inline-size: var(--hub-space-12);
+  block-size: var(--hub-space-12);
+  margin-block-start: var(--hub-space-4);
+}
+
+/* Pixel City folds its plate into the same cover: the plate a little higher, the member line on
+ * the place under it in the art's ink, the small picture tile left out. */
+.hub-exp-pixel .hub-scope-space-header.hub-part-root {
+  position: relative;
+}
+
+.hub-exp-pixel .hub-scope-space-header.hub-part-plate {
+  bottom: 34px;
+}
+
+.hub-exp-pixel .hub-scope-space-header.hub-part-plate .hub-scope-space-header.hub-part-icon {
+  display: none;
+}
+
+.hub-exp-pixel .hub-scope-space-header.hub-part-meta {
+  position: absolute;
+  inset-inline-start: 14px;
+  inset-block-start: calc(136px - 30px);
+  max-inline-size: calc(100% - 28px);
+  min-height: 0;
+  padding: 2px 8px;
+  color: var(--pixel-plate-ink);
+  background: var(--pixel-cream);
+  box-shadow: var(--hub-shadow-skins-shell-pixel-6);
+}
+
+.hub-exp-pixel .hub-scope-space-header.hub-part-meta b {
+  color: inherit;
+}
+
+/* Aperture's refresh line is a sign over the name on the cover, taking no room while calm. */
+.hub-exp-lens .hub-scope-space-nav.hub-part-header:has(> .hub-part-cover)
+  > .hub-scope-space-header.hub-part-root > .hub-part-status {
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-start: 0;
 }
