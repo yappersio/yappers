@@ -39,6 +39,7 @@ function render(
   share: Partial<LiveShare> = {},
   locale: "en" | "tr" = "en",
   showPreview = true,
+  collapsed = false,
 ): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -47,6 +48,8 @@ function render(
         nameOf={(accountId) => NAMES[accountId] ?? accountId}
         previewLabel="Preview of what you share"
         showPreview={showPreview}
+        collapsed={collapsed}
+        onToggleCollapsed={() => {}}
         onStop={() => {}}
         onChangeSource={() => {}}
         onQuality={() => {}}
@@ -86,6 +89,37 @@ describe("ShareLiveView", () => {
     expect(html).toContain('data-scope="share-preview"');
     expect(html).toMatch(/<video[^>]*\bmuted\b/u);
     expect(html).toContain("data-empty");
+  });
+
+  it("folds to one compact row with the live dot, the count, Stop and the way back", () => {
+    const html = render({}, "en", true, true);
+    expect(html).toContain('data-collapsed=""');
+    expect(hasPart(html, "share-live", "compact")).toBe(true);
+    expect(hasPart(html, "share-live", "expanded")).toBe(false);
+    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(words(html)).toContain("Sharing");
+    expect(byRole(html, "img", "Who is watching: Nobody is watching yet")).not.toBeNull();
+    expect(byRole(html, "button", STOP)).not.toBeNull();
+    expect(byRole(html, "button", "Show share details")).not.toBeNull();
+    expect(byRole(html, "button", CHANGE_SOURCE)).toBeNull();
+    expect(hasPart(html, "share-live", "preview")).toBe(false);
+    expect(words(html)).not.toContain("fps");
+  });
+
+  it("unfolds to the whole card with the chevron that folds it again", () => {
+    const html = render();
+    expect(hasPart(html, "share-live", "expanded")).toBe(true);
+    expect(hasPart(html, "share-live", "compact")).toBe(false);
+    expect(byRole(html, "button", "Hide share details")).not.toBeNull();
+    expect(byRole(html, "button", CHANGE_SOURCE)).not.toBeNull();
+    expect(byRole(html, "button", STOP)).not.toBeNull();
+  });
+
+  it("writes the folded row in Turkish", () => {
+    const html = render({}, "tr", true, true);
+    expect(words(html)).toContain("Payla\u015f\u0131l\u0131yor");
+    expect(byRole(html, "button", "Payla\u015f\u0131m ayr\u0131nt\u0131lar\u0131n\u0131 g\u00f6ster")).not.toBeNull();
+    expect(byRole(html, "button", "Ekran payla\u015f\u0131m\u0131n\u0131 durdur")).not.toBeNull();
   });
 
   it("shows no preview where Rust captures natively, and the facts take the room", () => {

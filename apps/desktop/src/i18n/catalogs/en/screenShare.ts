@@ -21,6 +21,9 @@ export const screenShareMessages = {
   qualityLabel: "Stream quality",
   qualityHint: "Changes apply live; the stream keeps running.",
   previewLabel: "Preview of what you share",
+  sharing: "Sharing",
+  showShareDetails: "Show share details",
+  hideShareDetails: "Hide share details",
   watchingShort: (count: number) => `${count} watching`,
   watchingCount: (count: number) =>
     count === 0

@@ -424,15 +424,97 @@
   color: var(--_fg);
 }
 
-.hub-scope-share-live.hub-part-root > .hub-scope-button.hub-part-root,
+/* Folded (#208): one compact row, the panel's width back to the channel list. */
+.hub-scope-share-live.hub-part-root[data-collapsed] {
+  padding: var(--hub-space-1);
+}
+
+.hub-scope-share-live.hub-part-compact {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+  min-block-size: var(--hub-control-sm);
+}
+
+.hub-scope-share-live.hub-part-compact > .hub-part-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.hub-scope-share-live.hub-part-compact-title {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--_fg);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-overflow: ellipsis;
+  text-transform: var(--hub-type-caption-case);
+  white-space: nowrap;
+}
+
+/* The count keeps the row's end; the row's own ShareViewers says just the number. */
+.hub-scope-share-live.hub-part-compact > .hub-part-viewers {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 0;
+}
+
+.hub-scope-share-live.hub-part-viewers[data-compact] {
+  cursor: default;
+}
+
+.hub-scope-share-live.hub-part-compact > [data-share-part="stop"],
+.hub-scope-share-live.hub-part-compact > [data-share-part="expand"] {
+  flex: none;
+}
+
+/*
+ * Folded or unfolded, only the card's content moves: the new state fades and lifts into place
+ * while the panel takes its height in one layout pass. No height is ever transitioned (#208).
+ */
+.hub-scope-share-live.hub-part-compact,
+.hub-scope-share-live.hub-part-expanded {
+  animation: hub-share-live-enter var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-scope-share-live.hub-part-expanded {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+@keyframes hub-share-live-enter {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--hub-space-1)));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.hub-scope-share-live.hub-part-expanded > .hub-scope-button.hub-part-root,
 .hub-scope-share-live.hub-part-actions > .hub-scope-button.hub-part-root {
   min-block-size: var(--_h);
   block-size: var(--_h);
 }
 
-.hub-scope-share-live.hub-part-root > [data-share-part="stop"] {
+.hub-scope-share-live.hub-part-expanded > [data-share-part="stop"] {
   inline-size: 100%;
   justify-content: center;
+}
+
+/* Quality and the fold chevron share the row's end. */
+.hub-scope-share-live.hub-part-actions-end {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  margin-inline-start: auto;
 }
 
 .hub-scope-share-live.hub-part-status {
@@ -855,7 +937,9 @@
 /* ------------------------------------------------------------------------
  * Reduced motion and forced colours.
  */
-:root[data-hub-motion="reduced"] .hub-scope-live-badge.hub-part-dot {
+:root[data-hub-motion="reduced"] .hub-scope-live-badge.hub-part-dot,
+:root[data-hub-motion="reduced"] .hub-scope-share-live.hub-part-compact,
+:root[data-hub-motion="reduced"] .hub-scope-share-live.hub-part-expanded {
   animation: none;
 }
 

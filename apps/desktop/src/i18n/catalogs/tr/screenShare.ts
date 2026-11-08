@@ -15,6 +15,9 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   qualityLabel: "Yayın kalitesi",
   qualityHint: "Değişiklik canlı uygulanır; yayın sürer.",
   previewLabel: "Paylaştığının önizlemesi",
+  sharing: "Paylaşılıyor",
+  showShareDetails: "Paylaşım ayrıntılarını göster",
+  hideShareDetails: "Paylaşım ayrıntılarını gizle",
   watchingShort: (count: number) => `${count} izliyor`,
   watchingCount: (count: number) =>
     count === 0

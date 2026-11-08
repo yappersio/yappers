@@ -37,6 +37,7 @@ import {
   ScreenSharePanelSection,
   ShareScreenIconButton,
 } from "../calls/ScreenSharePanelSection";
+import { useLiveCardCollapsed } from "../screenShare/liveCardPreference";
 import { useShareScreenAvailable } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
@@ -221,6 +222,7 @@ function ConnectedVoicePanel({
   // so the channel list keeps its height in a call.
   const experience = useVoiceExperience();
   const shareAvailable = useShareScreenAvailable();
+  const liveCard = useLiveCardCollapsed();
   const dockedShare = getThemePack(experience).voiceSharePlacement === "controls" && shareAvailable;
   return (
     <ScopedVoicePanel
@@ -255,6 +257,8 @@ function ConnectedVoicePanel({
             voicePart="panel-share"
             canShare={pending !== "join" && canStream}
             description={shareDescription}
+            onSharingPress={liveCard.toggle}
+            sharingDetailsShown={!liveCard.collapsed}
           />
         ) : null}</>
       }

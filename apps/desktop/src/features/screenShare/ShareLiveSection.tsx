@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { MonitorUp, SlidersHorizontal, Square, Volume2 } from "lucide-react";
+import { ChevronDown, ChevronUp, MonitorUp, SlidersHorizontal, Square, Volume2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -8,7 +8,7 @@ import {
   type StreamPeer,
 } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
@@ -18,6 +18,7 @@ import { ShareLocalPreview } from "./ShareLocalPreview";
 import { ShareViewers } from "./ShareViewers";
 import type { PresetCapability } from "./capabilityProbe";
 import { offeredPresets } from "./goLiveModel";
+import { useLiveCardCollapsed } from "./liveCardPreference";
 import { changeShareQuality, changeShareSound, changeShareSource, stopShare } from "./shareActions";
 import type { ShareControllerState } from "./shareController";
 import { useScreenShareCapabilities, useShareHealthCause, useShareState } from "./useScreenShare";
@@ -124,6 +125,11 @@ function QualityPopoverBody({
  * and Stop across the card's foot. Change source opens the picker again and the stream goes on;
  * a cancelled picker changes nothing. While the source, the quality or the sound is changing, and
  * once the share is stopping, the controls wait.
+ *
+ * Folded (#208), the card is one compact row: the live dot, "Sharing", who watches, Stop and the
+ * chevron that unfolds it. The fold is this device's own choice (`liveCardPreference.ts`), shared
+ * with the voice panel's docked Share button; only the card's content fades and slides, never its
+ * height.
  */
 export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string }) {
   const { messages } = useI18n();
@@ -131,12 +137,15 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
   const share = useShareState();
   const native = useScreenShareCapabilities()?.native === true;
   const healthCause = useShareHealthCause();
+  const card = useLiveCardCollapsed();
   return (
     <ShareLiveView
       share={share}
       healthCause={healthCause}
       nameOf={nameOf}
       showPreview={!native}
+      collapsed={card.collapsed}
+      onToggleCollapsed={card.toggle}
       onStop={() => void stopShare()}
       onChangeSource={() => void changeShareSource()}
       onQuality={(quality) => void changeShareQuality(quality)}
@@ -153,6 +162,8 @@ export function ShareLiveView({
   healthCause,
   previewLabel,
   showPreview = true,
+  collapsed = false,
+  onToggleCollapsed,
   onStop,
   onChangeSource,
   onQuality,
@@ -175,6 +186,9 @@ export function ShareLiveView({
   previewLabel: string;
   /** `false` where Rust captures natively (macOS): the page holds no stream to preview. */
   showPreview?: boolean;
+  /** Folded to the compact row; the choice is this device's (`liveCardPreference.ts`). */
+  collapsed?: boolean;
+  onToggleCollapsed(): void;
   onStop(): void;
   onChangeSource(): void;
   onQuality(quality: ShareQuality): void;
@@ -185,11 +199,15 @@ export function ShareLiveView({
   const stopping = share.phase === "stopping";
   const held = share.changing || stopping;
   const viewers: readonly StreamPeer[] = share.viewers;
-  // The badge says it all ("You're live"), over the preview's corner; screen readers hear it when
-  // the share starts.
   const status = (
     <span data-scope="share-live" data-part="status" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-status">
       <LiveBadge name="" label={text.youAreLive} mode="static" size="md" healthCause={healthCause} />
+    </span>
+  );
+  // The folded row's dot: the same sign at its smallest, without the badge's word.
+  const compactStatus = (
+    <span data-scope="share-live" data-part="status" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-status">
+      <LiveBadge name="" label={text.youAreLive} mode="static" size="sm" compact healthCause={healthCause} />
     </span>
   );
   return (
@@ -197,71 +215,112 @@ export function ShareLiveView({
       data-scope="share-live"
       data-part="root"
       data-state={share.phase}
+      data-collapsed={collapsed ? "" : undefined}
       aria-label={text.panelLabel} className="hub-has-scope hub-scope-share-live hub-has-part hub-part-root"
     >
-      <div
-        data-scope="share-live"
-        data-part="body"
-        data-preview={showPreview ? undefined : "none"}
-        className="hub-has-scope hub-scope-share-live hub-has-part hub-part-body"
-      >
-        {showPreview && (
-          <div data-scope="share-live" data-part="preview" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-preview">
-            <ShareLocalPreview stream={share.preview} label={previewLabel} />
-            {status}
-          </div>
-        )}
-        <div data-scope="share-live" data-part="facts" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-facts">
-          {!showPreview && status}
-          {share.quality !== null && (
-            <p data-scope="share-live" data-part="quality-line" data-type="meta" data-numeric="" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-quality-line">
-              {text.qualitySummary(
-                text.resolutionName(share.quality.resolution),
-                share.quality.frameRate,
-              )}
-            </p>
-          )}
-          <ShareViewers viewers={viewers} nameOf={nameOf} />
-        </div>
-      </div>
-      <div data-scope="share-live" data-part="actions" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions">
-        <HubButton
-          variant="ghost"
-          size="sm"
-          icon={<MonitorUp size={16} aria-hidden="true" />}
-          data-share-part="change-source"
-          aria-label={text.changeSourceLabel}
-          disabled={held}
-          onClick={onChangeSource}
-        >
-          {text.changeSource}
-        </HubButton>
-        <QualityPopover quality={share.quality} changing={held} onChange={onQuality} />
-      </div>
-      {share.soundAvailable && (
-        <div data-scope="share-live" data-part="sound" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-sound">
-          <HubSwitch
-            checked={share.sound}
-            disabled={held}
-            label={<>
-              <Volume2 size={16} aria-hidden="true" />
-              <span data-type="button">{text.includeSound}</span>
-            </>}
-            onCheckedChange={onSound}
+      {collapsed ? (
+        <div data-scope="share-live" data-part="compact" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-compact">
+          {compactStatus}
+          <span data-scope="share-live" data-part="compact-title" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-compact-title">
+            {text.sharing}
+          </span>
+          <ShareViewers viewers={viewers} nameOf={nameOf} compact />
+          <HubIconButton
+            size="sm"
+            tone="danger"
+            data-share-part="stop"
+            label={text.stopLabel}
+            aria-busy={stopping || undefined}
+            disabled={stopping}
+            icon={<Square size={16} aria-hidden="true" />}
+            onClick={onStop}
+          />
+          <HubIconButton
+            size="sm"
+            data-share-part="expand"
+            label={text.showShareDetails}
+            aria-expanded={false}
+            icon={<ChevronDown size={16} aria-hidden="true" />}
+            onClick={onToggleCollapsed}
           />
         </div>
+      ) : (
+        <div data-scope="share-live" data-part="expanded" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-expanded">
+          <div
+            data-scope="share-live"
+            data-part="body"
+            data-preview={showPreview ? undefined : "none"}
+            className="hub-has-scope hub-scope-share-live hub-has-part hub-part-body"
+          >
+            {showPreview && (
+              <div data-scope="share-live" data-part="preview" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-preview">
+                <ShareLocalPreview stream={share.preview} label={previewLabel} />
+                {status}
+              </div>
+            )}
+            <div data-scope="share-live" data-part="facts" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-facts">
+              {!showPreview && status}
+              {share.quality !== null && (
+                <p data-scope="share-live" data-part="quality-line" data-type="meta" data-numeric="" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-quality-line">
+                  {text.qualitySummary(
+                    text.resolutionName(share.quality.resolution),
+                    share.quality.frameRate,
+                  )}
+                </p>
+              )}
+              <ShareViewers viewers={viewers} nameOf={nameOf} />
+            </div>
+          </div>
+          <div data-scope="share-live" data-part="actions" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions">
+            <HubButton
+              variant="ghost"
+              size="sm"
+              icon={<MonitorUp size={16} aria-hidden="true" />}
+              data-share-part="change-source"
+              aria-label={text.changeSourceLabel}
+              disabled={held}
+              onClick={onChangeSource}
+            >
+              {text.changeSource}
+            </HubButton>
+            <div data-scope="share-live" data-part="actions-end" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions-end">
+              <QualityPopover quality={share.quality} changing={held} onChange={onQuality} />
+              <HubIconButton
+                size="sm"
+                data-share-part="collapse"
+                label={text.hideShareDetails}
+                aria-expanded
+                icon={<ChevronUp size={16} aria-hidden="true" />}
+                onClick={onToggleCollapsed}
+              />
+            </div>
+          </div>
+          {share.soundAvailable && (
+            <div data-scope="share-live" data-part="sound" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-sound">
+              <HubSwitch
+                checked={share.sound}
+                disabled={held}
+                label={<>
+                  <Volume2 size={16} aria-hidden="true" />
+                  <span data-type="button">{text.includeSound}</span>
+                </>}
+                onCheckedChange={onSound}
+              />
+            </div>
+          )}
+          <HubButton
+            variant="danger"
+            size="sm"
+            icon={<Square size={16} aria-hidden="true" />}
+            data-share-part="stop"
+            aria-label={text.stopLabel}
+            state={stopping ? "busy" : "idle"}
+            onClick={onStop}
+          >
+            {text.stop}
+          </HubButton>
+        </div>
       )}
-      <HubButton
-        variant="danger"
-        size="sm"
-        icon={<Square size={16} aria-hidden="true" />}
-        data-share-part="stop"
-        aria-label={text.stopLabel}
-        state={stopping ? "busy" : "idle"}
-        onClick={onStop}
-      >
-        {text.stop}
-      </HubButton>
     </section>
   );
 }
