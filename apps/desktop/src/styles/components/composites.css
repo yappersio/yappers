@@ -481,25 +481,10 @@ button.hub-scope-message-group.hub-part-author:hover {
   opacity: 1;
 }
 
-/* The hover unit (#54, #141): a group's header belongs to its first message. That row's fill and
- * highlight reach up over the header (`--hub-message-lead`, the first row's offset in the group,
- * which HubMessageGroup reads), so hovering the header or the message lights one band with the
- * row's own edges and radius; a follow-up message lights only its own row. */
+/* The hover band stays around the message row itself (#203): the author header keeps its own
+ * ground, so a hover never lights a tall band across the group's header and first message. */
 .hub-scope-message-group.hub-part-group {
   isolation: isolate;
-}
-
-.hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before,
-.hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::after {
-  inset-block-start: calc(-1 * var(--hub-message-lead, 0px));
-}
-
-.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
-    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
-  )
-  > .hub-part-rows
-  > .hub-scope-message-row.hub-part-row:first-child::before {
-  opacity: 1;
 }
 
 .hub-scope-message-row.hub-part-row[data-highlighted]::after {
