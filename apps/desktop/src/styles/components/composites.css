@@ -448,7 +448,10 @@ button.hub-scope-message-group.hub-part-author:hover {
   grid-template-columns: var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
   column-gap: var(--hub-message-gap, var(--hub-layout-msg-gap));
   align-items: start;
-  padding: var(--hub-space-0-5) var(--hub-message-pad-inline, var(--hub-space-4));
+  /* Follow-ups sit one line apart plus 2 px (test 0.0.1 #203): the line height carries the
+   * rhythm, and only author groups keep a clear gap. */
+  padding-block: var(--hub-space-px);
+  padding-inline: var(--hub-message-pad-inline, var(--hub-space-4));
   isolation: isolate;
 }
 
@@ -481,10 +484,18 @@ button.hub-scope-message-group.hub-part-author:hover {
   opacity: 1;
 }
 
-/* The hover band stays around the message row itself (#203): the author header keeps its own
- * ground, so a hover never lights a tall band across the group's header and first message. */
+/* A group's first row carries the author header in its hover band (#141, #203): the band reaches
+ * up over the header by one line of the message font (capped, so an emoji-only row cannot cover a
+ * neighbour), and keeps the row's own edges and radius. The band is therefore one tight rectangle
+ * for header and first message, while a follow-up lights only its own row; the header sits above
+ * the fill, so its text stays readable. */
 .hub-scope-message-group.hub-part-group {
   isolation: isolate;
+}
+
+.hub-scope-message-group.hub-part-rows
+  > .hub-scope-message-row.hub-part-row:first-child::before {
+  inset-block-start: calc(-1 * min(1lh, var(--hub-space-6)));
 }
 
 .hub-scope-message-row.hub-part-row[data-highlighted]::after {

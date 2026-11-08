@@ -177,7 +177,8 @@
     letter-spacing: var(--hub-type-nav-item-tracking);
   }
 
-  /* .msgs: rows 2 px 64 px 2 px 76 px, the avatar at 22, the status at the row's end */
+  /* .msgs: rows 64 px 22 px (the shared 1 px block rhythm), the avatar at 22, the status at the
+     row's end */
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 38 px, the text 16 after it */
     &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
@@ -225,10 +226,6 @@
       block-size: 38px;
     }
 
-    .hub-scope-message-group.hub-part-header {
-      margin-block-end: 1px;
-    }
-
     /* .role--org: sign caps in terracotta */
     .hub-scope-message-group.hub-part-role {
       align-self: center;
@@ -244,7 +241,7 @@
 
     .hub-scope-message-row.hub-part-row {
       grid-template-columns: var(--hub-message-avatar) minmax(0, 1fr);
-      padding: 2px 64px 2px 22px;
+      padding-inline: 64px 22px;
     }
 
 
@@ -652,7 +649,7 @@
       --space-skeleton-gap: 12px;
     }
 
-    /* .log: 0 20 4 14; rows 5 12 5 8 on a radius 10 */
+    /* .log: 0 20 4 14; rows 12 px 8 px on a radius 10 (the shared 1 px block rhythm) */
     .hub-scope-timeline.hub-part-root {
       --hub-timeline-pad-inline: 14px;
     }
@@ -733,18 +730,13 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding: 0 12px 0 8px;
+      padding-inline: 12px 8px;
       border-radius: var(--hub-radius-lg);
     }
 
     .hub-scope-message-row.hub-part-row::before,
     .hub-scope-message-row.hub-part-row::after {
       border-radius: inherit;
-    }
-
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 3px;
     }
 
     .hub-scope-message-row.hub-part-body {
@@ -1196,7 +1188,8 @@
       text-transform: uppercase;
     }
 
-    /* .m: the text column's rows, margin 0 -10, padding 2 10, radius 8, at most 700 wide */
+    /* .m: the text column's rows, margin 0 -10, padding 10 inline (the shared 1 px block
+       rhythm), radius 8, at most 700 wide */
     .hub-scope-message-group.hub-part-rows {
       margin-inline: 40px -10px;
     }
@@ -1205,7 +1198,7 @@
       grid-template-columns: minmax(0, 1fr);
       column-gap: 0;
       max-inline-size: 700px;
-      padding: 2px 10px;
+      padding-inline: 10px;
       border-radius: var(--hub-radius-sm);
     }
 
@@ -1662,18 +1655,13 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding: 0 12px;
+      padding-inline: 12px;
       border-radius: var(--hub-radius-md);
     }
 
     .hub-scope-message-row.hub-part-row::before,
     .hub-scope-message-row.hub-part-row::after {
       border-radius: var(--horizon-radius-message, var(--hub-radius-lg));
-    }
-
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 2px;
     }
 
     .hub-scope-message-row.hub-part-body {
@@ -2136,12 +2124,7 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding: 0 32px 0 24px;
-    }
-
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 2px;
+      padding-inline: 32px 24px;
     }
 
     .hub-scope-message-row.hub-part-body {
@@ -2644,14 +2627,7 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    .hub-scope-message-row.hub-part-row {
-      padding-block: 0;
-    }
 
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 2px;
-    }
 
     .hub-scope-message-row.hub-part-body {
       max-inline-size: 640px;
