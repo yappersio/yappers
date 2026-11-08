@@ -21,6 +21,12 @@
   :root[data-mobile-runtime] .mobile-settings-row-label p { margin: 4px 0 0; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .mobile-settings-row-control { display: flex; justify-content: flex-end; min-inline-size: 0; max-inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-settings-row[data-row-stacked] > .mobile-settings-row-control { display: block; }
+  /* m22: a stacked row's value takes the row's whole width; the account ID then sits under its
+     label instead of shrinking to its own content. */
+  :root[data-mobile-runtime] .mobile-settings-row[data-row-stacked] > .mobile-settings-row-control > .hub-scope-copy-field.hub-part-root {
+    inline-size: 100%;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
   @media (width < 360px) {
     :root[data-mobile-runtime] .mobile-settings-row:not([data-row-stacked]) { display: flex; flex-wrap: wrap; justify-content: flex-end; }
     /* The label's one line decides the wrap; it never grows past the row. */
