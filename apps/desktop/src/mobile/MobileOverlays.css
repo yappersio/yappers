@@ -99,4 +99,47 @@
     transform: translate(var(--toast-drag, 0px), var(--_enter-y)) scale(var(--_enter-s));
   }
   :root[data-mobile-runtime] .hub-scope-toast.hub-part-root[data-behind] > * { opacity: 1; }
+
+  /* m57: an action toast stacks on the phone: the icon, its title and the close key on the first
+     line, the body across the full width, and the action below it with the whole row to press. */
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--hub-space-2-5);
+    row-gap: var(--hub-space-1-5);
+    min-block-size: 0;
+    padding: var(--hub-space-3);
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-icon {
+    order: 1;
+    padding-block-start: var(--hub-space-0-5);
+  }
+  /* The text host holds the title and the body; let both join the toast's own flex line. */
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-text {
+    display: contents;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-text > .hub-part-title {
+    order: 2;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    padding-block-start: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-text > .hub-part-description {
+    order: 4;
+    flex: 1 0 100%;
+    padding-block-start: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-close {
+    order: 3;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-action {
+    order: 5;
+    flex: 1 0 100%;
+    align-self: stretch;
+    block-size: auto;
+    min-block-size: var(--hub-control-sm);
+    padding-block: var(--hub-space-1-5);
+    text-align: end;
+  }
 }
