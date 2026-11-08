@@ -105,6 +105,8 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
   const spacesList = path === productRoutePaths.spaces;
   const peopleRoot = path === productRoutePaths.people;
   const settingsRoot = path === productRoutePaths.settings;
+  // m56: the inbox bell belongs to the main tabs, never to Settings or its Profile page.
+  const inSettings = settingsRoot || path.startsWith(`${productRoutePaths.settings}/`);
   // The four tabs' own roots (Telegram-like): no Back, the bottom navigation shown, the logo leading the app bar,
   // then the tab's left-aligned title and its own search and "+" (MobileTabHeader), the same bar on every tab.
   const tab: MobileTab | null = messagesList ? "messages" : spacesList ? "spaces" : peopleRoot ? "people" : settingsRoot ? "settings" : null;
@@ -262,7 +264,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
                 data-mobile-action="right" onClick={() => drawer.setSide("right")} />
             )}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
-            {!dmOpen && !headerSearch?.open && <MobileInboxBell />}
+            {!dmOpen && !headerSearch?.open && !inSettings && <MobileInboxBell />}
           </header>
           <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
