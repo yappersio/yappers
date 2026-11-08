@@ -159,7 +159,13 @@ function renderBlock(
         <p key={key} dir="auto" data-scope="message-markup" data-part="paragraph"
           className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-paragraph"
         >
-          {renderInline(block.children, environment, key)}
+          {block.children.length > 0 && (
+            <span data-scope="message-markup" data-part="text" dir="auto"
+              className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-text"
+            >
+              {renderInline(block.children, environment, key)}
+            </span>
+          )}
           {trailing}
         </p>
       );
