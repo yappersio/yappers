@@ -1613,6 +1613,7 @@
   border-radius: var(--hub-radius-avatar);
   background: currentColor;
 }
+.hub-scope-stepper.hub-part-labels { display: none; }
 .hub-scope-stepper.hub-part-step[data-state="upcoming"] .hub-part-marker { background: var(--hub-line-strong); }
 
 /* VisuallyHidden / LiveRegion (6.45) */
