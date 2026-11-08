@@ -129,6 +129,7 @@ export function ChatList({ accountId, contacts, active = null }: {
       {pinned && <Pin size={12} aria-label={copy.pin} />}
       {mute && <BellOff size={12} aria-label={copy.muted} />}
     </>;
+    const hasFlags = pinned || mute, hasMeta = hasFlags || row.updatedAt !== null;
     const badge = unread > 0 ? <HubBadge kind="count" tone={mute ? "neutral" : "accent"} emphasis="solid"
       value={unread > 99 ? "99+" : `${count.format(unread)}${row.partial ? "+" : ""}`} />
       : row.partial ? <HubBadge kind="dot" tone="neutral" /> : null;
@@ -139,7 +140,7 @@ export function ChatList({ accountId, contacts, active = null }: {
         <span className="mobile-list-copy">
           <span className="mobile-list-name-line">
             <span className="mobile-list-name" data-user-text="" dir="auto">{row.name}</span>
-            <span className="group-row-meta">{flags}{stamp}</span>
+            {hasMeta && <span className="group-row-meta">{flags}{stamp}</span>}
           </span>
           {(second || badge) && <span className="mobile-list-status-line">
             <span className="mobile-list-secondary" dir="auto">{second}</span>
@@ -157,7 +158,7 @@ export function ChatList({ accountId, contacts, active = null }: {
           <span className="chat-row-line">
             <span data-scope="messages-nav" data-part="name" data-user-text="" dir="auto"
               className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">{row.name}</span>
-            <span className="chat-row-marks">{flags}</span>
+            {hasFlags && <span className="chat-row-marks">{flags}</span>}
             <span className="chat-row-time" data-type="meta">{stamp}</span>
           </span>
           <span className="chat-row-line">
