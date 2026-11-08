@@ -406,12 +406,15 @@ export function ScopedVoicePanel({
           <p data-scope="voice-panel" data-part="state" data-state={state} role="status"
             className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-state"
           >
-            <AudioLines aria-hidden="true" size={15} />
-            {state === "joining"
-              ? text.joining
-              : state === "no_audio"
-                ? text.connectedNoAudio
-                : text.connected}
+            <button type="button" aria-label={text.openStage(place)} onClick={onOpenStage}
+              className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-title-button">
+              <AudioLines aria-hidden="true" size={15} />
+              {state === "joining"
+                ? text.joining
+                : state === "no_audio"
+                  ? text.connectedNoAudio
+                  : text.connected}
+            </button>
           </p>
           <div
             data-scope="voice-panel"

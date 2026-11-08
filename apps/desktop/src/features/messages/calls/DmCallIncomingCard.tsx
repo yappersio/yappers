@@ -1,7 +1,9 @@
 import { Phone, PhoneOff, Video } from "lucide-react";
 import { useEffect } from "react";
+import { useNavigate } from "react-router";
 import "../../../mobile/MobileCalls.css";
 
+import { buildConversationRoute, productLocationState } from "../../../app/router/routeDescriptors";
 import type { DmCall } from "../../../bridge/dmCallsBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
@@ -30,6 +32,7 @@ export function DmCallIncomingHost({ accountId }: { accountId: string }) {
 
 function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: DmCall }) {
   const { messages } = useI18n();
+  const navigate = useNavigate();
   const name = usePeerName(ring.peerAccountId);
   const pending = useDmCallStore((state) => state.pending);
   const voiceChannel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
@@ -56,7 +59,12 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
       video={ring.video}
       leaves={voiceChannel === null ? null : { channelName, stopsStream: sharing }}
       pending={pending}
-      onAccept={() => void acceptDmCall(dmCallStore, ring.callId, ring.video)}
+      onAccept={() => {
+        void navigate(buildConversationRoute(ring.peerAccountId), {
+          state: productLocationState(accountId),
+        });
+        void acceptDmCall(dmCallStore, ring.callId, ring.video);
+      }}
       onDecline={() => void declineDmCall(dmCallStore, ring.callId)}
     />
   );

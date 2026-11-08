@@ -75,11 +75,12 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
     const captured = currentSessions.getSnapshot(); setBusy(true);
     try {
       if (join) {
+        // Accepting lands on the conversation at once; the call stage catches up when it joins.
+        void navigate(`/messages/groups/${group.groupId}`,
+          { state: productLocationState(accountId) });
         const joined = await joinGroupConversationCall(group, withCamera);
         if (!captured?.current()) return;
         if (!joined) { void toast.show({ tone: "warning", title: copy.failed }); return; }
-        void navigate(`/messages/groups/${group.groupId}`,
-          { state: productLocationState(accountId) });
       } else await declineGroupCall(group.groupId);
       refreshGroups();
     } catch {

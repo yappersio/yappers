@@ -193,8 +193,11 @@ export function DmCallPanel({
           <p data-scope="voice-panel" data-part="state" data-state={state} role="status"
             className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-state"
           >
-            <AudioLines aria-hidden="true" size={15} />
-            {stateText}
+            <button type="button" aria-label={text.openConversation(peerName)} onClick={onOpenConversation}
+              className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-title-button">
+              <AudioLines aria-hidden="true" size={15} />
+              {stateText}
+            </button>
           </p>
           <div
             data-scope="voice-panel"
