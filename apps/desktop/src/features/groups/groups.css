@@ -27,13 +27,14 @@
   .hub-scope-messages-nav .chat-row-line { display: flex; align-items: center; gap: var(--hub-space-2); min-inline-size: 0; }
   .hub-scope-messages-nav .chat-row-line:first-child { align-items: baseline; }
   .hub-scope-messages-nav .chat-row-line > .hub-scope-messages-nav { flex: 1; }
-  .hub-scope-messages-nav .chat-row-line > :is(.chat-row-time, .chat-row-marks) { min-inline-size: var(--hub-control-sm); transition: opacity var(--hub-motion-micro) linear; }
+  .hub-scope-messages-nav .chat-row-line > :is(.chat-row-time, .chat-row-marks, .chat-row-badge) { min-inline-size: var(--hub-control-sm); transition: opacity var(--hub-motion-micro) linear; }
   .chat-row-time { color: var(--hub-text-tertiary); text-align: end; font-variant-numeric: tabular-nums; }
-  .chat-row-marks { display: flex; align-items: center; justify-content: end; gap: var(--hub-space-1); color: var(--hub-text-tertiary); }
+  .chat-row-marks { display: flex; align-items: center; align-self: center; justify-content: end; gap: var(--hub-space-1); color: var(--hub-text-tertiary); }
+  .chat-row-badge { display: flex; align-items: center; align-self: center; justify-content: end; }
   .chat-row-more { position: absolute; inset-block: 0; inset-inline-end: var(--hub-space-2); display: grid; align-items: center; opacity: 0; pointer-events: none;
     transition: opacity var(--hub-motion-micro) linear; }
   .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) > .chat-row-more { opacity: 1; pointer-events: auto; }
-  .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) :is(.chat-row-time, .chat-row-marks) { opacity: 0; }
+  .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) :is(.chat-row-time, .chat-row-marks, .chat-row-badge) { opacity: 0; }
   /* The group avatar stack (#114): two or three members, or two and a "+N" frame, in the box a
      person's avatar takes; each later slot sits over the one before, parted by the presence ring's
      surface, so it reads the same over every look's row. */
