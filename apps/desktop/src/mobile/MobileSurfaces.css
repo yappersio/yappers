@@ -258,6 +258,10 @@
   :root:is(.hub-exp-horizon, .hub-exp-night, .hub-exp-relay)[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
     inset-inline-end: calc(48px + 2 * var(--hub-space-2));
   }
+  /* Night's keys keep the cover's 16 px corner offset, the Space menu last in the same row. */
+  :root.hub-exp-night[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
+    inset-inline-end: var(--hub-space-4);
+  }
   /* Relay's desktop plates were 26px apart; each mobile plate owns its full 48px hit box. */
   :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-top { inset-block-start: var(--hub-space-2); inset-inline: var(--hub-space-2); }
   :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions { inset-block-start: var(--hub-space-2); }

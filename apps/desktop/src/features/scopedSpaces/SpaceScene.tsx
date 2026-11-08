@@ -17,7 +17,7 @@
 
 import { canReportSpace, openReport } from "../reporting/reportStore";
 import {
-  ChevronDown, Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Network, Plus, Settings, UserPlus,
+  ChevronDown, Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Plus, Settings, UserPlus,
 } from "lucide-react";
 import {
   lazy,
@@ -79,7 +79,8 @@ import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
 import { ScopedMemberLooksProvider } from "./ScopedRoleName";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
-import { ScopedSpaceRelaysDialog } from "./ScopedSpaceRelayControls";
+import { SpaceRelaysTip } from "./ScopedSpaceRelayControls";
+import { scopedSpaceRelays } from "../../bridge/scopedRelayBridge";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
@@ -307,7 +308,18 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   // -- the side panel ---------------------------------------------------------
   const [panel, setPanel] = useState<ScenePanel>({ kind: "auto" });
-  const [relaysOpen, setRelaysOpen] = useState(false);
+  // The cover key is a read-only view of the Space's pinned relays; it exists only when the Space has
+  // some, so a plain member never sees a button that opens an empty list (#197).
+  const [spaceRelays, setSpaceRelays] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (canOpenSettings || !space?.isMember || space.archived || updateRequired) { setSpaceRelays(null); return; }
+    let current = true;
+    setSpaceRelays(null);
+    void scopedSpaceRelays(spaceId).then((value) => {
+      if (current) setSpaceRelays(value.relays);
+    }, () => { if (current) setSpaceRelays(null); });
+    return () => { current = false; };
+  }, [spaceId, canOpenSettings, space?.isMember, space?.archived, updateRequired]);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   // The search field is open for one channel; another channel starts closed.
@@ -747,9 +759,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             onClick={() => scopedJoinsStore.getState().openSheet(spaceId)}
           />
         )}
-        {!canOpenSettings && space?.isMember && !space.archived && !updateRequired && (
-          <HubIconButton label={text.relays.title} size="md" icon={<Network aria-hidden="true" />}
-            data-space-relays-view="" onClick={() => setRelaysOpen(true)} />
+        {!canOpenSettings && spaceRelays !== null && spaceRelays.length > 0 && (
+          <SpaceRelaysTip relays={spaceRelays} />
         )}
         {canInvite && (
           <HubIconButton
@@ -1026,8 +1037,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const settingsTarget = settingsChannelId === null ? undefined : channels.find((candidate) => candidate.channelId === settingsChannelId);
   const dialogs = (
     <>
-      <ScopedSpaceRelaysDialog spaceId={spaceId} spaceName={name} canEdit={false}
-        open={relaysOpen} onClose={() => setRelaysOpen(false)} />
       {settingsChannelId !== null && (
         <ScopedChannelSettingsPanel
           key={settingsChannelId}

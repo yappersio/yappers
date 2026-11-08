@@ -445,15 +445,14 @@
     text-transform: var(--hub-type-section-label-case);
   }
 
-  /* .spacecard__acts: glass buttons at the sign's top end, left of SpaceHeader's own Space
-     menu (its 28 px trigger plus their 4 px gap: spaces.css never reaches into the header's
-     other slots, so this button gives that one its room instead of sharing a container). */
+  /* .spacecard__acts: the keys at the sign's top-right, the Space menu last, all inside the
+     cover's 16 px corner offset (#197). */
   .hub-scope-space-nav.hub-part-actions {
     position: absolute;
-    inset-block-start: 10px;
-    inset-inline-end: 42px;
+    inset-block-start: var(--hub-space-4);
+    inset-inline-end: var(--hub-space-4);
     z-index: var(--hub-layer-local-overlay);
-    gap: 4px;
+    gap: var(--hub-space-1);
     padding: 0;
   }
 
@@ -2949,11 +2948,14 @@
   display: none;
 }
 
-/* Threshold's place art is ink on ink: its cover is the look's stipple under a hairline, with
- * the Space's own mark (the dock's) in its middle and the picture over both when there is one. */
+/* Threshold's cover is the same full-width laid-under-the-header art as every look (#196): its
+ * static checker weave sits over the picture, never a thumbnail in the middle of a dotted box. */
+.hub-scope-space-nav.hub-part-cover-mark,
+.hub-scope-space-nav.hub-part-cover-weave {
+  display: none;
+}
+
 .hub-exp-terminal .hub-scope-space-nav.hub-part-cover {
-  display: grid;
-  place-items: center;
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
 }
 
@@ -2964,18 +2966,14 @@
   background: var(--terminal-stipple-fill);
 }
 
-.hub-scope-space-nav.hub-part-cover-mark {
-  display: none;
-}
-
-.hub-exp-terminal .hub-scope-space-nav.hub-part-cover-mark {
-  position: relative;
-  display: grid;
-  place-items: center;
-  place-self: start center;
-  inline-size: var(--hub-space-12);
-  block-size: var(--hub-space-12);
-  margin-block-start: var(--hub-space-4);
+.hub-exp-terminal .hub-scope-space-nav.hub-part-cover-weave {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background-image: var(--terminal-checker);
+  background-size: var(--hub-space-1) var(--hub-space-1);
+  opacity: 0.22;
+  pointer-events: none;
 }
 
 /* Pixel City folds its plate into the same cover: the plate a little higher, the member line on
