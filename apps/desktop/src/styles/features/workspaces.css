@@ -4,7 +4,8 @@
   .workspace-stage.is-manipulating { user-select:none; }
   .workspace-stage.is-manipulating .workspace-window { pointer-events:none; }
   /* A window is one of the look's panels: its radius, its panel shadow and ring, its rim. Its frame
-     clips header, body and composer to that radius. */
+     clips header, body and composer to that radius. Every panel draws its complete frame on all four
+     sides; tiled neighbours keep at least a hairline gap, so both frames show at a shared edge. */
   .workspace-material,.workspace-window { position:absolute; top:0; left:0; transform-origin:0 0; box-sizing:border-box; border-radius:var(--hub-radius-panel); }
   .workspace-material { z-index:1; pointer-events:none; border:var(--hub-line-width,1px) solid var(--hub-line-subtle); background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel); }
   /* The live glass under the Canvas windows: only with the glass material, on a desktop, in the looks
@@ -99,20 +100,6 @@
   .workspace-desktop-only { margin:auto; color:var(--hub-text-secondary); font:var(--hub-type-body); }
   /* One header height per look, shared by every window and the nav's heading row, so their titles sit on one line. */
   .hub-exp-night,.hub-exp-pixel { --workspace-header-height:36px; }.hub-exp-horizon,.hub-exp-lens,.hub-exp-relay,.hub-exp-sky { --workspace-header-height:40px; }
-  /* Threshold: one collapsed grid of faint 1 px lines (#110). The Canvas draws the outer frame's top
-     and start; each tiled window draws its own end and bottom, so a seam between two windows is one
-     line. The focused window's full-contrast frame lies over its four lines, never beside them. */
-  .hub-exp-terminal .workspace-stage {
-    border-block-start:var(--hub-line-width) solid var(--hub-line-subtle);
-    border-inline-start:var(--hub-line-width) solid var(--hub-line-subtle); }
-  .hub-exp-terminal .workspace-material {
-    border:0; box-shadow:inset calc(-1 * var(--hub-line-width)) calc(-1 * var(--hub-line-width)) 0 0 var(--hub-line-subtle); }
-  .hub-exp-terminal .workspace-material:is(.is-floating,.is-moving) {
-    box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle), var(--hub-shadow-float); }
-  .hub-exp-terminal .workspace-material::before {
-    inset:calc(-1 * var(--hub-line-width)) 0 0 calc(-1 * var(--hub-line-width));
-    box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-text-primary); }
-  .hub-exp-terminal .workspace-material:is(.is-floating,.is-moving)::before { inset:0; }
   .hub-exp-pixel .workspace-material { backdrop-filter:none; border:var(--hub-line-width,1px) solid var(--hub-line-default); }
   .hub-exp-relay .workspace-material { backdrop-filter:none; --_line:var(--hub-line-default); border:var(--hub-line-width,1px) solid transparent; }
   /* Pixel City's and Relay's strong frame is their focus colour over the line (Relay's a cut ring,
