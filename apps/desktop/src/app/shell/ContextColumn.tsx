@@ -131,7 +131,7 @@ export function ContextColumn({ mode, title, titleName, host, shown, onShownChan
           // A Canvas window's own tools swap the panel in place rather than closing it.
           inside={(target) =>
             target instanceof Element && target.closest(
-              '[data-shell-part="context-toggle"], [data-scope="shell"][data-part="stage-header"] [data-scope="channel-header"], .workspace-window-actions',
+              '[data-shell-part="context-toggle"], [data-scope="shell"][data-part="stage-header"] [data-scope="channel-header"], [data-scope="messages-header"], .workspace-window-actions',
             ) !== null
           }
           // The content's own step back comes first; then Escape closes the sheet.

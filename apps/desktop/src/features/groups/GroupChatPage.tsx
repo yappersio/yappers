@@ -135,10 +135,13 @@ export function GroupChatPage({ accountId, contacts, localName }: {
   const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
   const subtitle = info ? copy.memberCount(memberCount) : copy.syncing;
   const header = <div className="group-chat-header">
-    {info ? <GroupPhoto info={info} size="lg" />
-      : <HubAvatar name={copy.groups} size="lg" icon={<Users />} />}
-    <button type="button" className="group-header-identity" disabled={!info} onClick={openDetails}>
-      <strong dir="auto">{title}</strong><span>{subtitle}</span>
+    <button type="button" className="group-header-identity" disabled={!info} onClick={openDetails}
+      aria-label={`${copy.info}: ${title}`}>
+      {info ? <GroupPhoto info={info} size="lg" />
+        : <HubAvatar name={copy.groups} size="lg" icon={<Users />} />}
+      <span className="group-header-copy">
+        <strong dir="auto">{title}</strong><span>{subtitle}</span>
+      </span>
     </button>{callButton}
   </div>;
   const naming = { localAccountId: accountId, localName, youLabel: copy.member, contacts,
