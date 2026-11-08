@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { inlineAttachmentKind } from "./inlineAttachmentPreview";
 import { useVisibleAttachment } from "./useVisibleAttachment";
 import { releaseImageUrl } from "./imagePreview";
+import { previewRetryDelay } from "./previewRetry";
 import { attachmentMetadataKey } from "../../files/attachmentSafety";
 
 /** The glyph's existing box is also the picture's box; an unsupported or failed image keeps its glyph. */
@@ -24,6 +25,10 @@ export function AttachmentThumbnail({ identity: sourceIdentity, fileName, mediaT
   const visible = useVisibleAttachment(root, observed, identity);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+  const retry = useRef({ key: "", index: 0 });
+  const retryKey = `${identity}:${available ? 1 : 0}`;
+  if (retry.current.key !== retryKey) retry.current = { key: retryKey, index: 0 };
   const loadRef = useRef(load);
   loadRef.current = load;
   const eligible = inlineAttachmentKind({ fileName, mediaType, sizeBytes }) === "image";
@@ -51,28 +56,49 @@ export function AttachmentThumbnail({ identity: sourceIdentity, fileName, mediaT
     let live = true;
     let settled = false;
     let held: string | null = null;
+    let retryTimer = 0;
     const mine = attempt.current;
+    const scheduleRetry = () => {
+      const delay = previewRetryDelay(retry.current.index);
+      if (delay === null) return false;
+      retry.current.index += 1;
+      retryTimer = window.setTimeout(() => {
+        if (live) setRetryTick((tick) => tick + 1);
+      }, delay);
+      return true;
+    };
     if (!attempt.current.started) {
       attempt.current.started = true;
-      attempt.current.result = loadRef.current(() => live).then((result) => {
-        if (result === null && live) mine.terminal = true;
-        return result;
-      }).catch(() => null);
+      attempt.current.result = loadRef.current(() => live).catch(() => null);
     }
     void attempt.current.result?.then((result) => {
+      if (!live) {
+        releaseImageUrl(result);
+        return;
+      }
+      if (result === null && !mine.terminal && eligible && available && scheduleRetry()) {
+        attempt.current = { identity, started: false, terminal: false, result: null };
+        return;
+      }
       settled = true;
-      if (live) { held = result; setUrl(result); }
-      else releaseImageUrl(result);
+      held = result;
+      if (result !== null) retry.current.index = 0;
+      setUrl(result);
+      if (result === null) {
+        mine.terminal = true;
+        setFailed(true);
+      }
     });
     return () => {
       live = false;
+      window.clearTimeout(retryTimer);
       releaseImageUrl(held);
       if (held?.startsWith("blob:")) setUrl(null);
       if ((!settled || held?.startsWith("blob:")) && attempt.current === mine && !mine.terminal) {
         attempt.current = { identity, started: false, terminal: false, result: null };
       }
     };
-  }, [visible, enabled, eligible, identity, available]);
+  }, [visible, enabled, eligible, identity, available, retryTick]);
   return (
     <span ref={root} data-scope="attachment-thumbnail" data-part="root" aria-hidden="true"
       className="hub-has-scope hub-scope-attachment-thumbnail hub-has-part hub-part-root"
