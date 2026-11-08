@@ -171,26 +171,21 @@
 }
 
 .hub-scope-voice-participant.hub-part-name > [data-truncate] {
-  min-width: 0;
+  flex: 1 1 auto;
+  min-inline-size: 10ch;
   overflow: hidden;
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.hub-scope-voice-participant.hub-part-name-first,
-.hub-scope-voice-participant.hub-part-you-tag,
-.hub-scope-voice-participant.hub-part-speaking-icon {
-  display: none;
+.hub-scope-voice-participant.hub-part-name > :not([data-truncate]) {
+  flex: none;
 }
 
-.hub-scope-voice-participant.hub-part-you {
-  flex: none;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
+.hub-scope-voice-participant.hub-part-name-first,
+.hub-scope-voice-participant.hub-part-speaking-icon {
+  display: none;
 }
 
 .hub-scope-voice-participant.hub-part-flags {
@@ -199,6 +194,15 @@
   align-items: center;
   gap: 4px;
   color: var(--hub-text-tertiary);
+}
+
+/* Every status glyph owns the same small slot at the row's end (#204); none borrows the name's
+ * width, and the live dot keeps its compact 16 px square. */
+.hub-scope-voice-participant.hub-part-flags
+  > :is(.hub-scope-live-badge, .hub-part-speaking-icon, .hub-part-flag) {
+  flex: none;
+  inline-size: var(--hub-space-4);
+  block-size: var(--hub-space-4);
 }
 
 .hub-scope-voice-participant.hub-part-speaking-icon {
@@ -1371,8 +1375,7 @@
 
   .hub-scope-voice-tile.hub-part-badge,
   .hub-scope-voice-tile.hub-part-you-tag,
-  .hub-scope-voice-tile.hub-part-name-you-tag,
-  .hub-scope-voice-participant.hub-part-you-tag {
+  .hub-scope-voice-tile.hub-part-name-you-tag {
     border: 1px solid CanvasText;
     background: Canvas;
     box-shadow: none;

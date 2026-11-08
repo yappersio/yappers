@@ -61,6 +61,21 @@ describe("LiveBadge", () => {
     expect(hasPart(html, "live-badge", "eye")).toBe(true);
   });
 
+  it("keeps only its dot in a compact row, with the words in the tooltip and accessible name", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <LiveBadge name="Aiko Tanaka" mode="watch" compact onWatch={() => {}} />
+      </I18nProvider>,
+    );
+    const button = byRole(html, "button", "Watch Aiko Tanaka's screen");
+    expect(button).not.toBeNull();
+    expect(button?.attrs["data-compact"]).toBe("");
+    expect(hasPart(html, "live-badge", "dot")).toBe(true);
+    expect(hasPart(html, "live-badge", "label")).toBe(false);
+    expect(html).not.toContain(">Live<");
+    expect(html).not.toContain(">Watch<");
+  });
+
   it("is written in Turkish when the app is", () => {
     const html = badge("watch", "tr");
     const name = "Aiko Tanaka ki\u015fisinin ekran\u0131n\u0131 izle";

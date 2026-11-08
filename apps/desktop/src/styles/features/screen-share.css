@@ -38,6 +38,32 @@
   padding: 3px var(--hub-space-2-5) 3px var(--hub-space-2);
 }
 
+/* A voice row's sign is the live dot alone (#204): the words stay in its accessible name and
+ * tooltip, so the name keeps the row's width. */
+.hub-scope-live-badge.hub-part-root[data-compact] {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-space-4);
+  block-size: var(--hub-space-4);
+  padding: 0;
+  gap: 0;
+  border-radius: var(--hub-radius-pill);
+  background: none;
+  box-shadow: none;
+  color: var(--hub-danger);
+}
+
+.hub-scope-live-badge.hub-part-root[data-compact] .hub-part-dot {
+  inline-size: 7px;
+  block-size: 7px;
+}
+
+.hub-scope-live-badge.hub-part-root[data-compact][data-mode="watch"]:is(:hover, :active) {
+  background: none;
+  color: var(--hub-danger);
+  transform: none;
+}
+
 .hub-scope-live-badge.hub-part-dot {
   inline-size: 6px;
   block-size: 6px;
@@ -154,10 +180,6 @@
 .hub-scope-voice-tile.hub-part-live {
   display: flex;
   justify-content: center;
-}
-
-.hub-scope-voice-participant.hub-part-flags > .hub-scope-live-badge {
-  margin-inline-end: var(--hub-space-1);
 }
 
 .hub-scope-voice-list-row.hub-part-name > .hub-scope-live-badge,

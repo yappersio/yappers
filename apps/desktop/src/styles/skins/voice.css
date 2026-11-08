@@ -412,22 +412,12 @@
 .hub-exp-night .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
 }
 
-.hub-exp-night .hub-scope-voice-participant.hub-part-name-full,
-.hub-exp-night .hub-scope-voice-participant.hub-part-you {
+.hub-exp-night .hub-scope-voice-participant.hub-part-name-full {
   display: none;
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-name-first {
   display: block;
-}
-
-.hub-exp-night .hub-scope-voice-participant.hub-part-you-tag {
-  display: block;
-  color: var(--night-text-lo);
-  font: var(--hub-type-badge);
-  font-stretch: var(--hub-type-badge-stretch);
-  letter-spacing: var(--hub-type-badge-tracking);
-  text-transform: var(--hub-type-badge-case);
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-flags {
@@ -985,14 +975,6 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-lens .hub-scope-voice-participant.hub-part-you {
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
-}
-
 .hub-exp-lens .hub-scope-voice-participant.hub-part-speaking-icon {
   display: grid;
 }
@@ -1424,13 +1406,6 @@
 
 .hub-exp-horizon .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
-}
-
-.hub-exp-horizon .hub-scope-voice-participant.hub-part-you {
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-participant.hub-part-flags {
@@ -2182,14 +2157,6 @@
 
 .hub-exp-relay .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
-}
-
-.hub-exp-relay .hub-scope-voice-participant.hub-part-you {
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-relay .hub-scope-voice-participant.hub-part-flags {

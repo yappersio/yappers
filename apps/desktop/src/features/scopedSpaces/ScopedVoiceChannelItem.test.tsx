@@ -163,6 +163,7 @@ describe("ScopedVoiceChannelItem", () => {
     );
     expect(names).toEqual(["Lena", "Mert", "You", "Aiko"]);
     expect(countRole(html, "listitem")).toBe(4);
+    expect(html).not.toContain("(you)");
   });
 
   // Test round 1, T12: right-click (or the Menu key) on a participant opens the person's menu.
@@ -228,7 +229,10 @@ describe("ScopedVoiceChannelItem", () => {
 
     it("wears the LIVE badge, one button to watch named for the person", () => {
       const html = render({ participants: everyone, connected: true, live: new Set([friendKey]) });
-      expect(byRole(html, "button", "Watch Mert's screen")).not.toBeNull();
+      const badge = byRole(html, "button", "Watch Mert's screen");
+      expect(badge).not.toBeNull();
+      expect(badge?.attrs["data-compact"]).toBe("");
+      expect(hasPart(html, "live-badge", "label")).toBe(false);
       expect(byRole(html, "button", "Watch Lena's screen")).toBeNull();
       expect(countRole(html, "button")).toBe(countRole(plain, "button") + 1);
     });

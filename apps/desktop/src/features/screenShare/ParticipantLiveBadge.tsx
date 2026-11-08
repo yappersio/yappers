@@ -21,6 +21,7 @@ export const ParticipantLiveBadge = memo(function ParticipantLiveBadge({
   own,
   blocked,
   size,
+  compact,
   onWatch,
 }: {
   accountId: string;
@@ -30,6 +31,7 @@ export const ParticipantLiveBadge = memo(function ParticipantLiveBadge({
   own: boolean;
   blocked: boolean;
   size: "sm" | "md";
+  compact?: boolean;
   onWatch?(): void;
 }) {
   const { messages } = useI18n();
@@ -44,6 +46,7 @@ export const ParticipantLiveBadge = memo(function ParticipantLiveBadge({
       mode={mode}
       healthCause={healthCause}
       size={size}
+      compact={compact}
       onWatch={onWatch}
     />
   );

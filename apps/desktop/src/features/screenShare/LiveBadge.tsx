@@ -22,6 +22,7 @@ export function LiveBadge({
   size = "sm",
   label,
   healthCause,
+  compact = false,
   onWatch,
 }: {
   name: string;
@@ -30,6 +31,8 @@ export function LiveBadge({
   /** The sign's accessible name where "<name> is live" does not fit (this device's own share). */
   label?: string;
   healthCause?: StreamHealthCause | null;
+  /** A row's small dot only; the words live in the tooltip and accessible name (test 0.0.1 #204). */
+  compact?: boolean;
   onWatch?(): void;
 }) {
   const { messages } = useI18n();
@@ -47,13 +50,14 @@ export function LiveBadge({
       className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-dot"
     />
   );
-  const parts = (
+  const healthDot = healthCause === undefined ? dot : (
+    <HubTooltip content={problem} disabled={problem === null} revealOnPress>
+      {dot}
+    </HubTooltip>
+  );
+  const parts = compact ? healthDot : (
     <>
-      {healthCause === undefined ? dot : (
-        <HubTooltip content={problem} disabled={problem === null} revealOnPress>
-          {dot}
-        </HubTooltip>
-      )}
+      {healthDot}
       <span data-scope="live-badge" data-part="label" aria-hidden="true"
         className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-label"
       >
@@ -69,6 +73,7 @@ export function LiveBadge({
         data-part="root"
         data-mode="static"
         data-size={size}
+        data-compact={compact ? "" : undefined}
         data-type="badge"
         role="img"
         aria-label={problem === null ? liveName : `${liveName}. ${problem}`}
@@ -86,17 +91,20 @@ export function LiveBadge({
         data-part="root"
         data-mode="watching"
         data-size={size}
+        data-compact={compact ? "" : undefined}
         data-type="badge"
         role="img"
         aria-label={problem === null ? text.watchingNow(name) : `${text.watchingNow(name)}. ${problem}`}
         className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-root"
       >
         {parts}
-        <span data-scope="live-badge" data-part="eye" aria-hidden="true"
-          className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-eye"
-        >
-          <Eye size={size === "sm" ? 11 : 13} />
-        </span>
+        {!compact && (
+          <span data-scope="live-badge" data-part="eye" aria-hidden="true"
+            className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-eye"
+          >
+            <Eye size={size === "sm" ? 11 : 13} />
+          </span>
+        )}
       </span>
     );
   }
@@ -109,6 +117,7 @@ export function LiveBadge({
         data-part="root"
         data-mode={mode}
         data-size={size}
+        data-compact={compact ? "" : undefined}
         data-type="badge"
         aria-label={text.watchLabel(name)}
         aria-busy={mode === "pending" || undefined}
@@ -121,11 +130,13 @@ export function LiveBadge({
         className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-root"
       >
         {parts}
-        <span data-scope="live-badge" data-part="action" aria-hidden="true"
-          className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-action"
-        >
-          {text.watch}
-        </span>
+        {!compact && (
+          <span data-scope="live-badge" data-part="action" aria-hidden="true"
+            className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-action"
+          >
+            {text.watch}
+          </span>
+        )}
       </button>
     </HubTooltip>
   );
