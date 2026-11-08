@@ -358,10 +358,6 @@
   cursor: pointer;
 }
 
-.hub-scope-voice-panel.hub-part-title-button > svg {
-  display: none;
-}
-
 .hub-scope-voice-panel.hub-part-state[data-state="no_audio"] {
   color: var(--hub-voice-panel-danger);
 }
