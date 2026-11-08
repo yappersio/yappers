@@ -1,4 +1,7 @@
 @layer hub.mobile {
+  /* A phone's toast stays above an open dialog: the invite flow reports its run there while the
+     dialog remains open (m43). */
+  :root[data-mobile-runtime] [data-hub-layer-root="toast"] { z-index: var(--hub-layer-transition); }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:focus { outline: none; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:has([data-pairing-sheet]) { inset: 0; block-size: var(--hub-mobile-viewport-height, 100dvh); box-sizing: border-box; display: flex; align-items: end; justify-content: stretch; overflow: hidden; padding: var(--hub-mobile-safe-top, 0px) 0 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-pairing-sheet] { margin: 0; border-radius: var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0; padding-block-end: var(--hub-mobile-safe-bottom, 0px); max-inline-size: none; }
@@ -99,6 +102,30 @@
     transform: translate(var(--toast-drag, 0px), var(--_enter-y)) scale(var(--_enter-s));
   }
   :root[data-mobile-runtime] .hub-scope-toast.hub-part-root[data-behind] > * { opacity: 1; }
+
+  /* m34: the invite code's card stacks on the phone, with the QR under the code, enlarged and
+     centred instead of a small tile at the card's start. */
+  :root[data-mobile-runtime] .hub-scope-invite-code.hub-part-card {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  :root[data-mobile-runtime] .hub-scope-invite-code.hub-part-main {
+    flex: none;
+    inline-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-invite-code .hub-scope-qr-frame.hub-part-root {
+    align-self: center;
+    inline-size: min(200px, 100%);
+  }
+  :root[data-mobile-runtime] .hub-scope-invite-code .hub-scope-qr-frame.hub-part-code {
+    inline-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-invite-code .hub-scope-qr-frame svg {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+  }
 
   /* m57: an action toast stacks on the phone: the icon, its title and the close key on the first
      line, the body across the full width, and the action below it with the whole row to press. */

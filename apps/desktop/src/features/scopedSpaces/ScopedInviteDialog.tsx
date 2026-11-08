@@ -2,7 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 
@@ -16,7 +18,7 @@ import {
   pickerAvailability,
   type InvitePerson,
 } from "./inviteCandidates";
-import type { InviteFlow, InviteFlowState } from "./inviteFlow";
+import { summarizeInvites, type InviteFlow, type InviteFlowState } from "./inviteFlow";
 import { pickerNote } from "./inviteNote";
 import {
   useInviteFlow,
@@ -112,6 +114,23 @@ export function ScopedInviteDialog({
   const friendsRoot = useRef<HTMLDivElement>(null);
   const sendingPane = useRef<HTMLDivElement>(null);
   const shownPhase = useRef(state.phase);
+  const shownFinish = useRef<string | null>(null);
+  // m43: a successful run reports as a toast; a failure or a person left out keeps its detailed
+  // line in the picker. A run that ended while the dialog was closed already had its toast.
+  useEffect(() => {
+    if (!isMobileRuntime()) return;
+    if (!state.finished) {
+      shownFinish.current = null;
+      return;
+    }
+    if (!open || state.carried || state.rows.length === 0) return;
+    const summary = summarizeInvites(state.rows, state.skipped);
+    if (summary.failed > 0 || state.skipped.length > 0) return;
+    const run = state.rows.map((row) => row.person.accountId).join("|");
+    if (shownFinish.current === run) return;
+    shownFinish.current = run;
+    toast.show({ tone: "positive", title: text.toastTitle(0), description: text.summary(summary) });
+  }, [open, state, text]);
   // The morph moves focus with it: to the friends list when the view comes back, to the view when
   // it takes over.
   useEffect(() => {
@@ -202,7 +221,7 @@ export function InviteDialogContent({
         candidates={candidates}
         chosen={state.chosen}
         availability={availability}
-        note={pickerNote(state, text)}
+        note={pickerNote(state, text, isMobileRuntime())}
         disabled={sending}
         onOtherTab={tabs.includes("link") ? () => setTab("link") : null}
         onToggle={(person: InvitePerson, ticked) =>
