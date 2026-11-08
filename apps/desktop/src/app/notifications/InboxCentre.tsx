@@ -9,6 +9,7 @@ import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { isRendered } from "../../shared/browser/isRendered";
 import { useI18n } from "../../i18n/I18nProvider";
 import { acknowledgeInbox, inboxStore } from "./inboxStore";
@@ -302,7 +303,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
         onScroll={() => setScrolled((scroll.current?.scrollTop ?? 0) > 0)}
       >
         {ordered.length === 0 ? (
-          <p className="inbox-empty">{text.empty}</p>
+          <HubEmptyState kind="nothing-needs-you" size="page" title={text.empty} />
         ) : (
           <div style={{ height: virtual.getTotalSize(), position: "relative", width: "100%" }}>
             {virtual.getVirtualItems().map((row) => {

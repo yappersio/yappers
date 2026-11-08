@@ -148,12 +148,10 @@
     color: var(--hub-accent);
   }
   .inbox-outcome { flex: none; }
-  .inbox-empty {
-    margin: auto;
-    padding: var(--hub-space-8) var(--hub-space-4);
-    text-align: center;
-    color: var(--hub-text-secondary);
-    font: var(--hub-type-body);
+  .inbox-scroll:has(> .hub-scope-empty-state.hub-part-root:only-child) {
+    display: grid;
+    align-content: safe center;
+    justify-items: center;
   }
   .inbox-save-error {
     margin: 0;
