@@ -103,30 +103,6 @@
   }
   :root[data-mobile-runtime] .hub-scope-toast.hub-part-root[data-behind] > * { opacity: 1; }
 
-  /* m34: the invite code's card stacks on the phone, with the QR under the code, enlarged and
-     centred instead of a small tile at the card's start. */
-  :root[data-mobile-runtime] .hub-scope-invite-code.hub-part-card {
-    flex-direction: column;
-    flex-wrap: nowrap;
-    align-items: center;
-  }
-  :root[data-mobile-runtime] .hub-scope-invite-code.hub-part-main {
-    flex: none;
-    inline-size: 100%;
-  }
-  :root[data-mobile-runtime] .hub-scope-invite-code .hub-scope-qr-frame.hub-part-root {
-    align-self: center;
-    inline-size: min(200px, 100%);
-  }
-  :root[data-mobile-runtime] .hub-scope-invite-code .hub-scope-qr-frame.hub-part-code {
-    inline-size: 100%;
-  }
-  :root[data-mobile-runtime] .hub-scope-invite-code .hub-scope-qr-frame svg {
-    display: block;
-    inline-size: 100%;
-    block-size: auto;
-  }
-
   /* m57: an action toast stacks on the phone: the icon, its title and the close key on the first
      line, the body across the full width, and the action below it with the whole row to press. */
   :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) {

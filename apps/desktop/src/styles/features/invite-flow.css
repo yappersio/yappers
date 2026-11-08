@@ -422,6 +422,34 @@
   min-width: 0;
 }
 
+/* m34: the code card stacks, with the QR under the code, enlarged and centred, instead of a
+ * small tile pinned to the card's end. */
+.hub-scope-invite-code.hub-part-card {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.hub-scope-invite-code.hub-part-main {
+  flex: none;
+  inline-size: 100%;
+}
+
+.hub-scope-invite-code .hub-scope-qr-frame.hub-part-root {
+  align-self: center;
+  inline-size: min(200px, 100%);
+}
+
+.hub-scope-invite-code .hub-scope-qr-frame.hub-part-code {
+  inline-size: 100%;
+}
+
+.hub-scope-invite-code .hub-scope-qr-frame svg {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+}
+
 .hub-scope-invite-code.hub-part-code {
   margin: 0;
   color: var(--hub-text-primary);
