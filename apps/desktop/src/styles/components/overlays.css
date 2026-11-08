@@ -1070,7 +1070,7 @@ header.hub-scope-sheet.hub-part-header {
   box-shadow: var(--hub-shadow-float);
   pointer-events: auto;
   transform-origin: 50% 100%;
-  transform: translate(var(--hub-toast-drag, 0px), calc(var(--hub-toast-y, 0px) + var(--_enter-y)))
+  transform: translate(var(--toast-drag, 0px), calc(var(--hub-toast-y, 0px) + var(--_enter-y)))
     scale(calc(var(--hub-toast-scale, 1) * var(--_enter-s)));
   touch-action: pan-y;
   transition:

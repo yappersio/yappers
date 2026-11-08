@@ -2846,13 +2846,17 @@
   background-size: cover;
 }
 
-/* The scrim: darker where the text is, clear at the top; never a black band. */
+/* The scrim: darker where the text and the top-right keys are, clear at the top; never a black
+ * band. Every look that puts text on its cover keeps this readable over its art (#196 review). */
 .hub-scope-space-nav.hub-part-cover::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(to top, rgb(0 0 0 / 0.66) 0%, rgb(0 0 0 / 0.42) 45%,
-    rgb(0 0 0 / 0) 80%);
+  background:
+    linear-gradient(to top, rgb(0 0 0 / 0.82) 0%, rgb(0 0 0 / 0.58) 42%,
+      rgb(0 0 0 / 0.12) 74%, rgb(0 0 0 / 0) 100%),
+    radial-gradient(ellipse at top right, rgb(0 0 0 / 0.55) 0%,
+      rgb(0 0 0 / 0.2) 34%, rgb(0 0 0 / 0) 62%);
   pointer-events: none;
 }
 
