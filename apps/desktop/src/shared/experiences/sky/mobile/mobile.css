@@ -41,6 +41,8 @@
     .mobile-home-code { border-radius:var(--mobile-radius-panel); background:var(--mobile-sky-paper); box-shadow:var(--sky-shadow-glass); }
     .mobile-home-notices:not(:empty) { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-panel); background:var(--hub-surface-reading-solid); box-shadow:var(--sky-shadow-glass); }
     .mobile-navigation-marker { border-radius:var(--mobile-radius-control); box-shadow:var(--hub-shadow-shared-experiences-sky-mobile-mobile-2); }
+    /* m53: the pip keeps clear room under the label inside the active pill. */
+    .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop { padding-block-end:var(--hub-space-3); }
     .mobile-sky-tab-pip { position:absolute; inset-block-end:3px; inset-inline-start:calc(50% - 2px); inline-size:4px; block-size:4px; border-radius:50%; background:var(--hub-accent); }
     .mobile-dock { background:var(--hub-surface-chrome-solid); }
     .mobile-dock-items { background-image:radial-gradient(circle,var(--hub-line-strong) 0 1px,transparent 1.5px); background-size:3px 10px; background-position:center; background-repeat:repeat-y; }
