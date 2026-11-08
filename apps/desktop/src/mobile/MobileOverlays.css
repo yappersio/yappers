@@ -72,4 +72,26 @@
   :root[data-mobile-runtime] .mobile-settings-group-rows { display: grid; gap: 16px; min-inline-size: 0; }
   /* Notices in a row of their own sit closer, as on desktop (#134). */
   :root[data-mobile-runtime] .mobile-settings-group-rows > .hub-scope-callout.hub-part-root + .hub-scope-callout.hub-part-root { margin-block-start: -8px; }
+
+  /* Toasts on the phone stack down from under the header, never over the bottom nav or composer
+     (m59). The deck enters from above; the collapsed desktop deck gives way to the full stack. */
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-viewport {
+    --_bottom: 0px;
+    inset-block-start: calc(var(--hub-mobile-safe-top, 0px) + var(--m-header-h, 60px) + var(--mobile-header-after-space, 0px) + var(--hub-space-2));
+    inset-block-end: auto;
+    inset-inline: var(--mobile-inset, var(--hub-space-4));
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: var(--hub-space-2);
+    inline-size: auto;
+    max-inline-size: none;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root {
+    --_travel: calc(-1 * var(--hub-space-3));
+    align-self: stretch;
+    transform-origin: 50% 0;
+    transform: translateY(var(--_enter-y)) scale(var(--_enter-s));
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root[data-behind] > * { opacity: 1; }
 }
