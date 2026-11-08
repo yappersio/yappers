@@ -21,8 +21,6 @@
   block-size: var(--hub-control-md);
   margin: 0;
   border-radius: var(--hub-radius-control);
-  background: linear-gradient(rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.45)), var(--hub-surface-scrim);
-  color: var(--hub-text-on-art);
   cursor: pointer;
 }
 .space-cover-relays.hub-scope-info-tip.hub-part-trigger > svg {
