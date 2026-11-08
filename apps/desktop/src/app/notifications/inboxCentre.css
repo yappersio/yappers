@@ -269,6 +269,11 @@
 }
 
 @layer hub.mobile {
+  /* #167: the bell joins the mobile header's other keys at the one header glyph size. */
+  .mobile-inbox-bell svg {
+    inline-size: var(--hub-icon-2xl);
+    block-size: var(--hub-icon-2xl);
+  }
   .mobile-inbox-bell .inbox-bell-glyph { position: relative; display: inline-flex; }
   .mobile-inbox-bell .inbox-unread-badge {
     position: absolute; inset-block-start: 0; inset-inline-end: 0;
