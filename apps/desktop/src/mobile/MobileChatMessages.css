@@ -24,23 +24,24 @@
   .mobile-chat-row:is([data-mobile-pressed], [data-actions-open], [data-highlighted]) { background: var(--hub-surface-pressed); }
   .mobile-chat-row .hub-scope-message-row.hub-part-body { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); min-inline-size: 0; overflow-wrap: anywhere; }
   .mobile-chat-row .hub-scope-message-markup.hub-part-paragraph { margin-block: 0; }
-  /* m54: the trailing meta keeps the last text line, like WhatsApp: the text takes the room the
-     meta leaves and wraps there; the meta never drops to a line of its own while the message has
-     text. A short message keeps the meta right after its text. */
-  .mobile-chat-row .hub-part-paragraph:has(> .hub-part-meta) {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: flex-end;
+  /* m54: only the last line leaves room for the trailing meta, like WhatsApp. An invisible copy
+     of the meta inside the text reserves exactly its width at the end, and the visible meta sits
+     at the paragraph's end-bottom; every earlier line keeps the full width. */
+  .mobile-chat-row .hub-part-paragraph:has(> .hub-part-meta-spacer) {
+    position: relative;
+    display: flow-root;
   }
-  .mobile-chat-row .hub-part-paragraph > .hub-part-text {
-    flex: 0 1 auto;
-    min-inline-size: 0;
+  .mobile-chat-row .hub-part-paragraph > .hub-part-meta-spacer {
+    float: inline-end;
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
   }
-  .mobile-chat-row .hub-part-paragraph > .hub-part-meta { flex: none; align-self: flex-end; }
-  .mobile-chat-row .hub-part-paragraph:has(> .hub-part-meta) > .hub-part-edited {
-    flex: none;
-    align-self: flex-end;
-    margin-inline-start: 4px;
+  .mobile-chat-row .hub-part-paragraph:has(> .hub-part-meta-spacer) > .hub-part-meta {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: 0;
+    margin-inline-start: 0;
   }
   .mobile-chat-row .hub-scope-message-row.hub-part-meta { display: inline-flex; vertical-align: baseline; margin-inline-start: 4px; inline-size: auto; block-size: auto; white-space: nowrap; }
   .mobile-inline-message-time { margin-inline-end: 4px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-tertiary); }

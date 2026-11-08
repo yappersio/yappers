@@ -12,9 +12,9 @@
 /* The text                                                                                     */
 
 /* The body keeps the row's line breaks (pre-wrap, set on the body); a paragraph is a block of them. */
-/* The text span carries its own `dir=auto`; a paragraph that wraps it (a flex line on the phone)
- * takes the span's direction, so an RTL message keeps its text and its trailing meta on the right
- * sides. */
+/* The text span carries its own `dir=auto`; a paragraph that positions the trailing meta at its
+ * inline end (the phone) takes the span's direction, so an RTL message keeps its text and its
+ * meta on the right sides. */
 .hub-scope-message-markup.hub-part-paragraph:has(> .hub-part-text:dir(rtl)) {
   direction: rtl;
 }

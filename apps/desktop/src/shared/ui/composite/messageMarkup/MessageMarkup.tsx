@@ -13,6 +13,7 @@
 
 import { Fragment, type ReactNode } from "react";
 import { EmojiText } from "../../EmojiGlyph";
+import { isMobileRuntime } from "../../../platform/mobileRuntime";
 
 import type { BlockNode, InlineNode, MarkupDocument } from "./markupTypes";
 import { MarkupCodeBlock } from "./MarkupCodeBlock";
@@ -164,6 +165,15 @@ function renderBlock(
               className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-text"
             >
               {renderInline(block.children, environment, key)}
+            </span>
+          )}
+          {trailing !== null && isMobileRuntime() && (
+            // m54: an invisible copy of the trailing meta reserves its width at the end of the
+            // text, so only the last line leaves room; the visible meta is positioned there.
+            <span aria-hidden="true" data-scope="message-markup" data-part="meta-spacer"
+              className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-meta-spacer"
+            >
+              {trailing}
             </span>
           )}
           {trailing}
