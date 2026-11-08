@@ -251,17 +251,18 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
               <div ref={mountHost(hosts.mobilePrimary ?? null)} className="mobile-header-primary" hidden={!primaryVisible} />
               <span className="mobile-title-fallback" hidden={primaryVisible} lang={featureTitleVisible ? featureTitle?.lang : undefined} data-user-text={featureTitleVisible && featureTitle?.userText ? "" : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : homeOpen ? messages.shell.routes.home : title}</span>
             </div>}
-            <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
+            {/* Page actions first, then the shell's own search and bell at the end (#m27). */}
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
-            {!dmOpen && !headerSearch?.open && <MobileInboxBell />}
             {/* A tab root has no details drawer of its own (People: a tap on a person opens their sheet). */}
-            {!dmOpen && !headerSearch?.open && !tabRoot && (
-              !page && contextLabel !== null && !suspended ? <HubIconButton
+            {!dmOpen && !headerSearch?.open && !tabRoot && !page && contextLabel !== null && !suspended && (
+              <HubIconButton
                 label={path.startsWith(`${productRoutePaths.spaces}/`)
                   ? copy.members : contextLabel}
-              icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
-              data-mobile-action="right" onClick={() => drawer.setSide("right")} />
-              : <span className="mobile-header-action-space" aria-hidden="true" />)}
+                icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
+                data-mobile-action="right" onClick={() => drawer.setSide("right")} />
+            )}
+            <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
+            {!dmOpen && !headerSearch?.open && <MobileInboxBell />}
           </header>
           <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />

@@ -72,14 +72,13 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
     if (value !== "" || (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) return;
     setOpen(false);
   }
-  if (!open) return <MobileHeaderTool leading>
-    <HubIconButton ref={trigger} label={label} icon={<Search size={24} />} aria-expanded={false} data-mobile-action="search"
-      onClick={expand} />
-  </MobileHeaderTool>;
-  return <MobileHeaderSearch open onClose={close}>
-    <div ref={field} className="mobile-tab-search" onBlur={blur}>
+  // The search always lives in the shell's one search slot, closed or open, so the page's own
+  // actions sit to its left and the bell stays pinned at the end (#m27).
+  return <MobileHeaderSearch open={open} onClose={close}>
+    {open ? <div ref={field} className="mobile-tab-search" onBlur={blur}>
       <HubSearchField value={value} onValueChange={onValueChange} label={label} placeholder={label} clearLabel={clearLabel}
         resultCountLabel={resultCountLabel} />
-    </div>
+    </div> : <HubIconButton ref={trigger} label={label} icon={<Search size={24} />} aria-expanded={false}
+      data-mobile-action="search" onClick={expand} />}
   </MobileHeaderSearch>;
 }

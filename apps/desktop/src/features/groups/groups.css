@@ -109,8 +109,7 @@
   /* On the phone a group's stack takes the list's avatar box. */
   :root[data-mobile-runtime] .mobile-list-row > .group-avatar-stack { --group-stack: var(--mobile-list-avatar-size); }
   .mobile-shell[data-platform="mobile"] .mobile-header { position: relative; }
-  .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button:last-child,
-  .mobile-shell[data-platform="mobile"] .mobile-header-action-space { margin-inline-start: auto; }
+  .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button:last-child { margin-inline-start: auto; }
 }
 @layer hub.mobile-skins {
   :root[data-mobile-runtime] .group-mode-choices .group-mode-choice { min-inline-size: 0; color: var(--hub-text-primary); }

@@ -10,7 +10,6 @@
     .mobile-sky-header-art::after { content:""; position:absolute; inset:0; background:var(--sky-world-grade); }
 
     .mobile-shell[data-platform="mobile"] .mobile-header-title {  display:flex; align-items:center; }
-    .mobile-shell[data-platform="mobile"] .mobile-header .mobile-header-action-space:empty { background:transparent; box-shadow:none; }
     .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-title { display:none; }
     .mobile-shell[data-platform="mobile"] .mobile-header-primary,
     .mobile-shell[data-platform="mobile"] .mobile-header-primary > [data-mobile-host] { block-size:var(--mobile-sky-lane); }
