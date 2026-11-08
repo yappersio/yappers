@@ -93,7 +93,6 @@
     letter-spacing: var(--hub-type-channel-title-tracking);
   }
 
-  .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root svg,
   .hub-scope-space-nav.hub-part-actions > .hub-scope-icon-button.hub-part-root svg {
     inline-size: 18px;
     block-size: 18px;
@@ -102,8 +101,7 @@
     order: 0;
   }
 
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-nav.hub-part-actions)
-    .hub-scope-icon-button.hub-part-root {
+  .hub-scope-space-nav.hub-part-actions .hub-scope-icon-button.hub-part-root {
     inline-size: 32px;
     block-size: 32px;
     border-radius: var(--hub-radius-control);
@@ -128,7 +126,6 @@
     justify-content: flex-start;
     gap: 8px;
     inline-size: 196px;
-    block-size: 34px;
     padding: 0 10px;
     border-radius: var(--hub-radius-md);
     background: var(--hub-field-bg);
@@ -623,8 +620,6 @@
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root,
   .hub-scope-space-search-field.hub-part-trigger {
-    inline-size: 32px;
-    block-size: 32px;
     border-radius: var(--hub-radius-md);
     color: var(--hub-text-secondary);
   }
@@ -632,12 +627,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--night-tool-on, var(--hub-action-ghost-bg-hover));
     color: var(--hub-text-primary);
-  }
-
-  /* .tbtn .ic: 18 px */
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-search-field.hub-part-trigger) svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   [data-chat-surface] {
@@ -1014,8 +1003,6 @@
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root,
   .hub-scope-space-search-field.hub-part-trigger {
-    inline-size: 34px;
-    block-size: 34px;
     border-radius: var(--hub-radius-control);
     color: var(--hub-text-secondary);
   }
@@ -1023,12 +1010,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--hub-action-idle-bg);
     color: var(--hub-text-primary);
-  }
-
-  /* .iconbtn: 18 px glyphs */
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-search-field.hub-part-trigger) svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   /* .hsep before the members toggle */
@@ -1417,17 +1398,11 @@
     justify-content: flex-start;
     gap: 8px;
     inline-size: 190px;
-    block-size: 34px;
     padding: 0 12px;
     border-radius: var(--hub-radius-pill);
     background: var(--hub-field-bg);
     box-shadow: var(--hub-shadow-skins-spaces-6);
     color: var(--hub-text-tertiary);
-  }
-
-  .hub-scope-space-search-field.hub-part-trigger > svg {
-    inline-size: 15px;
-    block-size: 15px;
   }
 
   .hub-scope-space-search-field.hub-part-placeholder {
@@ -1472,8 +1447,6 @@
 
   :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-nav.hub-part-actions)
     .hub-scope-icon-button.hub-part-root {
-    inline-size: 32px;
-    block-size: 32px;
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-secondary);
   }
@@ -1486,11 +1459,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--hub-surface-selected);
     color: var(--hub-text-primary);
-  }
-
-  .hub-scope-channel-header.hub-part-tool svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   /* .ch .lock: 13 px in text-3, 4 closer to the name */
@@ -1910,16 +1878,9 @@
   }
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root {
-    inline-size: 32px;
-    block-size: 32px;
     border-radius: 0;
     box-shadow: none;
     color: var(--hub-text-secondary);
-  }
-
-  .hub-scope-channel-header.hub-part-tool svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   /* .hbtn.on: a sky-100 plate framed in its own colour (not the pressed layer's ink ring) */
@@ -1950,18 +1911,12 @@
     justify-content: flex-start;
     gap: 8px;
     inline-size: 188px;
-    block-size: 30px;
     padding: 0 10px;
     border-radius: 0;
     background: var(--hub-surface-raised);
     box-shadow:
       var(--hub-shadow-skins-spaces-7);
     color: var(--hub-text-tertiary);
-  }
-
-  .hub-scope-space-search-field.hub-part-trigger > svg {
-    inline-size: 14px;
-    block-size: 14px;
   }
 
   .hub-scope-space-search-field.hub-part-placeholder {
@@ -2491,8 +2446,6 @@
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root,
   .hub-scope-space-search-field.hub-part-trigger {
-    inline-size: 34px;
-    block-size: 34px;
     border-radius: 0;
     color: var(--hub-text-secondary);
   }
@@ -2500,12 +2453,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--hub-accent-soft);
     color: var(--hub-accent);
-  }
-
-  /* .chh-tools: 17 px glyphs */
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-search-field.hub-part-trigger) svg {
-    inline-size: 17px;
-    block-size: 17px;
   }
 
   /* .chh-tools .sep before the peers toggle */
