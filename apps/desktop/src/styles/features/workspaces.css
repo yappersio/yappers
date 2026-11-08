@@ -148,9 +148,24 @@
   @supports not (content-visibility:hidden) {
     .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-nav:not([data-drawer]) { display:none; }
   }
-  /* Folded, the column leaves no rail: an invisible strip on the Canvas's left edge opens it when
-     the pointer rests there (#110). */
-  .workspace-column-edge { position:fixed; z-index:90; }
+  /* Folded, the column leaves no rail: a reveal button near the Canvas's left edge fades in as
+     the pointer comes within reach and opens it at once (#110, #206). The strip itself passes
+     the pointer through, so the windows under it keep their clicks. */
+  .workspace-column-edge { position:fixed; z-index:90; display:grid; align-items:center;
+    justify-items:start; padding-inline-start:var(--hub-space-2); pointer-events:none; }
+  .workspace-column-reveal {
+    pointer-events:none; opacity:0;
+    background:var(--hub-surface-overlay); box-shadow:var(--hub-shadow-raised);
+    transition:opacity var(--hub-motion-control) var(--hub-ease-standard);
+  }
+  .workspace-column-edge[data-near] .workspace-column-reveal,
+  .workspace-column-edge:focus-within .workspace-column-reveal {
+    pointer-events:auto; opacity:1;
+  }
+  /* Touch has no resting pointer: its way back is always visible. */
+  @media (hover:none), (pointer:coarse) {
+    .workspace-column-reveal { pointer-events:auto; opacity:1; }
+  }
   .workspace-route .workspace-window-body {
     --hub-layout-msg-avatar:24px;
     --hub-layout-msg-gap:9px;

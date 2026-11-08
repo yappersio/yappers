@@ -49,12 +49,14 @@ interface FormSession { kind: "rename" | "save"; anchor: HTMLElement | null; own
 export function WorkspaceRoute(props: Props) {
   const { locale, messages } = useI18n();
   const text = workspaceCopy[locale];
-  // The left column folds away for more room (#19, #110); the choice is this device's.
-  const column = useColumnDrawer();
-  const navCollapsed = column.collapsed;
-  useCollapseNavColumn(navCollapsed && !isMobileRuntime());
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
+  const hasWindows = Object.keys(workspace.windows).length > 0;
+  // The left column folds away for more room (#19, #110, #206); the choice belongs to this
+  // Canvas in the account's layout document, and a Canvas with no panels never folds.
+  const column = useColumnDrawer(workspace);
+  const navCollapsed = column.collapsed;
+  useCollapseNavColumn(navCollapsed && !isMobileRuntime());
   // Slots are reused across accounts. A deferred action owns this exact route visit,
   // not merely a workspace string that may exist again after a switch away and back.
   const mounted = useRef(true);
@@ -230,10 +232,11 @@ export function WorkspaceRoute(props: Props) {
     if (!isCurrentOwner(owner)) return;
     const current = activeWorkspace.current, id = current.focusedId;
     if (command === "openAuto" || command === "openHorizontal" || command === "openVertical") openPicker(document.activeElement instanceof HTMLElement ? document.activeElement : null, command === "openHorizontal" ? "horizontal" : command === "openVertical" ? "vertical" : "auto");
+    else if (command === "toggleNav") { if (navCollapsed) column.open(); else column.close(); }
     else if (id && command === "toggleFloating") toggleWindowFloating(id);
     else if (id && command === "promote") promote(id);
     else if (id && command === "closeWindow") closeWindow(id);
-  }, [openPicker, toggleWindowFloating, promote, closeWindow, isCurrentOwner, owner]);
+  }, [openPicker, toggleWindowFloating, promote, closeWindow, isCurrentOwner, owner, navCollapsed, column]);
   useWorkspaceShortcuts(props.accountId, onCommand, ready);
 
   function editSplit(split: SplitGeometry, delta: number) { const cut = Math.max(split.min, Math.min(split.max, split.cut + split.span * delta)); commit(resizeSplit(workspace, split.id, split.span ? cut / split.span : .5)); }
@@ -387,7 +390,7 @@ export function WorkspaceRoute(props: Props) {
   const parkedLabel = `${parkedItems.length} ${text.parked}`;
   const endArrange = arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
   return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
-    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} /></span></div>}>
+    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} />{hasWindows && <HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} />}</span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
         {/* The canvases as one scrolling strip right under the heading (#111, #122): each its number,
             the open one its name too; "+" pinned after it adds one; a canvas's own menu renames or
@@ -420,8 +423,15 @@ export function WorkspaceRoute(props: Props) {
     <main className="workspace-route" data-workspace-id={workspace.id} data-nav-collapsed={navCollapsed ? "" : undefined}
       onDoubleClick={event => { if (event.target === event.currentTarget || event.target === stage.current) openPicker(stage.current); }}
       onContextMenu={event => { if (event.target === event.currentTarget || event.target === stage.current) showMenu(undefined, event); }}>
-      {/* Folded away, the column leaves no rail: resting on the left edge opens it (#110). */}
-      {navCollapsed && createPortal(<div ref={column.edgeRef} className="workspace-column-edge" aria-hidden="true" {...column.edge} />, document.body)}
+      {/* Folded away, the column leaves no rail: a reveal button fades in near the left edge
+          (#110, #206). The zone itself passes the pointer through; the button opens at once. */}
+      {navCollapsed && createPortal(
+        <div ref={column.edgeRef} className="workspace-column-edge">
+          <HubIconButton className="workspace-column-reveal" size="md" label={text.showColumn}
+            icon={<PanelLeftOpen size={16} aria-hidden="true" />} onClick={column.open} />
+        </div>,
+        document.body,
+      )}
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
