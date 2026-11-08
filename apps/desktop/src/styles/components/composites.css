@@ -387,14 +387,16 @@
   align-items: baseline;
   gap: var(--hub-space-2);
   min-inline-size: 0;
-  /* The header is a hover target of its own (#141): the pointer over the name, role or time
-   * lights the first message's band below, so a group's header and first message read as one. */
-  pointer-events: auto;
+  /* The header passes the pointer through to the row and its toolbar below it; the name takes
+   * its own pointer for its tooltip and profile. Hovering the header still lights the band
+   * through the group's own hover (see below). */
+  pointer-events: none;
 }
 
 .hub-scope-message-group.hub-part-author {
   min-inline-size: 0;
   color: var(--hub-message-author);
+  pointer-events: auto;
 }
 
 /* The author's name and avatar open their profile: the pointer reaches them through the header's
@@ -498,10 +500,12 @@ button.hub-scope-message-group.hub-part-author:hover {
   inset-block-start: calc(-1 * min(1lh, var(--hub-space-6)));
 }
 
-/* Hovering or focusing the author line lights that same band (#141): the first row's extended
- * fill is the only rectangle, so header and first message stay tight; a follow-up still lights
- * only its own row. */
-.hub-scope-message-group.hub-part-group:has(> .hub-part-header:is(:hover, :focus-within))
+/* Hovering or focusing the group outside a follow-up lights that same band (#141): the header
+ * passes the pointer through, so group hover is what a header hover reaches; the first row's
+ * extended fill is the only rectangle, and a follow-up still lights only its own row. */
+.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
+    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
+  )
   > .hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before {
   opacity: 1;
 }
