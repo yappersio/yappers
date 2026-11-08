@@ -2752,21 +2752,21 @@
 
 /* #167: every channel-header key draws the same 16 px glyph with the same stroke and takes the
  * look's md hit area, in every look. The look's own icon colours and surfaces stay. */
-:root .hub-scope-channel-header.hub-part-actions .hub-scope-icon-button.hub-part-root {
+.hub-scope-channel-header.hub-part-actions .hub-scope-icon-button.hub-part-root {
   inline-size: var(--hub-control-md);
   block-size: var(--hub-control-md);
 }
-:root .hub-scope-channel-header.hub-part-actions .hub-scope-space-search-field.hub-part-trigger {
+.hub-scope-channel-header.hub-part-actions .hub-scope-space-search-field.hub-part-trigger {
   block-size: var(--hub-control-md);
   min-block-size: var(--hub-control-md);
 }
-:root .hub-scope-channel-header.hub-part-actions
+.hub-scope-channel-header.hub-part-actions
   :is(.hub-scope-icon-button.hub-part-root, .hub-scope-space-search-field.hub-part-trigger) svg {
   inline-size: var(--hub-icon-md);
   block-size: var(--hub-icon-md);
   stroke-width: var(--hub-icon-stroke, 2);
 }
-:root[data-mobile-runtime] .hub-scope-channel-header.hub-part-actions .hub-scope-button.hub-part-root svg {
+[data-mobile-runtime] .hub-scope-channel-header.hub-part-actions .hub-scope-button.hub-part-root svg {
   inline-size: var(--hub-icon-md);
   block-size: var(--hub-icon-md);
   stroke-width: var(--hub-icon-stroke, 2);
