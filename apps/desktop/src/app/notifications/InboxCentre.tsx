@@ -12,7 +12,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { isRendered } from "../../shared/browser/isRendered";
 import { useI18n } from "../../i18n/I18nProvider";
 import { acknowledgeInbox, inboxStore } from "./inboxStore";
-import { actionableInbox, inboxTimeGroup, inboxUnread } from "./inboxModel";
+import { inboxTimeGroup, inboxUnread, type InboxItem } from "./inboxModel";
 import { inboxKindEnabled } from "./inboxRegistry";
 import { inboxPreferencesStore } from "./inboxPreferences";
 import { inboxCopy } from "./inboxCopy";
@@ -32,7 +32,7 @@ import {
 import { notificationPreferencesStore } from "./notificationPreferences";
 import { resolveInboxActor } from "./inboxActor";
 import { inboxContexts } from "./inboxContext";
-import { nextInboxOrder } from "./inboxOrder";
+import { nextInboxOrder, inboxPageWindow, nextInboxPage } from "./inboxOrder";
 import { InboxRow } from "./InboxRow";
 import { useInboxActions } from "./useInboxActions";
 import "./inboxCentre.css";
@@ -40,6 +40,8 @@ import "./inboxCentre.css";
 const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
+/** m42: the panel opens on the newest page; the rest follows only when asked. */
+export const INBOX_PAGE_SIZE = 40;
 
 /** The bell, or the header menu holding it while the nav has no room for it. */
 function inboxOpener(origin: HTMLElement | null): HTMLElement | null {
@@ -151,14 +153,26 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   ));
   const members = useMemo(() => memberNamesFromEntries(memberEntries), [memberEntries]);
   const unknownActor = messages.notifications.toast.unknownActor;
-  const actors = useMemo(() => new Map(items.map((item) => {
+  const visible = useMemo(
+    () => items.filter((item) => inboxKindEnabled(item.kind, preferences)),
+    [items, preferences],
+  );
+  // Snapshot the newest order once per window; resolution never moves the row under a finger.
+  const sorted = useMemo(
+    () => [...visible].sort((a, b) => b.at - a.at),
+    [visible],
+  );
+  const [pageSize, setPageSize] = useState(INBOX_PAGE_SIZE);
+  const [loadOlder, setLoadOlder] = useState(false);
+  const page = useMemo(() => inboxPageWindow(sorted, pageSize), [sorted, pageSize]);
+  const actors = useMemo(() => new Map(page.rows.map((item) => {
     const actor = resolveInboxActor(item, contactsById, members);
     return [item.id, actor.name ? actor
       : { ...actor, name: unknownActor, unknown: actor.peer !== undefined }];
-  })), [items, contactsById, members, unknownActor]);
+  })), [page.rows, contactsById, members, unknownActor]);
   const contexts = useMemo(
-    () => inboxContexts(items, entries, conversations, accountId, showContent),
-    [items, entries, conversations, accountId, showContent],
+    () => inboxContexts(page.rows, entries, conversations, accountId, showContent),
+    [page.rows, entries, conversations, accountId, showContent],
   );
   const [now, setNow] = useState(Date.now);
   const { busy, jump, act, passwordPrompt } = useInboxActions(accountId, onNavigate);
@@ -170,28 +184,34 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
+  useEffect(() => {
+    setPageSize(INBOX_PAGE_SIZE);
+    setLoadOlder(false);
+  }, [accountId]);
   const ordered = useMemo(() => {
-    const visible = items.filter((item) => inboxKindEnabled(item.kind, preferences));
-    // Snapshot priority once per open list; resolution never moves the row under a finger.
-    const sorted = [...visible].sort(
-      (a, b) => Number(actionableInbox(b)) - Number(actionableInbox(a)) || b.at - a.at,
-    );
+    type Row =
+      | { type: "heading"; id: string; text: string }
+      | { type: "item"; id: string; item: InboxItem }
+      | { type: "more"; id: "more" };
     const ids = sorted.map((item) => item.id);
     stableOrder.current = nextInboxOrder(stableOrder.current, ids);
-    const index = new Map(visible.map((item) => [item.id, item]));
+    const index = new Map(sorted.map((item) => [item.id, item]));
+    const loaded = stableOrder.current
+      .slice(0, page.rows.length)
+      .map((id) => index.get(id)!);
     const groups = ["today", "earlier", "older"] as const;
-    return groups.flatMap((group) => {
-      const rows = stableOrder.current
-        .map((id) => index.get(id)!)
-        .filter((item) => inboxTimeGroup(item.at, now) === group);
-      return rows.length
+    const rows: Row[] = groups.flatMap((group) => {
+      const groupRows = loaded.filter((item) => inboxTimeGroup(item.at, now) === group);
+      return groupRows.length
         ? [
             { type: "heading" as const, id: group, text: text[group] },
-            ...rows.map((item) => ({ type: "item" as const, id: item.id, item })),
+            ...groupRows.map((item) => ({ type: "item" as const, id: item.id, item })),
           ]
         : [];
     });
-  }, [items, preferences, now, locale]);
+    if (page.more) rows.push({ type: "more", id: "more" });
+    return rows;
+  }, [sorted, page, now, locale]);
   const positions = useMemo(() => {
     const byId = new Map<string, number>();
     for (const entry of ordered) {
@@ -204,7 +224,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     getScrollElement: () => scroll.current,
     estimateSize: (index) => {
       const entry = ordered[index];
-      return entry?.type === "heading" ? 32 : 56;
+      return entry?.type === "heading" ? 32 : entry?.type === "more" ? 48 : 56;
     },
     getItemKey: (index) => `${ordered[index].type}:${ordered[index].id}`,
     overscan: 5,
@@ -212,6 +232,19 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     anchorTo: scrolled ? "end" : "start",
     followOnAppend: false,
   });
+  function loadMore() {
+    setLoadOlder(true);
+    setPageSize((size) => nextInboxPage(size, sorted.length, INBOX_PAGE_SIZE));
+  }
+  function onListScroll() {
+    const element = scroll.current;
+    if (element === null) return;
+    setScrolled(element.scrollTop > 0);
+    if (!loadOlder || !page.more) return;
+    // After the first ask, one more page follows each time the end is reached.
+    if (element.scrollHeight - element.scrollTop - element.clientHeight > 48) return;
+    setPageSize((size) => nextInboxPage(size, sorted.length, INBOX_PAGE_SIZE));
+  }
   useLayoutEffect(() => {
     if (!pendingFocus.current) return;
     const row = [
@@ -276,7 +309,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
         role="feed"
         aria-label={text.title}
         onKeyDown={keyboard}
-        onScroll={() => setScrolled((scroll.current?.scrollTop ?? 0) > 0)}
+        onScroll={onListScroll}
       >
         {ordered.length === 0 ? (
           <HubEmptyState kind="nothing-needs-you" size="page" title={text.empty} />
@@ -299,6 +332,12 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
                 >
                   {entry.type === "heading" ? (
                     <h3 className="inbox-group">{entry.text}</h3>
+                  ) : entry.type === "more" ? (
+                    <div className="inbox-more">
+                      <HubButton variant="quiet" size="sm" onClick={loadMore}>
+                        {text.allNotifications}
+                      </HubButton>
+                    </div>
                   ) : (
                     <InboxRow
                       item={entry.item}

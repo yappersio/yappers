@@ -12,6 +12,7 @@ export const inboxMessages = {
   today: "Bugün",
   earlier: "Önceki günler",
   older: "Daha eski",
+  allNotifications: "Tüm bildirimler",
   accept: "Kabul et",
   decline: "Reddet",
   approve: "Onayla",

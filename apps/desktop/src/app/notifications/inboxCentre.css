@@ -50,6 +50,12 @@
     letter-spacing: var(--hub-type-section-label-tracking);
     text-transform: var(--hub-type-section-label-case);
   }
+  /* m42: the quiet ask for older pages, at the end of the newest window. */
+  .inbox-more {
+    display: flex;
+    justify-content: center;
+    padding: var(--hub-space-2) var(--hub-space-3) var(--hub-space-3);
+  }
   .inbox-row {
     position: relative;
     display: grid;
@@ -296,5 +302,9 @@
   }
   :root[data-mobile-runtime] .inbox-toolbar {
     padding-inline-end: calc(var(--hub-space-4) - (var(--hub-space-12) - var(--hub-space-7)) / 2);
+  }
+  /* The quiet footer action keeps the phone's 48px hit area. */
+  :root[data-mobile-runtime] .inbox-more .hub-scope-button.hub-part-root {
+    min-block-size: 48px;
   }
 }
