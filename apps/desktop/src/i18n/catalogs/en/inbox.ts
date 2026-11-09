@@ -136,9 +136,7 @@ export const backupBuddyMessages = {
   addBack: "make them one too",
   tag: "Trusted",
   protected: (n: number) =>
-    n
-      ? `Your account is protected by ${n} ${n === 1 ? "friend" : "friends"}`
-      : "Let a friend protect your account too",
+    `Your account is protected by ${n} ${n === 1 ? "friend" : "friends"}`,
   nudge: "Back up with a friend",
   nudgeAction: "Set up",
   choose: "Choose a friend",

@@ -136,8 +136,7 @@ export const backupBuddyMessages = {
   note: "Seni güvenilir arkadaş olarak ekledi — ",
   addBack: "sen de ekle",
   tag: "Güvenilir",
-  protected: (n: number) =>
-    n ? `Hesabını ${n} arkadaş koruyor` : "Hesabını bir arkadaşın da korusun",
+  protected: (n: number) => `Hesabını ${n} arkadaş koruyor`,
   nudge: "Yedeğin güvende olsun",
   nudgeAction: "Başla",
   choose: "Arkadaş seç",

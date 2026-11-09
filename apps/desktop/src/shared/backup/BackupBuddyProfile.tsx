@@ -111,10 +111,13 @@ export function TrustedFriendTag({ peer, name }: { peer: string; name: string })
 export function BackupProtectionStatus() {
   const status = useStore(backupBuddyStore, (s) => s.status);
   const text = useBackupBuddyCopy();
+  const friends = protectingFriends(status);
+  // m52: the profile header keeps the fact only when it is true; the backup card owns the offer.
+  if (friends === 0) return null;
   return (
     <p className="backup-protection">
       <ShieldCheck size={16} aria-hidden="true" />
-      {text.protected(protectingFriends(status))}
+      {text.protected(friends)}
     </p>
   );
 }
