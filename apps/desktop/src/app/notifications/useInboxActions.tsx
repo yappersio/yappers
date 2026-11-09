@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { acceptContact, ignoreContact } from "../../bridge/contactsBridge";
+import { rememberContactProfile } from "../../features/people/knownContactProfiles";
 import { scopedApproveJoinRequest, scopedDenyJoinRequest } from "../../bridge/scopedJoinBridge";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import {
@@ -127,6 +128,13 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
       },
     });
     if (result.status !== "confirmed" || !alive.current) return;
+    if (!negative && source.type === "friend") {
+      const load = canonicalStore.getState().loadState;
+      const contact = load.kind === "ready" && load.snapshot.account.state === "ready"
+        ? load.snapshot.account.contacts.find((entry) => entry.accountId === source.peer)
+        : undefined;
+      if (contact !== undefined) rememberContactProfile(accountId, contact);
+    }
     setBusy(item.id);
     try {
       if (source.type === "friend") {

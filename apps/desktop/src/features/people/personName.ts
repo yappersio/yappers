@@ -13,6 +13,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { MessageCatalog } from "../../i18n/types";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
+import { knownContactProfile } from "./knownContactProfiles";
 
 export type MemberNameEntry = Extract<ScopedQueryEntry, {
   kind: "members" | "voiceParticipants";
@@ -81,8 +82,9 @@ export function contactKnownName(
   memberNames: ReadonlyMap<string, string>,
 ): string {
   const own = contact.profile?.displayName.trim() ?? "";
+  const known = knownContactProfile(contact.accountId)?.displayName.trim() ?? "";
   const member = memberNames.get(contact.accountId)?.trim() ?? "";
-  return contact.state === "accepted" ? own || member : member || own;
+  return contact.state === "accepted" ? own || known || member : member || own || known;
 }
 
 /** The name People shows, else the placeholder. */
@@ -94,9 +96,11 @@ export function contactDisplayName(
   return contactKnownName(contact, memberNames) || unnamedContactName(contact, messages);
 }
 
-/** A friend's own profile name, else the placeholder. */
+/** A friend's own profile name, else the last name this session knew, else the placeholder. */
 export function friendName(contact: ContactSnapshot, messages: MessageCatalog): string {
-  return contact.profile?.displayName.trim() || unnamedContactName(contact, messages);
+  return contact.profile?.displayName.trim()
+    || knownContactProfile(contact.accountId)?.displayName.trim()
+    || unnamedContactName(contact, messages);
 }
 
 /**
