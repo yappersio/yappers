@@ -3,16 +3,39 @@
  * avatar on every surface that shows a profile as friends see it (`ProfileSummary`): the People
  * card, the conversation profile and Settings' own preview. Each look draws the backdrop from its
  * own assets; the avatar overlaps the strip's lower edge.
+ *
+ * #215: the cover runs full width in its card. A surface that pads its card sets
+ * `--profile-banner-bleed` to that padding; the banner extends into it and the look's scrim
+ * (the same bottom-up and top-right shade the Space cover uses) keeps the avatar's edge and any
+ * controls readable on a bright picture. The scrim is a static pseudo-element, so the animated
+ * part of the app still paints only the picture's own background.
  */
 .hub-scope-profile-banner.hub-part-root {
+  --_profile-banner-bleed: var(--profile-banner-bleed, 0px);
+  position: relative;
+  isolation: isolate;
   display: block;
-  inline-size: 100%;
+  inline-size: calc(100% + 2 * var(--_profile-banner-bleed));
+  margin-inline: calc(var(--_profile-banner-bleed) * -1);
   aspect-ratio: 3 / 1;
   overflow: hidden;
-  border-radius: var(--hub-radius-md);
+  border-radius: var(--profile-banner-radius, var(--hub-radius-md));
   background-color: var(--hub-surface-sunken);
   background-position: 0 0;
   background-size: 100% 100%;
+}
+
+.hub-scope-profile-banner.hub-part-root::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-raised);
+  background:
+    linear-gradient(to top, rgb(0 0 0 / 0.82) 0%, rgb(0 0 0 / 0.58) 42%,
+      rgb(0 0 0 / 0.12) 74%, rgb(0 0 0 / 0) 100%),
+    radial-gradient(ellipse at top right, rgb(0 0 0 / 0.55) 0%,
+      rgb(0 0 0 / 0.2) 34%, rgb(0 0 0 / 0) 62%);
+  pointer-events: none;
 }
 
 .hub-scope-profile-banner.hub-part-root > img {
@@ -22,9 +45,30 @@
   object-fit: cover;
 }
 
+/* The avatar rises into the cover; the identity block carries the overlap so the name below it
+ * keeps its own line instead of sharing the avatar's (which a margin on the avatar alone did). */
 .hub-scope-profile-banner.hub-part-root
-  + :is(.hub-scope-person-card, .hub-scope-messages-profile).hub-part-identity
-  > .hub-scope-avatar:first-child {
+  + :is(.hub-scope-person-card, .hub-scope-messages-profile).hub-part-identity {
+  position: relative;
+  z-index: var(--hub-layer-local-raised);
   margin-block-start: calc(var(--hub-space-12) * -1);
-  margin-inline-start: var(--hub-space-4);
+}
+
+/* Every padded profile surface: the cover ends at the surface's edge, its text at the inset. */
+.hub-scope-dialog.hub-part-content[data-person-profile] > .hub-part-body
+  > .hub-scope-person-card.hub-part-root {
+  --profile-banner-bleed: var(--hub-dialog-inset);
+  --profile-banner-radius: 0;
+}
+
+.hub-scope-people-context.hub-part-root > .hub-scope-person-card.hub-part-root,
+.hub-scope-settings-profile.hub-part-preview > .hub-scope-person-card.hub-part-root,
+.workspace-profile > [data-scope="person-card"][data-part="root"] {
+  --profile-banner-bleed: var(--hub-space-4);
+  --profile-banner-radius: 0;
+}
+
+.hub-scope-messages-profile.hub-part-root > .hub-scope-profile-banner.hub-part-root {
+  --profile-banner-bleed: var(--hub-space-4);
+  --profile-banner-radius: 0;
 }
