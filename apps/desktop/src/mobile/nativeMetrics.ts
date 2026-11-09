@@ -1,4 +1,5 @@
 /** A bounded native shim supplies WebView insets and system-bar appearance, with no plugin. */
+import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
 import { layerStack } from "../shared/ui/overlay/layerStack";
 import { installMobileFocusFollow } from "./focusViewport";
 interface MobileWindow extends Window {
@@ -58,7 +59,12 @@ export function installMobileNativeMetrics(): () => void {
       const insets = native ? JSON.parse(native.insets()) as Record<string, number> : {};
       for (const side of ["top", "bottom", "left", "right"] as const) {
         const value = insets[side];
-        if (Number.isFinite(value) && value >= 0 && value < 1000) root.style.setProperty(SAFE_INSET_TOKENS[side], `${value}px`);
+        // Android edge-to-edge can still report 0 under the gesture/nav bar; keep the 24 px
+        // floor even when the native answer is the one writing the token.
+        const floor = side === "bottom" && isAndroidRuntime() ? 24 : 0;
+        if (Number.isFinite(value) && value >= 0 && value < 1000) {
+          root.style.setProperty(SAFE_INSET_TOKENS[side], `${Math.max(value, floor)}px`);
+        }
       }
       if (Number.isFinite(insets.fontScale) && insets.fontScale! >= .5 && insets.fontScale! <= 3) {
         const scale = String(insets.fontScale);

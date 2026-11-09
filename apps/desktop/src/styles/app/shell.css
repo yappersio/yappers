@@ -843,8 +843,13 @@
 /* Mobile system bars own the outer insets; desktop layout tokens remain unchanged. */
 :root[data-mobile-runtime] {
   --hub-mobile-safe-top: max(env(safe-area-inset-top, 0px), 24px);
-  /* m41: no 24 px floor under the bottom controls: a device with no inset keeps its screen edge. */
   --hub-mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+/* Android draws edge-to-edge and can report 0 while the gesture/nav bar still covers the
+   bottom of the WebView (the reason for the original floor, commit 1b825659). iPhone reports
+   its real 34 px inset and must stay flush, so the floor is Android-only. */
+:root[data-mobile-runtime][data-mobile-os="android"] {
+  --hub-mobile-safe-bottom: max(env(safe-area-inset-bottom, 0px), 24px);
 }
 
 :root[data-mobile-runtime] .hub-scope-shell.hub-part-layout {
