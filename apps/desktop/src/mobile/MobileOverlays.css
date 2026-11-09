@@ -24,6 +24,9 @@
     scroll-padding-block: 16px; touch-action: pan-y;
   }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { padding: 8px 16px; align-items: center; gap: 8px; }
+  /* m50: the restore-from-a-friend dialog reads as a titled sheet, never a bare corner label. */
+  :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header { padding: var(--hub-space-4); }
+  :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header .hub-part-title { white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
   /* On a phone a dialog's or sheet's dismiss is a Back arrow: it leads, directly left of the title (#46). */
   :root[data-mobile-runtime] :is(.hub-scope-dialog, .hub-scope-sheet).hub-part-close { order: -1; }

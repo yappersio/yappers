@@ -208,8 +208,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
     platform: { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS" } as Record<string, string>,
     askFriend: "Arkadaşına sor",
     ask: {
-      title: "Yedeğini güvenilir arkadaşından al",
-      lead: "Yedeğini saklayan bir arkadaşına sor: arkadaş kodunu gir ya da onu seç.",
+      title: "Arkadaştan geri yükle",
+      lead: "Yedeğini saklayan güvenilir bir arkadaşına sor: arkadaş kodunu gir ya da onu seç.",
       codeLabel: "Arkadaş kodu",
       friendsLabel: "Arkadaşların",
       send: "Sor",

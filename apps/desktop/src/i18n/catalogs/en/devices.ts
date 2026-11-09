@@ -215,8 +215,8 @@ export const deviceMessages = {
     platform: { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS" } as Record<string, string>,
     askFriend: "Ask a friend",
     ask: {
-      title: "Get your backup from a trusted friend",
-      lead: "Ask a friend who keeps your backup: enter their friend code or pick them.",
+      title: "Restore from a friend",
+      lead: "Ask a trusted friend who keeps your backup: enter their friend code or pick them.",
       codeLabel: "Friend code",
       friendsLabel: "Your friends",
       send: "Ask",
