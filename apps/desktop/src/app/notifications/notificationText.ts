@@ -13,7 +13,7 @@
 // A notice may also name the conversation a click on it opens (`noticeTarget.ts`); the watchers add
 // it beside these words, and the locked notice names none.
 
-import { findSpaceLinkAtoms } from "../../features/messageBody/spaceLinks";
+import { withoutSpaceLinks } from "../../features/messageBody/spaceLinks";
 import type { MessageCatalog } from "../../i18n/types";
 import { notificationsMessages as en } from "../../i18n/catalogs/en/notifications";
 import { notificationsMessages as tr } from "../../i18n/catalogs/tr/notifications";
@@ -44,17 +44,6 @@ export function noticeExcerpt(text: string, max: number = MAX_NOTICE_BODY): stri
   const characters = Array.from(line);
   if (characters.length <= max) return line;
   return `${characters.slice(0, max - 1).join("").trimEnd()}${ELLIPSIS}`;
-}
-
-/** `text` with each Space invite or join link replaced by `label`. */
-function withoutSpaceLinks(text: string, label: string): string {
-  let out = "";
-  let cursor = 0;
-  for (const atom of findSpaceLinkAtoms(text)) {
-    out += `${text.slice(cursor, atom.start)}${label}`;
-    cursor = atom.end;
-  }
-  return `${out}${text.slice(cursor)}`;
 }
 
 /** The text a notice may show of a message: links hidden, one line, cut; empty when hidden. */

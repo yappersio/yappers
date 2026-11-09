@@ -13,6 +13,7 @@ import {
   messageMarkup,
   SPACE_LINK_TAG,
   spaceLinkOf,
+  withoutSpaceLinks,
 } from "./spaceLinks";
 
 const invite = (letter: string) => `yapinvite1:${letter.repeat(24)}`;
@@ -112,6 +113,16 @@ describe("a message with Space links in it", () => {
       link: join("C"),
     });
     expect(spaceLinkOf({ text: "yapinvite1:" })).toBeNull();
+  });
+});
+
+describe("a preview of a message with a Space link", () => {
+  it("replaces raw and wrapped links with the words, never the code", () => {
+    const text = `come in ${invite("A")} or ${join("B")}`;
+    expect(withoutSpaceLinks(text, "Invite link")).toBe("come in Invite link or Invite link");
+    expect(withoutSpaceLinks(`see yappers://spaces/join?link=${invite("C")} now`, "Invite link"))
+      .toBe("see Invite link now");
+    expect(withoutSpaceLinks("nothing to hide", "Invite link")).toBe("nothing to hide");
   });
 });
 

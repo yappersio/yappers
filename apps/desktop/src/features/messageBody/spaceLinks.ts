@@ -74,6 +74,17 @@ export function findSpaceLinkAtoms(text: string): TextAtom[] {
 /** The parser of every message: markup, addresses and Space links. */
 export const messageMarkup = createMarkupParser({ findAtoms: findSpaceLinkAtoms });
 
+/** `text` with each Space invite or join link replaced by `label`; the link never reaches a preview. */
+export function withoutSpaceLinks(text: string, label: string): string {
+  let out = "";
+  let cursor = 0;
+  for (const atom of findSpaceLinkAtoms(text)) {
+    out += `${text.slice(cursor, atom.start)}${label}`;
+    cursor = atom.end;
+  }
+  return `${out}${text.slice(cursor)}`;
+}
+
 /** What a Space link atom stands for (`link` is the raw link, unwrapped from a deep link). */
 export function spaceLinkOf(atom: Pick<AtomNode, "text">): SpaceInviteLinkMessage | null {
   return detectSpaceInviteLinkMessage(atom.text);

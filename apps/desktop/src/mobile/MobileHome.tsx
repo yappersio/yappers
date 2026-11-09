@@ -8,6 +8,7 @@ import { useSnapshotCoordinator } from "../app/bootstrap/SnapshotOwner";
 import { buildConversationRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
 import { countIncomingFriendRequests } from "../features/people/peopleModel";
 import { useDmSummaries } from "../features/messages/useDmSummaries";
+import { withoutSpaceLinks } from "../features/messageBody/spaceLinks";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
@@ -75,7 +76,8 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
 
 function MobileHomeRecentMessages({ accountId, contacts }: { accountId: string; contacts: readonly ContactSnapshot[] }) {
   const copy = useMobileHomeCopy();
-  const { localeTag } = useI18n();
+  const { localeTag, messages } = useI18n();
+  const inviteLabel = messages.notifications.toast.inviteLink;
   const { summaries, ensure } = useDmSummaries(accountId, contacts);
   const accepted = contacts.filter(contact => contact.state === "accepted");
   const rows = accepted.flatMap(contact => {
@@ -88,7 +90,7 @@ function MobileHomeRecentMessages({ accountId, contacts }: { accountId: string; 
   return <section className="mobile-home-section"><div className="mobile-home-section-heading"><h2>{copy.recent}</h2><Link to={productRoutePaths.messages} state={productLocationState(accountId)}>{copy.allMessages}</Link></div>
     {rows.map(({ contact, summary }) => <Link key={contact.accountId} className="mobile-home-dm" to={buildConversationRoute(contact.accountId)} state={productLocationState(accountId)}>
       <HubAvatar seed={contact.accountId} name={contact.profile?.displayName ?? copy.friend} size="md" standalone={false} />
-      <span className="mobile-home-dm-copy"><strong dir="auto">{contact.profile?.displayName ?? copy.friend}</strong><small dir="auto">{summary.preview ?? ""}</small></span>
+      <span className="mobile-home-dm-copy"><strong dir="auto">{contact.profile?.displayName ?? copy.friend}</strong><small dir="auto">{summary.preview == null ? "" : withoutSpaceLinks(summary.preview, inviteLabel)}</small></span>
       <span className="mobile-home-dm-meta">{summary.updatedAt !== null && <time dateTime={new Date(summary.updatedAt).toISOString()}>{clockTimeFormat(localeTag).format(summary.updatedAt)}</time>}
         {summary.unread > 0 && <span className="mobile-home-count">{summary.unread}{summary.unreadPartial ? "+" : ""}</span>}
       </span>

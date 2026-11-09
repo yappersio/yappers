@@ -292,7 +292,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
             <HubIconButton label={copy.tabs.home} icon={<House size={24} />} aria-current={homeOpen ? "page" : undefined} onClick={() => go(productRoutePaths.home)} />
             <HubIconButton label={copy.tabs.chats} icon={<MessageCircle size={24} />} aria-current={messagesList ? "page" : undefined} onClick={() => go(buildMessagesClassicRoute(null))} />
             <HubIconButton label={copy.tabs.people} icon={<Users size={24} />} aria-current={peopleRoot ? "page" : undefined} onClick={() => go(productRoutePaths.people)} />
-            <span className="mobile-dock-rule" />
+            {!lite && <span className="mobile-dock-rule" />}
             {!lite && <SwitcherHost accountId={accountId} data={switcher} render={props => <MobileDock {...props} />} />}
             {!lite && <HubIconButton label={messages.shell.routes.spaces} icon={<Building2 size={24} />} onClick={() => go(productRoutePaths.spaces)} />}
           </nav>
