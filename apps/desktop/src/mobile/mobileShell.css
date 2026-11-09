@@ -13,6 +13,12 @@
   .mobile-shell[data-platform="mobile"] .mobile-header { box-sizing: border-box; display: flex; align-items: center; flex: 0 0 calc(var(--m-header-h) + var(--hub-mobile-safe-top, 0px)); block-size: calc(var(--m-header-h) + var(--hub-mobile-safe-top, 0px)); min-block-size: calc(var(--m-header-h) + var(--hub-mobile-safe-top, 0px)); max-block-size: calc(var(--m-header-h) + var(--hub-mobile-safe-top, 0px)); padding: calc(var(--hub-space-1) + var(--hub-mobile-safe-top, 0px)) var(--hub-space-2) var(--hub-space-1); gap: 0; overflow: hidden; border-bottom: 1px solid var(--hub-line-default); background: var(--hub-surface-nav-solid); }
   .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button,
   .mobile-shell[data-platform="mobile"] .mobile-header-tools .hub-scope-icon-button { box-sizing: border-box; flex: 0 0 48px; inline-size: 48px; min-inline-size: 48px; max-inline-size: 48px; block-size: 48px; min-block-size: 48px; max-block-size: 48px; padding: 0; margin: 0; border: 0; border-radius: var(--mobile-radius-control); box-shadow: none; background: transparent; color: var(--hub-text-body); }
+  /* The header's hang-up keeps the danger tone (test 0.0.1 #188), which the generic header
+     colour above would otherwise flatten. */
+  .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button[data-tone="danger"],
+  .mobile-shell[data-platform="mobile"] .mobile-header-tools .hub-scope-icon-button[data-tone="danger"],
+  .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button[data-tone="danger"] .hub-part-icon,
+  .mobile-shell[data-platform="mobile"] .mobile-header-tools .hub-scope-icon-button[data-tone="danger"] .hub-part-icon { color: var(--hub-danger); }
   .mobile-shell[data-platform="mobile"] .mobile-header-title { flex: 1; min-inline-size: 0; max-block-size: 48px; padding: 0; margin: 0; border: 0; box-shadow: none; background: transparent; color: var(--hub-text-body); }
   .mobile-shell[data-platform="mobile"] .mobile-title-fallback { display: block; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-shell[data-platform="mobile"] :is(.mobile-title-fallback, .mobile-header-primary)[hidden] { display: none; }

@@ -128,6 +128,7 @@
     min-block-size:0;
   }
   .call-expansion-inner {
+    position:relative;
     overflow:hidden;
     min-block-size:0;
     container:call-stage / inline-size;
@@ -136,6 +137,43 @@
     transition:
       opacity var(--hub-motion-fixed-180) ease,
       transform var(--hub-motion-fixed-180) ease;
+  }
+  /* The in-call controls over the stage (#188): centred, hidden until the pointer or focus
+     reaches the stage; a phone has no hover, so it keeps them visible. */
+  .hub-scope-call-stage.hub-part-bar {
+    position:absolute;
+    inset-inline:0;
+    inset-block-end:calc(2 * var(--hub-space-2));
+    display:flex;
+    justify-content:center;
+    padding-inline:var(--hub-space-3);
+    pointer-events:none;
+    opacity:0;
+    transform:translateY(var(--hub-space-2));
+    transition:
+      opacity var(--hub-motion-control) var(--hub-ease-standard),
+      transform var(--hub-motion-control) var(--hub-ease-standard);
+  }
+  .hub-scope-call-stage.hub-part-controls {
+    display:flex;
+    align-items:center;
+    gap:var(--hub-space-1);
+    max-inline-size:100%;
+    padding:var(--hub-space-1);
+    border:var(--hub-line-width) solid var(--hub-line-default);
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-surface-overlay);
+    box-shadow:var(--hub-shadow-float);
+    pointer-events:auto;
+  }
+  .call-expansion-inner:is(:hover, :focus-within) > .hub-scope-call-stage.hub-part-bar,
+  .hub-scope-call-stage.hub-part-bar:focus-within {
+    opacity:1;
+    transform:none;
+  }
+  .hub-scope-call-stage.hub-part-bar[data-mobile] {
+    opacity:1;
+    transform:none;
   }
   .call-expansion[data-expanded="true"] > .call-expansion-inner {
     opacity:1;
@@ -163,6 +201,8 @@
     --voice-pitch:calc((100% - var(--voice-gap)) / 2);
     max-block-size:min(38dvh,320px);
     border-block-end:1px solid var(--hub-line-default);
+    /* Room under the last tile for the in-call bar (#188), which stays visible on a phone. */
+    padding-block-end:calc(58px + 3 * var(--hub-space-2));
   }
   /*
    * One enlarged picture (a camera, a watched screen) fills the stage; the others are a strip
@@ -349,11 +389,13 @@
     gap:var(--hub-space-2);
   }
   @media (prefers-reduced-motion:reduce) {
-    .call-expansion-inner {
+    .call-expansion-inner,
+    .hub-scope-call-stage.hub-part-bar {
       transition:none;
     }
   }
-  :root[data-hub-motion="reduced"] .call-expansion-inner {
+  :root[data-hub-motion="reduced"] .call-expansion-inner,
+  :root[data-hub-motion="reduced"] .hub-scope-call-stage.hub-part-bar {
     transition:none;
   }
 }

@@ -14,6 +14,7 @@ import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
 import { callLayout, callListed } from "./callPeopleModel";
 import { CallFocusCard, CallParticipant } from "./CallParticipant";
+import { CallStageBar } from "./CallStageBar";
 import { CallStageHandle } from "./CallStageHandle";
 import { PeerCameraPicture, SelfCameraControls, SelfCameraPicture } from "./CameraViews";
 import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
@@ -138,6 +139,7 @@ function CallStage({ model }: { model: CallStripModel }) {
       <CallCameraPager />
     </div>
   </div>
+  <CallStageBar model={model} />
   {!mobile && <CallStageHandle surface={surface} kind={model.scope.kind === "dm" ? "dm" : "space"}
     focus={focused} ratio={picture ? picture.width / picture.height : undefined}
     content={`${state.mode}:${list}:${layout.focused?.key}:${people}`} />}
