@@ -457,6 +457,16 @@ button.hub-scope-message-group.hub-part-author:hover {
   isolation: isolate;
 }
 
+/* The gutter's hover time shares the first text line's baseline (test 0.0.1 #218): the items
+ * baseline-align, so the time follows whatever font, line height or Canvas panel the look puts
+ * on the first line, without a per-look offset. A row that opens with attachments or an embed has
+ * no text line to share, so its time stays at the row's start. */
+.hub-scope-message-row.hub-part-row:not(
+    :has(> .hub-part-main > :is(.hub-part-attachments, .hub-part-embeds):first-child)
+  ) {
+  align-items: baseline;
+}
+
 /* The hover fill and the jump highlight are pre-painted layers that fade with opacity only. They
  * stand inset from the timeline's edges by the same amount on both sides, with the row's radius,
  * so a band never touches or covers the border of the panel or window it is in (test 0.0.1 #152). */
@@ -534,7 +544,6 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-message-row.hub-part-gutter {
   display: flex;
   justify-content: flex-end;
-  padding-block-start: var(--hub-space-0-5);
 }
 
 .hub-scope-message-row.hub-part-time {

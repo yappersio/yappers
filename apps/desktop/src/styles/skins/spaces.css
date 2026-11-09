@@ -246,7 +246,6 @@
       justify-content: center;
       margin-inline-start: -22px;
       inline-size: 70px;
-      padding-block-start: 3px;
     }
 
     .hub-scope-message-row.hub-part-time {
@@ -740,10 +739,6 @@
       font: var(--hub-type-meta);
       font-stretch: var(--hub-type-meta-stretch);
       letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
     }
 
     .hub-scope-message-row.hub-part-time {
@@ -1645,10 +1640,6 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
-    }
-
     /* .tick: 7 after the text, lowered 3, in text-3 */
     .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 2px;
@@ -2094,10 +2085,6 @@
       font: var(--hub-type-meta);
       font-stretch: var(--hub-type-meta-stretch);
       letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
     }
 
     /* .tick: 6 after the text, lowered 2, in ink-400 */
@@ -2594,10 +2581,6 @@
       font: var(--hub-type-meta);
       font-stretch: var(--hub-type-meta-stretch);
       letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
     }
 
     /* .st: the tick and "SENT" (micro caps), 8 after the text, lowered 3 */
