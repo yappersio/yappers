@@ -397,11 +397,17 @@ export function createCallMediaRuntime(deps: Dependencies = {
     setPage(next: number) { page = next; sync(); },
     async watchScreen(peer: StreamPeer) {
       if (!authorized(peer)) return false;
-      screenOpened = false;
-      screen = peer;
-      watched = null;
-      restart = null;
-      sync();
+      // A share the call already selected (the 1:1 auto-watch, #191) is watched once: asking for
+      // the same screen again only waits for that watch, never starts a second one (#219 review).
+      const selected = screen !== null && mediaPeerKey(screen) === mediaPeerKey(peer) &&
+        deps.screen.getState().ended === null;
+      if (!selected) {
+        screenOpened = false;
+        screen = peer;
+        watched = null;
+        restart = null;
+        sync();
+      }
       let pending: Promise<void>;
       do { pending = work; await pending; } while (pending !== work);
       return screen !== null && mediaPeerKey(screen) === mediaPeerKey(peer) &&
