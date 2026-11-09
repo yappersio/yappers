@@ -24,17 +24,14 @@
     min-block-size: 0;
     min-inline-size: 0;
   }
+  /* m42: one quiet text action at the end; the filter/sort select is gone. */
   .inbox-toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: var(--hub-space-2);
-    padding: var(--hub-space-2) var(--hub-dialog-inset-end) var(--hub-space-2) var(--hub-dialog-inset);
+    padding: var(--hub-space-1) var(--hub-dialog-inset-end) var(--hub-space-1) var(--hub-dialog-inset);
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
-  }
-  .inbox-filter {
-    inline-size: min(220px, 100%);
-    min-inline-size: 0;
   }
   .inbox-scroll {
     overflow: auto;

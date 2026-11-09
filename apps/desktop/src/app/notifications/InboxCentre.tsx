@@ -1,13 +1,12 @@
-import { Bell, CheckCheck, Filter, Users } from "lucide-react";
+import { Bell } from "lucide-react";
 import {
   useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent,
 } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { isRendered } from "../../shared/browser/isRendered";
@@ -161,7 +160,6 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     () => inboxContexts(items, entries, conversations, accountId, showContent),
     [items, entries, conversations, accountId, showContent],
   );
-  const [recent, setRecent] = useState(false);
   const [now, setNow] = useState(Date.now);
   const { busy, jump, act, passwordPrompt } = useInboxActions(accountId, onNavigate);
   const scroll = useRef<HTMLDivElement>(null);
@@ -173,11 +171,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     return () => window.clearInterval(timer);
   }, []);
   const ordered = useMemo(() => {
-    const visible = items.filter((item) =>
-      recent
-        ? item.kind === "friendRequest" || item.kind === "friendAccepted"
-        : inboxKindEnabled(item.kind, preferences),
-    );
+    const visible = items.filter((item) => inboxKindEnabled(item.kind, preferences));
     // Snapshot priority once per open list; resolution never moves the row under a finger.
     const sorted = [...visible].sort(
       (a, b) => Number(actionableInbox(b)) - Number(actionableInbox(a)) || b.at - a.at,
@@ -197,7 +191,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
           ]
         : [];
     });
-  }, [items, preferences, recent, now, locale]);
+  }, [items, preferences, now, locale]);
   const positions = useMemo(() => {
     const byId = new Map<string, number>();
     for (const entry of ordered) {
@@ -259,34 +253,16 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     <div className="inbox-centre-layout">
       {items.length > 0 && (
         <div className="inbox-toolbar">
-          <div className="inbox-filter">
-            <HubSelect
-              label={text.title}
-              labelVisibility="hidden"
-              value={recent ? "recent" : "all"}
-              placeholder={text.all}
-              size="sm"
-              options={[
-                { value: "all", label: text.all, leading: <Filter size={16} /> },
-                { value: "recent", label: text.recent, leading: <Users size={16} /> },
-              ]}
-              onValueChange={(value) => {
-                stableOrder.current = [];
-                setRecent(value === "recent");
-                setScrolled(false);
-                if (scroll.current) scroll.current.scrollTop = 0;
-              }}
-            />
-          </div>
-          <HubIconButton
+          <HubButton
+            variant="quiet"
             size="sm"
-            label={text.markAll}
-            icon={<CheckCheck size={16} />}
             disabled={
               !items.some((item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences))
             }
             onClick={() => acknowledgeInbox()}
-          />
+          >
+            {text.markAll}
+          </HubButton>
         </div>
       )}
       {failed && (

@@ -9,8 +9,6 @@ export const inboxMessages = {
   markUnread: "Mark unread",
   remove: "Remove notification",
   read: "Mark read",
-  recent: "Recent requests",
-  all: "All",
   today: "Today",
   earlier: "Earlier",
   older: "Older",

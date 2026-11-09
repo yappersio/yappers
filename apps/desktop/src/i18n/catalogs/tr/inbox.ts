@@ -9,8 +9,6 @@ export const inboxMessages = {
   markUnread: "Okunmadı say",
   remove: "Bildirimi kaldır",
   read: "Okundu say",
-  recent: "Son istekler",
-  all: "Tümü",
   today: "Bugün",
   earlier: "Önceki günler",
   older: "Daha eski",
