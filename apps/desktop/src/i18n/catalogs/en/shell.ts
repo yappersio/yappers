@@ -113,10 +113,10 @@ export const shellMessages = {
       noPeerReachable: "Waiting for an online member",
       unreachable: "Could not sync",
     },
-    explain: {
+    step: {
       connecting: "Getting this Space from a member.",
-      noPeerReachable: "It fills in as soon as a member comes online.",
-      unreachable: "No member has come online for over a day. Keep waiting, or leave the Space.",
+      noPeerReachable: "Waiting for an online member",
+      unreachable: "Could not sync",
     },
     lastTried: (ago: string) => `Last tried ${ago}`,
     lastTriedNow: "Last tried just now",

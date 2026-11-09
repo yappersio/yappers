@@ -831,6 +831,82 @@
   color: var(--hub-text-secondary);
 }
 
+/* Status dialog (0.0.1 test #184): a fixed stage so the result can replace the animation
+   without the dialog resizing; both layers sit in it and cross-fade with opacity only. */
+.hub-scope-status.hub-part-stage {
+  position: relative;
+  block-size: var(--hub-status-stage-height, 208px);
+  min-block-size: var(--hub-status-stage-height, 208px);
+  overflow: hidden;
+}
+
+.hub-scope-status.hub-part-running,
+.hub-scope-status.hub-part-result {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-4);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  text-align: center;
+  transition: opacity var(--hub-motion-utility) var(--hub-ease-settle);
+}
+
+.hub-scope-status.hub-part-running[aria-hidden],
+.hub-scope-status.hub-part-result[aria-hidden] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hub-scope-status.hub-part-result {
+  overflow-y: auto;
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-status.hub-part-art {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.hub-scope-status.hub-part-art .hub-scope-network-loader.hub-part-root {
+  inline-size: 100%;
+}
+
+.hub-scope-status.hub-part-art .hub-scope-network-loader.hub-part-art {
+  inline-size: min(320px, 100%);
+  block-size: auto;
+  aspect-ratio: 4 / 1;
+}
+
+.hub-scope-status.hub-part-step {
+  max-inline-size: 34ch;
+  margin: 0;
+  color: var(--hub-text-secondary);
+  text-wrap: balance;
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-status.hub-part-running,
+:root[data-hub-motion="reduced"] .hub-scope-status.hub-part-result {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-status.hub-part-running,
+  .hub-scope-status.hub-part-result {
+    transition: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .hub-scope-status.hub-part-stage {
+    --hub-status-stage-height: 196px;
+  }
+}
+
 .hub-scope-confirm.hub-part-icon {
   color: var(--hub-danger);
 }

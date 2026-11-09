@@ -111,10 +111,10 @@ export const shellMessages: MessageCatalog["shell"] = {
       noPeerReachable: "Çevrimiçi üye bekleniyor",
       unreachable: "Eşitlenemedi",
     },
-    explain: {
+    step: {
       connecting: "Bu Space bir üyeden alınıyor.",
-      noPeerReachable: "Bir üye çevrimiçi olunca dolacak.",
-      unreachable: "Bir günden uzun süredir çevrimiçi üye yok. Beklemeye devam et ya da Space'ten ayrıl.",
+      noPeerReachable: "Çevrimiçi üye bekleniyor",
+      unreachable: "Eşitlenemedi",
     },
     lastTried: (ago: string) => `Son deneme ${ago}`,
     lastTriedNow: "Son deneme az önce",

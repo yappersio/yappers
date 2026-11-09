@@ -14,7 +14,6 @@ import { switcherSpaceOrder } from "../../app/shell/switcherModel";
 import {
   openSyncingSpaceStatus,
   SyncingSpaceActions,
-  SyncingSpaceSummary,
   useSyncingSpaceActions,
 } from "../../app/shell/SyncingSpaceDialog";
 import { syncingSpaceName } from "../../app/shell/syncingSpaceModel";
@@ -351,7 +350,7 @@ function DashboardSyncingCard({ accountId, entry }: { accountId: string; entry: 
           </span>
         </button>
         <div data-scope="spaces-dashboard" data-part="body" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-body">
-          <SyncingSpaceSummary entry={entry} />
+          <p data-type="body">{messages.shell.syncingSpace.step[entry.state]}</p>
           <div data-scope="spaces-dashboard" data-part="syncing-actions"
             className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-syncing-actions">
             <SyncingSpaceActions entry={entry} name={name} />
