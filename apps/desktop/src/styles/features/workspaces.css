@@ -200,8 +200,7 @@
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="avatar"] [data-scope="avatar"][data-part="root"] { inline-size:24px; block-size:24px; }
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="header"] { gap:7px; }
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="rows"] { margin-inline:-14px; }
-  .workspace-route .workspace-window-body [data-scope="message-row"][data-part="row"] { grid-template-columns:24px minmax(0,1fr) 14px; column-gap:9px; padding:1px 14px; }
-  .workspace-route .workspace-window-body [data-scope="message-group"][data-part="rows"]>[data-scope="message-row"]+[data-scope="message-row"] { margin-block-start:2px; }
+  .workspace-route .workspace-window-body [data-scope="message-row"][data-part="row"] { grid-template-columns:24px minmax(0,1fr) 14px; column-gap:9px; padding:2px 14px; }
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part="date-divider"],
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part="new-divider"] { margin:10px 14px 6px; padding:0; }
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part$="divider"] [data-part="divider-label"] { padding:3px 7px; }

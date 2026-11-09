@@ -387,10 +387,10 @@
   align-items: baseline;
   gap: var(--hub-space-2);
   min-inline-size: 0;
-  /* The header passes the pointer through to the row and its toolbar below it; the name takes
-   * its own pointer for its tooltip and profile. Hovering the header still lights the band
-   * through the group's own hover (see below). */
-  pointer-events: none;
+  /* The header is part of the first row's hover band (#141): it takes the pointer itself, so an
+   * empty header area lights the band with no generic group hover (test 0.0.1 #219). The row's
+   * toolbar (a higher local layer) stays clickable where it overlaps the header. */
+  pointer-events: auto;
 }
 
 .hub-scope-message-group.hub-part-author {
@@ -510,13 +510,14 @@ button.hub-scope-message-group.hub-part-author:hover {
   inset-block-start: calc(-1 * min(1lh, var(--hub-space-6)));
 }
 
-/* Hovering or focusing the group outside a follow-up lights that same band (#141): the header
- * passes the pointer through, so group hover is what a header hover reaches; the first row's
- * extended fill is the only rectangle, and a follow-up still lights only its own row. */
-.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
-    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
-  )
-  > .hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before {
+/* The header and the first row are one band (#141), and it lights only when the pointer is on
+ * one of them (test 0.0.1 #219): no generic group hover, so the group's own spacing never lights
+ * a band for a message the pointer is not over. A follow-up lights only its own row. */
+.hub-scope-message-group.hub-part-group:has(> .hub-part-header:is(:hover, :focus-within))
+  > .hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before,
+.hub-scope-message-group.hub-part-group
+  > .hub-part-rows
+  > .hub-scope-message-row.hub-part-row:first-child:is(:hover, :focus-within)::before {
   opacity: 1;
 }
 
