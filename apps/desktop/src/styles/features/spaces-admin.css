@@ -1522,3 +1522,40 @@
 :root[data-mobile-runtime] .hub-scope-grantee-chips.hub-part-remove { inline-size: 44px; block-size: 44px; margin-block: -6px; }
 /* On the empty Spaces page the list takes a column of its own width above the empty state. */
 .hub-scope-space-edge.hub-part-root > .hub-scope-pending-joins.hub-part-root { inline-size: min(100%, 520px); margin-inline: auto; }
+
+/* Space settings > Members (#209): the search field above the members panel's own virtualized
+   scrolling list, at a bounded height so the settings sheet keeps its place. */
+.hub-scope-space-settings-members.hub-part-root {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--hub-space-2);
+  block-size: min(60dvh, 34rem);
+  min-block-size: 20rem;
+  min-inline-size: 0;
+}
+
+.hub-scope-space-settings-members.hub-part-find {
+  min-inline-size: 0;
+}
+
+.hub-scope-space-settings-members.hub-part-skeleton {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-2);
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.hub-scope-space-settings-members.hub-part-skeleton-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding-inline: var(--hub-space-2);
+}
+
+.hub-scope-space-settings-members.hub-part-none {
+  margin: var(--hub-space-3) var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-body);
+}

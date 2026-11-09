@@ -1028,6 +1028,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               avatar={space.avatar}
               ownerAccountId={space.ownerAccountId}
               isOwner={isOwner}
+              isAdmin={isAdmin}
               permissions={permissions}
               channels={channels}
               categories={categories}
