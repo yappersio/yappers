@@ -2,6 +2,14 @@
   :root[data-mobile-runtime] .mobile-settings-page { min-inline-size: 0; inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-settings-page-groups { display: grid; gap: 8px; min-inline-size: 0; }
   :root[data-mobile-runtime] :is(.mobile-settings-page-description,.mobile-settings-group-description) { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); color: var(--hub-text-secondary); margin: 0 0 8px; }
+  /* m36: a page's (?) stays on the explanation's first line, never after the last one. */
+  :root[data-mobile-runtime] .mobile-settings-page-description { display: flex; align-items: flex-start; gap: 4px; min-inline-size: 0; }
+  :root[data-mobile-runtime] .mobile-settings-page-description-text { min-inline-size: 0; }
+  :root[data-mobile-runtime] .mobile-settings-page-description > .hub-scope-info-tip.hub-part-trigger { flex: none; }
+  :root[data-mobile-runtime] .mobile-settings-group h3 { display: flex; align-items: center; gap: 4px; }
+  /* The (?) keeps its 28 px glyph with its 48 px invisible hit area, not a 48 px flow box. */
+  :root[data-mobile-runtime] .hub-scope-info-tip.hub-part-trigger { min-inline-size: 0; min-block-size: 0; }
+  :root[data-mobile-runtime] .mobile-settings-row-heading { gap: 4px; }
   /* A row: the label (one line) and its description left, the control right, centered (UI polish
      pass); the label keeps at least 40% of the row. A wide control (slider, field, preview, a
      sentence of a value) always takes the full width under its label; a few modes open in a sheet
