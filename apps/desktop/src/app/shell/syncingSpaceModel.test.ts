@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { peekLeadFact, syncingSpaceDetails, syncingSpaceName, type SyncingSpaceText } from "./syncingSpaceModel";
+import {
+  peekLeadFact,
+  spaceStillSyncing,
+  syncingSpaceDetails,
+  syncingSpaceName,
+  type SyncingSpaceText,
+} from "./syncingSpaceModel";
 
 const TEXT: SyncingSpaceText = {
   lastTried: (ago) => `Last tried ${ago}`,
@@ -21,6 +27,15 @@ describe("syncingSpaceModel", () => {
     const channels = (count: number) => `${count} channels`;
     expect(peekLeadFact({ syncing: "unreachable", channelCount: 0 }, channels, STATES)).toBe("Could not sync");
     expect(peekLeadFact({ syncing: null, channelCount: 4 }, channels, STATES)).toBe("4 channels");
+  });
+
+  it("keeps the status layout for a syncing entry and for an empty read that contradicts the summary", () => {
+    const member = { isMember: true, channelCount: 3 };
+    expect(spaceStillSyncing({ spaceId: "a".repeat(64) }, null, false)).toBe(true);
+    expect(spaceStillSyncing(null, member, true)).toBe(true);
+    expect(spaceStillSyncing(null, { isMember: true, channelCount: 0 }, true)).toBe(false);
+    expect(spaceStillSyncing(null, member, false)).toBe(false);
+    expect(spaceStillSyncing(null, { isMember: false, channelCount: 3 }, true)).toBe(false);
   });
 
   it("states the last attempt and the members only while no member is reached", () => {

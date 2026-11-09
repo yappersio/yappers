@@ -30,3 +30,28 @@
 .hub-scope-spaces-dashboard.hub-part-card[data-state="syncing"] .hub-scope-spaces-dashboard.hub-part-body {
   grid-template-columns: minmax(0, 1fr);
 }
+
+/* A joined Space this device holds nothing of yet takes the stage with the shared status
+   layout (#186), centred, never the owner's "No channels yet" screen. */
+.hub-scope-space-edge.hub-part-root[data-kind="syncing"] {
+  grid-template-columns: minmax(0, 520px);
+}
+
+.hub-scope-space-status.hub-part-screen {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-4);
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.hub-scope-space-status.hub-part-screen .hub-scope-status.hub-part-stage {
+  inline-size: 100%;
+}
+
+.hub-scope-space-status.hub-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--hub-space-2);
+}
