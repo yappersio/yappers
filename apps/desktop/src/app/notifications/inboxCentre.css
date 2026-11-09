@@ -239,10 +239,21 @@
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
     margin-inline: var(--hub-space-2);
   }
+  /* m21: the bell drops the centre under the app bar as a full-width sheet; it is a panel, not
+     a page, so the header keeps its close X and the list morphs out of the bell. */
   :root:has(.mobile-shell) [data-inbox-centre] {
+    position: fixed;
+    inset-block: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + var(--m-header-h, 60px))
+      var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
+    inset-inline: 0;
     inline-size: 100%;
-    block-size: var(--hub-mobile-viewport-height, 100dvh);
-    max-block-size: var(--hub-mobile-viewport-height, 100dvh);
+    max-inline-size: none;
+    block-size: auto;
+    max-block-size: none;
+    margin: 0;
+    border: 0;
+    border-block-start: var(--hub-line-width) solid var(--hub-line-default);
+    border-radius: 0;
     --hub-motion-morph: 130ms;
     --hub-motion-morph-out: 110ms;
   }

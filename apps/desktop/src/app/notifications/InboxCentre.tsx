@@ -107,12 +107,12 @@ export function InboxCentre({ accountId }: { accountId: string }) {
       title={<InboxTitle />}
       closeLabel={messages.common.close}
       size="md"
-      mobilePresentation="page"
+      mobilePresentation="compact"
       morphFrom={opener}
       initialFocus="close"
       returnFocus={() => !navigated.current}
       focusFallback={() => inboxOpener(null)}
-      contentProps={{ "data-inbox-centre": "", "data-mobile-page": "" }}
+      contentProps={{ "data-inbox-centre": "", "data-inbox-sheet": "" }}
     >
       <InboxContents
         accountId={accountId}
