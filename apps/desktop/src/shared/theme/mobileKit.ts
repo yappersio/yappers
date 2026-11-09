@@ -23,8 +23,8 @@ import { appliedAppearanceStore } from "./applyAppearance";
 import type { ExperienceId } from "./experiences";
 import type { SpringConfig } from "./themePack";
 
-/** The four tabs of the phone's bottom bar. */
-export type MobileDestination = "people" | "messages" | "spaces" | "settings";
+/** The five tabs of the phone's bottom bar. */
+export type MobileDestination = "people" | "messages" | "home" | "spaces" | "settings";
 
 export interface MobileSlotProps {
   /** A band behind the app bar's content; drawn under its title and buttons. */

@@ -1,5 +1,5 @@
 @import url("../styles/tokens/recipes/mobile-mobile-navigation.css") layer(hub.tokens);
-/* The phone's four tabs: the generic bar (hub.mobile), then each look's marker and glyphs (hub.mobile-skins). */
+/* The phone's five tabs: the generic bar (hub.mobile), then each look's marker and glyphs (hub.mobile-skins). */
 @layer hub.mobile {
   .mobile-shell[data-platform="mobile"] .mobile-tabs.mobile-navigation {
     position: relative; isolation: isolate; contain:paint; overflow:hidden; display: block; flex: none; min-block-size: 0; margin: 0; border-radius: 0; box-shadow: none; box-sizing: border-box;

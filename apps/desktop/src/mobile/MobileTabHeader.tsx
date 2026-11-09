@@ -8,7 +8,7 @@ import { mobileReducedMotion } from "./mobileSpring";
 import { MobileHeaderTool } from "./MobileHeaderTool";
 import { tokenTime } from "../shared/ui/overlay/useHubFloating";
 
-export type MobileTab = "people" | "messages" | "spaces" | "settings";
+export type MobileTab = "people" | "messages" | "home" | "spaces" | "settings";
 
 /** The top-level tab whose root the phone shell shows now; null on every pushed page and open chat. */
 export const MobileTabContext = createContext<MobileTab | null>(null);

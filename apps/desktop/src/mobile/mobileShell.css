@@ -115,6 +115,7 @@
   .mobile-dock-rule { inline-size: 32px; border-top: 1px solid var(--hub-line-strong); margin-block: var(--hub-space-1); }
   .mobile-dock-space { display: grid; place-items: center; inline-size: 48px; min-block-size: 48px; padding: 0; border: 0; border-radius: var(--hub-radius-control); background: transparent; }
   .mobile-dock-space[aria-current] { outline: var(--hub-focus-width) solid var(--hub-accent); outline-offset: var(--hub-focus-offset); }
+  .mobile-dock > .hub-scope-icon-button[aria-current="page"] { background: var(--hub-surface-selected); color: var(--hub-accent-ink); }
   .mobile-nav { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
   .mobile-drawer-left { align-items: stretch; }
   .mobile-drawer-left .mobile-nav { block-size: 100%; }

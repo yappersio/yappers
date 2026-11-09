@@ -15,7 +15,7 @@ function hostsFor(parent: RegionHosts): RegionHosts {
   })) as unknown as RegionHosts;
 }
 
-/** Four bounded tab trees keep their DOM/state; hidden Effects and slot registrations stop. */
+/** Five bounded tab trees keep their DOM/state; hidden Effects and slot registrations stop. */
 export function MobileRouteDeck({ accountId }: { accountId: string }) {
   const outlet = useOutlet();
   const Shader = useOptionalDecor("ShaderLayer");
