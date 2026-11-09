@@ -843,7 +843,8 @@
 /* Mobile system bars own the outer insets; desktop layout tokens remain unchanged. */
 :root[data-mobile-runtime] {
   --hub-mobile-safe-top: max(env(safe-area-inset-top, 0px), 24px);
-  --hub-mobile-safe-bottom: max(env(safe-area-inset-bottom, 0px), 24px);
+  /* m41: no 24 px floor under the bottom controls: a device with no inset keeps its screen edge. */
+  --hub-mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 :root[data-mobile-runtime] .hub-scope-shell.hub-part-layout {
