@@ -759,10 +759,6 @@
   gap: var(--hub-space-2-5);
 }
 
-.hub-scope-onboarding.hub-part-health {
-  display: flex;
-}
-
 /* Startup: loading (no card), and the error card's mark. */
 .hub-scope-startup.hub-part-loading {
   display: grid;

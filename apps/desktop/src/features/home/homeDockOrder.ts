@@ -13,10 +13,6 @@ export function orderHomeSpaces<T extends { spaceId: string; name: string }>(spa
   return [...ordered, ...[...byId.values()].sort((a, b) => collator.compare(a.name, b.name))];
 }
 
-/** Whether `spaceId` has a place in the Dock (pinned, in the order or in a folder). */
-export function isDockedSpace(dock: DockLayout, spaceId: string): boolean {
-  return flattenDock(dock).some((ref) => ref.kind === "space" && ref.spaceId === spaceId);
-}
 
 /** Undocked rows are alphabetical: their drop boundary is the end of the Dock, not a false item position. */
 export function homeDropTarget(dock: DockLayout, visible: readonly string[], targetId: string, side: "before" | "after") {
@@ -26,12 +22,3 @@ export function homeDropTarget(dock: DockLayout, visible: readonly string[], tar
   return { targetId: null, markerId: firstUnlisted ?? targetId, side: "before" as const };
 }
 
-/** The Dock's keyboard reorder commands are for docked Spaces and stay within pinned boundaries. */
-export function homeKeyboardTarget(dock: DockLayout, eligible: readonly string[], sourceId: string, side: "before" | "after") {
-  const ids = flattenDock(dock).flatMap((ref) => ref.kind === "space" && eligible.includes(ref.spaceId) ? [ref.spaceId] : []);
-  const index = ids.indexOf(sourceId);
-  const targetId = index < 0 ? undefined : ids[index + (side === "before" ? -1 : 1)];
-  if (targetId === undefined) return null;
-  const pinned = (id: string) => dock.pinned.some((ref) => ref.kind === "space" && ref.spaceId === id);
-  return pinned(sourceId) !== pinned(targetId) ? null : { targetId, side };
-}

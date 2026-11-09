@@ -457,7 +457,7 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
 
   return (
     <HubDialog open onClose={onDone} size="md" title={text.reviewTitle} description={text.reviewLead} closeLabel={messages.common.close}
-      contentProps={{ "data-mobile-page": "", "data-restore-step": "devices" }}
+      contentProps={{ "data-mobile-page": "" }}
       footer={<>
         <HubButton variant="secondary" disabled={busy} onClick={onDone}>{text.keepAll}</HubButton>
         <HubButton variant="danger" busy={busy} disabled={busy || chosen.size === 0} onClick={() => void remove()}>

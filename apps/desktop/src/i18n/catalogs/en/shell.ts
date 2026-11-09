@@ -81,7 +81,6 @@ export const shellMessages = {
     unpin: "Unpin",
     moveEarlier: "Move earlier",
     moveLater: "Move later",
-    addToDock: "Add to Dock",
     moveToGroup: "Move to group",
     newGroup: "New group",
     removeFromGroup: "Remove from group",

@@ -80,7 +80,6 @@ export const shellMessages: MessageCatalog["shell"] = {
     unpin: "Sabitlemeyi kaldır",
     moveEarlier: "Öne taşı",
     moveLater: "Geriye taşı",
-    addToDock: "Kenar çubuğuna ekle",
     moveToGroup: "Gruba taşı",
     newGroup: "Yeni grup",
     removeFromGroup: "Gruptan çıkar",
