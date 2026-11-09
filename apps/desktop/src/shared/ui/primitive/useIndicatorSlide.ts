@@ -93,7 +93,7 @@ function depart(group: string, departure: Departure): void {
  * the element's lifetime is the hook's. No slide plays during an experience
  * switch (the layout is replaced, not navigated) or under reduced motion.
  */
-export function useIndicatorSlide<E extends HTMLElement>(group: string, transition: Transition | null): RefObject<E | null> {
+export function useIndicatorSlide<E extends HTMLElement>(group: string, transition: Transition): RefObject<E | null> {
   const ref = useRef<E>(null);
   const { reduced } = useHubMotion();
   const latest = useRef({ transition, reduced });
@@ -105,15 +105,13 @@ export function useIndicatorSlide<E extends HTMLElement>(group: string, transiti
     const previous = departures.get(group);
     departures.delete(group);
     let playing: { stop(): void } | null = null;
-    const transitionNow = latest.current.transition;
     const handoff =
-      transitionNow !== null &&
       previous !== undefined &&
       previous.identity !== identityOf(element) &&
       !latest.current.reduced &&
       !switching() &&
       isHandoff(previous.at, performance.now());
-    if (handoff && transitionNow !== null) {
+    if (handoff) {
       const inversion = invertBox(previous.box, element.getBoundingClientRect());
       if (inversion !== null) {
         const { x, y, scaleX, scaleY } = inversion;
@@ -122,7 +120,7 @@ export function useIndicatorSlide<E extends HTMLElement>(group: string, transiti
         playing = animate(
           element,
           { x: [x, 0], y: [y, 0], scaleX: [scaleX, 1], scaleY: [scaleY, 1] },
-          transitionNow,
+          latest.current.transition,
         );
       }
     }

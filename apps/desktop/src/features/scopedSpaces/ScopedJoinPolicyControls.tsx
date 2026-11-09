@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { scopedJoinPolicy, type ScopedJoinPolicy } from "../../bridge/scopedJoinBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
-import { useHubMotion } from "../../shared/ui/motion/useHubMotion";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
@@ -27,8 +26,6 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
-  // Stepped-motion looks read the travelling selection frame as a line stuttering down the cards.
-  const instantSelection = useHubMotion().quantize !== null;
   const [policy, setPolicy] = useState<ScopedJoinPolicy | null>(null);
   const [loadErrorCode, setLoadErrorCode] = useState<string | null>(null);
   const [savingTo, setSavingTo] = useState<ScopedJoinPolicy | null>(null);
@@ -92,7 +89,6 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
       <HubChoiceCards
         variant="compact"
         legend={text.joinPolicyHeading}
-        instantSelection={instantSelection}
         value={policy}
         debounceMs={0}
         disabled={savingTo !== null}

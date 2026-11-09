@@ -30,13 +30,9 @@ export function useIndicatorTransition(): Transition {
  * items it moves within (unique per instance). Not a shared layout: Motion
  * keeps the projection node of every `layoutId` element that unmounts.
  */
-export function SlidingIndicator({ group, instant = false, ...attributes }: {
-  group: string;
-  /** Move in the target's place at once: no FLIP, for a control whose stepped travel reads badly. */
-  instant?: boolean;
-} & HTMLAttributes<HTMLSpanElement>) {
+export function SlidingIndicator({ group, ...attributes }: { group: string } & HTMLAttributes<HTMLSpanElement>) {
   const transition = useIndicatorTransition();
-  const ref = useIndicatorSlide<HTMLSpanElement>(group, instant ? null : transition);
+  const ref = useIndicatorSlide<HTMLSpanElement>(group, transition);
   return <span ref={ref} style={INDICATOR_SLIDE_STYLE} {...anatomyProps("span", {
 ...(attributes)
 })} />;

@@ -35,11 +35,6 @@ export interface HubChoiceCardsProps {
    * which a radio never reports as a change: the picker's "reset this look".
    */
   onActivate?(value: string): void;
-  /**
-   * Kept for callers: the selected card's outline fades in place, so there is no stepped travel
-   * to skip (m58).
-   */
-  instantSelection?: boolean;
   options: readonly HubChoiceCardOption[];
   value: string | null;
   onValueChange(value: string): void;
