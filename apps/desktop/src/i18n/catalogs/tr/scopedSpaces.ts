@@ -308,6 +308,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   transferOwnershipTitle: (space: string, name: string) => `${space}, ${name} kişisine devredilsin mi?`,
   transferOwnershipDetail: (name: string) =>
     `Sahiplik haklarını kaybedersin. ${name} yeni sahip olur ve yönetici yetkini kaldırabilir.`,
+  transferInviteWarning:
+    "Oluşturduğun davet bağlantıları ve kodlar, kişi davet etme iznini korumadıkça çalışmayı durdurur.",
   transferContinue: "Devam et",
   transferConfirmTitle: (space: string) => `${space} kalıcı olarak devredilsin mi?`,
   transferConfirmDetail: (name: string) => `Sahipliği sana yalnızca ${name} geri verebilir.`,

@@ -333,6 +333,8 @@ export const scopedSpacesMessages = {
   transferOwnershipTitle: (space: string, name: string) => `Transfer ${space} to ${name}?`,
   transferOwnershipDetail: (name: string) =>
     `You lose your owner rights. ${name} becomes the owner and can remove your Admin status.`,
+  transferInviteWarning:
+    "Invite links and codes you made stop working unless you keep permission to invite people.",
   transferContinue: "Continue",
   transferConfirmTitle: (space: string) => `Hand ${space} over for good?`,
   transferConfirmDetail: (name: string) => `Only ${name} can give ownership back to you.`,

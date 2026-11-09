@@ -124,6 +124,15 @@
   font: var(--hub-type-caption);
 }
 
+/* #174: what a transfer does to the old owner's invite links and codes. One quiet warning
+   line under the new owner's card. */
+.hub-scope-space-transfer.hub-part-invite-warning {
+  margin: 0;
+  color: var(--hub-warning-ink);
+  font: var(--hub-type-caption);
+  text-wrap: pretty;
+}
+
 /* The transfer dialog's last step: the name to type, quoted as a chip in the prompt. */
 .hub-scope-space-transfer.hub-part-type {
   display: grid;
