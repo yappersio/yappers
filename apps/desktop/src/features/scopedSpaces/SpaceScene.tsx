@@ -118,6 +118,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
+import { writeLastTextChannel } from "./lastTextChannel";
 import { callChatChannel, landingChannel, rememberChannel,
   rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
@@ -274,7 +275,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const shownType = channel?.channelType ?? null;
   const localVoice = useScopedVoiceStore(state => state.voice?.channel);
   const inVoice = localVoice?.spaceId === spaceId && localVoice.channelId === shownId;
-  const callChat = inVoice ? callChatChannel(channels) : null;
+  const callChat = inVoice ? callChatChannel(spaceId, channels) : null;
   // In a call the conversation on screen is the call's chat.
   const viewedId = active ? (callChat?.channelId ?? shownId) : null;
   const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));
@@ -500,6 +501,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   useEffect(() => {
     if (!active || shownId === null) return;
     if (channelId !== null) {
+      // #214: the voice stage's chat falls back to the last text channel this device showed here.
+      if (shownType === "text") writeLastTextChannel(spaceId, channelId);
       // A phone reopens a Space on its channel list and last text channel, never inside a voice room.
       if (!isMobileRuntime() || (shownType !== null && shownType !== "voice")) rememberChannel(spaceId, channelId);
       return;

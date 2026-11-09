@@ -313,6 +313,34 @@
     flex:1;
     min-block-size:120px;
   }
+  /* #214: the chat under the call names the text channel it shows. */
+  .call-chat {
+    display:flex;
+    flex-direction:column;
+    min-block-size:0;
+    min-inline-size:0;
+  }
+  .call-chat-heading {
+    display:flex;
+    align-items:center;
+    gap:var(--hub-space-2);
+    flex:none;
+    min-inline-size:0;
+    margin:0;
+    padding:var(--hub-space-2) var(--hub-space-4);
+    border-block-end:var(--hub-line-width) solid var(--hub-line-default);
+    color:var(--hub-text-secondary);
+    font:var(--hub-type-row-title);
+    font-stretch:var(--hub-type-row-title-stretch);
+    letter-spacing:var(--hub-type-row-title-tracking);
+  }
+  .call-chat-heading > svg { flex:none; inline-size:var(--hub-icon-md); block-size:var(--hub-icon-md); stroke-width:var(--hub-icon-stroke); }
+  .call-chat-heading > span { min-inline-size:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .call-chat > .hub-scope-space-channel.hub-part-root {
+    flex:1 1 auto;
+    min-block-size:0;
+    min-inline-size:0;
+  }
   .call-join-actions {
     display:flex;
     flex-wrap:wrap;
