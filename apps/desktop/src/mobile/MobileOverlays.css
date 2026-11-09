@@ -27,6 +27,8 @@
   /* m50: the restore-from-a-friend dialog reads as a titled sheet, never a bare corner label. */
   :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header { padding: var(--hub-space-4); }
   :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header .hub-part-title { white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
+  /* The per-friend Ask key keeps its 48 px phone target; the list row grows to hold it. */
+  :root[data-mobile-runtime] [data-restore-ask] .hub-scope-restore-ask.hub-part-list .hub-list-row { min-block-size: 56px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
   /* On a phone a dialog's or sheet's dismiss is a Back arrow: it leads, directly left of the title (#46). */
   :root[data-mobile-runtime] :is(.hub-scope-dialog, .hub-scope-sheet).hub-part-close { order: -1; }
