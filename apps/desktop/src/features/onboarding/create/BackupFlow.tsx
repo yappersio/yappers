@@ -90,11 +90,6 @@ export function BackupReveal({
       }
     >
       <RecoveryWordsGrid words={phrase} hidden={hidden} />
-      <p data-scope="onboarding" data-part="words-note" data-type="caption"
-        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-words-note"
-      >
-        {copy.recoveryWordsNote}
-      </p>
       <HubCallout tone="warning" title={copy.backupWarningTitle}>
         {copy.backupWarningBody}
       </HubCallout>

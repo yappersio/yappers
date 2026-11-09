@@ -53,7 +53,6 @@ export const onboardingMessages = {
   backupWarningBody:
     "They're your only backup, and anyone with them owns your account.",
   seedWords: "Recovery words",
-  recoveryWordsNote: "These are your account\u2019s recovery words.",
   hideWords: "Hide words",
   hideWordsShort: "Hide",
   showWordsShort: "Show",
