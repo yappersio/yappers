@@ -56,8 +56,10 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
     const origin = trigger.current?.getBoundingClientRect();
     flushSync(() => setOpen(true));
     if (origin && field.current && !mobileReducedMotion()) {
-      const inset = Math.max(0, field.current.getBoundingClientRect().width - origin.width);
-      field.current.animate([{ clipPath: `inset(0 0 0 ${inset}px)`, opacity: 0 }, { clipPath: "inset(0)", opacity: 1 }],
+      const width = field.current.getBoundingClientRect().width;
+      const ratio = width > 0 ? Math.max(0.05, origin.width / width) : 0.05;
+      field.current.style.transformOrigin = "left center";
+      field.current.animate([{ transform: `scaleX(${ratio})`, opacity: 0 }, { transform: "scaleX(1)", opacity: 1 }],
         { duration: tokenTime(field.current, "--hub-motion-morph"), easing: getComputedStyle(field.current).getPropertyValue("--hub-ease-settle").trim() });
     }
     field.current?.querySelector("input")?.focus();

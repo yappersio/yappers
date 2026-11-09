@@ -50,7 +50,7 @@
   .workspace-window-search input::placeholder { color:var(--hub-text-placeholder); }
   .workspace-window-search button { display:flex; align-items:center; justify-content:center; flex:none; width:20px; height:22px; padding:3px; border:0; border-radius:var(--hub-radius-xs); background:transparent; color:var(--hub-text-secondary); cursor:pointer; }
   .workspace-window-search output { color:var(--hub-text-secondary); }
-  @keyframes workspace-search-open { from { clip-path:inset(0 0 0 calc(100% - 26px) round 6px); } to { clip-path:inset(0 round 6px); } }
+  @keyframes workspace-search-open { from { opacity:0; transform:translateX(10px); } to { opacity:1; transform:none; } }
   .workspace-window-body { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; overflow:hidden; }
   .workspace-window-body>.workspace-source { flex:1; min-height:0; }
   .workspace-separator { position:absolute; z-index:7; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; touch-action:none; }

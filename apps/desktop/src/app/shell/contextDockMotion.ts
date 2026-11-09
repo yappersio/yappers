@@ -329,7 +329,7 @@ export class ContextDockController {
     run.animations.push(fade);
   }
   /** Sets `node`'s inline `property` for `run`, restored when the run ends. */
-  private pin(run:Run, node:HTMLElement, property:"overflow"|"transformOrigin", value:string): void {
+  private pin(run:Run, node:HTMLElement, property:"overflow"|"transformOrigin"|"willChange", value:string): void {
     const before = node.style[property];
     node.style[property] = value;
     run.restore.push(() => { node.style[property] = before; });
@@ -338,6 +338,7 @@ export class ContextDockController {
   private animate(run:Run, node:HTMLElement, keyframes:Keyframe[], easing = "linear"): Animation {
     // The origin is a style, never a keyframe: an origin in keyframes keeps it off the compositor.
     this.pin(run,node,"transformOrigin","0 0");
+    this.pin(run,node,"willChange","transform, opacity");
     const animation = node.animate(keyframes,{duration:run.duration,easing,fill:"both"});
     animation.pause();
     run.animations.push(animation);
@@ -365,6 +366,9 @@ export class ContextDockController {
       const actual = rect(pane);
       if (actual.width === 0 || actual.height === 0) continue;
       const destination = key === "context" ? run.contextTarget ?? target.box : target.box;
+      const priorWillChange = pane.style.willChange;
+      pane.style.willChange = "transform, opacity";
+      run.restore.push(() => { pane.style.willChange = priorWillChange; });
       const animation = pane.animate([{transformOrigin:"0 0",transform:"none",opacity:key === "context" ? run.contextOpacity : 1},
         {transformOrigin:"0 0",transform:dockFlip(destination,actual,run.zoom),opacity:key === "context" && !this.goal ? 0 : 1}],
         {duration:run.duration,easing:run.easing,fill:"both"});

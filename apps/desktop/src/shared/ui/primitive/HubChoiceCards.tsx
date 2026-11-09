@@ -1,7 +1,6 @@
 import { anatomyClass } from "../anatomy";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
-import { SlidingIndicator } from "./HubSegmented";
 import { HubSpinner } from "./HubSpinner";
 
 export interface HubChoiceCardOption {
@@ -36,7 +35,10 @@ export interface HubChoiceCardsProps {
    * which a radio never reports as a change: the picker's "reset this look".
    */
   onActivate?(value: string): void;
-  /** Select at once instead of sliding the frame, for a control whose stepped travel reads badly. */
+  /**
+   * Kept for callers: the selected card's outline fades in place, so there is no stepped travel
+   * to skip (m58).
+   */
   instantSelection?: boolean;
   options: readonly HubChoiceCardOption[];
   value: string | null;
@@ -65,15 +67,14 @@ const DEFAULT_DEBOUNCE_MS = 150;
  * experience" and similar heavy-preview choices. Built on native radios (APG
  * behavior for Tab and the arrow keys for free); Home and End are added on
  * top, guarded so Alt/Ctrl/Meta combinations -- the app's own shortcuts --
- * are left alone. The selection frame is inside the checked card and slides
- * in from the previous one (`SlidingIndicator`), so nothing shifts.
+ * are left alone. The checked card fades its own outline in place (m58), so no frame travels
+ * between cards and nothing shifts.
  */
 export function HubChoiceCards({
   legend,
   labelledBy,
   tagInName = false,
   onActivate,
-  instantSelection = false,
   options,
   value,
   onValueChange,
@@ -85,7 +86,6 @@ export function HubChoiceCards({
   variant = "preview",
 }: HubChoiceCardsProps) {
   const name = useId();
-  const frameId = useId();
   const messageId = useId();
   const debounceHandle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pendingValue, setPendingValue] = useState<string | null>(null);
@@ -141,14 +141,12 @@ export function HubChoiceCards({
             key={option.value}
             option={option}
             name={name}
-            frameId={frameId}
             checked={displayValue === option.value}
             disabled={disabled}
             messageId={message !== undefined ? messageId : undefined}
             tagInName={tagInName}
             onChecked={() => commit(option.value)}
             onActivate={onActivate === undefined ? undefined : () => onActivate(option.value)}
-            instantSelection={instantSelection}
           />): (
           <div key={`${section.label}:${index}`} role="group" aria-labelledby={`${name}-section-${index}`} data-scope="choice-cards" data-part="group" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-group">
             <div id={`${name}-section-${index}`} data-scope="choice-cards" data-part="group-label" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-group-label">{section.label}</div>
@@ -156,14 +154,12 @@ export function HubChoiceCards({
             key={option.value}
             option={option}
             name={name}
-            frameId={frameId}
             checked={displayValue === option.value}
             disabled={disabled}
             messageId={message !== undefined ? messageId : undefined}
             tagInName={tagInName}
             onChecked={() => commit(option.value)}
             onActivate={onActivate === undefined ? undefined : () => onActivate(option.value)}
-            instantSelection={instantSelection}
           />)}
           </div>
         ))}
@@ -180,24 +176,20 @@ export function HubChoiceCards({
 function ChoiceCard({
   option,
   name,
-  frameId,
   checked,
   disabled,
   messageId,
   tagInName,
-  instantSelection,
   onChecked,
   onActivate,
 }: {
   option: HubChoiceCardOption;
   name: string;
-  frameId: string;
   checked: boolean;
   disabled: boolean;
   /** The group message's id, part of every card's description. */
   messageId: string | undefined;
   tagInName: boolean;
-  instantSelection: boolean;
   onChecked(): void;
   /** Set when the group reports re-activation of the checked card. */
   onActivate: (() => void) | undefined;
@@ -270,15 +262,6 @@ function ChoiceCard({
       <span data-scope="choice-cards" data-part="item-indicator" aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-indicator">
         {showBusy && <HubSpinner size={12} />}
       </span>
-      {checked && (
-        <SlidingIndicator
-          group={`choice-cards:${frameId}:selection`}
-          instant={instantSelection}
-          data-scope="choice-cards"
-          data-part="selection"
-          aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-selection"
-        />
-      )}
     </label>
   );
 }

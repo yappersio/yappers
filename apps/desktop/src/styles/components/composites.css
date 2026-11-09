@@ -899,9 +899,11 @@ button.hub-scope-message-group.hub-part-author:hover {
 
 .hub-scope-attachment-card.hub-part-progress .hub-part-progress-range {
   display: block;
+  inline-size: 100%;
   block-size: 100%;
+  transform-origin: left center;
   background: var(--hub-accent);
-  transition: inline-size var(--hub-motion-control) var(--hub-ease-standard);
+  transition: transform var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 /* An error or why the file waits, under the name; nothing at all when there is no note. The live

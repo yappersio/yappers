@@ -64,7 +64,15 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
           const tab = mobileTabPaths.has(path);
           const timing = { duration: tab ? motion.durations.tab : motion.durations.route, easing: motion.easing };
           const targets = tab ? contentLayers(stage).map((layer) => layer.node) : [stage];
-          animations.current = targets.map((target) => target.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push, timing));
+          if (!tab) stage.style.willChange = "transform";
+          const playing = targets.map((target) => target.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push, timing));
+          animations.current = playing;
+          void Promise.allSettled(playing.map((animation) => animation.finished)).then(() => {
+            if (animations.current === playing) {
+              animations.current = [];
+              stage.style.willChange = "";
+            }
+          });
         }
       }
       previous.current = path; pop.current = false;
