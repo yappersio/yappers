@@ -36,6 +36,8 @@ export interface HubChoiceCardsProps {
    * which a radio never reports as a change: the picker's "reset this look".
    */
   onActivate?(value: string): void;
+  /** Select at once instead of sliding the frame, for a control whose stepped travel reads badly. */
+  instantSelection?: boolean;
   options: readonly HubChoiceCardOption[];
   value: string | null;
   onValueChange(value: string): void;
@@ -71,6 +73,7 @@ export function HubChoiceCards({
   labelledBy,
   tagInName = false,
   onActivate,
+  instantSelection = false,
   options,
   value,
   onValueChange,
@@ -145,6 +148,7 @@ export function HubChoiceCards({
             tagInName={tagInName}
             onChecked={() => commit(option.value)}
             onActivate={onActivate === undefined ? undefined : () => onActivate(option.value)}
+            instantSelection={instantSelection}
           />): (
           <div key={`${section.label}:${index}`} role="group" aria-labelledby={`${name}-section-${index}`} data-scope="choice-cards" data-part="group" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-group">
             <div id={`${name}-section-${index}`} data-scope="choice-cards" data-part="group-label" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-group-label">{section.label}</div>
@@ -159,6 +163,7 @@ export function HubChoiceCards({
             tagInName={tagInName}
             onChecked={() => commit(option.value)}
             onActivate={onActivate === undefined ? undefined : () => onActivate(option.value)}
+            instantSelection={instantSelection}
           />)}
           </div>
         ))}
@@ -180,6 +185,7 @@ function ChoiceCard({
   disabled,
   messageId,
   tagInName,
+  instantSelection,
   onChecked,
   onActivate,
 }: {
@@ -191,6 +197,7 @@ function ChoiceCard({
   /** The group message's id, part of every card's description. */
   messageId: string | undefined;
   tagInName: boolean;
+  instantSelection: boolean;
   onChecked(): void;
   /** Set when the group reports re-activation of the checked card. */
   onActivate: (() => void) | undefined;
@@ -266,6 +273,7 @@ function ChoiceCard({
       {checked && (
         <SlidingIndicator
           group={`choice-cards:${frameId}:selection`}
+          instant={instantSelection}
           data-scope="choice-cards"
           data-part="selection"
           aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-selection"
