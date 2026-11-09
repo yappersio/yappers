@@ -5,6 +5,7 @@ export const commonMessages: MessageCatalog["common"] = {
   appName: "Yappers",
   close: "Kapat",
   back: "Geri",
+  details: "Ayrıntılar",
   save: "Kaydet",
   cancel: "Vazgeç",
   retry: "Tekrar dene",

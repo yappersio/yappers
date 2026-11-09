@@ -1006,3 +1006,11 @@
     display: none;
   }
 }
+/* The restore gate's extra detail sits behind one (?) over the status stage, never as another line. */
+.hub-scope-onboarding.hub-part-status { position: relative; }
+.hub-scope-onboarding.hub-part-status > .hub-scope-info-tip.hub-part-trigger {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  z-index: var(--hub-layer-local-raised);
+}

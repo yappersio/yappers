@@ -41,11 +41,11 @@ import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { deviceDisplayName } from "../devices/deviceModel";
 import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments } from "../settings/accountStateExport";
@@ -406,18 +406,19 @@ function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
       )}
     </>;
   return (
-    <HubDialog open onClose={installed !== null ? onContinue : onSkip} size="md" title={text.title} closeLabel={messages.common.close}
-      contentProps={{ "data-mobile-page": "", "data-restore-step": "backup" }} footer={footer}>
-      <div data-scope="restore-step" data-part="body" data-status={status.kind} className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-body">
-        {installed === null && status.kind !== "needs_unlock" && <HubSpinner size={24} />}
-        <h3 data-scope="restore-step" data-part="heading" className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-heading" role="status">
-          {installed !== null ? text.installed : status.kind === "found" ? text.found : status.kind === "needs_unlock" ? text.needsUnlock : text.searching}
-        </h3>
-        <p data-scope="restore-step" data-part="detail" className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-detail">
-          {installed !== null ? text.installedDetail(installed.contacts, installed.spaces, installed.contactsWaiting, installed.contactsFailed) : text.searchingDetail}
-        </p>
-      </div>
-    </HubDialog>
+    <HubStatusDialog
+      open
+      onClose={installed !== null ? onContinue : onSkip}
+      size="md"
+      title={text.title}
+      closeLabel={messages.common.close}
+      step={installed !== null ? text.installed : status.kind === "found" ? text.found
+        : status.kind === "needs_unlock" ? text.needsUnlock : text.searching}
+      result={installed === null ? null
+        : text.installedDetail(installed.contacts, installed.spaces, installed.contactsWaiting, installed.contactsFailed)}
+      tip={installed === null ? { label: messages.common.details, children: text.searchingDetail } : undefined}
+      footer={footer}
+    />
   );
 }
 
