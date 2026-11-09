@@ -25,6 +25,7 @@ import type { ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { SpaceContextMenu } from "./spaceContextMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -201,20 +202,23 @@ function MobileSpaceRow({ accountId, space }: { accountId: string; space: Scoped
   const people = space.channels?.filter(channel => channel.channelType === "voice")
     .reduce((total, channel) => total + channel.participants.length, 0) ?? 0;
   return <li className="mobile-space-row" data-space-id={space.spaceId}>
-    <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare} className="mobile-list-row"
-      onClick={event => {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-        event.preventDefault();
-        travel({ spaceId: space.spaceId, origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
-      }}>
-      <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
-      <span className="mobile-space-row-copy mobile-list-copy">
-        <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
-        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, numbers.format(people))}</small>}
-      </span>
-      <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
-      <ChevronRight size={18} aria-hidden="true" /></span>
-    </Link>
+    <SpaceContextMenu accountId={accountId} spaceId={space.spaceId} name={space.name}
+      renderTarget={(targetProps) => (
+        <Link {...targetProps} to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare} className="mobile-list-row"
+          onClick={event => {
+            if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+            event.preventDefault();
+            travel({ spaceId: space.spaceId, origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
+          }}>
+          <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
+          <span className="mobile-space-row-copy mobile-list-copy">
+            <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
+            {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, numbers.format(people))}</small>}
+          </span>
+          <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
+          <ChevronRight size={18} aria-hidden="true" /></span>
+        </Link>
+      )} />
   </li>;
 }
 
@@ -258,7 +262,9 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
 
   return <li data-scope="spaces-dashboard" data-part="card" data-space-id={space.spaceId} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-card">
     <article aria-labelledby={`dashboard-space-${space.spaceId}`}>
-      <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...anatomyProps("a", {
+      <SpaceContextMenu accountId={accountId} spaceId={space.spaceId} name={space.name}
+        renderTarget={(targetProps) => (
+          <Link {...targetProps} to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...anatomyProps("a", {
 ...(prepare),
 "data-scope": "spaces-dashboard",
 "data-part": "space-link",
@@ -278,7 +284,8 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
         <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
           partial={space.mentionsPartial} />
         </span>
-      </Link>
+          </Link>
+        )} />
       <div data-scope="spaces-dashboard" data-part="body" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-body">
       <div data-scope="spaces-dashboard" data-part="facts" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-facts">
         <span>{space.memberCount === null ? text.dashboardUnknown :

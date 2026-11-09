@@ -93,6 +93,7 @@ import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { SyncingSpaceActions } from "../../app/shell/SyncingSpaceDialog";
+import { readSpaceAction } from "../../app/shell/spaceIntents";
 import { spaceStillSyncing, syncingSpaceName } from "../../app/shell/syncingSpaceModel";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { CallChat } from "./CallChat";
@@ -625,6 +626,19 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const [createCategoryOpen, setCreateCategoryOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  // A Space menu on another surface (dock, Home, Spaces, phone) navigates here with the panel it
+  // wants; open it once the scene is on screen, and only where the reader may use it.
+  const consumedSpaceAction = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const action = readSpaceAction(notificationLocation.state);
+    if (action === null) return;
+    const key = `${notificationLocation.key}:${action}`;
+    if (consumedSpaceAction.current === key) return;
+    consumedSpaceAction.current = key;
+    if (action === "invite" && canInvite) setInviteOpen(true);
+    else if (action === "settings" && canOpenSettings) setPanel({ kind: "settings" });
+  }, [active, canInvite, canOpenSettings, notificationLocation]);
 
   // -- stable handlers for the channel list and the channel view ----------------------
   // Every entry point (the row's menu, its gear) opens the same modal; the gear again closes it.
