@@ -173,6 +173,53 @@
   }
 }
 
+/* #191: a tile's Watch breathes until the reader opens it; the settled badge and a focused or
+ * pressed key hold still. Transform and opacity alone, on the badge's own layer. */
+.hub-scope-voice-tile.hub-part-live .hub-scope-live-badge.hub-part-root[data-mode="watch"] {
+  animation: hub-live-watch-pulse var(--hub-motion-breathe) var(--hub-ease-in-out) infinite;
+  will-change: transform, opacity;
+}
+
+.hub-scope-voice-tile.hub-part-live
+  .hub-scope-live-badge.hub-part-root[data-mode="watch"]:is(:hover, :focus-visible, :active) {
+  animation: none;
+}
+
+@keyframes hub-live-watch-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 0.82;
+  }
+}
+
+/* A touch row has no hover to reveal its Watch: the word sits beside the dot as the standing
+ * action, and it breathes with the tile's until opened (#191). */
+.hub-scope-voice-list-row.hub-part-state
+  .hub-scope-live-badge.hub-part-root[data-mode="watch"] {
+  animation: hub-live-watch-pulse var(--hub-motion-breathe) var(--hub-ease-in-out) infinite;
+  will-change: transform, opacity;
+}
+
+.hub-scope-voice-list-row.hub-part-state
+  .hub-scope-live-badge.hub-part-root[data-mode="watch"]:is(:hover, :focus-visible, :active) {
+  animation: none;
+}
+
+.hub-scope-voice-list-row.hub-part-state
+  .hub-scope-live-badge.hub-part-root[data-mode="watch"] .hub-part-label {
+  opacity: 0;
+}
+
+.hub-scope-voice-list-row.hub-part-state
+  .hub-scope-live-badge.hub-part-root[data-mode="watch"] .hub-part-action {
+  opacity: 1;
+}
+
 /* ------------------------------------------------------------------------
  * The badge where it sits: a tile puts it in its flow between the avatar and the name, a list row and a session peer after the
  * name, a channel row before the flags.
@@ -939,7 +986,13 @@
  */
 :root[data-hub-motion="reduced"] .hub-scope-live-badge.hub-part-dot,
 :root[data-hub-motion="reduced"] .hub-scope-share-live.hub-part-compact,
-:root[data-hub-motion="reduced"] .hub-scope-share-live.hub-part-expanded {
+:root[data-hub-motion="reduced"] .hub-scope-share-live.hub-part-expanded,
+:root[data-hub-motion="reduced"]
+  .hub-scope-voice-tile.hub-part-live
+  .hub-scope-live-badge.hub-part-root[data-mode="watch"],
+:root[data-hub-motion="reduced"]
+  .hub-scope-voice-list-row.hub-part-state
+  .hub-scope-live-badge.hub-part-root[data-mode="watch"] {
   animation: none;
 }
 

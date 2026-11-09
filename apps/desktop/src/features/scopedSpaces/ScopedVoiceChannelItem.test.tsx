@@ -243,7 +243,7 @@ describe("ScopedVoiceChannelItem", () => {
 
     it("shows this device's own share as a sign, never a button to watch it", () => {
       const html = render({ participants: everyone, connected: true, live: new Set([localKey]) });
-      expect(byRole(html, "img", "You're live")).not.toBeNull();
+      expect(byRole(html, "img", "You're sharing")).not.toBeNull();
       expect(byRole(html, "button", "Watch You's screen")).toBeNull();
     });
 

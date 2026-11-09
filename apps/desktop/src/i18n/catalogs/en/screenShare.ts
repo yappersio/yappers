@@ -115,7 +115,8 @@ export const screenShareMessages = {
   // The LIVE badge and Watch.
   liveBadge: "Live",
   liveBadgeLabel: (name: string) => `${name} is live`,
-  youAreLive: "You're live",
+  youAreSharing: "You're sharing",
+  startedSharing: (name: string) => `${name} started sharing their screen`,
   watch: "Watch",
   watchLabel: (name: string) => `Watch ${name}'s screen`,
   watchingNow: (name: string) => `Watching ${name}`,

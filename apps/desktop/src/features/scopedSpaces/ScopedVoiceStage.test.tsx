@@ -316,7 +316,7 @@ describe("a voice tile of a device that shares its screen", () => {
 
   it("shows this device's own share as a sign that says so, never a Watch", () => {
     const html = renderLive(own);
-    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(byRole(html, "img", "You're sharing")).not.toBeNull();
     expect(byRole(html, "button", "Watch Deniz Aydin's screen")).toBeNull();
   });
 

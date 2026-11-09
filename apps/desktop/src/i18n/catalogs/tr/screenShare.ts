@@ -111,7 +111,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   // The LIVE badge and Watch.
   liveBadge: "Canlı",
   liveBadgeLabel: (name: string) => `${name} canlı yayında`,
-  youAreLive: "Yayındasın",
+  youAreSharing: "Paylaşıyorsun",
+  startedSharing: (name: string) => `${name} ekranını paylaşmaya başladı`,
   watch: "İzle",
   watchLabel: (name: string) => `${name} kişisinin ekranını izle`,
   watchingNow: (name: string) => `${name} izleniyor`,

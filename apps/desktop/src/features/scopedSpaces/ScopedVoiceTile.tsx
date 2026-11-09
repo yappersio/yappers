@@ -199,8 +199,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   const path = voicePathLabel(tile, text);
   const corner = pathShort(tile, text);
   const look = useNameLook(tile.accountId);
-  // The LIVE badge, compact, in the card's flow between the avatar and the name (test 0.0.1
-  // #92), or over a camera picture's corner; one click on it watches.
+  // The LIVE badge, in the card's flow between the avatar and the name (test 0.0.1 #92), or
+  // over a camera picture's corner; one click on its Watch watches (#191).
   const liveBadge = tile.live && (
     <span data-scope="voice-tile" data-part="live" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-live">
       <ParticipantLiveBadge
@@ -209,7 +209,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         name={tile.name}
         own={tile.isLocal}
         blocked={tile.blocked}
-        size="sm"
+        size="md"
         onWatch={onWatch}
       />
     </span>
@@ -458,6 +458,8 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
         {path !== null && <VoicePathMark scope="voice-list-row" path={tile.path} label={path} />}
         {tile.blocked && <ScopedVoiceBlockedTag />}
         <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-list-row" />
+      </span>
+      <span data-scope="voice-list-row" data-part="state" data-state={state} className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-state">
         {tile.live && (
           <ParticipantLiveBadge
             accountId={tile.accountId}
@@ -469,8 +471,6 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
             onWatch={onWatch}
           />
         )}
-      </span>
-      <span data-scope="voice-list-row" data-part="state" data-state={state} className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-state">
         {stateIcon(state)}
         {label}
       </span>

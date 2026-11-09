@@ -52,6 +52,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
   let screenOpened = false;
   /** The generation the screen watch showed, so a stream announced before its end is new. */
   let watched: string | null = null;
+  /** A 1:1 call's screen generation already opened on its own (#191). */
+  let autoWatched: string | null = null;
   // A share that starts again within a minute keeps its viewers; `at` spreads their asks.
   let restart: Restart | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -203,6 +205,15 @@ export function createCallMediaRuntime(deps: Dependencies = {
         restartTimer ??= setTimeout(() => { restartTimer = null; sync(back); }, back.at - now);
       }
     }
+    if (screen === null && restart === null && session?.autoWatchScreen === true) {
+      const stream = session.streams.find(candidate => candidate.info.source === "screen" &&
+        candidate.info.generation !== autoWatched);
+      if (stream) {
+        autoWatched = stream.info.generation;
+        screen = stream.sharer;
+        watched = null;
+      }
+    }
     const shown = [...stageHolds.values()].includes(session?.requestKey ?? "");
     const selectedScreen = screen;
     if (selectedScreen && (!authorized(selectedScreen) || session?.streams.some(stream =>
@@ -341,6 +352,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       screen = null;
       screenOpened = false;
       restart = null;
+      autoWatched = null;
       update(next);
       return {
         update(next: CallMediaSession) { if (lease === token) update(next); },
@@ -359,6 +371,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
           lease = null;
           screen = null;
           restart = null;
+          autoWatched = null;
           sync();
         },
       };
@@ -394,7 +407,14 @@ export function createCallMediaRuntime(deps: Dependencies = {
       return screen !== null && mediaPeerKey(screen) === mediaPeerKey(peer) &&
         deps.screen.getState().phase === "watching";
     },
-    showCameras() { screen = null; restart = null; sync(); },
+    showCameras() {
+      if (screen !== null && session?.autoWatchScreen === true) {
+        autoWatched = screenGenerations(screen)[0] ?? autoWatched;
+      }
+      screen = null;
+      restart = null;
+      sync();
+    },
     requestCamera(requestKey: string) {
       if (capture.active() || session?.requestKey !== requestKey || !session.granted) return;
       intent = { callId: requestKey, consumed: false };

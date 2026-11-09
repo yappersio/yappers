@@ -61,7 +61,7 @@ export function LiveBadge({
       <span data-scope="live-badge" data-part="label" aria-hidden="true"
         className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-label"
       >
-        {text.liveBadge}
+        {label ?? text.liveBadge}
       </span>
     </>
   );

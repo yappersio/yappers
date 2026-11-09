@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, hasPart } from "../../test/markup";
+import { byRole, hasPart, parseMarkup, textContent } from "../../test/markup";
 
 import { LiveBadge } from "./LiveBadge";
 import type { LiveBadgeMode } from "./liveBadgeModel";
@@ -45,13 +45,14 @@ describe("LiveBadge", () => {
     expect(hasPart(html, "live-badge", "dot")).toBe(true);
   });
 
-  it("takes another accessible name where the person's name does not fit", () => {
+  it("takes another name for the sign where the person's name does not fit", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <LiveBadge name="" label="You're live" mode="static" />
+        <LiveBadge name="" label="You're sharing" mode="static" />
       </I18nProvider>,
     );
-    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(byRole(html, "img", "You're sharing")).not.toBeNull();
+    expect(textContent(parseMarkup(html))).toContain("You're sharing");
   });
 
   it("is a sign of the stream that is watched", () => {

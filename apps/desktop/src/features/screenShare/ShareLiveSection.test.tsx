@@ -67,9 +67,9 @@ function words(html: string): string {
 }
 
 describe("ShareLiveView", () => {
-  it("says the reader is live, and at which quality, without naming the surface", () => {
+  it("says the reader is sharing, and at which quality, without naming the surface", () => {
     const html = render();
-    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(byRole(html, "img", "You're sharing")).not.toBeNull();
     expect(hasPart(html, "live-badge", "dot")).toBe(true);
     expect(byRole(html, "status")?.attrs["data-part"]).toBe("status");
     expect(words(html)).not.toContain("Screen");
@@ -96,7 +96,7 @@ describe("ShareLiveView", () => {
     expect(html).toContain('data-collapsed=""');
     expect(hasPart(html, "share-live", "compact")).toBe(true);
     expect(hasPart(html, "share-live", "expanded")).toBe(false);
-    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(byRole(html, "img", "You're sharing")).not.toBeNull();
     expect(words(html)).toContain("Sharing");
     expect(byRole(html, "img", "Who is watching: Nobody is watching yet")).not.toBeNull();
     expect(byRole(html, "button", STOP)).not.toBeNull();
@@ -175,7 +175,7 @@ describe("ShareLiveView", () => {
 
   it("is written in Turkish when the app is", () => {
     const html = render({}, "tr");
-    expect(byRole(html, "img", "Yay\u0131ndas\u0131n")).not.toBeNull();
+    expect(byRole(html, "img", "Payla\u015f\u0131yorsun")).not.toBeNull();
     expect(byRole(html, "button", "Ekran payla\u015f\u0131m\u0131n\u0131 durdur")).not.toBeNull();
     expect(words(html)).toContain("Kaynağı değiştir");
   });

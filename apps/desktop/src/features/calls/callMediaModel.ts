@@ -71,6 +71,8 @@ export interface CallMediaSession {
   available: boolean | null;
   streams: readonly AnnouncedStream[];
   cameraHints?: readonly StreamPeer[];
+  /** A 1:1 call opens the friend's screen share as soon as it is announced (#191). */
+  autoWatchScreen?: boolean;
   /** This device, where the call knows it: its camera pages start after it. */
   self?: StreamPeer;
   prepareReception?(peers: readonly StreamPeer[]): Promise<void>;

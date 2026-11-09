@@ -30,6 +30,7 @@ export function bindDmCallMedia(
       requested: call.video,
       granted: call.video && (call.direction === "outgoing" || session.state.cameraOnAccept),
       available: now.available, streams, participants: streams.map(stream => stream.sharer), cap: 1,
+      autoWatchScreen: true,
       current: () => {
         const now = store.getState();
         return now.current() && now.activation === session.activation &&

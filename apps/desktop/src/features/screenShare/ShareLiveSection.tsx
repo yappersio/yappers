@@ -201,13 +201,13 @@ export function ShareLiveView({
   const viewers: readonly StreamPeer[] = share.viewers;
   const status = (
     <span data-scope="share-live" data-part="status" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-status">
-      <LiveBadge name="" label={text.youAreLive} mode="static" size="md" healthCause={healthCause} />
+      <LiveBadge name="" label={text.youAreSharing} mode="static" size="md" healthCause={healthCause} />
     </span>
   );
   // The folded row's dot: the same sign at its smallest, without the badge's word.
   const compactStatus = (
     <span data-scope="share-live" data-part="status" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-status">
-      <LiveBadge name="" label={text.youAreLive} mode="static" size="sm" compact healthCause={healthCause} />
+      <LiveBadge name="" label={text.youAreSharing} mode="static" size="sm" compact healthCause={healthCause} />
     </span>
   );
   return (
