@@ -498,6 +498,12 @@
   user-select: text;
 }
 
+.hub-scope-onboarding.hub-part-words-note {
+  margin: calc(-1 * var(--hub-space-1)) 0 0;
+  color: var(--hub-text-secondary);
+  text-align: start;
+}
+
 .hub-scope-onboarding.hub-part-word-cell {
   display: flex;
   align-items: baseline;

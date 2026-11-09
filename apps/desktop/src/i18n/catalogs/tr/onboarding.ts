@@ -51,6 +51,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   backupWarningBody:
     "Tek yedeğin bunlar; bilen herkes hesabını ele geçirebilir.",
   seedWords: "Kurtarma kelimeleri",
+  recoveryWordsNote: "Bunlar hesabının kurtarma kelimeleri.",
   hideWords: "Kelimeleri gizle",
   hideWordsShort: "Gizle",
   showWordsShort: "Göster",
