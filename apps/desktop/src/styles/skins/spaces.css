@@ -2767,8 +2767,8 @@
   stroke-width: var(--hub-icon-stroke, 2);
 }
 [data-mobile-runtime] .hub-scope-channel-header.hub-part-actions .hub-scope-button.hub-part-root svg {
-  inline-size: var(--hub-icon-md);
-  block-size: var(--hub-icon-md);
+  inline-size: var(--hub-icon-2xl);
+  block-size: var(--hub-icon-2xl);
   stroke-width: var(--hub-icon-stroke, 2);
 }
 
