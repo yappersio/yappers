@@ -23,3 +23,18 @@ export function useCallChatOpen(key: string): boolean {
   const value = useSyncExternalStore(subscribe, snapshot, snapshot);
   return value.chatKey !== key || value.chatOpen;
 }
+
+// The open Canvas owns one floating call panel. The call strip and the nav footer's voice panel
+// ask it before navigating: on a Canvas the panel is the call's place, elsewhere the classic
+// conversation/voice stage is.
+let canvasCallOpener: (() => boolean) | null = null;
+
+/** Registered by the Canvas call panel while it is mounted. */
+export function registerCanvasCallOpener(opener: (() => boolean) | null): void {
+  canvasCallOpener = opener;
+}
+
+/** Whether an open Canvas showed its call panel instead of letting the caller navigate. */
+export function openCanvasCallIfActive(): boolean {
+  return canvasCallOpener?.() ?? false;
+}

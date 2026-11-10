@@ -22,7 +22,9 @@ import type { CallStripModel } from "./useCallStrip";
 /** How long the bar stays after the last pointer, touch or key activity on the stage. */
 const IDLE_MS = 3500;
 
-export function CallStageBar({ model }: { model: CallStripModel }) {
+export function CallStageBar({ model, showChatToggle = true }: {
+  model: CallStripModel; showChatToggle?: boolean;
+}) {
   const { messages } = useI18n();
   const text = messages.voice;
   const camera = useCamera();
@@ -97,7 +99,7 @@ export function CallStageBar({ model }: { model: CallStripModel }) {
           description={messages.screenShare.goLiveWith(model.name)}
         />
         <ScopedVoiceSettingsPopover part="stage-settings" />
-        {!mobile && (
+        {!mobile && showChatToggle && (
           <HubIconButton
             size="md"
             label={chatOpen ? messages.calls.hideChat : messages.calls.showChat}

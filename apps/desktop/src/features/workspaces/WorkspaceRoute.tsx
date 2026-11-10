@@ -32,6 +32,14 @@ import { WorkspaceSourceInspector } from "./sources/WorkspaceSourceTools";
 import { WorkspaceProfileProvider } from "./sources/WorkspaceProfileContext";
 import { useWorkspaceOnScreen } from "./sources/WorkspaceSourceContent";
 import { useWorkspaceGestures } from "./input/useWorkspaceGestures";
+import { useActiveCallOwner } from "../calls/useCallMedia";
+import { WorkspaceCallPanel } from "./view/WorkspaceCallPanel";
+import {
+  hideCanvasCallPanel,
+  setCanvasCallPanelActive,
+  showCanvasCallPanel,
+  useCanvasCallPanel,
+} from "./state/canvasCallPanel";
 import { animateWorkspaceClose } from "./motion/rectMotion";
 import { useWorkspaceRectMotion } from "./motion/useWorkspaceRectMotion";
 import { isWorkspaceEditingTarget, neighboringWindow } from "./input/interactionModel";
@@ -52,6 +60,11 @@ export function WorkspaceRoute(props: Props) {
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
   const hasWindows = Object.keys(workspace.windows).length > 0;
+  // One call at a time: the panel follows `activeCallOwner` and is not part of the saved layout.
+  const callOwner = useActiveCallOwner();
+  const callKey = callOwner === null ? null
+    : callOwner.kind === "dm" ? `dm:${callOwner.call.callId}` : `voice:${callOwner.channel.joinId}`;
+  const callPanel = useCanvasCallPanel();
   // The left column folds away for more room (#19, #110, #206); the choice belongs to this
   // Canvas in the account's layout document, and a Canvas with no panels never folds.
   const column = useColumnDrawer(workspace);
@@ -123,6 +136,18 @@ export function WorkspaceRoute(props: Props) {
 
   useEffect(() => { workspaceStore.hydrate(props.accountId, locale); }, [props.accountId, locale]);
   useEffect(() => { if (ready && workspaceId && state.document.workspaces[workspaceId]) workspaceStore.selectWorkspace(workspaceId); }, [ready, workspaceId]);
+  // The panel belongs to the open Canvas, not to the saved layout: opening a call shows it
+  // automatically, switching Canvas opens that Canvas's panel, and ending the call closes it.
+  useLayoutEffect(() => {
+    if (isMobileRuntime()) return undefined;
+    setCanvasCallPanelActive(true);
+    return () => setCanvasCallPanelActive(false);
+  }, []);
+  useEffect(() => {
+    if (isMobileRuntime() || !ready) return;
+    if (callKey === null) hideCanvasCallPanel();
+    else showCanvasCallPanel();
+  }, [callKey, ready, workspace.id]);
   useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
@@ -436,6 +461,8 @@ export function WorkspaceRoute(props: Props) {
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
         {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={showMembers} />; })}
+        {ready && callOwner !== null && !isMobileRuntime() && <WorkspaceCallPanel accountId={props.accountId}
+          bounds={bounds} hidden={callPanel.hidden} onHide={hideCanvasCallPanel} />}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}
         {!gestures.active && gestures.projection.splits.map(split => <button key={split.id} type="button" className={`workspace-separator is-${split.axis}`} role="separator" aria-label={split.axis === "x" ? text.resizeColumn : text.resizeRow} aria-orientation={split.axis === "x" ? "vertical" : "horizontal"} aria-valuenow={Math.round(split.ratio * 100)} aria-valuemin={Math.round(split.min / split.span * 100)} aria-valuemax={Math.round(split.max / split.span * 100)} style={split.axis === "x" ? { left: split.rect.x + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, top: split.rect.y, width: 10, height: split.rect.height } : { left: split.rect.x, top: split.rect.y + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, height: 10, width: split.rect.width }} onPointerDown={event => gestures.split(split, event)} onKeyDown={event => { if (event.key.startsWith("Arrow")) { event.preventDefault(); event.stopPropagation(); editSplit(split, event.key === "ArrowLeft" || event.key === "ArrowUp" ? -.05 : .05); } }} onContextMenu={event => { event.preventDefault(); setMenu({ split: split.id, anchor: event.currentTarget, position: { x: event.clientX, y: event.clientY } }); }} />)}

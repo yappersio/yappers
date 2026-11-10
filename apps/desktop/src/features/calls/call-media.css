@@ -189,6 +189,32 @@
     opacity:1;
     transform:none;
   }
+  /* A call window too small for the grid: one row of faces, the bar still at its foot. */
+  .call-compact {
+    display:flex;
+    flex:1 1 auto;
+    align-items:center;
+    justify-content:center;
+    min-block-size:0;
+    overflow:hidden;
+    padding:var(--hub-space-3) var(--hub-space-2) calc(58px + 2 * var(--hub-space-2));
+  }
+  .call-compact-faces {
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:var(--hub-space-2);
+    max-inline-size:100%;
+    margin:0;
+    padding:0;
+    list-style:none;
+    overflow-x:auto;
+    overscroll-behavior-inline:contain;
+  }
+  .call-compact-face { flex:none; }
+  /* The stage stays mounted under the compact faces, so a stream never re-attaches on a resize. */
+  .call-stage-kept { display:flex; flex:1 1 auto; flex-direction:column; min-block-size:0; }
+  .call-stage-kept[data-compact-hidden] { display:none; }
   .call-surface {
     --voice-pitch:160px;
     --voice-gap:var(--hub-space-3);

@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, type MouseEvent } from "react";
 import { ScreenShare, Video } from "lucide-react";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { useNameLook } from "../scopedSpaces/ScopedRoleName";
 import { useVoiceParticipantMenu } from "../scopedSpaces/ScopedVoiceParticipantMenu";
@@ -100,6 +101,21 @@ export function CallFocusAvatar({ person, scope, dm, onFocus }: {
 
 /** How long a click waits for a second one before it counts as a single click. */
 const DOUBLE_CLICK_MS = 250;
+
+/** One face of a call too small for the grid: the avatar and its speaking ring, nothing else. */
+export const CallCompactFace = memo(function CallCompactFace({ person, scope, dm }: {
+  person: VoiceTileModel; scope: CallScope; dm: readonly string[];
+}) {
+  const speaking = useCallSpeaking(person, scope, dm);
+  return <li className="call-compact-face" data-speaking={speaking || undefined}>
+    <HubTooltip content={person.name}>
+      <span tabIndex={0} aria-label={person.name}>
+        <HubAvatar seed={person.accountId} name={person.name} size="xl" speaking={speaking}
+          standalone={false} />
+      </span>
+    </HubTooltip>
+  </li>;
+});
 
 export const CallAvatar = memo(function CallAvatar({ person, scope, dm, localSpeaking }: {
   person: VoiceTileModel; scope: CallScope; dm: readonly string[]; localSpeaking?: boolean;

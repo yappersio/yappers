@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { StreamStage } from "./StreamStage";
 import { useCamera } from "./cameraHooks";
@@ -13,7 +13,7 @@ import type { CameraWatch } from "./callMediaModel";
 import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
 import { CALL_GRID_MAX, callColumns, callLayout, callOneToOne } from "./callPeopleModel";
-import { CallFocusAvatar, CallFocusCard, CallParticipant } from "./CallParticipant";
+import { CallCompactFace, CallFocusAvatar, CallFocusCard, CallParticipant } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
 import { useCallChatOpen } from "./callPresentation";
 import { PeerCameraPicture, SelfCameraControls, SelfCameraPicture } from "./CameraViews";
@@ -29,8 +29,20 @@ export function stageUnmountDelay(appMotion: string | undefined, systemReduced: 
   return appMotion === "reduced" || systemReduced ? 0 : 250;
 }
 
-export function CallSurface() {
-  const model = useCallStrip(), expanded = model?.expanded === true;
+export interface CallSurfaceProps {
+  /** The Canvas call panel keeps the stage mounted while its call runs, even when hidden. */
+  forceExpanded?: boolean;
+  /** The Canvas panel header is the place line; the classic call place bar is not repeated. */
+  showPlaceBar?: boolean;
+  /** The Canvas panel already shows the chat; the stage's "show chat" key would do nothing. */
+  showChatToggle?: boolean;
+  /** A panel too small for the grid shows one row of faces instead. */
+  compact?: boolean;
+}
+
+export function CallSurface({ forceExpanded = false, showPlaceBar = true,
+  showChatToggle = true, compact = false }: CallSurfaceProps = {}) {
+  const model = useCallStrip(), expanded = model !== null && (forceExpanded || model.expanded);
   const chatOpen = useCallChatOpen(model?.key ?? "");
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(expanded);
   useEffect(() => {
@@ -43,14 +55,15 @@ export function CallSurface() {
   }, [expanded]);
   useCallMediaStage(model?.key ?? null, expanded);
   return model && <>
-    {!isMobileRuntime() && <CallPlaceBar model={model} />}
+    {showPlaceBar && !isMobileRuntime() && <CallPlaceBar model={model} />}
     <div className="call-expansion" data-call-expansion="" data-expanded={open}
       data-chat={chatOpen ? "open" : "closed"}
       inert={!expanded || undefined} aria-hidden={!expanded || undefined}
       onTransitionEnd={event => {
         if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
       }}>
-      <div className="call-expansion-inner">{mounted && <CallStage model={model} />}</div>
+      <div className="call-expansion-inner">{mounted && <CallStage model={model} compact={compact}
+        showChatToggle={showChatToggle} />}</div>
     </div>
   </>;
 }
@@ -96,7 +109,9 @@ function useEscapeTo(active: boolean, back: () => void) {
  * the big slot with the others in a strip, and a watched screen takes that slot. The bar floats
  * over the picture and sleeps when nothing happens.
  */
-function CallStage({ model }: { model: CallStripModel }) {
+function CallStage({ model, compact, showChatToggle }: {
+  model: CallStripModel; compact: boolean; showChatToggle: boolean;
+}) {
   const state = useCallMedia(), camera = useCamera(), watch = useWatchState();
   const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
   const { messages } = useI18n(), mobile = isMobileRuntime();
@@ -138,9 +153,10 @@ function CallStage({ model }: { model: CallStripModel }) {
   const local = model.people.find(person => person.isLocal) ?? null;
   const remote = model.people.find(person => !person.isLocal) ?? null;
   const focusVideo = layout.focused === null ? undefined : video(layout.focused, true);
+  let stage: ReactNode;
   if (oneToOne && local !== null && remote !== null) {
     const big = swapped ? local : remote, pip = swapped ? remote : local;
-    return <>
+    stage = <>
       <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
         data-one-to-one="" data-swapped={swapped || undefined}>
         <ul className="call-one-grid" data-call-roster=""
@@ -153,14 +169,12 @@ function CallStage({ model }: { model: CallStripModel }) {
             video={oneToOneVideo(pip, false)} />
         </ul>
       </div>
-      <CallStageBar model={model} />
       <PipDrag surface={surface} pipKey={pip.key} onTap={() => setSwapped(value => !value)} />
     </>;
-  }
-  const columns = callColumns(model.people.length);
-  const scrolling = model.people.length > CALL_GRID_MAX;
-  return <>
-    <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
+  } else {
+    const columns = callColumns(model.people.length);
+    const scrolling = model.people.length > CALL_GRID_MAX;
+    stage = <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
       data-focus={focused || undefined} data-grid-scroll={scrolling || undefined}
       style={{ "--call-cols": columns } as CSSProperties}>
       {focused && <div className="call-focus">
@@ -182,8 +196,19 @@ function CallStage({ model }: { model: CallStripModel }) {
         </ul>}
         <CallCameraPager />
       </div>
-    </div>
-    <CallStageBar model={model} />
+    </div>;
+  }
+  // Compact hides the stage with CSS; the camera videos and the watched canvas stay mounted, so
+  // shrinking, hiding and reopening the panel never re-attaches a stream (#189).
+  return <>
+    {compact && <div className="call-compact" data-call-compact="">
+      <ul className="call-compact-faces" aria-label={messages.voice.callPeople(model.people.length)}>
+        {model.people.map(person => <CallCompactFace key={person.key} person={person}
+          scope={model.scope} dm={dm} />)}
+      </ul>
+    </div>}
+    <div className="call-stage-kept" data-compact-hidden={compact || undefined}>{stage}</div>
+    <CallStageBar model={model} showChatToggle={showChatToggle} />
   </>;
 }
 
@@ -275,7 +300,9 @@ function PipDrag({ surface, pipKey, onTap }: {
     let cleanupDrag: (() => void) | null = null;
     const margin = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-space-3")) || 0;
     // The floating bar keeps the bottom strip; the small card sits above it rather than under it.
-    const bar = stage.parentElement?.querySelector<HTMLElement>("[data-part='bar']");
+    // The bar is a sibling of the kept stage (not of `.call-surface`), so look from their shared root.
+    const root = stage.closest<HTMLElement>(".call-expansion-inner");
+    const bar = root?.querySelector<HTMLElement>("[data-part='bar']");
     const bottom = 2 * margin + (bar?.offsetHeight ?? 0);
     const bounds = () => {
       const width = stage.clientWidth, height = stage.clientHeight;
