@@ -506,6 +506,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   mirrorOnDevice: "Bu cihazı ayna yap",
   mirrorBadge: "Ayna",
   mirrorBadgeHelp: "Bu Space'in geçmişini ve dosyalarını hep ulaşılabilir tutar.",
+  mirrorIndicator: "Bu cihaz bu Space'i başkaları için erişilebilir tutuyor",
   mirrorEnable: "Bu cihazı ayna yap",
   mirrorHelp: "Bu Space'in geçmişi ve dosyaları üyeler için burada tutulur. Yappers açık kalmalı.",
   mirrorNotSaved: "Ayna ayarı kaydedilmedi. Tekrar dene.",

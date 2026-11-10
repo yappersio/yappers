@@ -533,6 +533,7 @@ export const scopedSpacesMessages = {
   mirrorOnDevice: "Mirror on this device",
   mirrorBadge: "Mirror",
   mirrorBadgeHelp: "Keeps this Space's history and files available.",
+  mirrorIndicator: "This device keeps this Space available for others",
   mirrorEnable: "Enable mirror",
   mirrorHelp: "Keeps this Space's history and files here for members. Yappers must stay running.",
   mirrorNotSaved: "The mirror setting wasn't saved. Try again.",

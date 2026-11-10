@@ -18,6 +18,8 @@ import { Link2, Plus, RotateCcw } from "lucide-react";
 import { memo, useMemo, useRef } from "react";
 
 import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAvatar";
+import { SpaceMirrorBadge } from "../../../features/scopedSpaces/SpaceMirrorBadge";
+import { useMirrorSpaces } from "../../../features/scopedSpaces/mirrorSpacesStore";
 import { FolderArtGlyph, folderTintStyle } from "../../../features/dock/FolderArt";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../shared/theme/decorSlots";
@@ -40,8 +42,10 @@ function formatCount(value: number): string {
 }
 
 // Only visual facts invalidate the tile; the button keeps the host's fresh bindings.
-const SpaceTile = memo(function SpaceTile({ spaceId, name, code, unread, voiceLive, avatar }:
-  Pick<SwitcherSpaceItem, "spaceId" | "name" | "code" | "unread" | "voiceLive" | "avatar">) {
+const SpaceTile = memo(function SpaceTile({ spaceId, name, code, unread, voiceLive, avatar, mirrored }:
+  Pick<SwitcherSpaceItem, "spaceId" | "name" | "code" | "unread" | "voiceLive" | "avatar"> & {
+    mirrored: boolean;
+  }) {
   const Mark = useDecor("SpaceMark");
   return <>
     <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "thumb-frame",
@@ -55,6 +59,7 @@ const SpaceTile = memo(function SpaceTile({ spaceId, name, code, unread, voiceLi
               "data-user-text": "" })}>{code}</span>}
         </Mark>
       </span>
+      <SpaceMirrorBadge mirrored={mirrored} />
       {unread !== null && unread > 0 &&
         <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "badge",
           "data-kind": "unread" })}>
@@ -69,7 +74,9 @@ const SpaceTile = memo(function SpaceTile({ spaceId, name, code, unread, voiceLi
   </>;
 });
 
-function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
+function SwitcherEntry({ props, index, mirrored }: {
+  props: SpaceSwitcherProps; index: number; mirrored: boolean;
+}) {
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];
@@ -83,7 +90,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
 })}>
           <SpaceTile spaceId={item.spaceId} name={item.name} code={item.code}
             unread={item.unread} voiceLive={item.voiceLive}
-            avatar={item.avatar} />
+            avatar={item.avatar} mirrored={mirrored} />
         </button>
       );
       return (
@@ -152,6 +159,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const list = useRef<HTMLUListElement>(null);
   const { items, currentId, orientation, status } = props;
   const { places, actions } = switcherSections(items);
+  const mirror = useMirrorSpaces();
   const wholeItems = getThemePack(appliedAppearanceStore.getState().effective.experience)
     .headerDockPriority === "names";
   useSwitcherScroller(list, { orientation, currentId,
@@ -192,7 +200,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         )}
         {places.map((index) => (
           <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-            <SwitcherEntry props={props} index={index} />
+            <SwitcherEntry props={props} index={index}
+              mirrored={items[index].kind === "space" && mirror.spaces.has(items[index].spaceId)} />
           </li>
         ))}
       </ul>
@@ -200,7 +209,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         <ul data-scope="switcher" data-part="actions" data-orientation={orientation} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions">
           {actions.map((index) => (
             <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-              <SwitcherEntry props={props} index={index} />
+              <SwitcherEntry props={props} index={index}
+                mirrored={items[index].kind === "space" && mirror.spaces.has(items[index].spaceId)} />
             </li>
           ))}
         </ul>
