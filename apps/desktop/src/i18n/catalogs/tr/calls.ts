@@ -47,6 +47,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   panelLabel: "Sesli arama",
   panelPlace: "Özel mesaj",
   panelEnd: "Bitir",
+  showCall: "Aramayı göster",
   panelCalling: (name: string) => `${name} aranıyor…`,
   panelRinging: (name: string) => `${name} kişisinde çalıyor…`,
   panelConnecting: (name: string) => `${name} ile bağlanılıyor…`,

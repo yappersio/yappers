@@ -7,6 +7,7 @@ import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import type { ConversationSource, WorkspaceWindow as WindowModel } from "../model/types";
 import { WorkspaceSourceContent } from "../sources/WorkspaceSourceContent";
 import { WorkspaceRecipient } from "../sources/WorkspaceProfileContext";
+import { WorkspaceCallActions } from "./WorkspaceCallActions";
 import type { WorkspaceText } from "./workspaceCopy";
 const WindowBody = memo(WorkspaceSourceContent);
 
@@ -71,6 +72,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         {/* More first, then the window's own tools, then Close last, always shown: no reserved
             empty slot, and nothing moves when focus moves between windows (#110). */}
         <div className="workspace-window-actions">
+          {chat && <WorkspaceCallActions source={window.source as ConversationSource} accountId={props.accountId} />}
           <HubIconButton label={text.menu} size="compact" onClick={event => props.onMenu(window.id, event)}><MoreHorizontal size={14} /></HubIconButton>
           <HubIconButton
             label={props.floating ? text.tile : text.float}

@@ -59,6 +59,7 @@ export const callsMessages = {
   panelLabel: "Voice call",
   panelPlace: "Direct message",
   panelEnd: "End",
+  showCall: "Show call",
   panelCalling: (name: string) => `Calling ${name}…`,
   panelRinging: (name: string) => `Ringing ${name}…`,
   panelConnecting: (name: string) => `Connecting to ${name}…`,
