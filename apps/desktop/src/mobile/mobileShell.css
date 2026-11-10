@@ -7,6 +7,14 @@
     --hub-inset-page: 16px; --hub-inset-page-top: 16px; --hub-inset-page-bottom: 16px;
     --hub-gap-section: 20px; --hub-hit-min: 48px;
   }
+  /* m44: iOS keeps the header at the layout top and moves only the stage/composer: one keyboard
+     mechanism (the visual viewport's inset from `iosKeyboardViewport`), never a shrunken shell. */
+  :root[data-ios-runtime] .mobile-shell[data-platform="mobile"] {
+    block-size: auto;
+  }
+  :root[data-ios-runtime] .mobile-shell[data-platform="mobile"] .mobile-main {
+    padding-block-end: var(--hub-mobile-keyboard-inset, 0px);
+  }
   .mobile-main { box-sizing: border-box; display: flex; flex-direction: column; block-size: 100%; min-inline-size: 0;
     padding: 0 var(--hub-mobile-safe-right, env(safe-area-inset-right)) 0 var(--hub-mobile-safe-left, env(safe-area-inset-left)); }
   .mobile-shell[data-page="open"] .mobile-main { padding-block-end: var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)); }

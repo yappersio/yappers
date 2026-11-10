@@ -89,14 +89,21 @@ export function installMobileNativeMetrics(): () => void {
       }
     } catch { /* Keep the existing env/fallback values until the native window has insets. */ }
     syncDrawerGestures();
-    const available = mobileViewportHeight(
-      window.visualViewport?.height ?? window.innerHeight,
-      nativeHeight,
-      isIosRuntime(),
-    );
-    const height = `${Math.max(0, available)}px`;
-    if (root.style.getPropertyValue("--hub-mobile-viewport-height") !== height || fontChanged) {
-      root.style.setProperty("--hub-mobile-viewport-height", height);
+    // iOS has one height writer (`iosKeyboardViewport`): it follows the visual viewport and owns
+    // the keyboard inset. A second writer here made every keyboard frame publish twice.
+    if (!isIosRuntime()) {
+      const available = mobileViewportHeight(
+        window.visualViewport?.height ?? window.innerHeight,
+        nativeHeight,
+        false,
+      );
+      const height = `${Math.max(0, available)}px`;
+      if (root.style.getPropertyValue("--hub-mobile-viewport-height") !== height || fontChanged) {
+        root.style.setProperty("--hub-mobile-viewport-height", height);
+        window.dispatchEvent(new Event("hub:mobile-viewport"));
+      }
+    } else if (fontChanged) {
+      // The composer's line cap follows the font scale; the height itself is the iOS helper's.
       window.dispatchEvent(new Event("hub:mobile-viewport"));
     }
   }
