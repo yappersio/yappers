@@ -171,6 +171,10 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   onWatch,
   video,
   pressable = false,
+  callRole,
+  flipKey,
+  onActivate,
+  activateLabel,
 }: {
   tile: VoiceTileModel;
   /** Whether the speaking set holds this device now. */
@@ -182,6 +186,14 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   /** The person's camera, shown as the card's face. */
   video?: VoiceTileVideo;
   pressable?: boolean;
+  /** In a one-to-one call: the whole-stage picture, or the small draggable one. */
+  callRole?: "big" | "pip";
+  /** The call's stable key for an element that moves between the grid and the enlarged slot. */
+  flipKey?: string;
+  /** A tile with no camera enlarges on a press of its whole face. */
+  onActivate?(): void;
+  /** The activation button's name (the person's name is already in the card). */
+  activateLabel?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -240,6 +252,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
 "data-speaking": shownSpeaking ? "" : undefined,
 "data-video": video ? "" : undefined,
 "data-focused": video?.focused ? "" : undefined,
+"data-call-role": callRole,
+"data-flip-key": flipKey,
 ...(video ? {} : menu.targetProps)
 })}
     >
@@ -337,6 +351,12 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       <span data-scope="voice-tile" data-part="level" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-level">
         <i />
       </span>
+      {onActivate && !video && (
+        <button type="button" data-scope="voice-tile" data-part="tile-activate"
+          aria-label={activateLabel}
+          className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-tile-activate"
+          onClick={onActivate} />
+      )}
       {video && <VoiceVideoFace tile={tile} video={video} menu={menu.targetProps}
         lookStyle={look.style} live={liveBadge} />}
       {menu.layer}

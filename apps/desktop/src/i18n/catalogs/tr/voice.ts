@@ -15,6 +15,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
   cameraFocus: (name: string) => `Kamerayı büyüt: ${name}`,
   cameraUnfocus: (name: string) => `Kamerayı küçült: ${name}`,
+  personFocus: (name: string) => `Büyüt: ${name}`,
   callPeople: (count: number) => `Aramada ${count} kişi`,
 
   // Channel list.

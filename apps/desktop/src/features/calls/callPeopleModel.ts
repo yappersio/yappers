@@ -1,6 +1,6 @@
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import type { ScopedVoiceParticipant, ScopedVoiceSpeakers } from "../../bridge/scopedVoiceBridge";
-import { VOICE_STAGE_MAX_TILES, voiceTiles, type VoicePeerLink,
+import { voiceTiles, type VoicePeerLink,
   type VoiceTileModel } from "../scopedSpaces/voiceStageModel";
 import { scopedVoiceSpeaksIn } from "../scopedSpaces/scopedVoiceModel";
 import { mediaPeerKey } from "./callMediaModel";
@@ -28,31 +28,27 @@ export function callPeople(
 const NO_LINKS: ReadonlyMap<string, VoicePeerLink> = new Map();
 
 /**
- * The stage's one grid of the same participant cards: a card whose camera shows (a watched
- * camera, or this device's own) wears the picture as its face. One enlarged camera (`focus`, kept
- * only while that camera shows) leaves the grid for the stage above it, and the others stay as a
- * strip. A crowded stage (`list`: a phone, or past the tile limit) keeps the camera cards and lists
- * everyone else in rows. Reception chooses pictures; it never chooses who stays in the call.
+ * The stage's people and their cameras: a card whose camera shows (a watched camera, or this
+ * device's own) wears the picture as its face. One enlarged person (`focus`, kept only while that
+ * person is in the call) leaves the grid for the stage above it, and everyone else stays as a
+ * strip. Reception chooses pictures; it never chooses who stays in the call.
  */
 export function callLayout(
   people: readonly VoiceTileModel[], cameras: readonly CameraWatch[], selfOn: boolean,
-  focus: string | null, list: boolean,
+  focus: string | null,
 ) {
   const watching = new Map(cameras.map(camera => [mediaPeerKey(camera.peer), camera]));
-  const video = (person: VoiceTileModel) =>
-    watching.has(person.key) || (person.isLocal && selfOn);
-  const focused = people.find(person => person.key === focus && video(person)) ?? null;
-  const cards: VoiceTileModel[] = [], rows: VoiceTileModel[] = [];
-  for (const person of people) {
-    if (person === focused) continue;
-    (!list || video(person) ? cards : rows).push(person);
-  }
-  return { watching, focused, cards, rows };
+  const focused = people.find(person => person.key === focus) ?? null;
+  return { watching, focused, cards: people.filter(person => person !== focused) };
 }
 
-/** Whether the stage lists its people in rows: on a phone, or past the tile limit. */
-export const callListed = (count: number, mobile: boolean): boolean =>
-  mobile || count > VOICE_STAGE_MAX_TILES;
+/** A group call's grid: one, two, then two by two, then three by three before it scrolls. */
+export function callColumns(count: number): 1 | 2 | 3 {
+  return count <= 1 ? 1 : count <= 4 ? 2 : 3;
+}
+
+/** Past a 3 by 3 grid the stage scrolls instead of shrinking every tile. */
+export const CALL_GRID_MAX = 9;
 
 export function callPersonSpeaks(
   person: VoiceTileModel, scope: CallScope,

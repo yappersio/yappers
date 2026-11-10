@@ -3257,3 +3257,63 @@
   > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-state {
   justify-self: center;
 }
+
+/* #199: the call grid's cells own each card's size, camera or avatar alike. */
+.call-grid > .hub-scope-voice-tile.hub-part-root {
+  inline-size: auto;
+  block-size: auto;
+  min-block-size: 0;
+}
+
+.call-grid > .hub-scope-voice-tile.hub-part-root[data-video] {
+  inline-size: auto;
+  block-size: auto;
+  aspect-ratio: auto;
+}
+
+.call-grid > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
+  align-content: center;
+  padding-block: var(--hub-space-3);
+}
+
+.call-grid > .hub-scope-voice-tile.hub-part-root .hub-scope-voice-tile.hub-part-avatar
+  > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(36px, 8cqi, 72px);
+  block-size: clamp(36px, 8cqi, 72px);
+}
+/* #199: the call grid, the one-to-one stage and the enlarged person own their avatar's size. */
+.call-grid > .hub-scope-voice-tile.hub-part-root:only-child .hub-scope-voice-tile.hub-part-avatar
+  > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(96px, 18cqi, 220px);
+  block-size: clamp(96px, 18cqi, 220px);
+}
+
+.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="big"]:not([data-video])
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root,
+.call-focus-avatar-list > .hub-scope-voice-tile.hub-part-root
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(96px, 20cqi, 240px);
+  block-size: clamp(96px, 20cqi, 240px);
+}
+
+.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="pip"]
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
+  inline-size: 40px;
+  block-size: 40px;
+}
+
+.call-surface .call-grid > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-state {
+  justify-self: center;
+}
+/* #199: a one-to-one picture takes the whole stage, and its small copy keeps a 16:9 card,
+   whatever a look's compact tile height is. */
+.call-one-grid > .hub-scope-voice-tile.hub-part-root {
+  block-size: auto;
+  padding: 0;
+}
+
+.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="pip"] {
+  block-size: auto;
+  aspect-ratio: 16 / 9;
+}

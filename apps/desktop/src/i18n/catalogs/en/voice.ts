@@ -23,6 +23,7 @@ export const voiceMessages = {
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
   cameraFocus: (name: string) => `Enlarge ${name}'s camera`,
   cameraUnfocus: (name: string) => `Shrink ${name}'s camera`,
+  personFocus: (name: string) => `Make ${name} big`,
   callPeople: (count: number) =>
     count === 1 ? "1 person in this call" : `${count} people in this call`,
 
