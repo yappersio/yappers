@@ -7,7 +7,7 @@ import { HubTooltip } from "../ui/primitive/HubTooltip";
 import { useI18n } from "../../i18n/I18nProvider";
 import { backupBuddyStore, openBackupBuddy } from "../../features/backup/backupBuddyStore";
 import { useBackupBuddyCopy } from "../../features/backup/backupBuddyCopy";
-import { buddyProtection } from "../../features/backup/backupBuddyModel";
+import { buddyProtection, holdingBuddies, protectingBuddies } from "../../features/backup/backupBuddyModel";
 import "../../features/backup/backupBuddies.css";
 
 function useAcceptedFriend(peer: string): boolean {
@@ -39,7 +39,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
       {buddy?.trustsBack ? (
         <p className="backup-buddy-note" data-backup-buddy-note="">
           <em>
-            {text.note}
+            {text.states.requested(name)} —{" "}
             <HubButton
               type="button"
               variant="link"
@@ -84,25 +84,26 @@ export function TrustedFriendTag({ peer, name }: { peer: string; name: string })
   const buddy = state.status?.buddies.find((entry) => entry.accountId === peer);
   if (!friend || !state.accountId || state.accountId === peer || !buddy?.trusted) return null;
   const protection = buddyProtection(buddy);
+  const stateLine = text.states[protection](name);
   const pending = protection === "trusted";
   const tag = (
     <button
       type="button"
       className="backup-buddy-tag"
-      aria-label={`${text.tag} · ${text.states[protection]} · ${text.manage}`}
+      aria-label={`${text.tag} · ${stateLine} · ${text.manage}`}
       data-backup-buddy-tag={protection}
       onClick={(event) => openBackupBuddy(peer, name, event.currentTarget)}
     >
       <ShieldCheck size={13} aria-hidden="true" />
       {text.tag}
-      {pending && <span className="backup-buddy-tag-state">{` · ${text.states.trusted}`}</span>}
+      {pending && <span className="backup-buddy-tag-state">{` · ${text.tagWaiting}`}</span>}
     </button>
   );
   return (
     <li data-kind="trusted-friend" data-tone="trusted"
       className="hub-has-scope hub-scope-account-identity hub-has-part hub-part-hint backup-buddy-hint"
     >
-      {pending ? tag : <HubTooltip kind="description" content={text.states[protection]}>{tag}</HubTooltip>}
+      {pending ? tag : <HubTooltip kind="description" content={stateLine}>{tag}</HubTooltip>}
       {pending && <HubInfoTip label={tips.trustedPending.label}>{tips.trustedPending.text(name)}</HubInfoTip>}
     </li>
   );
@@ -116,8 +117,6 @@ export function BackupProtectionStatus() {
     s.loadState.kind === "ready" && s.loadState.snapshot.account.state === "ready"
       ? s.loadState.snapshot.account.contacts : [],
   );
-  const buddies = state.status?.buddies ?? [];
-  const enabled = state.status?.enabled === true;
   const nameOf = (accountId: string) => {
     const contact = contacts.find((entry) => entry.accountId === accountId);
     return contact?.profile?.displayName?.trim() || accountId.slice(0, 12);
@@ -125,9 +124,10 @@ export function BackupProtectionStatus() {
   const names = (entries: readonly { accountId: string }[]) =>
     new Intl.ListFormat(localeTag, { style: "long", type: "conjunction" })
       .format(entries.map((entry) => nameOf(entry.accountId)));
-  // Who protects this account, and whom this account protects; both are real trust facts.
-  const protectsYou = enabled ? buddies.filter((buddy) => buddy.trustsBack) : [];
-  const youProtect = enabled ? buddies.filter((buddy) => buddy.trusted) : [];
+  // Who actually protects this account, and whose copy this account actually keeps; one-sided
+  // trust and unchecked mutual trust never appear as protection.
+  const protectsYou = protectingBuddies(state.status);
+  const youProtect = holdingBuddies(state.status);
   if (protectsYou.length === 0 && youProtect.length === 0) return null;
   return (
     <p className="backup-protection">

@@ -71,9 +71,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupNoFriends: "Yedekleşmek için önce arkadaş ekle.",
   accountBackupBuddyVerified: (ago: string) => `Seni koruyor, doğrulandı: ${ago}`,
   accountBackupBuddyVerifiedNow: "Seni koruyor, az önce doğrulandı",
-  accountBackupBuddyMutual: "Birbirinizi koruyorsunuz; henüz doğrulanmadı",
-  accountBackupBuddyWaiting: "Sen onu koruyorsun; o da sana güvenmeli",
-  accountBackupBuddyTrustsYou: "Seni koruyor; sen onu eklemedin",
+  accountBackupBuddyMutual: (name: string) => `${name} yedeğini saklayacak; henüz denetlenmedi`,
+  accountBackupBuddyWaiting: (name: string) => `${name} seni de güvenilir arkadaş olarak eklemeli`,
+  accountBackupBuddyTrustsYou: (name: string) => `${name} seninle güvenilir arkadaş olmak istiyor`,
   accountBackupBuddyHolding: (size: string) => `Onun yedeğini saklıyorsun (${size})`,
   accountBackupBuddyFailed: (code: string) =>
     commandErrorMessage("tr", code, "settings.accountBackupBuddyFailed"),

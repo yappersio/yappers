@@ -130,7 +130,9 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
           <strong data-user-text="" dir="auto">
             {flow.name}
           </strong>
-          <p>{text.states[buddyProtection(buddy)]}</p>
+          <p data-backup-buddy-state={buddyProtection(buddy)}>
+            {text.states[buddyProtection(buddy)](flow.name)}
+          </p>
           <p>{text.benefit}</p>
           {!status?.enabled && <p>{text.enable}</p>}
           {!friend && <p>{text.notFriend}</p>}

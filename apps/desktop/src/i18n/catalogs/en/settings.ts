@@ -70,9 +70,9 @@ export const settingsMessages = {
   accountBackupNoFriends: "Add friends to choose trusted friends.",
   accountBackupBuddyVerified: (ago: string) => `They protect you, verified ${ago}`,
   accountBackupBuddyVerifiedNow: "They protect you, verified just now",
-  accountBackupBuddyMutual: "You protect each other; not checked yet",
-  accountBackupBuddyWaiting: "You protect them; waiting for them to trust you back",
-  accountBackupBuddyTrustsYou: "They protect you; you haven't added them back",
+  accountBackupBuddyMutual: (name: string) => `${name} will keep your backup; not checked yet`,
+  accountBackupBuddyWaiting: (name: string) => `Waiting for ${name} to trust you back`,
+  accountBackupBuddyTrustsYou: (name: string) => `${name} asked you to be trusted friends`,
   accountBackupBuddyHolding: (size: string) => `You keep their backup (${size})`,
   accountBackupBuddyFailed: (code: string) =>
     commandErrorMessage("en", code, "settings.accountBackupBuddyFailed"),
