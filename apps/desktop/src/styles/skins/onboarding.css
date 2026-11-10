@@ -484,6 +484,46 @@
   white-space: normal;
 }
 
+/* #179: the sources after the recovery words are the same cards as the entry choices, as buttons. */
+.hub-scope-onboarding.hub-part-source-choices {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-onboarding.hub-part-source-choice {
+  inline-size: 100%;
+  border: 0;
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: var(--hub-space-3);
+  align-items: center;
+  padding: var(--hub-space-3);
+}
+
+.hub-scope-onboarding.hub-part-source-choice > .hub-part-choice-icon {
+  grid-area: 1 / 1 / 3 / 2;
+  align-self: center;
+  margin: 0;
+}
+
+.hub-scope-onboarding.hub-part-source-choice > .hub-part-choice-title {
+  grid-area: 1 / 2;
+}
+
+.hub-scope-onboarding.hub-part-source-choice > .hub-part-choice-copy {
+  grid-area: 2 / 2;
+  white-space: normal;
+}
+
+.hub-scope-onboarding.hub-part-source-choice:is(:hover, :focus-visible) {
+  outline: var(--hub-focus-width) solid var(--hub-accent);
+  outline-offset: var(--hub-focus-offset);
+}
+
 /* Backup reveal: plain text, numbered, selectable (the numbers are not part of a selection); a
    hidden word keeps its cell. */
 .hub-scope-onboarding.hub-part-word-grid {

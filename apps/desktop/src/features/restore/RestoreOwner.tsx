@@ -55,6 +55,7 @@ import { BackupMergeFacts } from "./BackupMergeFacts";
 import {
   closeRestoreAsk, dismissRestoreAsk, openRestoreAsk, restoreAskDismissed, restoreAskStore,
 } from "./restoreAskStore";
+import { takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
   askOffersItself, coalescedReads, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
   type MergeSummary, type RestorePhase,
@@ -227,10 +228,32 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     }
   }, []);
 
+  // #179: the source chosen with the recovery words. A device or a file suppresses the automatic
+  // friend ask; a friend opens it as soon as the restored account may ask (the ask command needs a
+  // ready account), while no choice keeps the old automatic offer.
+  const chosenSource = useRef<RecoverySource | null | undefined>(undefined);
+  const sourceReadFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (sourceReadFor.current === accountId) return;
+    sourceReadFor.current = accountId;
+    chosenSource.current = takeRecoverySource(accountId);
+  }, [accountId]);
+
   // #59: the ask offers itself once a first read shows no copy found or on its way.
   const offered = useRef(false);
   useEffect(() => {
-    if (offered.current || !askOffersItself(available, restoreAskDismissed(accountId), status)) return;
+    if (offered.current || chosenSource.current === undefined) return;
+    if (chosenSource.current === "device" || chosenSource.current === "file") {
+      offered.current = true;
+      return;
+    }
+    if (chosenSource.current === "friend") {
+      if (!available) return;
+      offered.current = true;
+      openRestoreAsk();
+      return;
+    }
+    if (!askOffersItself(available, restoreAskDismissed(accountId), status)) return;
     offered.current = true;
     openRestoreAsk();
   }, [accountId, available, status]);

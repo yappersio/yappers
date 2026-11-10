@@ -22,6 +22,7 @@ import { feedbackStore } from "../../state/utility/feedbackStore";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
+import { peekRecoverySource } from "./recoverySource";
 import { resolveRestoreAccountBackupSelection, stageRestoreAccountBackup, type RestoreBackupStageResult } from "../settings/accountStateExport";
 
 type RecoveryAccount = Extract<AccountSnapshot, { state: "recovery_required" }>;
@@ -48,6 +49,7 @@ export function AccountRecoveryGate({
   const [refreshing, setRefreshing] = useState(false);
   const [backupFile, setBackupFile] = useState<Extract<RestoreBackupStageResult, { kind: "staged" | "kept_newest" | "failed" }> | null>(null);
   const [addingBackup, setAddingBackup] = useState(false);
+  const fileSourceOpened = useRef(false);
   const currentTarget = useRef("");
   const olderSelection = useRef<{ id: string; targetKey: string } | null>(null);
   const restoreKey = restore === null ? "" : JSON.stringify(restore.binding);
@@ -134,6 +136,16 @@ export function AccountRecoveryGate({
     }
   }
 
+  // #179: the source step's "I have a backup file" opens the picker as the gate appears. The
+  // backend stages it now and imports it once the restore finishes; peek leaves the source for the
+  // restore owner, which must not also open the friend ask.
+  useEffect(() => {
+    if (fileSourceOpened.current || restore === null || account.accountId === null) return;
+    if (peekRecoverySource(account.accountId) !== "file") return;
+    fileSourceOpened.current = true;
+    void addBackupFile();
+  }, [account.accountId, restore === null]);
+
   function startOver() {
     void confirm({
       title: copy.startOverTitle,
@@ -152,10 +164,18 @@ export function AccountRecoveryGate({
     });
   }
 
-  const step = restore === null ? "" : [
-    copy.restoreReason(restore.reason),
-    restore.retrying ? copy.restoreRetrying : copy.restorePaused,
-  ].join(" ");
+  const chosenSource = account.accountId === null ? null : peekRecoverySource(account.accountId);
+  const step = restore === null ? "" : chosenSource === "friend" && restore.phase !== "incomplete"
+    ? copy.restoreWaitingForFriend
+    : restore.phase === "pending"
+      ? copy.restorePhasePending
+      : restore.phase === "fetching_history" ? copy.restorePhaseFetching
+        : restore.phase === "authorizing_device" ? copy.restorePhaseAuthorizing
+          : restore.phase === "activating" ? copy.restorePhaseActivating
+            : [
+              copy.restoreReason(restore.reason),
+              restore.retrying ? copy.restoreRetrying : copy.restorePaused,
+            ].join(" ");
   const result = restore === null ? copy.accountDetail
     : backupFile === null ? null
       : backupFile.kind === "failed" ? copy.restoreBackupFailed(backupFile.code)

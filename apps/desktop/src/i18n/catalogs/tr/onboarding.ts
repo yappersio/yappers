@@ -70,6 +70,15 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     "Hesabını ve yönetimini geri getirir. Mesajlar dahil değil.",
   importSpacesNote:
     "Space'ler diğer cihazların eşitlenince ya da bir üyenin davetiyle döner.",
+  importSourceTitle: "Verilerin nerede?",
+  importSourceLead:
+    "Kelimeler hesabı geri getirir; mesajların, Space'lerin ve ayarların nereden geleceğini seç.",
+  importSourceDevice: "Başka bir cihaz çevrimiçi",
+  importSourceDeviceHint: "Bu hesaba zaten girmiş bir cihazdan eşitle.",
+  importSourceFriend: "Güvenilir bir arkadaşında yedek var",
+  importSourceFriendHint: "Hesabının şifreli kopyasını tutan arkadaşına sor.",
+  importSourceFile: "Yedek dosyam var",
+  importSourceFileHint: "Yappers'tan dışa aktardığın dosyayı aç.",
   seedWordLabel: (position: number) => `${position}. kelime`,
   seedPasteHint: "Tüm kelimeleri yapıştır ya da tek tek yaz.",
   seedLengthLabel: "Kelime sayısı",
