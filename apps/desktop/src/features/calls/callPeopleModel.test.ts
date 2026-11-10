@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { ScopedVoiceParticipant, ScopedVoiceSpeakers } from "../../bridge/scopedVoiceBridge";
 import type { CameraWatch } from "./callMediaModel";
-import { callColumns, callLayout, callPeople, callPersonSpeaks,
+import { callColumns, callLayout, callOneToOne, callPeople, callPersonSpeaks,
   type CallScope } from "./callPeopleModel";
 
 function people(count: number) {
@@ -43,6 +43,13 @@ it("lays the grid out as one, two, two by two, then three by three", () => {
   expect(callColumns(5)).toBe(3);
   expect(callColumns(9)).toBe(3);
   expect(callColumns(26)).toBe(3);
+});
+
+it("uses the big and small pictures for any two-person call without a watched screen", () => {
+  expect(callOneToOne(2, false)).toBe(true);
+  expect(callOneToOne(2, true)).toBe(false);
+  expect(callOneToOne(1, false)).toBe(false);
+  expect(callOneToOne(3, false)).toBe(false);
 });
 
 it("selects speaking per peer", () => {

@@ -47,6 +47,11 @@ export function callColumns(count: number): 1 | 2 | 3 {
   return count <= 1 ? 1 : count <= 4 ? 2 : 3;
 }
 
+/** A two-person call shows the big picture and the small one, whatever its scope. */
+export function callOneToOne(people: number, screen: boolean): boolean {
+  return !screen && people === 2;
+}
+
 /** Past a 3 by 3 grid the stage scrolls instead of shrinking every tile. */
 export const CALL_GRID_MAX = 9;
 

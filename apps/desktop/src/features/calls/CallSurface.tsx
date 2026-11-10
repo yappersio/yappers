@@ -12,7 +12,7 @@ import { callMediaRuntime } from "./callMediaRuntime";
 import type { CameraWatch } from "./callMediaModel";
 import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
-import { CALL_GRID_MAX, callColumns, callLayout } from "./callPeopleModel";
+import { CALL_GRID_MAX, callColumns, callLayout, callOneToOne } from "./callPeopleModel";
 import { CallFocusAvatar, CallFocusCard, CallParticipant } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
 import { useCallChatOpen } from "./callPresentation";
@@ -105,7 +105,7 @@ function CallStage({ model }: { model: CallStripModel }) {
   const screen = state.mode === "screen";
   const layout = useMemo(() => callLayout(model.people, state.cameras, camera.on,
     screen ? null : focus), [model.people, state.cameras, camera.on, screen, focus]);
-  const oneToOne = !screen && model.scope.kind === "dm" && model.people.length === 2;
+  const oneToOne = callOneToOne(model.people.length, screen);
   const watchedName = model.people.find(person =>
     person.accountId === watch.sharer?.accountId)?.name;
   const focused = layout.focused !== null || screen;
