@@ -77,7 +77,8 @@ export function useScopedCallMedia(): void {
       void streamers.fetch(channel.spaceId, channel.channelId);
     }
   }, [account, channel?.spaceId, channel?.channelId, channel?.joinId]);
-  useCallMediaBinding(bindScopedMedia);
+  const mediaActive = useScopedVoiceStore(state => state.voice?.mediaActive === true);
+  useCallMediaBinding(bindScopedMedia, mediaActive);
 }
 
 function bindScopedMedia(available: () => boolean | null) {
