@@ -46,6 +46,7 @@ import { FEATURES } from "../../theme/featureSupport";
 import { HubIconButton } from "../primitive/HubButton";
 import { HubTextArea } from "../primitive/HubTextArea";
 import { announceMessage } from "../primitive/liveAnnouncer";
+import { wrappedLineCount } from "./composerAutosize";
 import {
   CONFIRMED_HOLD_MS,
   SENDING_ANNOUNCE_DELAY_MS,
@@ -229,55 +230,122 @@ export function HubComposer({
 
   // Auto-grow: `field-sizing: content` in CSS; where it is missing, a measured height (5.6).
   const input = useRef<HTMLTextAreaElement | null>(null);
+  const latestValue = useRef(value);
+  latestValue.current = value;
+  /** The textarea's own metrics and a canvas for measuring a single line, per width/font scale. */
+  const mobileMetrics = useRef<{
+    key: string;
+    line: number;
+    padding: number;
+    border: number;
+    contentWidth: number;
+    letterSpacing: number;
+    font: string;
+    canvas: CanvasRenderingContext2D | null;
+  } | null>(null);
+  const lastMobileHeight = useRef(0);
+  /** The field's last measured inline size; reading it per keystroke would force layout. */
+  const mobileWidth = useRef(-1);
+  /** The visual viewport's height, read only on its events, never per keystroke. */
+  const mobileViewport = useRef(0);
   const attachInput = useCallback(
     (element: HTMLTextAreaElement | null) => {
       input.current = element;
+      mobileMetrics.current = null;
+      lastMobileHeight.current = 0;
+      mobileWidth.current = -1;
       if (typeof inputRef === "function") inputRef(element);
       else if (inputRef !== undefined && inputRef !== null) inputRef.current = element;
     },
     [inputRef],
   );
-  const resizeInput = useCallback(() => {
+  const resizeInput = useCallback((text: string) => {
     const element = input.current;
     if (element === null) return;
     if (isMobileRuntime()) {
-      const style = getComputedStyle(element);
-      const line = Number.parseFloat(style.lineHeight) || 24;
-      const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
-      const border = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
-      const viewport = mobileViewportHeight();
-      const minimum = Math.max(48, line + padding + border);
-      const maximum = Math.max(minimum, Math.min(5 * line + padding + border, viewport * .28));
-      // Measure from zero, including padding once. Never let the textarea's previous
-      // intrinsic/min height feed its next measurement when the Android IME resizes.
-      element.style.minBlockSize = "0px";
-      element.style.maxBlockSize = "none";
-      element.style.blockSize = "0px";
-      const measured = element.scrollHeight + border;
-      element.style.minBlockSize = `${minimum}px`;
-      element.style.maxBlockSize = `${maximum}px`;
-      element.style.blockSize = `${Math.max(minimum, Math.min(maximum, measured))}px`;
-      element.style.overflowY = measured > maximum ? "auto" : "hidden";
+      if (mobileWidth.current <= 0) mobileWidth.current = element.clientWidth;
+      const width = mobileWidth.current;
+      const fontScale = document.documentElement.style.getPropertyValue("--hub-mobile-font-scale");
+      const key = `${width}:${fontScale}`;
+      if (mobileMetrics.current?.key !== key) {
+        const style = getComputedStyle(element);
+        const paddingBlock = (Number.parseFloat(style.paddingTop) || 0) +
+          (Number.parseFloat(style.paddingBottom) || 0);
+        const paddingInline = (Number.parseFloat(style.paddingLeft) || 0) +
+          (Number.parseFloat(style.paddingRight) || 0);
+        const canvas = document.createElement("canvas").getContext("2d");
+        mobileMetrics.current = {
+          key,
+          line: Number.parseFloat(style.lineHeight) || 24,
+          padding: paddingBlock,
+          border: (Number.parseFloat(style.borderTopWidth) || 0) +
+            (Number.parseFloat(style.borderBottomWidth) || 0),
+          contentWidth: Math.max(0, width - paddingInline),
+          letterSpacing: Number.parseFloat(style.letterSpacing) || 0,
+          font: style.font || `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`,
+          canvas,
+        };
+      }
+      const metrics = mobileMetrics.current;
+      if (mobileViewport.current <= 0) mobileViewport.current = mobileViewportHeight();
+      const viewport = mobileViewport.current;
+      const minimum = Math.max(48, metrics.line + metrics.padding + metrics.border);
+      const maximum = Math.max(minimum,
+        Math.min(5 * metrics.line + metrics.padding + metrics.border, viewport * .28));
+      // A line that fits the field is the minimum height: measure its text, not the layout.
+      // Multi-line text, or a line wider than the field, measures the content once.
+      let measured: number;
+      if (metrics.canvas !== null && metrics.contentWidth > 0) {
+        metrics.canvas.font = metrics.font;
+        const measure = (run: string) =>
+          metrics.canvas!.measureText(run).width + metrics.letterSpacing * run.length;
+        const lines = wrappedLineCount(text, measure, Math.max(1, metrics.contentWidth - 2));
+        measured = lines * metrics.line + metrics.padding + metrics.border;
+      } else {
+        measured = element.scrollHeight + metrics.border;
+      }
+      const height = Math.max(minimum, Math.min(maximum, measured));
+      const overflow = measured > maximum ? "auto" : "hidden";
+      // Only an actual height or scrollbar change lays the composer out again; a short message
+      // keeps the minimum from the first keystroke.
+      if (height !== lastMobileHeight.current || element.style.minBlockSize === "" ||
+        element.style.overflowY !== overflow) {
+        element.style.minBlockSize = `${minimum}px`;
+        element.style.maxBlockSize = `${maximum}px`;
+        element.style.blockSize = `${height}px`;
+        element.style.overflowY = overflow;
+        lastMobileHeight.current = height;
+      }
       return;
     }
     if (FEATURES.fieldSizing) return;
     element.style.blockSize = "auto";
     element.style.blockSize = `${element.scrollHeight}px`;
   }, []);
-  useLayoutEffect(() => resizeInput(), [value, resizeInput]);
+  useLayoutEffect(() => resizeInput(latestValue.current), [value, resizeInput]);
   useLayoutEffect(() => {
     if (!isMobileRuntime()) return;
     // The phone's font scale changes the field's line height, so it counts as a viewport change.
-    const viewportKey = () => `${mobileViewportHeight()}:${document.documentElement.style.getPropertyValue("--hub-mobile-font-scale")}`;
-    let frame = 0, width = -1, viewport = viewportKey();
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; resizeInput(); }); };
+    const readViewport = () => {
+      const height = mobileViewportHeight();
+      mobileViewport.current = height;
+      return `${height}:${document.documentElement.style.getPropertyValue("--hub-mobile-font-scale")}`;
+    };
+    let frame = 0, width = -1, viewport = readViewport();
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; resizeInput(latestValue.current); }); };
     const observer = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.width !== width) { width = entry.contentRect.width; schedule(); }
+      if (entry && entry.contentRect.width !== width) {
+        width = entry.contentRect.width;
+        mobileWidth.current = -1;
+        mobileMetrics.current = null;
+        lastMobileHeight.current = 0;
+        schedule();
+      }
     });
     // A viewport event (the keyboard, a focus scroll) measures the field again only when what its
     // cap reads changed: every measure lays the page out.
     const viewportChanged = () => {
-      const next = viewportKey();
+      const next = readViewport();
       if (next !== viewport) { viewport = next; schedule(); }
     };
     const element = input.current;
