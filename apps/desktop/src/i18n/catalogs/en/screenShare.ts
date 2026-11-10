@@ -35,6 +35,7 @@ export const screenShareMessages = {
   viewersTitle: "Watching your screen",
   viewersEmpty: "Nobody yet. Others in the call can tap Watch.",
   viewersClose: "Close the list of viewers",
+  watchingInCall: "Watching in the call",
 
   // The Go Live modal.
   goLiveTitle: "Go live",

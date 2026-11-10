@@ -1,6 +1,7 @@
 import { useActiveCallOwner } from "../../calls/useCallMedia";
 import { CameraIconButton } from "../../calls/CameraViews";
 import { CallStripPortal } from "../../calls/CallStripPortal";
+import { openCanvasCallIfActive } from "../../calls/callPresentation";
 import { AudioLines, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
@@ -66,10 +67,13 @@ function ConnectedDmCallPanel({
   const pushToTalk = useScopedVoiceStore((state) => state.voice?.pushToTalk ?? false);
   const transmitHeld = useScopedVoiceStore((state) => state.voice?.transmitHeld ?? false);
   const shortcut = useScopedVoiceStore((state) => state.shortcut);
-  const openConversation = () =>
+  const openConversation = () => {
+    // On a Canvas the floating call panel is the call's place; elsewhere the conversation is.
+    if (openCanvasCallIfActive()) return;
     void navigate(buildConversationRoute(call.peerAccountId), {
       state: productLocationState(accountId),
     });
+  };
   return (
     <DmCallPanel
       stage={stage}

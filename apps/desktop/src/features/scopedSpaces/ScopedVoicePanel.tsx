@@ -1,6 +1,7 @@
 import { useActiveCallOwner } from "../calls/useCallMedia";
 import { CameraIconButton } from "../calls/CameraViews";
 import { CallStripPortal } from "../calls/CallStripPortal";
+import { openCanvasCallIfActive } from "../calls/callPresentation";
 import {
   AudioLines,
   HeadphoneOff,
@@ -210,10 +211,13 @@ function ConnectedVoicePanel({
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const self = participants.find((participant) => participant.isLocal);
   const channelName = channels.find((item) => item.channelId === channel.channelId)?.name ?? null;
-  const openStage = () =>
+  const openStage = () => {
+    // On a Canvas the floating call panel is the call's place; elsewhere its voice stage is.
+    if (openCanvasCallIfActive()) return;
     void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
       state: productLocationState(accountId),
     });
+  };
   const shareText = messages.screenShare;
   const canStream = channel.canShare;
   const shareDescription =

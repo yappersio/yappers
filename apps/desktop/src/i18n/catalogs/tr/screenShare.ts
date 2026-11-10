@@ -29,6 +29,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   viewersTitle: "Ekranını izleyenler",
   viewersEmpty: "Henüz kimse yok. Aramadakiler “İzle”ye basabilir.",
   viewersClose: "İzleyenler listesini kapat",
+  watchingInCall: "Aramada izleniyor",
 
   // The Go Live modal.
   goLiveTitle: "Yayına başla",
