@@ -98,6 +98,34 @@
   color: var(--msg-mention-self-ink, var(--hub-attention-ink));
 }
 
+/* A channel mention (#220): a chip that opens the channel; a channel the reader cannot see never
+ * reaches this path (it stays plain text, since the message has no stable id to resolve). */
+.hub-scope-message-markup.hub-part-channel-mention {
+  display: inline;
+  margin: 0;
+  padding: 0 0.28em;
+  border: 0;
+  border-radius: var(--msg-channel-radius, var(--hub-radius-xs));
+  background: var(--msg-channel-bg, var(--hub-surface-sunken));
+  color: var(--msg-channel-ink, var(--hub-text-link));
+  font: inherit;
+  font-weight: var(--hub-type-strong-weight);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: text;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.hub-scope-message-markup.hub-part-channel-mention:hover {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-message-markup.hub-part-channel-mention:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
 /* A Space invitation link inside the text: its start, then an ellipsis (the rest stays for copying). */
 .hub-scope-message-markup.hub-part-space-link {
   display: inline-block;
@@ -720,7 +748,7 @@
 /* Forced colours: the marks keep an edge where their fills are removed.                         */
 
 @media (forced-colors: active) {
-  .hub-scope-message-markup:is(.hub-part-code, .hub-part-mention, .hub-part-code-block),
+  .hub-scope-message-markup:is(.hub-part-code, .hub-part-mention, .hub-part-channel-mention, .hub-part-code-block),
   .hub-scope-link-embed:is(.hub-part-image-button, .hub-part-placeholder),
   .hub-scope-link-embed[data-player-card] {
     border: 1px solid CanvasText;

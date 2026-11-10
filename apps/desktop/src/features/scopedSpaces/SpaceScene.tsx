@@ -981,6 +981,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           spaceName={name}
           place={place}
           channel={textChannel}
+          channels={channels}
           entry={messagesEntry}
           localName={localName}
           contacts={contacts}

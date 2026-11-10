@@ -8,7 +8,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -18,7 +18,7 @@ import { NotFriendMark } from "../../shared/ui/identity/AccountIdentity";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 import { shareStructure } from "../../state/structuralShare";
-import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
+import { MentionEnvironmentProvider, ChannelMentionProvider } from "../messageBody/mentionEnvironment";
 import { impersonatedFriendInLists } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
@@ -50,6 +50,9 @@ export interface ScopedChannelTimelineProps {
   spaceId: string;
   channelId: string;
   channelName: string;
+  /** The Space's channels the reader can see: a "#name" in the text opens one (#220). */
+  channels?: readonly ScopedChannelSummary[];
+  onOpenChannel?(channelId: string): void;
   localAccountId: string;
   /** The reader's own profile name, when set. */
   localName: string | null;
@@ -113,6 +116,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   spaceId,
   channelId,
   channelName,
+  channels = [],
+  onOpenChannel,
   localAccountId,
   localName,
   contacts,
@@ -331,6 +336,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
 
   return (
+    <ChannelMentionProvider channels={channels} onOpen={onOpenChannel}>
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
       <HubTimeline
         groups={groups}
@@ -366,6 +372,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         <ScopedMemberContextMenu spaceId={spaceId} target={authorMenu} onClose={() => setAuthorMenu(null)} />
       )}
     </MentionEnvironmentProvider>
+    </ChannelMentionProvider>
   );
 });
 

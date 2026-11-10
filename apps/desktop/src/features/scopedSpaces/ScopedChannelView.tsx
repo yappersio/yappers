@@ -1,4 +1,6 @@
+import { useNavigate } from "react-router";
 import { RotateCcw, TriangleAlert } from "lucide-react";
+import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import {
   memo,
   useCallback,
@@ -84,6 +86,10 @@ export interface ScopedChannelViewProps {
   group?: boolean;
   place: PlaceRef;
   channel: ScopedChannelSummary;
+  /** The Space's channels the reader can see: the "#" picker and the channel chips (#220). */
+  channels?: readonly ScopedChannelSummary[];
+  /** Opens a channel mention where the surface owns the opening (a Canvas window); false falls back to the route. */
+  onOpenChannel?(channelId: string): boolean | void;
   entry: ScopedQueryEntry | null;
   localName: string | null;
   contacts: readonly ContactSnapshot[];
@@ -153,6 +159,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   group = false,
   place,
   channel,
+  channels = [],
+  onOpenChannel,
   entry,
   localName,
   contacts,
@@ -172,6 +180,13 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const { messages } = useI18n();
   const readingObscured = useReadingObscured();
   const text = messages.scopedSpaces;
+  const navigate = useNavigate();
+  const openChannel = useCallback((nextChannelId: string) => {
+    if (onOpenChannel?.(nextChannelId) === true) return;
+    void navigate(buildSpaceChannelRoute(spaceId, nextChannelId), {
+      state: productLocationState(accountId),
+    });
+  }, [accountId, navigate, onOpenChannel, spaceId]);
   const { effective } = useAppearance();
   const channelId = channel.channelId;
   const data = entry?.kind === "messages" ? entry : null;
@@ -413,6 +428,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             spaceId={spaceId}
             channelId={channelId}
             channelName={channel.name}
+            channels={channels}
+            onOpenChannel={openChannel}
             localAccountId={accountId}
             localName={localName}
             contacts={contacts}
@@ -464,6 +481,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           spaceId={spaceId}
           channelId={channelId}
           channelName={channel.name}
+          channels={channels}
           placeholder={composerPlaceholder}
           readOnly={readOnly}
           canAttach={canAttachFiles}

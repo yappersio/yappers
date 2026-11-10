@@ -42,6 +42,7 @@ export const composerMessages = {
 
   // Mentions (T22).
   mentionListLabel: "People you can mention",
+  channelListLabel: "Channels you can mention",
   mentionOnline: "Online",
   emojiSuggestionLabel: "Emoji suggestions",
 

@@ -20,11 +20,16 @@ import { MarkupCodeBlock } from "./MarkupCodeBlock";
 import { MarkupSpoiler } from "./MarkupSpoiler";
 import type { AtomNode, LinkNode } from "./markupText";
 import { findMentions, type MentionDirectory } from "./mentionMatch";
+import { findChannelMentions, type ChannelMentionDirectory } from "./channelMention";
 
 export interface MessageMarkupProps {
   document: MarkupDocument;
   /** The names a "@name" draws as a pill; without it every "@name" is text. */
   mentions?: MentionDirectory | null;
+  /** The channels a "#name" draws as a chip; without it every "#name" is text. */
+  channels?: ChannelMentionDirectory | null;
+  /** Opens a channel chip. */
+  onOpenChannel?(channelId: string): void;
   /** An address was pressed. */
   onOpenLink(link: LinkNode): void;
   /** How an atom draws; without it, as its text. */
@@ -35,30 +40,80 @@ export interface MessageMarkupProps {
 
 interface Environment {
   mentions: MentionDirectory | null;
+  channels: ChannelMentionDirectory | null;
+  onOpenChannel: ((channelId: string) => void) | undefined;
   onOpenLink(link: LinkNode): void;
   renderAtom: ((atom: AtomNode) => ReactNode) | undefined;
 }
 
+type TextSpan =
+  | { start: number; end: number; kind: "mention"; self: boolean }
+  | { start: number; end: number; kind: "channel"; channelId: string; name: string };
+
+/** The mentions and channel mentions in one text, in reading order, without overlaps. */
+function textSpans(text: string, environment: Environment): TextSpan[] {
+  const found: TextSpan[] = [];
+  if (environment.mentions !== null) {
+    for (const span of findMentions(text, environment.mentions)) {
+      found.push({ ...span, kind: "mention" });
+    }
+  }
+  if (environment.channels !== null) {
+    for (const span of findChannelMentions(text, environment.channels)) {
+      found.push({ start: span.start, end: span.end, kind: "channel",
+        channelId: span.target.channelId, name: span.target.name });
+    }
+  }
+  found.sort((left, right) => left.start - right.start || right.end - left.end);
+  const spans: TextSpan[] = [];
+  let cursor = 0;
+  for (const span of found) {
+    if (span.start < cursor) continue;
+    spans.push(span);
+    cursor = span.end;
+  }
+  return spans;
+}
+
 function renderText(text: string, environment: Environment, key: string): ReactNode {
-  const { mentions } = environment;
-  if (mentions === null || !text.includes("@")) return <EmojiText text={text} />;
-  const spans = findMentions(text, mentions);
+  const spans = text.includes("#") || text.includes("@") ? textSpans(text, environment) : [];
   if (spans.length === 0) return <EmojiText text={text} />;
   const parts: ReactNode[] = [];
   let cursor = 0;
   spans.forEach((span, index) => {
     if (span.start > cursor) parts.push(<EmojiText key={`${key}:text:${index}`} text={text.slice(cursor, span.start)} />);
-    parts.push(
-      <span
-        key={`${key}:${index}`}
-        data-scope="message-markup"
-        data-part="mention"
-        data-self={span.self ? "" : undefined}
-        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
-      >
-        <EmojiText text={text.slice(span.start, span.end)} />
-      </span>,
-    );
+    if (span.kind === "mention") {
+      parts.push(
+        <span
+          key={`${key}:${index}`}
+          data-scope="message-markup"
+          data-part="mention"
+          data-self={span.self ? "" : undefined}
+          className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
+        >
+          <EmojiText text={text.slice(span.start, span.end)} />
+        </span>,
+      );
+    } else {
+      parts.push(
+        <button
+          key={`${key}:${index}`}
+          type="button"
+          dir="auto"
+          data-scope="message-markup"
+          data-part="channel-mention"
+          data-channel-id={span.channelId}
+          data-user-text={span.name.length > 0 ? "" : undefined}
+          onClick={(event) => {
+            event.preventDefault();
+            environment.onOpenChannel?.(span.channelId);
+          }}
+          className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-channel-mention"
+        >
+          <span aria-hidden="true">#</span><EmojiText text={span.name} />
+        </button>,
+      );
+    }
     cursor = span.end;
   });
   if (cursor < text.length) parts.push(<EmojiText key={`${key}:text:last`} text={text.slice(cursor)} />);
@@ -197,11 +252,13 @@ function renderBlock(
 export function MessageMarkup({
   document,
   mentions = null,
+  channels = null,
+  onOpenChannel,
   onOpenLink,
   renderAtom,
   trailing = null,
 }: MessageMarkupProps) {
-  const environment: Environment = { mentions, onOpenLink, renderAtom };
+  const environment: Environment = { mentions, channels, onOpenChannel, onOpenLink, renderAtom };
   const lastIndex = document.length - 1;
   const joinsLastLine = document[lastIndex]?.kind === "paragraph";
   return (
