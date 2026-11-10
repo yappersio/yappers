@@ -50,3 +50,16 @@ export function wrappedLineCount(
   }
   return Math.max(1, lines);
 }
+
+/**
+ * Whether the canvas estimate is too uncertain to clip. A clipped field shows no scrollbar, so a
+ * short estimate would hide the lines below. At the maximum height the estimate can never be
+ * trusted (the field is at its cap), and emoji, CJK, Turkish, RTL and long unbroken runs wrap or
+ * measure differently from the canvas; those fields scroll instead.
+ */
+export function estimateMayClip(text: string, height: number, maximum: number): boolean {
+  if (height >= maximum) return true;
+  if (/[^\t\n\r\x20-\x7E]/u.test(text)) return true;
+  if (/\S{24,}/u.test(text)) return true;
+  return false;
+}

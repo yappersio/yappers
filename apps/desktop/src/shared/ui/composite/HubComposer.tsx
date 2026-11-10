@@ -46,7 +46,7 @@ import { FEATURES } from "../../theme/featureSupport";
 import { HubIconButton } from "../primitive/HubButton";
 import { HubTextArea } from "../primitive/HubTextArea";
 import { announceMessage } from "../primitive/liveAnnouncer";
-import { wrappedLineCount } from "./composerAutosize";
+import { estimateMayClip, wrappedLineCount } from "./composerAutosize";
 import {
   CONFIRMED_HOLD_MS,
   SENDING_ANNOUNCE_DELAY_MS,
@@ -244,6 +244,8 @@ export function HubComposer({
     canvas: CanvasRenderingContext2D | null;
   } | null>(null);
   const lastMobileHeight = useRef(0);
+  /** The pending safety check: one rAF after the last estimate wrote a height. */
+  const verifyFrame = useRef(0);
   /** The field's last measured inline size; reading it per keystroke would force layout. */
   const mobileWidth = useRef(-1);
   /** The visual viewport's height, read only on its events, never per keystroke. */
@@ -259,6 +261,33 @@ export function HubComposer({
     },
     [inputRef],
   );
+  /**
+   * The estimate can be short (a ligature, an emoji cluster, a font the canvas measured
+   * differently). While the field is clipped, one rAF after the write checks the real content
+   * height and grows the field to it, capped at the maximum. The check is separate from the
+   * keystroke's layout: it runs after the frame, and only a field that is allowed to clip asks
+   * for it.
+   */
+  const verifyHeight = useCallback(() => {
+    const element = input.current, metrics = mobileMetrics.current;
+    if (element === null || metrics === null || element.scrollHeight <= element.clientHeight) return;
+    const maximum = Number.parseFloat(element.style.maxBlockSize) || element.clientHeight;
+    const real = Math.min(maximum, element.scrollHeight + metrics.border);
+    if (real <= element.clientHeight) return;
+    element.style.blockSize = `${real}px`;
+    element.style.overflowY = "auto";
+    lastMobileHeight.current = real;
+  }, []);
+  const scheduleVerify = useCallback(() => {
+    if (verifyFrame.current !== 0) return;
+    verifyFrame.current = requestAnimationFrame(() => {
+      verifyFrame.current = 0;
+      verifyHeight();
+    });
+  }, [verifyHeight]);
+  useEffect(() => () => {
+    if (verifyFrame.current !== 0) cancelAnimationFrame(verifyFrame.current);
+  }, []);
   const resizeInput = useCallback((text: string) => {
     const element = input.current;
     if (element === null) return;
@@ -305,7 +334,9 @@ export function HubComposer({
         measured = element.scrollHeight + metrics.border;
       }
       const height = Math.max(minimum, Math.min(maximum, measured));
-      const overflow = measured > maximum ? "auto" : "hidden";
+      // At the cap, or with text whose wrapping the canvas cannot be trusted to match, scroll
+      // rather than clip; a hidden field must never cut off a line the estimate missed.
+      const overflow = estimateMayClip(text, height, maximum) ? "auto" : "hidden";
       // Only an actual height or scrollbar change lays the composer out again; a short message
       // keeps the minimum from the first keystroke.
       if (height !== lastMobileHeight.current || element.style.minBlockSize === "" ||
@@ -316,12 +347,14 @@ export function HubComposer({
         element.style.overflowY = overflow;
         lastMobileHeight.current = height;
       }
+      // The clipped case gets one after-frame check of the real content height.
+      if (overflow === "hidden" && text !== "") scheduleVerify();
       return;
     }
     if (FEATURES.fieldSizing) return;
     element.style.blockSize = "auto";
     element.style.blockSize = `${element.scrollHeight}px`;
-  }, []);
+  }, [scheduleVerify]);
   useLayoutEffect(() => resizeInput(latestValue.current), [value, resizeInput]);
   useLayoutEffect(() => {
     if (!isMobileRuntime()) return;
