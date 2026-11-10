@@ -28,8 +28,12 @@
   :root[data-mobile-runtime] .hub-scope-lock.hub-part-time {
     white-space: nowrap;
   }
-  :root[data-mobile-runtime][data-mobile-keyboard="open"] :is(.hub-scope-lock.hub-part-time, .hub-scope-lock.hub-part-date,
-    .hub-scope-lock.hub-part-root .hub-scope-onboarding-card.hub-part-lead) { display: none; }
+  @media (max-height: 640px) {
+    :root[data-mobile-runtime] .hub-scope-lock.hub-part-background {
+      inset-block-end: 0;
+    }
+  }
+  :root[data-mobile-runtime][data-mobile-keyboard="open"] :is(.hub-scope-lock.hub-part-time, .hub-scope-lock.hub-part-date) { display: none; }
   :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root .content { min-block-size: 0; overflow-y: auto; }
   :root[data-mobile-runtime] .onboarding-shell-frame { min-block-size: 0; block-size: 100%; }
   :root[data-mobile-runtime] .hub-scope-stream-stage.hub-part-fullscreen-layer {

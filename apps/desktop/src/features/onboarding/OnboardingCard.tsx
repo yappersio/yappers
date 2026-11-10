@@ -154,6 +154,8 @@ export interface OnboardingCardProps {
   title: string;
   /** The title's id, for a control inside the card that the title names. */
   titleId?: string;
+  /** Keeps the title for assistive technology but not in the visible composition (the lock). */
+  titleHidden?: boolean;
   /** The display role (the picker and the welcome, capped at 40 px by the skin) or the page title. */
   titleRole?: "display" | "page-title";
   /** The product mark above the title (the picker's card). */
@@ -183,6 +185,7 @@ export function OnboardingCard({
   path,
   title,
   titleId: titleIdProp,
+  titleHidden = false,
   titleRole = "page-title",
   wordmark = false,
   lead,
@@ -300,6 +303,7 @@ export function OnboardingCard({
         "data-scope": "onboarding-card",
         "data-part": "title",
         "data-type": titleRole,
+        "className": titleHidden ? "hub-visually-hidden" : undefined,
       })} >
             {number > 0 ? (
               <span {...anatomyProps("span", {

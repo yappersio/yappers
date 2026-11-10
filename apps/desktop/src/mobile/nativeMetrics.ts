@@ -1,5 +1,6 @@
 /** A bounded native shim supplies WebView insets and system-bar appearance, with no plugin. */
 import { layerStack } from "../shared/ui/overlay/layerStack";
+import { isIosRuntime } from "../shared/platform/iosRuntime";
 import { installMobileFocusFollow } from "./focusViewport";
 interface MobileWindow extends Window {
   HubMobile?: { drawers?(active:boolean):void; drawerBand?():string; insets(): string; bars(status: string, navigation: string, lightStatus: boolean, lightNavigation: boolean): void; landscape(active: boolean): void; language?(locale: string): void };
@@ -40,6 +41,20 @@ export function setMobileLandscape(active: boolean): void {
   (window as MobileWindow).HubMobile?.landscape?.(active);
 }
 
+/**
+ * The height the app occupies: the visual viewport, clamped by a native reading where one is
+ * trustworthy. WKWebView's visual viewport is the one that follows the keyboard (the iOS helper
+ * writes it); its native insets can keep a closed keyboard's height, which left the lock screen
+ * half height (m47), so iOS never clamps by them.
+ */
+export function mobileViewportHeight(
+  visualHeight: number,
+  nativeHeight: number | null,
+  ios: boolean,
+): number {
+  return Math.max(0, Math.min(visualHeight, ios ? Infinity : nativeHeight ?? Infinity));
+}
+
 /** Explicit names are the native bridge's token contract, including landscape side insets. */
 const SAFE_INSET_TOKENS = {
   top: "--hub-mobile-safe-top", bottom: "--hub-mobile-safe-bottom",
@@ -66,7 +81,7 @@ export function installMobileNativeMetrics(): () => void {
         root.style.setProperty("--hub-mobile-font-scale", scale);
         root.dataset.mobileFont = insets.fontScale! >= 1.3 ? "large" : "normal";
       }
-      if (Number.isFinite(insets.ime) && Number.isFinite(insets.screenHeight)) {
+      if (!isIosRuntime() && Number.isFinite(insets.ime) && Number.isFinite(insets.screenHeight)) {
         const available = Math.max(0, insets.screenHeight! - insets.ime!);
         root.dataset.mobileKeyboard = insets.ime! > 0 ? "open" : "closed";
         nativeHeight = available;
@@ -74,7 +89,11 @@ export function installMobileNativeMetrics(): () => void {
       }
     } catch { /* Keep the existing env/fallback values until the native window has insets. */ }
     syncDrawerGestures();
-    const available = Math.min(window.visualViewport?.height ?? window.innerHeight, nativeHeight ?? Infinity);
+    const available = mobileViewportHeight(
+      window.visualViewport?.height ?? window.innerHeight,
+      nativeHeight,
+      isIosRuntime(),
+    );
     const height = `${Math.max(0, available)}px`;
     if (root.style.getPropertyValue("--hub-mobile-viewport-height") !== height || fontChanged) {
       root.style.setProperty("--hub-mobile-viewport-height", height);

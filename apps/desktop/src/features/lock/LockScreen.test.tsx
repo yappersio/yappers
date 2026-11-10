@@ -47,10 +47,11 @@ function submitButton(html: string) {
 }
 
 describe("the lock screen's card", () => {
-  it("names the screen, shows the clock at its head, the account's name, and a password field", () => {
+  it("names the screen for assistive technology, shows the clock at its head, the account's name, and a password field", () => {
     const html = prompt();
     expect(html).toContain("Yappers is locked");
-    expect(html).toContain("It keeps running in the background.");
+    expect(html).toContain("hub-visually-hidden");
+    expect(html).not.toContain("It keeps running in the background.");
     expect(html).toContain("Deniz");
     expect(hasPart(html, "avatar", "root")).toBe(true);
     const time = /<time[^>]*dateTime="([^"]*)"|<time[^>]*datetime="([^"]*)"/u.exec(html);
@@ -74,7 +75,7 @@ describe("the lock screen's card", () => {
   it("is the startup prompt when Yappers just started: nothing connects until the password", () => {
     const html = prompt({ kind: "sealed" });
     expect(html).toContain("Welcome back");
-    expect(html).toContain("Nothing connects until you do.");
+    expect(html).not.toContain("Nothing connects until you do.");
     expect(html).not.toContain("It keeps running in the background.");
   });
 

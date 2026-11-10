@@ -27,8 +27,7 @@ function nameList(names: readonly string[]): string {
 export const lockMessages: MessageCatalog["lock"] = {
   lockedTitle: "Yappers kilitli",
   startupTitle: "Tekrar hoş geldin",
-  lockedLead: "Kilidi açmak için parolanı gir. Yappers arka planda çalışmaya devam eder.",
-  startupLead: "Yappers'ı başlatmak için parolanı gir. Girene kadar hiçbir şey bağlanmaz.",
+  backgroundChange: "Kilit arka planını değiştir",
   unnamedAccount: "Hesabın",
   passwordLabel: "Parola",
   unlock: "Kilidi aç",
