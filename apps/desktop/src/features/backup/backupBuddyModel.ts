@@ -1,12 +1,9 @@
 import type { AccountBackupStatus, BackupBuddyStatus } from "../settings/accountStateExport";
-export type BuddyProtection = "none" | "trusted" | "mutual" | "verified";
+export type BuddyProtection = "none" | "requested" | "trusted" | "mutual" | "verified";
 export function buddyProtection(buddy: BackupBuddyStatus | undefined): BuddyProtection {
-  if (!buddy?.trusted) return "none";
+  if (!buddy?.trusted) return buddy?.trustsBack ? "requested" : "none";
   if (!buddy.trustsBack) return "trusted";
   return buddy.verifiedAtMs === null ? "mutual" : "verified";
-}
-export function protectingFriends(status: AccountBackupStatus | null): number {
-  return status?.enabled ? status.buddies.filter(buddy => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null).length : 0;
 }
 export function backupIsStale(status: AccountBackupStatus, now: number): boolean {
   if (!status.enabled || !status.ownBackup || !status.buddies.some(buddy => buddy.trusted)) return false;

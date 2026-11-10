@@ -16,8 +16,9 @@ import { toast } from "../../shared/ui/overlay/toast";
 import {
   applyBackupBuddyStatus,
   backupBuddyStore,
-  openBackupBuddy,
 } from "../../features/backup/backupBuddyStore";
+import { setBuddyTrust } from "../../features/backup/backupBuddyActions";
+import { useBackupBuddyCopy } from "../../features/backup/backupBuddyCopy";
 import { useRootPassword } from "../../features/lock/useRootPassword";
 import { backUpToBuddies } from "../../features/settings/accountStateExport";
 import { refreshScopedJoins } from "../../features/scopedSpaces/useScopedJoinsOwner";
@@ -37,6 +38,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
   const [busy, setBusy] = useState<string | null>(null);
   const { locale, preference } = useI18n();
   const text = inboxCopy(locale);
+  const buddyText = useBackupBuddyCopy();
   const cameraAvailable = useCamera().available;
   const navigate = useNavigate(),
     confirm = useConfirm();
@@ -82,8 +84,23 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
       return;
     }
     if (source.type === "buddy") {
-      if (negative) recordInboxOutcome(item.id, "dismissed");
-      else openBackupBuddy(source.peer, actor);
+      if (negative) { recordInboxOutcome(item.id, "dismissed"); return; }
+      // The request is one action: Accept asks for the root password (when one is set) and
+      // trusts the friend back here, with no second sheet or confirmation.
+      const secret = await password.request();
+      if (secret === null || !alive.current) return;
+      setBusy(item.id);
+      try {
+        const status = await setBuddyTrust(accountId, source.peer, true, secret);
+        if (!alive.current || backupBuddyStore.getState().accountId !== accountId) return;
+        applyBackupBuddyStatus(accountId, status);
+        recordInboxOutcome(item.id, "accepted");
+        toast.show({ tone: "positive", title: buddyText.done });
+      } catch {
+        if (alive.current) toast.show({ tone: "danger", title: buddyText.failed });
+      } finally {
+        if (alive.current) setBusy(null);
+      }
       return;
     }
     if (source.type === "call") {

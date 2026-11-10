@@ -7,13 +7,13 @@ import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useRootPassword } from "../lock/useRootPassword";
-import { setBackupBuddies, setBackupFriendsEnabled } from "../settings/accountStateExport";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useBackupBuddyCopy } from "./backupBuddyCopy";
 import { buddyProtection } from "./backupBuddyModel";
+import { setBuddyTrust } from "./backupBuddyActions";
 import { backupBuddyStore, refreshBackupBuddies } from "./backupBuddyStore";
 import "./backupBuddies.css";
 
@@ -49,48 +49,43 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
   async function change() {
     if (!flow || !status || !friend || busy) return;
     const revoke = buddy?.trusted === true;
-    const answer = await confirm({
-      title: revoke ? text.stopTitle : text.confirmTitle,
-      description: revoke
-        ? `${flow.name} — ${text.stopDescription}`
-        : text.confirmDescription(flow.name),
-      confirmLabel: revoke ? text.stop : text.add,
-      tone: revoke ? "danger" : "neutral",
-      target: {
-        key: `buddy:${accountId}:${flow.peer}:${revoke}`,
-        invalidatedMessage: text.failed,
-        isCurrent: () => {
-          const state = backupBuddyStore.getState(),
-            load = canonicalStore.getState().loadState;
-          return (
-            state.accountId === accountId &&
-            state.flow?.peer === flow.peer &&
-            (state.status?.buddies.find((entry) => entry.accountId === flow.peer)?.trusted ===
-              true) ===
-              revoke &&
-            load.kind === "ready" &&
-            load.snapshot.account.state === "ready" &&
-            load.snapshot.account.accountId === accountId &&
-            load.snapshot.account.contacts.some(
-              (contact) => contact.accountId === flow.peer && contact.state === "accepted",
-            )
-          );
+    // One decision on this sheet: Add goes straight to the password (when one is set) and the
+    // command. Removing is destructive, so only that direction asks once more.
+    if (revoke) {
+      const answer = await confirm({
+        title: text.stopTitle,
+        description: `${flow.name} — ${text.stopDescription}`,
+        confirmLabel: text.stop,
+        tone: "danger",
+        target: {
+          key: `buddy:${accountId}:${flow.peer}:${revoke}`,
+          invalidatedMessage: text.failed,
+          isCurrent: () => {
+            const state = backupBuddyStore.getState(),
+              load = canonicalStore.getState().loadState;
+            return (
+              state.accountId === accountId &&
+              state.flow?.peer === flow.peer &&
+              state.status?.buddies.find((entry) => entry.accountId === flow.peer)?.trusted ===
+                true &&
+              load.kind === "ready" &&
+              load.snapshot.account.state === "ready" &&
+              load.snapshot.account.accountId === accountId &&
+              load.snapshot.account.contacts.some(
+                (contact) => contact.accountId === flow.peer && contact.state === "accepted",
+              )
+            );
+          },
         },
-      },
-    });
-    if (
-      answer.status !== "confirmed" ||
-      !alive.current ||
-      backupBuddyStore.getState().accountId !== accountId
-    )
-      return;
+      });
+      if (answer.status !== "confirmed" || !alive.current ||
+        backupBuddyStore.getState().accountId !== accountId) return;
+    }
     const secret = await password.request();
     if (secret === null || !alive.current) return;
     setBusy(true);
     try {
-      if (!revoke && !status.enabled) await setBackupFriendsEnabled(true);
-      if (!alive.current || backupBuddyStore.getState().accountId !== accountId) return;
-      const next = await setBackupBuddies(accountId, [flow.peer], !revoke, secret);
+      const next = await setBuddyTrust(accountId, flow.peer, !revoke, secret);
       if (!alive.current || backupBuddyStore.getState().accountId !== accountId) return;
       applyBackupBuddyStatus(accountId, next);
       toast.show({ tone: "positive", title: revoke ? text.stopped : text.done });
@@ -119,20 +114,15 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
         morphFrom={flow.origin}
         dismissLocked={busy}
         footer={
-          <>
-            <HubButton variant="secondary" disabled={busy} onClick={close}>
-              {messages.common.close}
-            </HubButton>
-            <HubButton
-              variant="primary"
-              data-backup-buddy-action=""
-              busy={busy}
-              disabled={busy || !status || !friend}
-              onClick={() => void change()}
-            >
-              {buddy?.trusted ? text.stop : text.action}
-            </HubButton>
-          </>
+          <HubButton
+            variant="primary"
+            data-backup-buddy-action=""
+            busy={busy}
+            disabled={busy || !status || !friend}
+            onClick={() => void change()}
+          >
+            {buddy?.trusted ? text.stop : text.action(flow.name)}
+          </HubButton>
         }
       >
         <div className="backup-buddy-flow">

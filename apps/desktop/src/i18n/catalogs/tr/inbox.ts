@@ -16,8 +16,6 @@ export const inboxMessages = {
   accept: "Kabul et",
   decline: "Reddet",
   approve: "Onayla",
-  add: "Ekle",
-  later: "Şimdi değil",
   call: "Geri ara",
   videoCall: "Görüntülü geri ara",
   recheck: "Doğrula",
@@ -111,23 +109,19 @@ export const inboxTitles = {
 };
 export const backupBuddyMessages = {
   title: "Güvenilir arkadaş",
-  action: "Güvenilir arkadaş yap",
+  action: (name: string) => `${name} güvenilir arkadaş olsun`,
   manage: "Güvenilir arkadaş ayarları",
-  add: "Ekle",
   stop: "Kaldır",
-  later: "Şimdi değil",
   benefit:
-    "Cihazlarını kaybedersen hesabını geri almanı kolaylaştırır. Arkadaşın şifreli yedeğini saklar; içeriğini okuyamaz.",
+    "Birbirinizin şifreli yedeğini tutun; ikinizden biri diğerinden geri yükleyebilir.",
   enable: "Arkadaş yedekleri de açılacak.",
-  confirmTitle: "Güvenilir arkadaş yap",
   stopTitle: "Güvenilir arkadaşını kaldır",
-  confirmDescription: (name: string) =>
-    `${name}, şifreli yedeğini saklayabilsin. İçeriğini okuyamaz.`,
   stopDescription: "Bu arkadaş artık hesabının yedeğini korumayacak.",
   done: "Güvenilir arkadaşın eklendi",
   stopped: "Güvenilir arkadaş kaldırıldı",
   states: {
     none: "Henüz eklenmedi",
+    requested: "Seni güvenilir arkadaş olarak ekledi",
     trusted: "Onay bekleniyor",
     mutual: "Birbirinizi koruyorsunuz",
     verified: "Yedeğin doğrulandı",
@@ -135,10 +129,10 @@ export const backupBuddyMessages = {
   note: "Seni güvenilir arkadaş olarak ekledi — ",
   addBack: "sen de ekle",
   tag: "Güvenilir",
-  protected: (n: number) => `Hesabını ${n} arkadaş koruyor`,
+  protectedBy: (names: string) => `${names} seni koruyor`,
+  youProtect: (names: string) => `${names} kişisini sen koruyorsun`,
   nudge: "Yedeğin güvende olsun",
   nudgeAction: "Başla",
-  choose: "Arkadaş seç",
   notFriend: "Önce arkadaş olun",
   failed: "Güvenilir arkadaş güncellenemedi. Yeniden dene.",
 };

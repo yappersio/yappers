@@ -7,7 +7,7 @@ import { HubTooltip } from "../ui/primitive/HubTooltip";
 import { useI18n } from "../../i18n/I18nProvider";
 import { backupBuddyStore, openBackupBuddy } from "../../features/backup/backupBuddyStore";
 import { useBackupBuddyCopy } from "../../features/backup/backupBuddyCopy";
-import { buddyProtection, protectingFriends } from "../../features/backup/backupBuddyModel";
+import { buddyProtection } from "../../features/backup/backupBuddyModel";
 import "../../features/backup/backupBuddies.css";
 
 function useAcceptedFriend(peer: string): boolean {
@@ -61,7 +61,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
             icon={<ShieldCheck size={16} />}
             onClick={(event) => openBackupBuddy(peer, name, event.currentTarget)}
           >
-            {text.action}
+            {text.action(name)}
           </HubButton>
           <HubTermTip term="trustedFriend" />
         </span>
@@ -109,15 +109,34 @@ export function TrustedFriendTag({ peer, name }: { peer: string; name: string })
 }
 
 export function BackupProtectionStatus() {
-  const status = useStore(backupBuddyStore, (s) => s.status);
+  const state = useStore(backupBuddyStore);
   const text = useBackupBuddyCopy();
-  const friends = protectingFriends(status);
-  // m52: the profile header keeps the fact only when it is true; the backup card owns the offer.
-  if (friends === 0) return null;
+  const { localeTag } = useI18n();
+  const contacts = useCanonicalStore((s) =>
+    s.loadState.kind === "ready" && s.loadState.snapshot.account.state === "ready"
+      ? s.loadState.snapshot.account.contacts : [],
+  );
+  const buddies = state.status?.buddies ?? [];
+  const enabled = state.status?.enabled === true;
+  const nameOf = (accountId: string) => {
+    const contact = contacts.find((entry) => entry.accountId === accountId);
+    return contact?.profile?.displayName?.trim() || accountId.slice(0, 12);
+  };
+  const names = (entries: readonly { accountId: string }[]) =>
+    new Intl.ListFormat(localeTag, { style: "long", type: "conjunction" })
+      .format(entries.map((entry) => nameOf(entry.accountId)));
+  // Who protects this account, and whom this account protects; both are real trust facts.
+  const protectsYou = enabled ? buddies.filter((buddy) => buddy.trustsBack) : [];
+  const youProtect = enabled ? buddies.filter((buddy) => buddy.trusted) : [];
+  if (protectsYou.length === 0 && youProtect.length === 0) return null;
   return (
     <p className="backup-protection">
       <ShieldCheck size={16} aria-hidden="true" />
-      {text.protected(friends)}
+      <span>
+        {protectsYou.length > 0 && <span>{text.protectedBy(names(protectsYou))}</span>}
+        {protectsYou.length > 0 && youProtect.length > 0 && " · "}
+        {youProtect.length > 0 && <span>{text.youProtect(names(youProtect))}</span>}
+      </span>
     </p>
   );
 }

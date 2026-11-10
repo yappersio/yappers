@@ -16,8 +16,6 @@ export const inboxMessages = {
   accept: "Accept",
   decline: "Decline",
   approve: "Approve",
-  add: "Add back",
-  later: "Not now",
   call: "Call back",
   videoCall: "Video call back",
   recheck: "Re-check",
@@ -111,22 +109,19 @@ export const inboxTitles = {
 };
 export const backupBuddyMessages = {
   title: "Trusted friend",
-  action: "Make trusted friend",
+  action: (name: string) => `Add ${name} as trusted friend`,
   manage: "Trusted friend settings",
-  add: "Add",
   stop: "Remove",
-  later: "Not now",
   benefit:
-    "Recover your account more easily if you lose your devices. Your friend keeps an encrypted backup and cannot read it.",
+    "You keep each other's encrypted backup; either of you can restore from the other.",
   enable: "Friend backups will also be enabled.",
-  confirmTitle: "Make trusted friend",
   stopTitle: "Remove trusted friend",
-  confirmDescription: (name: string) => `Let ${name} keep an encrypted backup they cannot read.`,
   stopDescription: "This friend will no longer protect a copy of your account.",
   done: "Trusted friend added",
   stopped: "Trusted friend removed",
   states: {
     none: "Not added yet",
+    requested: "They made you a trusted friend",
     trusted: "Waiting for approval",
     mutual: "You protect each other",
     verified: "Your backup is verified",
@@ -134,11 +129,10 @@ export const backupBuddyMessages = {
   note: "Made you a trusted friend — ",
   addBack: "make them one too",
   tag: "Trusted",
-  protected: (n: number) =>
-    `Your account is protected by ${n} ${n === 1 ? "friend" : "friends"}`,
+  protectedBy: (names: string) => `Protected by ${names}`,
+  youProtect: (names: string) => `You protect ${names}`,
   nudge: "Back up with a friend",
   nudgeAction: "Set up",
-  choose: "Choose a friend",
   notFriend: "Become friends first",
   failed: "Could not update your trusted friend. Try again.",
 };
