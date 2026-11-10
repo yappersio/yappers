@@ -123,13 +123,20 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
   useEffect(() => {
     const element = body.current;
     if (element === null) return undefined;
+    let frame = 0;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry === undefined) return;
+      if (entry === undefined || frame !== 0) return;
       const { width, height } = entry.contentRect;
-      setCompact(width < 320 || height < 220);
+      const next = width < 320 || height < 220;
+      // Commit the compact swap after the observation frame; a synchronous swap inside the
+      // observer can resize the body again and make the browser report an RO loop.
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        setCompact(current => current === next ? current : next);
+      });
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); if (frame !== 0) cancelAnimationFrame(frame); };
   }, []);
 
   useEffect(() => {
