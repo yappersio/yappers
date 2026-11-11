@@ -145,6 +145,73 @@ describe("a Space invite or join link in a notice", () => {
   });
 });
 
+describe("a lookup code in a notice", () => {
+  const codeBody = "AAAQEAYEAUDAOCAJBIFQYDIOB4";
+  const code = `YAPPERS:${codeBody}`;
+  const link = `https://yappers.io/#${codeBody}`;
+
+  it("hides a direct message's code and link as a friend code", () => {
+    expect(directNotice(en, { sender: "Alice", text: code, showContent: true })).toEqual({
+      title: "Alice",
+      body: "Friend code",
+    });
+    for (const text of [link, `http://yappers.io/#${codeBody}`, `yappers.io/#${codeBody}`, `HTTPS://YAPPERS.IO/#${codeBody}`]) {
+      expect(directNotice(en, { sender: "Alice", text, showContent: true }).body).toBe("Friend code");
+    }
+  });
+
+  it("hides a channel message's code as an invite link, and its link as a friend code", () => {
+    expect(channelNotice(en, channelInput({ text: code })).body).toBe("Alice: Invite link");
+    expect(channelNotice(en, channelInput({ text: `join ${link}` })).body).toBe("Alice: join Friend code");
+    expect(channelNotice(en, channelInput({ text: `join yappers.io/#${codeBody}` })).body).toBe(
+      "Alice: join Friend code",
+    );
+  });
+
+  it("reads a code in any case, with spaces or dashes between its groups", () => {
+    for (const text of [
+      code.toLowerCase(),
+      "YAPPERS: AAAQ EAYE AUDA OCAJ BIFQ YDIO B4",
+      "yappers:AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4",
+    ]) {
+      expect(directNotice(en, { sender: "Alice", text, showContent: true }).body).toBe("Friend code");
+    }
+  });
+
+  it("hides the whole code before punctuation and keeps the words around it", () => {
+    const excerpt = directNotice(en, { sender: "Alice", text: `code ${code}, then talk`, showContent: true });
+    expect(excerpt.body).toBe("code Friend code, then talk");
+    expect(excerpt.body).not.toContain("AAAQ");
+    expect(excerpt.body).not.toContain(codeBody);
+  });
+
+  it("leaves a longer run alone rather than hiding only its first 26 characters", () => {
+    const excerpt = directNotice(en, { sender: "Alice", text: `${code}X`, showContent: true });
+    expect(excerpt.body).toBe(`${code}X`);
+  });
+
+  it("leaves the hidden-content notice as it was", () => {
+    expect(directNotice(en, { sender: "Alice", text: code, showContent: false }).body).toBe("New message");
+    expect(channelNotice(en, channelInput({ text: code, showContent: false })).body).toBe("New message");
+  });
+
+  it("speaks Turkish for the new label", () => {
+    expect(tr.friendCode).toBe("Arkadaş kodu");
+    expect(directNotice(tr, { sender: "Alice", text: code, showContent: true }).body).toBe("Arkadaş kodu");
+    expect(directNotice(tr, { sender: "Alice", text: link, showContent: true }).body).toBe("Arkadaş kodu");
+    expect(channelNotice(tr, channelInput({ text: code })).body).toBe("Alice: Davet bağlantısı");
+    expect(channelNotice(tr, channelInput({ text: link })).body).toBe("Alice: Arkadaş kodu");
+  });
+
+  it("never lets the code's characters through, however long the message", () => {
+    const excerpt = directNotice(en, { sender: "Alice", text: `${"x ".repeat(70)}${code}`, showContent: true }).body;
+    expect(excerpt).not.toContain("YAPPERS");
+    expect(excerpt).not.toContain("AAAQ");
+    expect(excerpt).not.toContain(codeBody);
+    expect(excerpt.endsWith("Friend code")).toBe(true);
+  });
+});
+
 describe("friend notices", () => {
   it("name the person", () => {
     expect(friendRequestNotice(en, "Alice")).toEqual({
