@@ -153,6 +153,18 @@ describe("Context dock cohort",()=>{
     expect(f.context.animations.at(-1)?.frames.at(-1)?.opacity).toBe(0);
     f.controller.dispose();
   });
+  it("defers an appearance change's measurement past the dock run it cancels", () => {
+    const f=fixture("none");f.open();tick();tick();
+    const reads=()=>f.stage.reads+f.header.reads+f.context.reads+f.root.reads;
+    const before=reads();
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    f.controller.appearanceChanged();
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(reads()).toBe(before);
+    tick();tick();
+    expect(reads()).toBeGreaterThan(before);
+    f.controller.dispose();
+  });
   it("cancels on a real document zoom change while no-op appearance publication preserves native motion", () => {
     const f=fixture("none");f.open();tick();tick();
     const html=document.documentElement as unknown as Node;

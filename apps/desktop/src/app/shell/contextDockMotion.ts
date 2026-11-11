@@ -179,6 +179,17 @@ export class ContextDockController {
     if ((event.target as Element).closest('[data-scope="sheet"][data-part="resize-handle"]') !== null) this.snap();
   };
   private onResize = () => { this.snap(); this.record(); };
+  /**
+   * A look/material/density change applies every token and relayouts the whole
+   * document. Cancel a dock run now, as `snap()` does, but read the dock's new
+   * boxes on the next frame: measuring synchronously inside the appearance
+   * commit adds a forced layout to the experience switch's capture, before its
+   * crossfade can start.
+   */
+  appearanceChanged(): void {
+    this.snap(false);
+    this.scheduleRecord();
+  }
   private scheduleRecord(): void {
     if (this.recordFrame !== 0) return;
     this.recordFrame = requestAnimationFrame(() => { this.recordFrame = 0; if (this.run === null) this.record(); });
@@ -472,7 +483,7 @@ export function useContextDockMotion(root:RefObject<HTMLDivElement | null>, enab
   }, [current,enabled,context.mode,context.shown,motion.reduced,root]);
   const previousAppearance = useRef(appearance);
   useLayoutEffect(() => {
-    if (previousAppearance.current !== appearance) current.snap();
+    if (previousAppearance.current !== appearance) current.appearanceChanged();
     previousAppearance.current = appearance;
   }, [current,appearance]);
   useLayoutEffect(() => () => current.dispose(), [current]);
