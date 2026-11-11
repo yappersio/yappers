@@ -10,6 +10,7 @@
 import {useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties, type RefObject} from "react";
 import {useStore} from "zustand";
 import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
+import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {hubRevealAnimation} from "../../shared/ui/motion/motionConfig";
 import {contentLayers, paintsSurface} from "../../shared/ui/motion/contentLayers";
 import {boxFlip, easingCurve, morphOpacity, recentPress} from "../../shared/ui/motion/morphOrigin";
@@ -151,10 +152,15 @@ export class ContextDockController {
     if (stage !== null) this.resize.observe(stage);
     this.mutation = new MutationObserver((changes) => {
       if (changes.some((change) => change.target === document.documentElement || change.target === root)) {
-        const identity = this.layoutIdentity();
-        if (identity !== this.identity) {
-          this.identity = identity;
-          this.snap(false); this.scheduleRecord();
+        // A look switch is relayouting every token: probing computed zoom here
+        // costs the switch's capture. A browser zoom also fires `resize`, whose
+        // handler snaps and records, so the probe can wait for the switch to end.
+        if (switchStatusStore.getState().phase === "idle") {
+          const identity = this.layoutIdentity();
+          if (identity !== this.identity) {
+            this.identity = identity;
+            this.snap(false); this.scheduleRecord();
+          }
         }
         if (changes.every((change) => change.target === document.documentElement)) return;
       }

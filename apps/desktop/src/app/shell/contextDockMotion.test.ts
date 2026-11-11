@@ -1,4 +1,5 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {portalStore} from "../../shared/ui/portal/portalStore";
 import {dockExitStyle, dockFlip, dockPanePublished, ContextDockController, type DockBox} from "./contextDockMotion";
 
@@ -75,7 +76,7 @@ function fixture(mode = "docked") {
   return {nodes,root,stage,header,context,controller,open};
 }
 beforeEach(() => {
-  frames.clear();observers.length=0;mutations.length=0;portalStore.setState({phase:"idle"});
+  frames.clear();observers.length=0;mutations.length=0;portalStore.setState({phase:"idle"});switchStatusStore.setState({phase:"idle"});
   vi.stubGlobal("Element",Node);vi.stubGlobal("HTMLElement",Node);vi.stubGlobal("KeyframeEffect",Effect);vi.stubGlobal("DOMMatrixReadOnly",Matrix);
   vi.stubGlobal("requestAnimationFrame",(callback:FrameRequestCallback)=>{frames.set(++frameId,callback);return frameId;});
   vi.stubGlobal("cancelAnimationFrame",(id:number)=>frames.delete(id));
@@ -96,6 +97,7 @@ afterEach(()=>{
   for (const controller of controllers) controller.dispose();
   controllers.clear();
   portalStore.setState({phase:"idle"});
+  switchStatusStore.setState({phase:"idle"});
   vi.unstubAllGlobals();
 });
 
@@ -163,6 +165,18 @@ describe("Context dock cohort",()=>{
     expect(reads()).toBe(before);
     tick();tick();
     expect(reads()).toBeGreaterThan(before);
+    f.controller.dispose();
+  });
+  it("skips the zoom probe while a look switch is running, then snaps on the next idle mutation", () => {
+    const f=fixture("none");f.open();tick();tick();
+    const html=document.documentElement as unknown as Node;
+    html.zoom="1.25";
+    switchStatusStore.setState({phase:"animating"});
+    mutations[0].callback([{target:html,type:"attributes"}]);
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    switchStatusStore.setState({phase:"idle"});
+    mutations[0].callback([{target:html,type:"attributes"}]);
+    expect(f.root.dataset.contextMotion).toBeUndefined();
     f.controller.dispose();
   });
   it("cancels on a real document zoom change while no-op appearance publication preserves native motion", () => {
