@@ -106,6 +106,23 @@ export function groupScopedMessages(
   return groups;
 }
 
+/**
+ * The messages that open a run of locked (`keyPending`) messages, in reading
+ * order (#168). The input is the store's newest-first order, so runs are read
+ * oldest-first and a run is marked on its first message; any other content
+ * kind breaks a run. The timeline shows one (?) per run, on these messages.
+ */
+export function scopedKeyPendingRunStarts(newestFirst: readonly ScopedMessage[]): ReadonlySet<string> {
+  const starts = new Set<string>();
+  let previousLocked = false;
+  for (let index = newestFirst.length - 1; index >= 0; index -= 1) {
+    const locked = newestFirst[index].content.kind === "keyPending";
+    if (locked && !previousLocked) starts.add(newestFirst[index].messageId);
+    previousLocked = locked;
+  }
+  return starts;
+}
+
 function sameGroup(a: ScopedMessageGroup, b: ScopedMessageGroup): boolean {
   return a.key === b.key && a.author === b.author && a.startedAtMs === b.startedAtMs &&
     a.messages.length === b.messages.length &&

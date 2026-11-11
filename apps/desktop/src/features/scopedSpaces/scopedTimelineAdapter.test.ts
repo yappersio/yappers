@@ -20,6 +20,7 @@ import {
   scopedDeliveryTick,
   scopedExcerpt,
   scopedGroupKeyOf,
+  scopedKeyPendingRunStarts,
   scopedLastEditable,
   scopedMemberIndex,
   scopedNewDividerId,
@@ -92,6 +93,47 @@ describe("groupScopedMessages", () => {
     const newestFirst = [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)];
     const dayOf = (timeMs: number) => (timeMs >= BASE + MINUTE ? "day-2" : "day-1");
     expect(ids(groupScopedMessages(newestFirst, null, NONE_BLOCKED, dayOf))).toEqual([["m1"], ["m2"]]);
+  });
+});
+
+describe("scopedKeyPendingRunStarts", () => {
+  const locked = (id: string, atMs: number) =>
+    message(id, PEER, atMs, { content: { kind: "keyPending" } });
+
+  it("marks the oldest message of one run, not the rest", () => {
+    const newestFirst = [
+      message("m4", PEER, BASE + 3 * MINUTE),
+      locked("m3", BASE + 2 * MINUTE),
+      locked("m2", BASE + MINUTE),
+      locked("m1", BASE),
+    ];
+    expect([...scopedKeyPendingRunStarts(newestFirst)]).toEqual(["m1"]);
+  });
+
+  it("marks each run, split by an available or a deleted message", () => {
+    const newestFirst = [
+      locked("m6", BASE + 5 * MINUTE),
+      message("m5", PEER, BASE + 4 * MINUTE),
+      locked("m4", BASE + 3 * MINUTE),
+      message("m3", PEER, BASE + 2 * MINUTE, { content: { kind: "deleted" } }),
+      locked("m2", BASE + MINUTE),
+      locked("m1", BASE),
+    ];
+    expect([...scopedKeyPendingRunStarts(newestFirst)]).toEqual(["m1", "m4", "m6"]);
+  });
+
+  it("marks a run that reaches the newest end on its oldest message", () => {
+    const newestFirst = [
+      locked("m3", BASE + 2 * MINUTE),
+      locked("m2", BASE + MINUTE),
+      message("m1", PEER, BASE),
+    ];
+    expect([...scopedKeyPendingRunStarts(newestFirst)]).toEqual(["m2"]);
+    expect([...scopedKeyPendingRunStarts([locked("m2", BASE + MINUTE), locked("m1", BASE)])]).toEqual(["m1"]);
+  });
+
+  it("is empty for no messages", () => {
+    expect(scopedKeyPendingRunStarts([]).size).toBe(0);
   });
 });
 

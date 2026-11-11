@@ -133,6 +133,10 @@ export const scopedSpacesMessages = {
   messageDelivered: "Delivered",
   deletedMessage: "Message deleted",
   keyPendingMessage: "Waiting to unlock this message…",
+  // #168: the (?) on the first message of a run of locked messages.
+  keyPendingTipLabel: "About locked messages",
+  keyPendingTipNote:
+    "Getting this message's key from other members. It can take a few minutes; it opens on its own.",
   contentPendingMessage: "Message content is still downloading…",
   malformedMessage: "This message could not be displayed.",
   emptyMessageContent: "(no content)",

@@ -110,6 +110,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   messageDelivered: "Teslim edildi",
   deletedMessage: "Mesaj silindi",
   keyPendingMessage: "Mesajın açılması bekleniyor…",
+  // #168: kilitli mesajlar dizisinin ilk mesajındaki (?).
+  keyPendingTipLabel: "Kilitli mesajlar hakkında",
+  keyPendingTipNote:
+    "Bu mesajın anahtarı diğer üyelerden alınıyor. Birkaç dakika sürebilir, kendiliğinden açılır.",
   contentPendingMessage: "Mesaj içeriği hâlâ indiriliyor…",
   malformedMessage: "Bu mesaj görüntülenemedi.",
   emptyMessageContent: "(içerik yok)",
