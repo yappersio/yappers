@@ -1140,7 +1140,11 @@ async function installAnimationWatch(page) {
       }
     };
     tick();
-    window.__motionWatchInterval__ = window.setInterval(tick, 50);
+    // 200 ms, not 50: `getAnimations()` flushes style, and a 50 ms tick can
+    // land inside the capture frame this harness is measuring. The ambient
+    // loops the 1024 rule cares about run for seconds; four ticks a second see
+    // them without adding a forced style pass to the switch.
+    window.__motionWatchInterval__ = window.setInterval(tick, 200);
   });
   return async () => {
     await page.evaluate(() => window.clearInterval(window.__motionWatchInterval__));
@@ -1472,7 +1476,11 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
   return {
     status: failed ? "fail" : "pass",
     reasons,
-    numbers: { ...readyToSettled.numbers, captureFrameMs: Number(maxCaptureMs.toFixed(1)) },
+    numbers: {
+      ...readyToSettled.numbers,
+      captureFrameMs: Number(maxCaptureMs.toFixed(1)),
+      captureFramesMs: captureMs.map((ms) => Number(ms.toFixed(1))),
+    },
   };
 }
 
