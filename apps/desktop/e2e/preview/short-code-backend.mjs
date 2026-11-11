@@ -12,8 +12,8 @@ import { refuse } from "./scoped-context.mjs";
 import { previewInvite } from "./scoped-spaces.mjs";
 import { findMember } from "./scoped-state.mjs";
 
-/** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`: a code lives as long as an invite. */
-const CODE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
+/** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`: a code lives thirty days, as an invite does. */
+const CODE_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
 /** The most live codes a device shares for one Space (`space_codes_full` past it). */
 const MAX_CODES = 8;
 /** RFC 4648 base32, as the backend shows a lookup code. */

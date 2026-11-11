@@ -102,6 +102,8 @@ describe("the English words that count", () => {
     expect(words.picker.invite(0)).toBe("Invite");
     expect(words.picker.invite(1)).toBe("Invite 1 person");
     expect(words.picker.invite(4)).toBe("Invite 4 people");
+    expect(words.picker.inviteSelected(1)).toBe("Invite selected");
+    expect(words.picker.inviteSelected(4)).toBe("Invite 4 selected");
   });
 
   it("says how long a code works, in plain words, and never claims a plural for one", () => {

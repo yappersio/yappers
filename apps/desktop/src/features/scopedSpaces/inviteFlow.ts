@@ -1,7 +1,8 @@
-// The invite flow's session (test round 1, wave 3, T41): who the owner picked, and what became of
-// each person's invite. Invite makes every chosen person their own one-person invite and sends it
-// as a direct message; the dialog shows each person's progress, then returns to the picker with a
-// summary. This module is pure of React, the bridge and the stores: it takes its senders, its clock
+// The invite flow's session (test round 1, wave 3, T41; a friend's own Invite in the #74
+// follow-up): what became of each person's invite. One friend can be invited from their row without
+// leaving the picker, or every ticked friend in one run that morphs into the sending view and
+// returns with a summary. Either way each person gets their own one-person invite as a direct
+// message. This module is pure of React, the bridge and the stores: it takes its senders, its clock
 // and its delivery evidence as `InviteFlowDeps`, so the states can be driven and tested one by one.
 //
 // What a person's row may claim (never more than the app can prove):
@@ -12,11 +13,11 @@
 // - `delivered`: a device of theirs confirmed the message. Only the response's own verified receipt
 //   or the outbox's "received" activity says so; the activity's "sent" is not receipt evidence.
 // - `failed`: no invite was made, the message was refused, or the outbox gave up on it.
-// The flow lives in its own store, not in the dialog: closing the dialog while people are being
-// invited leaves the work running, and a summary toast tells how it ended. What each invite's
-// message did (`delivery`, by the invite's operation id) is kept in memory for the session, so
-// "Invites you sent" can say it; issuing an invite proves nothing about its message, and nothing
-// survives a restart.
+// The flow lives in its own store, not in the dialog: closing the dialog while a multi-person run
+// is going leaves it running, and a summary toast tells how it ended; a row's own send finishes
+// too. What each invite's message did (`delivery`, by the invite's operation id) is kept in memory
+// for the session, so "Invites you sent" can say it; issuing an invite proves nothing about its
+// message, and nothing survives a restart.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 
@@ -27,8 +28,8 @@ import type { InviteEligibility, InvitePerson } from "./inviteCandidates";
 
 /** How long the sending view stays after the last person settles cleanly, so its ending is seen. */
 export const RETURN_HOLD_MS = 1400;
-/** An invite lives seven days (`ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`). */
-const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+/** An invite lives thirty days (`ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`). */
+export const INVITE_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 /** A send reuses the invite already made for a person only while it has at least a day left. */
 export const INVITE_REUSE_MS = INVITE_LIFETIME_MS - 24 * 60 * 60 * 1000;
 /** How many people are handled at once: the backend signs one invite at a time anyway. */
@@ -73,6 +74,11 @@ export interface InviteFlowState {
   /** `sending` is the morphed view; `compose` is the picker (and the summary once a run ended). */
   phase: "compose" | "sending";
   chosen: readonly InvitePerson[];
+  /**
+   * The people this visit is inviting: one row per press of a friend's own Invite, or the rows of
+   * a multi-person run while the sending view is up. A row in `compose` keeps its spinner and its
+   * outcome beside that friend.
+   */
   rows: readonly InviteRow[];
   skipped: readonly SkippedInvite[];
   /** The last run ended and the picker shows its summary; the next edit clears it. */
@@ -129,6 +135,12 @@ export interface InviteFlow {
    * chosen, or no one chosen can be invited any more (the skipped ones are then in the state).
    */
   start(): "started" | "busy" | "nothing";
+  /**
+   * Invites one friend from the picker without leaving it: their row gets a spinner, then its
+   * outcome. `busy` while that friend is already being invited or has an invite; `nothing` when
+   * they can no longer be invited (the row says why).
+   */
+  invitePerson(person: InvitePerson): "started" | "busy" | "nothing";
   /** Sends a failed person's invite again; `skipped` when they can no longer be invited. */
   retry(accountId: string): "retrying" | "skipped" | "unknown";
   retryAll(): void;
@@ -256,6 +268,33 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
     return read().rows.find((row) => row.person.accountId === accountId);
   }
 
+  /** Adds `person`'s row, or replaces the row they already have, and keeps the delivery evidence. */
+  function putRow(person: InvitePerson, patch: Partial<InviteRow>): void {
+    store.setState((state) => {
+      const existing = state.rows.find((row) => row.person.accountId === person.accountId);
+      const next: InviteRow = {
+        ...(existing ?? {
+          person,
+          status: { kind: "sending" },
+          inviteOperationId: null,
+          deliveryId: null,
+          attempt: 0,
+        }),
+        ...patch,
+      };
+      const rows = existing === undefined
+        ? [...state.rows, next]
+        : state.rows.map((row) => (row.person.accountId === person.accountId ? next : row));
+      const delivery = next.inviteOperationId === null
+        ? state.delivery
+        : recordDelivery(state.delivery, next.inviteOperationId, {
+            status: next.status.kind,
+            deliveryId: next.deliveryId,
+          });
+      return { rows, delivery };
+    });
+  }
+
   /** Whether the send of `attempt` for `accountId` is still the row's current one. */
   function current(accountId: string, attempt: number): boolean {
     return !disposed && rowOf(accountId)?.attempt === attempt;
@@ -294,7 +333,13 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
   /** Called after every change to a row: returns to the picker once the run has settled. */
   function settled(): void {
     const state = read();
-    if (state.phase !== "sending" || disposed) return;
+    if (disposed) return;
+    // A row's own send has no view to return to; with the dialog closed there is nobody left to
+    // show its delivery to either.
+    if (state.phase !== "sending") {
+      if (attached === 0) releaseAll();
+      return;
+    }
     if (state.rows.some((row) => row.status.kind === "sending")) {
       cancelHold();
       return;
@@ -440,13 +485,12 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
 
   function retry(accountId: string): "retrying" | "skipped" | "unknown" {
     const row = rowOf(accountId);
-    if (
-      row === undefined ||
-      read().phase !== "sending" ||
-      row.status.kind !== "failed" ||
-      !row.status.retryable
-    ) {
+    if (row === undefined || row.status.kind !== "failed" || !row.status.retryable) {
       return "unknown";
+    }
+    // A retry from the picker is a new edit: the earlier run's summary no longer stands.
+    if (read().phase === "compose") {
+      store.setState({ skipped: [], finished: false, carried: false });
     }
     const reason = deps.eligibility(accountId);
     if (reason !== "ok") {
@@ -489,6 +533,8 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
     start() {
       const state = read();
       if (state.phase !== "compose") return "busy";
+      // A row's own send is still going: the run would replace the row it is writing to.
+      if (state.rows.some((row) => row.status.kind === "sending")) return "busy";
       const invitable: InvitePerson[] = [];
       const skipped: SkippedInvite[] = [];
       for (const person of state.chosen) {
@@ -522,6 +568,34 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
       pump();
       return "started";
     },
+    invitePerson(person) {
+      const state = read();
+      if (state.phase !== "compose") return "busy";
+      const row = rowOf(person.accountId);
+      if (row !== undefined && row.status.kind !== "failed") return "busy";
+      store.setState({
+        chosen: state.chosen.filter((entry) => entry.accountId !== person.accountId),
+        skipped: [],
+        finished: false,
+        carried: false,
+      });
+      const reason = deps.eligibility(person.accountId);
+      if (reason !== "ok") {
+        putRow(person, {
+          status: { kind: "failed", errorCode: INVITE_SKIPPED_CODES[reason], retryable: false },
+        });
+        return "nothing";
+      }
+      putRow(person, {
+        status: { kind: "sending" },
+        attempt: row?.attempt ?? 0,
+        inviteOperationId: row?.inviteOperationId ?? null,
+        deliveryId: row?.deliveryId ?? null,
+      });
+      waiting.push(person.accountId);
+      pump();
+      return "started";
+    },
     retry,
     retryAll() {
       for (const row of read().rows) {
@@ -545,7 +619,8 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
     attach() {
       attached += 1;
       const state = read();
-      if (state.phase === "compose" && !state.carried) {
+      const sending = state.rows.some((row) => row.status.kind === "sending");
+      if (state.phase === "compose" && !state.carried && !sending) {
         releaseAll();
         store.setState({ ...IDLE_INVITE_FLOW_STATE, delivery: state.delivery });
       } else {

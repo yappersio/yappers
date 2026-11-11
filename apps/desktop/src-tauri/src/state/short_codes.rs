@@ -291,7 +291,7 @@ impl DesktopState {
     }
 
     /// A Space code for `space_id`: an invite of `target_account_id` when
-    /// given, which expires with the invite, else a new join link of seven
+    /// given, which expires with the invite, else a new join link of thirty
     /// days, which the code lives as long as. Cancelling the invite, revoking
     /// the link or revoking the code stops it.
     pub async fn create_space_short_code(

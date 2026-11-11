@@ -46,7 +46,13 @@ function liveMemberIds(spaceId: string): ReadonlySet<string> | null {
 
 function isIdle(flow: InviteFlow): boolean {
   const state = flow.store.getState();
-  return state.phase === "compose" && state.rows.length === 0 && state.chosen.length === 0;
+  // A row's settled outcome is still worth showing, but it must not keep an old dialog's session
+  // forever: only a send that is still going holds the flow.
+  return (
+    state.phase === "compose" &&
+    state.chosen.length === 0 &&
+    !state.rows.some((row) => row.status.kind === "sending")
+  );
 }
 
 function dropIdleFlows(): void {

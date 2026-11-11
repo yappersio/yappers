@@ -33,17 +33,23 @@ export const inviteFlowMessages = {
     link: "Link or code",
   },
 
-  // The Friends tab: friends as checkboxes, with one Invite under them.
+  // The Friends tab: one Invite per friend, which turns into that friend's own outcome.
   picker: {
     label: "Friends to invite",
     search: "Search friends",
     clearSearch: "Clear search",
     noMatch: (query: string) => `No friend matches “${query}”.`,
     optionCount: (count: number) => (count === 1 ? "1 friend" : `${count} friends`),
-    hint: "Everyone you pick gets their own invite, as a message.",
+    hint: "Each friend gets their own invite, as a message.",
     pickedCount: (count: number) => (count === 1 ? "1 person picked" : `${count} people picked`),
     invite: (count: number) =>
       count <= 0 ? "Invite" : count === 1 ? "Invite 1 person" : `Invite ${count} people`,
+    inviteSelected: (count: number) => (count === 1 ? "Invite selected" : `Invite ${count} selected`),
+    inviteOne: "Invite",
+    inviteOneLabel: (name: string) => `Invite ${name}`,
+    sendingOne: (name: string) => `Sending the invite to ${name}…`,
+    sentOne: "Sent",
+    sentOneLabel: (name: string) => `Invite sent to ${name}`,
     checking: "Checking who is already in this Space…",
     checkFailed: "Couldn't check who is already in this Space.",
     checkRetry: "Try again",

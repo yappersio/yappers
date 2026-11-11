@@ -80,16 +80,15 @@ function StackedText({
 }
 
 /**
- * The invite flow (test round 1, wave 3, T41; made two plain tabs in T69): one dialog for every way
- * into a Space, opened from the Space header's Invite button, the Space menu, the members panel and
- * the voice stage. Friends comes first: the friends not in the Space as checkboxes and one Invite,
- * which sends each their own one-person invite as a direct message while the whole dialog morphs
- * into a view that follows every person's invite (`InviteSendingView`), then back with a summary;
- * under it "Invites you sent" (`InvitesSent`). Link or code is the Space's own code, its QR and
- * the long link behind a disclosure (`SpaceInviteCode`), worded for the join policy; an invite-only
- * Space has no such tab. Shown only to a holder of `invite`. The session (`inviteFlow.ts`) outlives
- * the dialog: closing it while people are being invited leaves the work running, and a toast tells
- * how it ended.
+ * The invite flow (test round 1, wave 3, T41; two plain tabs in T69; per-row actions in the #74
+ * follow-up): one dialog for every way into a Space, opened from the Space header's Invite button,
+ * the Space menu, the members panel and the voice stage. Friends comes first: every friend not in
+ * the Space with their own Invite, spinner, "Sent" or Retry; ticked friends still go in one run
+ * through the sending view (`InviteSendingView`); under them "Invites you sent" (`InvitesSent`).
+ * Link or code is the Space's own code, its QR and the long link behind a
+ * disclosure (`SpaceInviteCode`), worded for the join policy; an invite-only Space has no such tab.
+ * Shown only to a holder of `invite`. The session (`inviteFlow.ts`) outlives the dialog: closing it
+ * while people are being invited leaves the work running, and a toast tells how it ended.
  */
 export function ScopedInviteDialog({
   spaceId,
@@ -220,6 +219,7 @@ export function InviteDialogContent({
         ref={friendsRoot}
         candidates={candidates}
         chosen={state.chosen}
+        rows={state.rows}
         availability={availability}
         note={pickerNote(state, text, isMobileRuntime())}
         disabled={sending}
@@ -227,7 +227,9 @@ export function InviteDialogContent({
         onToggle={(person: InvitePerson, ticked) =>
           ticked ? flow?.choose(person) : flow?.unchoose(person.accountId)
         }
-        onInvite={() => void flow?.start()}
+        onInvite={(person: InvitePerson) => void flow?.invitePerson(person)}
+        onInviteChosen={() => void flow?.start()}
+        onRetryInvite={(accountId) => void flow?.retry(accountId)}
         onRetry={members.retry}
         onDismissNote={() => flow?.dismissSummary()}
       />
