@@ -2749,6 +2749,14 @@
   margin: 0;
 }
 
+/* A pack's map keeps its fixed drawing width; the wider voice column centres it. */
+.hub-scope-voice-session.hub-part-map > .hub-scope-link-map.hub-part-root,
+.hub-scope-voice-session.hub-part-map
+  > .hub-scope-link-map.hub-part-root
+  > .hub-scope-link-map.hub-part-drawing {
+  margin-inline: auto;
+}
+
 .hub-exp-relay .hub-scope-voice-session.hub-part-connection,
 .hub-exp-relay .hub-scope-voice-session.hub-part-audio {
   flex: none;
