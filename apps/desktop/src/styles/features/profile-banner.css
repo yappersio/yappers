@@ -62,8 +62,7 @@
 }
 
 .hub-scope-people-context.hub-part-root > .hub-scope-person-card.hub-part-root,
-.hub-scope-settings-profile.hub-part-preview > .hub-scope-person-card.hub-part-root,
-.workspace-profile > [data-scope="person-card"][data-part="root"] {
+.hub-scope-settings-profile.hub-part-preview > .hub-scope-person-card.hub-part-root {
   --profile-banner-bleed: var(--hub-space-4);
   --profile-banner-radius: 0;
 }
@@ -71,4 +70,44 @@
 .hub-scope-messages-profile.hub-part-root > .hub-scope-profile-banner.hub-part-root {
   --profile-banner-bleed: var(--hub-space-4);
   --profile-banner-radius: 0;
+}
+
+/* The desktop person profile popover: one profile card over the conversation or call, never a
+ * modal (design-system 6.25, 8.2 A). Its banner ends at the surface's edge and its text at the
+ * inset, as the dialog's does. */
+.person-profile-popover {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-3);
+  inline-size: min(340px, var(--hub-available-width, calc(100vw - 24px)));
+  max-height: min(560px, var(--hub-available-height, 82dvh));
+  padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.person-profile-popover > [data-scope="person-card"][data-part="root"] {
+  --profile-banner-bleed: var(--hub-space-4);
+  --profile-banner-radius: 0;
+}
+
+.person-profile-popover-close {
+  position: absolute;
+  inset-block-start: var(--hub-space-2);
+  inset-inline-end: var(--hub-space-2);
+  z-index: var(--hub-layer-local-raised);
+  display: grid;
+  inline-size: var(--hub-control-sm);
+  block-size: var(--hub-control-sm);
+  place-items: center;
+  border: 0;
+  border-radius: var(--hub-radius-sm);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-overlay);
+  cursor: pointer;
+}
+
+.person-profile-popover-close:hover {
+  background: var(--hub-surface-hover);
 }

@@ -255,6 +255,24 @@ describe("ScopedVoiceTile", () => {
     expect(rootTag(own)).not.toContain("tabindex");
   });
 
+  it("opens the person's profile from the avatar and the name, without leaving the call", () => {
+    if (tile === undefined) throw new Error("no tile");
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <ScopedVoiceTile tile={tile} speaking={false} onOpenProfile={() => undefined} />
+      </I18nProvider>,
+    );
+    expect(byRole(html, "button", "Mert Kaya's profile")).not.toBeNull();
+    expect(hasPart(html, "voice-tile", "avatar-open")).toBe(true);
+    expect(html).toMatch(/aria-hidden="true"[^>]*data-part="avatar-open"/);
+  });
+
+  it("offers no profile action when the app has no profile to show", () => {
+    const html = renderTile(false);
+    expect(byRole(html, "button", "Mert Kaya's profile")).toBeNull();
+    expect(hasPart(html, "voice-tile", "avatar-open")).toBe(false);
+  });
+
   it("says Speaking from the speaking flag and keeps its ripple and level nodes mounted", () => {
     const quiet = renderTile(false);
     const speaking = renderTile(true);

@@ -890,6 +890,47 @@
   block-size: 92px;
 }
 
+/* The avatar opens the person's profile for the pointer; the name is the keyboard's way in. */
+.hub-scope-voice-tile.hub-part-avatar-open {
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-overlay);
+  padding: 0;
+  border: 0;
+  border-radius: var(--hub-radius-avatar);
+  background: transparent;
+  cursor: pointer;
+}
+
+.hub-scope-voice-list-row.hub-part-avatar-open {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.hub-scope-voice-tile.hub-part-avatar-open:focus-visible,
+.hub-scope-voice-list-row.hub-part-avatar-open:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: 2px;
+}
+
+.hub-scope-voice-tile.hub-part-name-full:is(button),
+.hub-scope-voice-list-row.hub-part-name > button[data-truncate] {
+  /* Above a call tile's whole-face enlarge button, which covers the card. */
+  position: relative;
+  z-index: var(--hub-layer-local-overlay);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
 .hub-scope-voice-tile.hub-part-ripples {
   position: absolute;
   inset: 0;

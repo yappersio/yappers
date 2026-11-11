@@ -194,6 +194,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Kişi başına ses seviyesi (deneme turu 1, T12): bir ses katılımcısının menüsü. Yalnızca bu
   // cihazda tutulur; karşı taraf bilmez.
   participantActions: (name: string) => `${name} işlemleri`,
+  viewProfile: "Profili görüntüle",
   participantVolume: "Ses düzeyi",
   participantVolumeValue: (percent: number) => `%${percent}`,
   muteForMe: "Benim için sessize al",

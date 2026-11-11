@@ -213,6 +213,7 @@ export const voiceMessages = {
   // Per-person volume (test round 1, T12): the menu of a voice participant. Kept on this device
   // only; the other person is never told.
   participantActions: (name: string) => `Actions for ${name}`,
+  viewProfile: "View profile",
   participantVolume: "Volume",
   participantVolumeValue: (percent: number) => `${percent}%`,
   muteForMe: "Mute for me",

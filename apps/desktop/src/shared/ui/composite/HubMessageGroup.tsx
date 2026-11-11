@@ -35,8 +35,8 @@ export interface HubMessageGroupProps {
   time: { label: string; dateTime: string };
   /** The group holds the reader's own messages. */
   own?: boolean;
-  /** Opens the author's profile: the name (and, for the pointer, the avatar) becomes its button. */
-  onOpenAuthor?(): void;
+  /** Opens the author's profile from the pressed name or avatar: `anchor` is where it grew from. */
+  onOpenAuthor?(anchor: HTMLElement): void;
   /**
    * Opens the author's member menu (0.0.1 test #98): a right click or a long press on the name or
    * the avatar, or the context-menu key on the name. `anchor` is the element focus returns to.
@@ -106,7 +106,10 @@ export function HubMessageGroup({
           <HubAvatar name={author.name} seed={author.seed} image={author.image ?? null} size="xl" standalone={false} />
         ) : (
           // The name is the keyboard's way in; the avatar is a second target for the pointer.
-          <button type="button" tabIndex={-1} aria-hidden="true" onClick={onOpenAuthor} {...menuProps}
+          <button type="button" tabIndex={-1} aria-hidden="true"
+            onClick={(event) => onOpenAuthor(
+              document.getElementById(authorId) ?? event.currentTarget,
+            )} {...menuProps}
             data-scope="message-group" data-part="author-open" data-focus-origin="person-profile-trigger"
             className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author-open"
           >
@@ -143,8 +146,9 @@ export function HubMessageGroup({
             data-truncate=""
             data-focus-origin="person-profile-trigger"
             data-user-text=""
+            aria-haspopup="dialog"
             style={author.color == null ? undefined : { color: author.color }}
-            onClick={onOpenAuthor}
+            onClick={(event) => onOpenAuthor(event.currentTarget)}
             {...menuProps}
             className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author"
           >

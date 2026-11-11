@@ -29,7 +29,6 @@ import { useWorkspaceShortcuts } from "./shortcuts/useWorkspaceShortcuts";
 import type { WorkspaceCommand } from "./shortcuts/commands";
 import { useWorkspaceCatalogue } from "./sources/catalogue";
 import { WorkspaceSourceInspector } from "./sources/WorkspaceSourceTools";
-import { WorkspaceProfileProvider } from "./sources/WorkspaceProfileContext";
 import { useWorkspaceOnScreen } from "./sources/WorkspaceSourceContent";
 import { useWorkspaceGestures } from "./input/useWorkspaceGestures";
 import { useActiveCallOwner } from "../calls/useCallMedia";
@@ -414,7 +413,7 @@ export function WorkspaceRoute(props: Props) {
   const parkedItems = gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }));
   const parkedLabel = `${parkedItems.length} ${text.parked}`;
   const endArrange = arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
-  return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
+  return <>
     <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} />{hasWindows && <HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} />}</span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
         {/* The canvases as one scrolling strip right under the heading (#111, #122): each its number,
@@ -491,5 +490,5 @@ export function WorkspaceRoute(props: Props) {
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
     <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div></div></HubDialog>
     <HubPromptDialog open={form !== null} onClose={() => setForm(null)} title={form?.kind === "save" ? text.save : text.rename} fieldLabel={text.name} value={workspace.name} maxLength={80} submitLabel={form?.kind === "save" ? text.save : text.rename} cancelLabel={text.cancel} morphFrom={form?.anchor} validate={value => value.trim().length ? null : text.emptyName} onSubmit={submitForm} />
-  </WorkspaceProfileProvider>;
+  </>;
 }

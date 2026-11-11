@@ -1,4 +1,3 @@
-import { useWorkspaceOpenProfile } from "../workspaces/sources/WorkspaceProfileContext";
 import {
   memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
@@ -44,6 +43,7 @@ import {
   type ScopedTimelineGroup,
 } from "./scopedTimelineAdapter";
 import { openPersonProfile } from "../profile/PersonProfileModal";
+import { usePersonProfileHost } from "../profile/PersonProfileHost";
 import { ScopedMemberContextMenu, type MemberMenuTarget } from "./ScopedMemberContextMenu";
 
 export interface ScopedChannelTimelineProps {
@@ -149,8 +149,14 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   onHighlightEnd,
 }: ScopedChannelTimelineProps) {
   const { localeTag, messages } = useI18n();
-  const workspaceProfile = useWorkspaceOpenProfile();
-  const openAuthor = workspaceProfile ?? openPersonProfile;
+  const personProfile = usePersonProfileHost();
+  const openAuthor = useCallback(
+    (peerAccountId: string, anchor?: HTMLElement | null) => {
+      if (personProfile !== null) personProfile(peerAccountId, anchor);
+      else openPersonProfile(peerAccountId);
+    },
+    [personProfile],
+  );
   // The member menu of an author's name or avatar (0.0.1 test #98), the members panel's own.
   const [authorMenu, setAuthorMenu] = useState<MemberMenuTarget | null>(null);
   const text = messages.scopedSpaces;
@@ -243,7 +249,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
             author={{ name: author.name, seed: group.author, roleLabel, roleIsUserText, color, badge }}
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
-            onOpenAuthor={() => openAuthor(group.author)}
+            onOpenAuthor={(anchor) => openAuthor(group.author, anchor)}
             onAuthorMenu={(position, anchor) => setAuthorMenu({ accountId: group.author, position, anchor })}
           >
             {group.messages.map((message) => (

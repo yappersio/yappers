@@ -212,6 +212,19 @@
     overscroll-behavior-inline:contain;
   }
   .call-compact-face { flex:none; }
+  .call-compact-face-open {
+    display:inline-grid;
+    place-items:center;
+    padding:0;
+    border:0;
+    border-radius:var(--hub-radius-avatar);
+    background:none;
+    cursor:pointer;
+  }
+  .call-compact-face-open:focus-visible {
+    outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset:2px;
+  }
   /* The stage stays mounted under the compact faces, so a stream never re-attaches on a resize. */
   .call-stage-kept { display:flex; flex:1 1 auto; flex-direction:column; min-block-size:0; }
   .call-stage-kept[data-compact-hidden] { display:none; }
