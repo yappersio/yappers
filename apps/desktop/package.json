@@ -17,6 +17,7 @@
     "check": "tsc --noEmit",
     "preview:capture": "node e2e/preview/capture.mjs",
     "preview:motion": "node e2e/preview/motion.mjs",
+    "preview:motion:prod": "node e2e/preview/motion-production.mjs",
     "preview:check-owned": "node e2e/preview/check-owned.mjs",
     "preview:commit": "node e2e/preview/commit-owned.mjs",
     "test:unit": "vitest run --configLoader runner --exclude e2e/runtime/harness.test.mjs",
