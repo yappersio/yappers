@@ -331,6 +331,12 @@
   .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]) {
     --_cut: var(--hub-cut-s);
   }
+  /* Relay's button labels are uppercase Bahnschrift: the font's ascent/descent box leaves the
+     caps above the line box's middle, so an icon beside them looks low. Trim each label to its
+     cap height and baseline; the label's own ink room still keeps the glyphs from clipping. */
+  .hub-scope-button.hub-part-label {
+    text-box: trim-both cap alphabetic;
+  }
   :is(
       .hub-scope-text-field,
       .hub-scope-secret-field,
