@@ -303,9 +303,20 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
 /** A box resize is taken once it has settled this long (the window's settle, 5.3.4). */
 const BOX_SETTLE_MS = 150;
 
+/** A box's size, remembered per look/layout and window so a later mount does not read layout again. */
+const BOX_SIZE_CACHE = new Map<string, { width: number; height: number }>();
+function rememberBoxSize(key: string, size: { width: number; height: number }): void {
+  BOX_SIZE_CACHE.delete(key);
+  BOX_SIZE_CACHE.set(key, size);
+  if (BOX_SIZE_CACHE.size > 32) {
+    const oldest = BOX_SIZE_CACHE.keys().next().value;
+    if (oldest !== undefined) BOX_SIZE_CACHE.delete(oldest);
+  }
+}
+
 /** A box's CSS size: the first measure at once, later ones once they settle; null before the first. */
-function useSettledBoxSize(ref: RefObject<HTMLElement | null>): { width: number; height: number } | null {
-  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+function useSettledBoxSize(ref: RefObject<HTMLElement | null>, cacheKey: string): { width: number; height: number } | null {
+  const [size, setSize] = useState<{ width: number; height: number } | null>(() => BOX_SIZE_CACHE.get(cacheKey) ?? null);
   useLayoutEffect(() => {
     const element = ref.current;
     if (element === null) return undefined;
@@ -313,11 +324,16 @@ function useSettledBoxSize(ref: RefObject<HTMLElement | null>): { width: number;
     const take = () => {
       const width = element.clientWidth;
       const height = element.clientHeight;
+      const next = { width, height };
+      rememberBoxSize(cacheKey, next);
       setSize((current) =>
-        current !== null && current.width === width && current.height === height ? current : { width, height },
+        current !== null && current.width === width && current.height === height ? current : next,
       );
     };
-    take();
+    // A cached box (the same look, use and window seen before) skips the
+    // synchronous clientWidth/clientHeight read that would force layout inside
+    // an experience switch's capture; the observer confirms it after settling.
+    if (!BOX_SIZE_CACHE.has(cacheKey)) take();
     const observer = new ResizeObserver(() => {
       window.clearTimeout(timer);
       timer = window.setTimeout(take, BOX_SETTLE_MS);
@@ -327,7 +343,7 @@ function useSettledBoxSize(ref: RefObject<HTMLElement | null>): { width: number;
       window.clearTimeout(timer);
       observer.disconnect();
     };
-  }, [ref]);
+  }, [cacheKey, ref]);
   return size;
 }
 
@@ -353,7 +369,10 @@ export function NightPlace({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const size = useSettledBoxSize(box);
+  const layout = useStore(appliedAppearanceStore, (state) =>
+    `${state.effective.look}:${state.effective.material}:${state.effective.density}:${state.effective.dpr}`);
+  const viewport = typeof window === "undefined" ? "0x0" : `${window.innerWidth}x${window.innerHeight}`;
+  const size = useSettledBoxSize(box, `${layout}:${use}:${viewport}`);
   const modes = useLoopModes();
   const flying = useStore(portalStore, (state) => state.phase !== "idle" && state.phase !== "preparing");
   const [view, setView] = useState<PlaceView | null>(null);
