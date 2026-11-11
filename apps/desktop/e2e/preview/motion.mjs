@@ -10,6 +10,16 @@
 //   node e2e/preview/motion.mjs --port 1421 --transitions route-change,dialog-open
 //     --look sky-light,night-dark --cpu 1,4 --scale 1,1.5 [--force]
 //
+// Run the shipped budgets against the production preview bundle:
+//
+//   npm run preview:motion:prod -- --transitions experience-switch,channel-switch ...
+//
+// The dev server's React development build adds `jsxDEV` work to every switch
+// and channel mount (60-100 ms on a capture), which is not in the release
+// bundle; the production runner builds `--mode preview` and serves `dist`, so
+// its numbers are the ones the budgets describe. The dev server remains the
+// right target while iterating on wiring, not on a frame budget.
+//
 // Most transition names in hub-rebuild-plan.md 6.4 belong to systems later
 // packages build (the experience packs, the shell, voice, Workspaces). Until
 // then, `TRANSITIONS` entries for them report "not wired yet" rather than
@@ -41,6 +51,15 @@
 //   no long frames, on transitions that are compositor-only by design. Both
 //   counts are corrected against an idle-page baseline the same way (see
 //   `measureDroppedFrameBaseline`), kept separately for full and partial.
+//   For the two timed transitions (`experience-switch`, `channel-switch`) the
+//   graded count is instead `presentedFrameDrops`: 60 Hz display slots with no
+//   produced `DrawFrame` between the transition's own marks. Under tracing Edge
+//   starts frames above the display rate, so during a composited crossfade raw
+//   `DroppedFrame` events count extra BeginFrames that no screen ever showed --
+//   a 250 ms crossfade drew every 4-23 ms while dozens were marked dropped.
+//   Raw counts stay in `fullDroppedFramesRaw`; both timed windows stop at
+//   settle (experience switch) or at the run's own end mark (channel switch),
+//   so an ambient loop resuming in the quiet tail is not graded as the switch.
 // - Compositing failures come from the CDP trace's `Animation` events
 //   (category `blink.animations`, needed alongside the frame categories --
 //   without it the event never appears). Confirmed empirically on a scratch
@@ -363,6 +382,42 @@ function percentile(sortedValues, fraction) {
   if (sortedValues.length === 0) return null;
   const index = Math.min(sortedValues.length - 1, Math.floor(sortedValues.length * fraction));
   return sortedValues[index];
+}
+
+/** One display refresh at 60 Hz. */
+const DISPLAY_FRAME_MS = 1000 / 60;
+
+/**
+ * The full drops a person can see: 60 Hz display slots with no new compositor
+ * frame between two `DrawFrame` events. Under CDP tracing Edge starts frames
+ * well above the display rate (the dropped-frame comment above measures about
+ * 300 BeginFrames/s against a 60 Hz screen), and during a composited animation
+ * it draws at that same high rate. A `DroppedFrame` event then means one of
+ * those extra BeginFrames produced nothing, not that the screen held a frame:
+ * an experience-switch crossfade has produced a frame every 4-23 ms while
+ * sixty-odd such events fired in its 250 ms. Counting *visible* slots from the
+ * frames that were actually drawn keeps the budget about what the eye sees.
+ * `drawTimes` and the window are in milliseconds; the function sorts the slice
+ * it uses. Null when the trace has too few frames to tell (grading then falls
+ * back to the raw `DroppedFrame` count).
+ */
+function presentedFrameDrops(drawTimes, from, to) {
+  const times = drawTimes.filter((time) => time >= from && time <= to).sort((a, b) => a - b);
+  if (times.length < 2) return null;
+  let drops = 0;
+  for (let index = 1; index < times.length; index += 1) {
+    const gap = times[index] - times[index - 1];
+    drops += Math.max(0, Math.round(gap / DISPLAY_FRAME_MS) - 1);
+  }
+  return drops;
+}
+
+function selfTestPresentedFrameDrops() {
+  const steady = Array.from({ length: 16 }, (_, index) => index * DISPLAY_FRAME_MS);
+  assert.equal(presentedFrameDrops(steady, 0, steady[steady.length - 1]), 0, "a steady 60 Hz frame stream drops nothing");
+  const late = [0, 16.7, 33.3, 50, 100, 116.7];
+  assert.equal(presentedFrameDrops(late, 0, 116.7), 2, "a 50 ms gap counts the two display slots it held");
+  assert.equal(presentedFrameDrops([100], 0, 200), null, "a trace without a pair of frames is not measurable");
 }
 
 // ---- transitions: how to trigger and confirm each one ----
@@ -1158,7 +1213,10 @@ function selfTestCompositingGrade() {
 }
 
 function selfTest() {
-  const checks = [["compositing grade", selfTestCompositingGrade]];
+  const checks = [
+    ["compositing grade", selfTestCompositingGrade],
+    ["presented frame drops", selfTestPresentedFrameDrops],
+  ];
   for (const [label, check] of checks) {
     check();
     process.stdout.write(`ok  ${label}\n`);
@@ -1194,6 +1252,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   const windowStartedAt = Date.now();
 
   let switchMarks = null;
+  await page.evaluate(() => performance.mark("motion:run:start"));
   if (name === "experience-switch") {
     const target = ctx.nextLook();
     await page.evaluate((look) => window.__HUB_PREVIEW__?.setLook(look), target);
@@ -1209,6 +1268,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     // is a real, if rare, thing a real user's click can race too.
     await retry(() => TRANSITIONS[name].run(page), 3);
   }
+  await page.evaluate(() => performance.mark("motion:run:end"));
   await waitForQuiet(page);
   const windowMs = Date.now() - windowStartedAt;
 
@@ -1219,13 +1279,62 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   await stopAnimationWatch();
 
   const recorded = await teardownRecorder(page);
-  const dropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
+  const allDropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
+  // The trace's own marks time the visible span of a transition: the
+  // experience switch's start/settled, or the generic run start/end wrapped
+  // around `run()`. The wait-for-quiet tail after that span resumes ambient
+  // loops and is not part of the transition. Raw drop events outside the span
+  // are dropped from both the count and the baseline correction; the frames a
+  // person actually sees inside it are counted from DrawFrame gaps below.
+  const traceMarkTime = (name) => {
+    const event = traceEvents.find((entry) => entry.name === name);
+    return event === undefined ? null : event.ts / 1000;
+  };
+  const switchStart = traceMarkTime(SWITCH_MARKS.start);
+  const switchReady = traceMarkTime(SWITCH_MARKS.ready);
+  const switchSettled = traceMarkTime(SWITCH_MARKS.settled);
+  const runStart = traceMarkTime("motion:run:start");
+  const runEnd = traceMarkTime("motion:run:end");
+  const switchWindow = switchStart !== null && switchSettled !== null ? { start: switchStart, end: switchSettled } : null;
+  const runWindow = runStart !== null && runEnd !== null ? { start: runStart, end: runEnd } : null;
+  const measuredWindow = name === "experience-switch" ? switchWindow : name === "channel-switch" ? runWindow : null;
+  const dropWindowMs = measuredWindow === null ? windowMs : Math.max(0, measuredWindow.end - measuredWindow.start);
+  const dropEvents = measuredWindow === null
+    ? allDropEvents
+    : allDropEvents.filter((event) => {
+        const at = event.ts / 1000;
+        return at >= measuredWindow.start && at <= measuredWindow.end;
+      });
   const rawFullDroppedFrames = dropEvents.filter((event) => event.args?.hasPartialUpdate !== true).length;
   const rawPartialDroppedFrames = dropEvents.length - rawFullDroppedFrames;
-  const fullDroppedFrames = Math.max(0, Math.round(rawFullDroppedFrames - baseline.full.perMs * windowMs));
-  const partialDroppedFrames = Math.max(0, Math.round(rawPartialDroppedFrames - baseline.partial.perMs * windowMs));
+  const fullDroppedFrames = Math.max(0, Math.round(rawFullDroppedFrames - baseline.full.perMs * dropWindowMs));
+  const partialDroppedFrames = Math.max(0, Math.round(rawPartialDroppedFrames - baseline.partial.perMs * dropWindowMs));
+  const drawTimes = [];
+  const seenFrames = new Set();
+  for (const event of traceEvents) {
+    if (event.name !== "DrawFrame") continue;
+    const frameSeqId = event.args?.frameSeqId;
+    const layerTreeId = event.args?.layerTreeId;
+    const key = frameSeqId === undefined ? `event:${event.ts}` : `${layerTreeId ?? ""}:${frameSeqId}`;
+    if (seenFrames.has(key)) continue;
+    seenFrames.add(key);
+    drawTimes.push(event.ts / 1000);
+  }
+  const presentedDroppedFrames = measuredWindow === null
+    ? null
+    : presentedFrameDrops(
+        drawTimes,
+        name === "experience-switch" ? switchReady ?? measuredWindow.start : measuredWindow.start,
+        measuredWindow.end,
+      );
   const advancingNodeIds = await collectAdvancingNodeIds(page, client);
-  const compositingFailures = compositingFailureReasons(traceEvents, advancingNodeIds);
+  const compositingTrace = measuredWindow === null
+    ? traceEvents
+    : traceEvents.filter((event) => {
+        const at = event.ts / 1000;
+        return at >= measuredWindow.start && at < measuredWindow.end;
+      });
+  const compositingFailures = compositingFailureReasons(compositingTrace, advancingNodeIds);
   const portalEntry = await readLatestPortalEntry(page);
 
   return {
@@ -1237,8 +1346,10 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     rawFullDroppedFrames,
     partialDroppedFrames,
     rawPartialDroppedFrames,
+    presentedDroppedFrames,
     compositingFailures,
     windowMs,
+    dropWindowMs,
     switchMarks,
     portalEntry,
   };
@@ -1252,7 +1363,10 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
   const overBudget = allLongFrames.filter((frame) => frame.duration > longFrameMs);
   const maxLongFrameMs = allLongFrames.reduce((max, frame) => Math.max(max, frame.duration), 0);
 
-  const maxFullDropped = samples.reduce((max, sample) => Math.max(max, sample.fullDroppedFrames), 0);
+  const maxFullDropped = samples.reduce(
+    (max, sample) => Math.max(max, sample.presentedDroppedFrames ?? sample.fullDroppedFrames),
+    0,
+  );
   const maxFullDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawFullDroppedFrames ?? 0), 0);
   const maxPartialDropped = samples.reduce((max, sample) => Math.max(max, sample.partialDroppedFrames), 0);
   const maxPartialDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawPartialDroppedFrames ?? 0), 0);
@@ -1328,10 +1442,13 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
   // Ready to settled: the normal long-frame/dropped-frame/compositing
   // budgets, with longFrames sliced to that sub-window by startTime (the
   // in-page recorder and performance.mark share the page's clock, so this
-  // slice needs no cross-clock correlation); the drop counts and
-  // compositing reasons are the whole run's, same as before the P0
-  // follow-up 2 split, since a trace event's own timestamp is on the CDP
-  // clock, not the page's.
+  // slice needs no cross-clock correlation). The trace's own start/settled
+  // marks slice drop events and compositing failures to the switch window in
+  // runOnce, and `gradeWindow` gates on *presented* display frames (DrawFrame
+  // gaps) rather than raw BeginFrame misses: under tracing Edge starts frames
+  // above the display rate, so a composited crossfade can draw every 4-23 ms
+  // while dozens of extra BeginFrames are marked dropped. The raw count stays
+  // in `fullDroppedFramesRaw` for the record.
   const readyToSettled = gradeWindow(
     samples.map((sample) => ({
       ...sample,
