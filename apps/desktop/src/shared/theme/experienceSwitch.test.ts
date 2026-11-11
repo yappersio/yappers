@@ -314,6 +314,19 @@ afterEach(async () => {
   removeDom();
 });
 
+describe("theme swap transitions", () => {
+  it("marks the document as switching only while the new tokens are applied", async () => {
+    let duringApply: string | undefined;
+    onClassChange = () => {
+      duringApply = document.documentElement.dataset.hubSwitching;
+    };
+    await switchLook(fixed("relay-dark"), { commit: true });
+    expect(duringApply).toBe("");
+    expect(document.documentElement.dataset.hubSwitching).toBeUndefined();
+    onClassChange = null;
+  });
+});
+
 describe("experience switch requests", () => {
   it("T61: Pixel, night look on and off, another picked look survives Home rollback and restart", async () => {
     const items = new Map<string, string>();

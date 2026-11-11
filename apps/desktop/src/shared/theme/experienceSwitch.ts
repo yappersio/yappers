@@ -587,10 +587,17 @@ async function applyReadyRequest(request: SwitchRequest, afterApply?: () => void
     if (!await ensureRequestReady(request)) return;
     // The resolved promise itself yielded; the environment may have changed in that microtask.
     if (!isPackEssentialsReady(resolveEffective(documentFor(request), environment).experience)) continue;
-    flushSync(() => {
-      applyRequest(request);
-      afterApply?.();
-    });
+    // Token transitions (a button's colour or edge shadow) must not start while the
+    // whole look is swapped; the swap itself is the view transition's crossfade.
+    const restoreTransitions = suppressTokenTransitions();
+    try {
+      flushSync(() => {
+        applyRequest(request);
+        afterApply?.();
+      });
+    } finally {
+      restoreTransitions();
+    }
   }
 }
 
@@ -728,6 +735,22 @@ function windowRendersFrames(): Promise<boolean> {
       resolve(true);
     });
   });
+}
+
+/**
+ * Holds every CSS transition still while the token swap is applied
+ * (design-system 2.10). A token-driving transition (a button's colour or edge
+ * shadow) would otherwise start across the screen inside the swap, which the
+ * compositor cannot run; motion.mjs reports it as a compositing fallback. The
+ * class changes nothing else, and removing it starts no transition because no
+ * transitional value changed while it was set.
+ */
+function suppressTokenTransitions(): () => void {
+  const root = document.documentElement;
+  root.dataset.hubSwitching = "";
+  return () => {
+    delete root.dataset.hubSwitching;
+  };
 }
 
 async function transitionTo(request: SwitchRequest, looks: { from: LookId; to: LookId }): Promise<void> {
