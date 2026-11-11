@@ -1,3 +1,4 @@
+import { Link2 } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -21,6 +22,8 @@ import { NetworkLoader } from "../../shared/network/NetworkLoader";
 import type { NetworkPhase } from "../../shared/network/networkPhase";
 import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
+import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
@@ -186,6 +189,8 @@ export async function attemptScopedJoin(
  * field and a code's own failures sit in the field's own line, every other
  * error in the feedback slot. While the network starts, the preview of a code
  * waiting for it is the look's `NetworkLoader` (C27), read again once it runs.
+ * While the redemption runs, the dialog becomes the shared status stage (#184):
+ * the look's large animation, one "Joining…" line and its locked actions.
  */
 export function ScopedJoinWithLinkDialog({
   accountId,
@@ -227,6 +232,10 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
     link: formatShortCodeInput(prefill),
     displayName: ownName,
   });
+  // The redemption gets the shared status stage (#184) while it runs; a failure comes back to
+  // the form with its message in the feedback slot, as the form dialog would have shown it.
+  const [joining, setJoining] = useState(false);
+  const [joinFailure, setJoinFailure] = useState<string | null>(null);
   const linkRef = useRef<HTMLTextAreaElement>(null);
   const start = formatShortCodeInput(prefill);
 
@@ -279,6 +288,8 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
       onRetry={() => void query.refresh()}
       submitDisabled={!canSubmit}
       submitLabel={answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
+      joining={joining}
+      failure={joinFailure}
       onLinkChange={(value) => {
         setRefusedFull(false);
         query.setInput(formatShortCodeInput(value));
@@ -291,28 +302,37 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
       onSubmit={async () => {
         const current = query.capture();
         if (!current() || !canSubmit) return;
-        if (scopedJoinPreviewIsFull(query.getSnapshot())) return { ok: false, message: text.spaceFull };
+        setJoinFailure(null);
+        if (scopedJoinPreviewIsFull(query.getSnapshot())) {
+          setJoinFailure(text.spaceFull);
+          return;
+        }
         if (answer?.status === "alreadyMember" && answer.spaceId !== null) {
           close();
           void navigate(buildSpaceRoute(answer.spaceId), { state: productLocationState(accountId) });
           return { ok: true };
         }
+        // The redemption gets one status step, never an inline spinner under the form.
+        setJoining(true);
         if (showHistory && answer?.spaceId != null) {
           try {
             await scopedChooseJoinHistory(answer.spaceId, state.history);
           } catch (error) {
             if (!current()) return;
-            return { ok: false, message: text.errorMessage(commandErrorCode(error)) };
+            setJoining(false);
+            setJoinFailure(text.errorMessage(commandErrorCode(error)));
+            return;
           }
-          if (!current()) return;
+          if (!current()) { setJoining(false); return; }
         }
         // A code joins the very link its preview resolved and showed (R-FRIEND-1).
         const previewed = answer?.linkText ?? state.link;
         const sent = { ...state, link: previewed, note: asksApproval ? state.note : "" };
         const attempt = await attemptScopedJoin(sent, messages, current);
-        if (!current()) return;
+        if (!current()) { setJoining(false); return; }
         switch (attempt.kind) {
           case "fieldError":
+            setJoining(false);
             dispatch({ kind: "linkError", message: attempt.message });
             return undefined;
           case "failed":
@@ -325,7 +345,9 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
               // a refreshed count proves fullness; other refusals retain their feedback.
               void query.refresh();
             }
-            return { ok: false, message: attempt.message };
+            setJoining(false);
+            setJoinFailure(attempt.message);
+            return undefined;
           case "pending":
             // #35: the request waits in the Spaces list ("Waiting for approval"), not in this
             // dialog; the backend completes the join when it is approved.
@@ -372,6 +394,8 @@ export function ScopedJoinDialogView({
   onRetry,
   submitDisabled,
   submitLabel,
+  joining = false,
+  failure = null,
 }: {
   scanTargetKey?: string;
   open: boolean;
@@ -398,12 +422,38 @@ export function ScopedJoinDialogView({
   onRetry?(): void;
   submitDisabled?: boolean;
   submitLabel?: string;
+  /** The redemption runs: the shared status stage, one step line and a busy action. */
+  joining?: boolean;
+  /** A failure the form shows once the status stage steps aside. */
+  failure?: string | null;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const [validatedLink, setValidatedLink] = useState<string | null>(null);
   const pasted = useRef(false);
   const malformed = validatedLink === state.link && parseInviteInput(state.link).kind === "malformed";
+  if (joining) {
+    return (
+      <HubStatusDialog
+        open={open}
+        portal={portal}
+        onClose={onClose}
+        size="md"
+        mobilePresentation="compact"
+        title={text.joinWithLinkTitle}
+        closeLabel={messages.common.close}
+        step={text.joining}
+        dismissLocked
+        busy
+        footer={<>
+          <HubButton type="button" variant="secondary" disabled>{messages.common.cancel}</HubButton>
+          <HubButton type="button" variant="primary" busy icon={<Link2 aria-hidden="true" size={16} />}>
+            {text.join}
+          </HubButton>
+        </>}
+      />
+    );
+  }
   return (
     <HubFormDialog
       open={open}
@@ -414,7 +464,13 @@ export function ScopedJoinDialogView({
       dirty={dirty}
       submitLabel={submitLabel ?? text.join}
       submitDisabled={submitDisabled}
-      feedback={null}
+      feedback={failure === null ? null : (
+        <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert"
+          className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+        >
+          {failure}
+        </p>
+      )}
       onSubmit={onSubmit}
       portal={portal}
     >

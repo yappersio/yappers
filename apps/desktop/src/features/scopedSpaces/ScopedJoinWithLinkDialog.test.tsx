@@ -42,8 +42,12 @@ function typed(code: string, name = ""): JoinDialogState {
   ]);
 }
 
-/** The request went out (`times` responses said it waits), the link and name kept. */
-function render(state: JoinDialogState, locale: Locale = "en"): string {
+/** The dialog in `state`, with the optional redemption status the opening holds. */
+function render(
+  state: JoinDialogState,
+  locale: Locale = "en",
+  options: { joining?: boolean; failure?: string | null } = {},
+): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <ScopedJoinDialogView
@@ -51,6 +55,8 @@ function render(state: JoinDialogState, locale: Locale = "en"): string {
         portal={false}
         state={state}
         dirty={false}
+        joining={options.joining}
+        failure={options.failure}
         onLinkChange={() => undefined}
         onNameChange={() => undefined}
         onSubmit={async () => undefined}
@@ -94,6 +100,24 @@ describe("the join form", () => {
     expect(html).not.toContain("Name for the owner");
     expect(html).toContain(CODE);
     expect(byRole(html, "button", "Join")).not.toBeNull();
+  });
+});
+
+describe("joining", () => {
+  it("moves the redemption onto the shared status stage, never an inline spinner", () => {
+    const html = render(typed(CODE), "en", { joining: true });
+    expect(byRole(html, "heading", "Join a Space")).not.toBeNull();
+    expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
+    expect(html).toContain("Joining…");
+    expect(html).not.toContain("Invite code or link");
+    expect(byRole(html, "button", "Join")).not.toBeNull();
+  });
+
+  it("comes back to the form with the failure in its feedback slot", () => {
+    const html = render(typed(CODE), "en", { failure: "That Space is full." });
+    expect(html).toContain("Invite code or link");
+    expect(html).toContain("That Space is full.");
+    expect(html).toMatch(/data-part="feedback-notice"[^>]*role="alert"/);
   });
 });
 

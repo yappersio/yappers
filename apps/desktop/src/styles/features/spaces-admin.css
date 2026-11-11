@@ -1372,7 +1372,8 @@
 }
 
 /* #35: the join requests this device sent, in the Spaces list: avatar, name and status left, the
-   button right. */
+   button right. The left side opens the request's status (#184) without turning the list into
+   modals. */
 .hub-scope-pending-joins.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
@@ -1388,13 +1389,32 @@
 }
 .hub-scope-pending-joins.hub-part-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hub-space-3);
   padding-block: var(--hub-space-2);
   border-bottom: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 .hub-scope-pending-joins.hub-part-row:last-child { border-bottom: none; }
+.hub-scope-pending-joins.hub-part-open {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+  margin-inline: calc(-1 * var(--hub-space-1-5));
+  padding: var(--hub-space-1) var(--hub-space-1-5);
+  border: 0;
+  border-radius: var(--hub-radius-row);
+  background: none;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--hub-motion-micro) var(--hub-ease-standard);
+}
+.hub-scope-pending-joins.hub-part-open:hover,
+.hub-scope-pending-joins.hub-part-open:focus-visible {
+  background: var(--hub-surface-hover);
+}
 .hub-scope-pending-joins.hub-part-text {
   display: flex;
   flex-direction: column;
