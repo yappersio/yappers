@@ -40,7 +40,8 @@
    own header steps aside there as every results panel's does (spaces-channel.css). */
 
 .hub-scope-shared-content.hub-part-search {
-  padding: 0 var(--hub-space-2-5) var(--hub-space-2);
+  /* Equal air above and below the search, so it never sits against the header rule. */
+  padding: var(--hub-space-2) var(--hub-space-2-5);
 }
 
 /* The tab strip sits over the lists, which scroll on their own. */
