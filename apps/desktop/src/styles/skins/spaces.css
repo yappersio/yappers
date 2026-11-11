@@ -238,7 +238,9 @@
 
     .hub-scope-message-row.hub-part-row {
       grid-template-columns: var(--hub-message-avatar) minmax(0, 1fr);
-      padding-inline: 64px 22px;
+      /* The row gives back the group's full-bleed margin, so its text column starts on the
+         author header's column. */
+      padding-inline: 22px;
     }
 
 
@@ -718,7 +720,7 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding-inline: 12px 8px;
+      padding-inline: 8px;
       border-radius: var(--hub-radius-lg);
     }
 
@@ -2070,7 +2072,7 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding-inline: 32px 24px;
+      padding-inline: 24px;
     }
 
     .hub-scope-message-row.hub-part-body {
