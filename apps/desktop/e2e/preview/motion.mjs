@@ -1068,7 +1068,10 @@ const BENIGN_COMPOSITING_PREFIX = "compositing note (hidden target, not gated)";
  * check every case without a browser (round 5, item 4).
  */
 function isBenignCompositingFailure(bitmask, wasAdvancing) {
-  if (bitmask === VISIBILITY_HIDDEN_COMPOSITE_BIT) return true;
+  // The hidden bit can arrive combined with an ambient hold (and a third
+  // reason, observed as 132128 on a route change): a target that paints
+  // nothing is benign whatever else its bitmask says.
+  if ((bitmask & VISIBILITY_HIDDEN_COMPOSITE_BIT) !== 0) return true;
   if (bitmask === AMBIENT_HOLD_COMPOSITE_BIT) return !wasAdvancing;
   return false;
 }
@@ -1173,6 +1176,7 @@ async function collectAdvancingNodeIds(page, client) {
 function selfTestCompositingGrade() {
   assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, false), true, "a hidden target is always benign");
   assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, true), true, "a hidden target is benign even if it were somehow seen running");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT | 32, true), true, "a hidden target stays benign when other reasons are combined into the bitmask");
   assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, false), true, "held the whole window: benign");
   assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, true), false, "seen running: a real fallback, not just the hold");
   assert.equal(isBenignCompositingFailure(8, false), false, "an unrecognised reason is never graded benign");
