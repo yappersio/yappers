@@ -2,11 +2,11 @@
 // the brand node (the nav drawer's toggle below 900 px, then the `Wordmark`
 // slot, which is the Home link in the layouts that ask for it), the search
 // icon button, which opens the command palette (its shortcut lives in the tooltip), and the
-// activity toggle, in one place on every page (0.0.1 test #35, #138). The
+// details toggle, in one place on every page (0.0.1 test #35, #138). The
 // system navigation, switcher, status and window controls are their own
 // modules.
 
-import { Activity, Menu, Search } from "lucide-react";
+import { Menu, PanelRight, PanelRightClose, Search } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef } from "react";
 import { Link, useLocation } from "react-router";
@@ -94,10 +94,11 @@ export function HeaderSearch() {
 }
 
 /**
- * The activity toggle, right of the search and Downloads, on every page (0.0.1 test #138): it
+ * The details toggle, right of the search and Downloads, on every page (0.0.1 test #138): it
  * shows and hides the context column, the route's own panel where it has one, else the shell's
- * network panel (the connection, the devices, the recent activity). It never comes and goes, so
- * the title bar keeps one layout on every route.
+ * network panel (the connection, the devices, the recent activity). Its panel glyph and pressed
+ * fill name the column it controls. It never comes and goes, so the title bar keeps one layout on
+ * every route.
  */
 export function HeaderActivityToggle({ shown, docked, onToggle }: {
   shown: boolean; docked: boolean; onToggle(): void;
@@ -110,8 +111,10 @@ export function HeaderActivityToggle({ shown, docked, onToggle }: {
       data-chrome="plain"
       label={shown ? text.hide : text.show}
       pressed={shown}
+      aria-expanded={shown}
       aria-controls={shown && docked ? "hub-shell-context" : undefined}
-      icon={<Activity size={16} aria-hidden="true" />}
+      icon={<PanelRight size={16} aria-hidden="true" />}
+      iconAlt={<PanelRightClose size={16} aria-hidden="true" />}
       onClick={onToggle}
     />
   );
