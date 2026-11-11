@@ -378,6 +378,19 @@ async function waitForPreviewControls(page) {
   await page.evaluate(() => window.__HUB_PREVIEW__.ready);
 }
 
+/**
+ * Waits for the product router itself, not a role selector: Playwright's role
+ * selector generation has crashed on the People heading in Edge, and the
+ * route is the fact this transition is about.
+ */
+async function waitForRoute(page, routePath) {
+  await page.waitForFunction(
+    (expected) => window.__HUB_PREVIEW__?.currentRoute?.() === expected,
+    routePath,
+    { timeout: ACTION_TIMEOUT_MS },
+  );
+}
+
 async function gotoRoute(page, routePath) {
   await waitForPreviewControls(page);
   await page.evaluate((target) => window.__HUB_PREVIEW__.navigate(target), routePath);
@@ -571,13 +584,12 @@ const TRANSITIONS = {
       await gotoRoute(page, ROUTES.home);
     },
     async run(page) {
-      const peopleHeading = page.getByRole("heading", { name: "People", exact: true });
       // The system nav's links carry their badge in the name, e.g.
       // "People, 1 pending request".
       await page.getByRole("link", { name: /^People(,|$)/ }).click();
-      await peopleHeading.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+      await waitForRoute(page, "/people");
       await page.getByRole("link", { name: /^Home(,|$)/ }).click();
-      await peopleHeading.waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
+      await waitForRoute(page, "/home");
     },
   },
   // The context column's side panels (ui-panels 2026-10-24): closed and reopened from the channel
