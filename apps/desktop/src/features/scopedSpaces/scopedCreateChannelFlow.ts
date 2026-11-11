@@ -1,9 +1,10 @@
 // The Create channel form's steps (test round 1, plan slice F), pure apart
-// from the two actions they call: the kind (text, voice or announcement), the
-// name, the icon, the category and the private switch. The channel is made
-// first. A category other than none is a move after it, so a failure there is
+// from the actions they call: the kind (text, voice or announcement), the
+// name, the icon, and the optional topic, slow mode, category and private
+// switch. The channel is made first. Its topic and slow mode are saved after
+// it, then a category other than none is a move, so a failure there is
 // reported while the channel, which exists by then, still opens; another press
-// of the form's button repeats only the move.
+// of the form's button repeats only the steps still owed.
 
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type {
@@ -15,8 +16,10 @@ import type { MessageCatalog } from "../../i18n/types";
 
 import { moveAndSyncScopedChannelAction, moveScopedChannelAction } from "./scopedCategoryActions";
 import { scopedChannelAccessChoice, scopedGranteeKey } from "./scopedChannelAccessModel";
+import { channelTopicError, normalizeChannelTopic } from "./scopedChannelEditModel";
 import { scopedChannelMoveToCategoryNeighbors } from "./scopedChannelOrder";
 import { createScopedChannelAction } from "./scopedSpaceActions";
+import { setScopedSlowModeAction, updateScopedChannelAction } from "./scopedSpaceManageActions";
 import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -59,12 +62,17 @@ export interface CreateChannelState {
   channelKind: ScopedChannelKind;
   /** The icon shown before the channel's name (a library id), or `null` for the default glyph. */
   icon: string | null;
+  /** The topic the channel header shows, before `normalizeChannelTopic`. */
+  topic: string;
+  /** The slow-mode interval in seconds; 0 is off. */
+  slowModeSeconds: number;
   /** The category the channel goes into, or `null` for none. */
   categoryId: string | null;
   isPrivate: boolean;
   /** The members and roles a private channel adds beside its creator, or an announcement channel lets write. */
   chosen: readonly ScopedChannelGrantee[];
   nameError: string | null;
+  topicError: string | null;
   /** The channel, once it exists. */
   createdChannelId: string | null;
 }
@@ -73,10 +81,13 @@ export const CREATE_CHANNEL_START: CreateChannelState = {
   name: "",
   channelKind: "text",
   icon: null,
+  topic: "",
+  slowModeSeconds: 0,
   categoryId: null,
   isPrivate: false,
   chosen: [],
   nameError: null,
+  topicError: null,
   createdChannelId: null,
 };
 
@@ -85,6 +96,9 @@ export type CreateChannelAction =
   | { kind: "open"; categoryId?: string | null }
   | { kind: "name"; value: string }
   | { kind: "nameError"; message: string }
+  | { kind: "topic"; value: string }
+  | { kind: "topicError"; message: string }
+  | { kind: "slowMode"; value: number }
   | { kind: "type"; value: ScopedChannelKind }
   | { kind: "icon"; value: string | null }
   | { kind: "category"; value: string | null }
@@ -122,6 +136,12 @@ export function createChannelReducer(
   switch (action.kind) {
     case "name":
       return { ...state, name: action.value, nameError: null };
+    case "topic":
+      return { ...state, topic: action.value, topicError: null };
+    case "topicError":
+      return { ...state, topicError: action.message };
+    case "slowMode":
+      return { ...state, slowModeSeconds: action.value };
     case "type":
       if (action.value === state.channelKind) return state;
       return action.value === "announcement" || state.channelKind === "announcement"
@@ -156,12 +176,16 @@ export function createChannelAccess(state: CreateChannelState): ScopedChannelAcc
 export type CreateChannelAttempt =
   /** The name cannot be sent: the name field's own line. */
   | { kind: "nameError"; message: string }
+  /** The topic cannot be sent: the topic field's own line. */
+  | { kind: "topicError"; message: string }
   /** No channel was made: the dialog's feedback line. */
   | { kind: "failed"; message: string }
-  /** The channel exists; a failed category move carries the words for the feedback line. */
+  /** The channel exists; a failed topic, slow mode or category move carries the words for the feedback line. */
   | {
       kind: "created";
       channelId: string;
+      /** The topic or the slow mode could not be saved; the channel exists. */
+      settingsError?: string;
       categoryError: string | null;
       /** The channel was moved into its category but did not take the category's permissions, though they were asked for. */
       unsynced: boolean;
@@ -177,11 +201,40 @@ function categoryChannelIds(spaceId: string, categoryId: string): string[] {
 }
 
 /**
- * Makes the channel when it does not exist yet, then moves it to the end of
- * the chosen category, when one is chosen. A creator who manages roles
- * (`syncWithCategory`) has the channel follow that category at once, so a
- * channel made in a category starts synced with it (0.0.1 test #39), moved and
- * synced in one batch so it never exists in the category without its rules.
+ * Saves the optional settings the form carries, in the order it offers them:
+ * the topic when one was typed (normalized as the wire takes it), then the
+ * slow mode when one was chosen. The words for the settings that failed,
+ * joined by a space, else `null`. Retrying re-sends the same values; both
+ * commands are idempotent.
+ */
+async function saveChannelSettings(
+  state: CreateChannelState,
+  spaceId: string,
+  channelId: string,
+  messages: MessageCatalog,
+): Promise<string | null> {
+  const text = messages.scopedSpaces;
+  const form = messages.createForms;
+  const failures: string[] = [];
+  const topic = normalizeChannelTopic(state.topic);
+  if (topic.length > 0) {
+    const updated = await updateScopedChannelAction(scopedSpaceQueryStore, spaceId, channelId, { topic });
+    if (!updated.ok) failures.push(form.topicSaveFailed(text.errorMessage(updated.errorCode)));
+  }
+  if (state.slowModeSeconds > 0) {
+    const paced = await setScopedSlowModeAction(spaceId, channelId, state.slowModeSeconds);
+    if (!paced.ok) failures.push(form.slowModeSaveFailed(text.errorMessage(paced.errorCode)));
+  }
+  return failures.length === 0 ? null : failures.join(" ");
+}
+
+/**
+ * Makes the channel when it does not exist yet, then saves its topic and slow
+ * mode, then moves it to the end of the chosen category, when one is chosen.
+ * A creator who manages roles (`syncWithCategory`) has the channel follow that
+ * category at once, so a channel made in a category starts synced with it
+ * (0.0.1 test #39), moved and synced in one batch so it never exists in the
+ * category without its rules.
  */
 export async function attemptCreateChannel(
   state: CreateChannelState,
@@ -194,6 +247,8 @@ export async function attemptCreateChannel(
   if (channelId === null) {
     const nameError = channelNameError(state.name, messages);
     if (nameError !== null) return { kind: "nameError", message: nameError };
+    const topicError = channelTopicError(state.topic, messages);
+    if (topicError !== null) return { kind: "topicError", message: topicError };
     const made = await createScopedChannelAction(
       scopedSpaceQueryStore,
       spaceId,
@@ -205,7 +260,11 @@ export async function attemptCreateChannel(
     if (!made.ok) return { kind: "failed", message: text.errorMessage(made.errorCode) };
     channelId = made.channelId;
   }
-  if (state.categoryId === null) return { kind: "created", channelId, categoryError: null, unsynced: false };
+  const settingsError = await saveChannelSettings(state, spaceId, channelId, messages);
+  const settings = settingsError === null ? {} : { settingsError };
+  if (state.categoryId === null) {
+    return { kind: "created", channelId, categoryError: null, unsynced: false, ...settings };
+  }
   const neighbors = scopedChannelMoveToCategoryNeighbors(
     categoryChannelIds(spaceId, state.categoryId),
     channelId,
@@ -216,6 +275,7 @@ export async function attemptCreateChannel(
   return {
     kind: "created",
     channelId,
+    ...settings,
     unsynced: syncWithCategory && moved.ok && "synced" in moved && !moved.synced,
     categoryError: moved.ok
       ? null

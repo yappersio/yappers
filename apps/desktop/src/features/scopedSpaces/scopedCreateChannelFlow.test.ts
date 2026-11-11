@@ -19,6 +19,7 @@ import {
   type CreateChannelState,
 } from "./scopedCreateChannelFlow";
 import { createScopedChannelAction } from "./scopedSpaceActions";
+import { setScopedSlowModeAction, updateScopedChannelAction } from "./scopedSpaceManageActions";
 import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -27,6 +28,10 @@ vi.mock("./scopedCategoryActions", () => ({
   moveScopedChannelAction: vi.fn(),
   moveAndSyncScopedChannelAction: vi.fn(),
 }));
+vi.mock("./scopedSpaceManageActions", () => ({
+  updateScopedChannelAction: vi.fn(),
+  setScopedSlowModeAction: vi.fn(),
+}));
 
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
@@ -34,9 +39,12 @@ const TRIPS = "c".repeat(64);
 const FOOD = "d".repeat(64);
 const TEXT = enCatalog.scopedSpaces;
 const FORM = enCatalog.createForms;
+const MANAGE = enCatalog.spaceManage;
 const create = vi.mocked(createScopedChannelAction);
 const move = vi.mocked(moveScopedChannelAction);
 const sync = vi.mocked(moveAndSyncScopedChannelAction);
+const update = vi.mocked(updateScopedChannelAction);
+const slow = vi.mocked(setScopedSlowModeAction);
 
 const ROLE: ScopedChannelGrantee = { kind: "role", roleId: "5".repeat(64) };
 const MEMBER: ScopedChannelGrantee = {
@@ -74,6 +82,8 @@ beforeEach(() => {
   create.mockReset().mockResolvedValue({ ok: true, channelId: CHANNEL_ID });
   move.mockReset().mockResolvedValue({ ok: true });
   sync.mockReset().mockResolvedValue({ ok: true, synced: true });
+  update.mockReset().mockResolvedValue({ ok: true });
+  slow.mockReset().mockResolvedValue({ ok: true });
 });
 
 describe("channelNameError", () => {
@@ -105,11 +115,13 @@ describe("listedCategoryId", () => {
 });
 
 describe("the form's steps", () => {
-  it("starts every opening with a public text channel, no icon and no category", () => {
+  it("starts every opening with a public text channel, no icon, no topic, no slow mode and no category", () => {
     const edited = stateAfter([
       { kind: "name", value: "news" },
       { kind: "type", value: "voice" },
       { kind: "icon", value: "bell" },
+      { kind: "topic", value: "Trip photos" },
+      { kind: "slowMode", value: 60 },
       { kind: "category", value: TRIPS },
       { kind: "private", value: true },
     ]);
@@ -117,6 +129,8 @@ describe("the form's steps", () => {
       name: "news",
       channelKind: "voice",
       icon: "bell",
+      topic: "Trip photos",
+      slowModeSeconds: 60,
       categoryId: TRIPS,
       isPrivate: true,
     });
@@ -124,9 +138,12 @@ describe("the form's steps", () => {
     expect(CREATE_CHANNEL_START).toMatchObject({
       channelKind: "text",
       icon: null,
+      topic: "",
+      slowModeSeconds: 0,
       categoryId: null,
       isPrivate: false,
       chosen: [],
+      topicError: null,
     });
   });
 
@@ -220,14 +237,33 @@ describe("the form's steps", () => {
     expect(stateAfter([{ kind: "name", value: "n" }], failed).nameError).toBeNull();
   });
 
+  it("sets the topic and the slow mode, and clears the topic's error once the topic changes", () => {
+    const failed = stateAfter([{ kind: "topicError", message: "Too long." }]);
+    expect(failed.topicError).toBe("Too long.");
+    const edited = stateAfter(
+      [
+        { kind: "topic", value: "Trip photos" },
+        { kind: "slowMode", value: 300 },
+      ],
+      failed,
+    );
+    expect(edited).toMatchObject({ topic: "Trip photos", slowModeSeconds: 300, topicError: null });
+  });
+
   it("locks everything but the category once the channel exists", () => {
-    const made = stateAfter([{ kind: "created", channelId: CHANNEL_ID }], filled({ categoryId: TRIPS }));
+    const made = stateAfter(
+      [{ kind: "created", channelId: CHANNEL_ID }],
+      filled({ categoryId: TRIPS, topic: "Trip photos", slowModeSeconds: 60 }),
+    );
     expect(made.createdChannelId).toBe(CHANNEL_ID);
     const after = stateAfter(
       [
         { kind: "name", value: "other" },
         { kind: "type", value: "announcement" },
         { kind: "icon", value: "flame" },
+        { kind: "topic", value: "Other" },
+        { kind: "topicError", message: "Too long." },
+        { kind: "slowMode", value: 600 },
         { kind: "private", value: true },
         { kind: "grantee", grantee: ROLE, checked: true },
         { kind: "category", value: FOOD },
@@ -280,6 +316,95 @@ describe("attemptCreateChannel", () => {
     );
     expect(move).not.toHaveBeenCalled();
     expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
+  });
+
+  it("sends no topic and no slow mode for an empty topic and slow mode off", async () => {
+    await attemptCreateChannel(filled({ name: "photo-dump", topic: "   ", slowModeSeconds: 0 }), SPACE_ID, enCatalog, false);
+    expect(update).not.toHaveBeenCalled();
+    expect(slow).not.toHaveBeenCalled();
+  });
+
+  it("saves the topic after the channel exists, normalized as the wire takes it", async () => {
+    const attempt = await attemptCreateChannel(
+      filled({ topic: "  Trip photos\r\nand maps\u0007 " }),
+      SPACE_ID,
+      enCatalog,
+      false,
+    );
+
+    expect(update).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, CHANNEL_ID, {
+      topic: "Trip photos\nand maps",
+    });
+    expect(create.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0]);
+    expect(slow).not.toHaveBeenCalled();
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
+  });
+
+  it("saves the slow mode after the channel exists, only when it is on", async () => {
+    await attemptCreateChannel(filled({ slowModeSeconds: 60 }), SPACE_ID, enCatalog, false);
+
+    expect(slow).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, 60);
+    expect(create.mock.invocationCallOrder[0]).toBeLessThan(slow.mock.invocationCallOrder[0]);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("saves the topic, then the slow mode, then moves the channel into its category", async () => {
+    await attemptCreateChannel(
+      filled({ topic: "Trip photos", slowModeSeconds: 30, categoryId: TRIPS }),
+      SPACE_ID,
+      enCatalog,
+      false,
+    );
+
+    expect(update.mock.invocationCallOrder[0]).toBeLessThan(slow.mock.invocationCallOrder[0]);
+    expect(slow.mock.invocationCallOrder[0]).toBeLessThan(move.mock.invocationCallOrder[0]);
+  });
+
+  it("keeps the channel and says so when the topic or the slow mode fails", async () => {
+    update.mockResolvedValue({ ok: false, errorCode: "scoped_internal" });
+    slow.mockResolvedValue({ ok: false, errorCode: "scoped_rejected" });
+    await expect(
+      attemptCreateChannel(filled({ topic: "Trip photos", slowModeSeconds: 60 }), SPACE_ID, enCatalog, false),
+    ).resolves.toEqual({
+      kind: "created",
+      channelId: CHANNEL_ID,
+      settingsError: `${FORM.topicSaveFailed(TEXT.errorMessage("scoped_internal"))} ${FORM.slowModeSaveFailed(
+        TEXT.errorMessage("scoped_rejected"),
+      )}`,
+      categoryError: null,
+      unsynced: false,
+    });
+  });
+
+  it("repeats the settings and the move once the channel exists, without recreating it", async () => {
+    const attempt = await attemptCreateChannel(
+      filled({
+        createdChannelId: CHANNEL_ID,
+        topic: "Trip photos",
+        slowModeSeconds: 30,
+        categoryId: TRIPS,
+        icon: "flame",
+      }),
+      SPACE_ID,
+      enCatalog,
+      false,
+    );
+
+    expect(create).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, CHANNEL_ID, {
+      topic: "Trip photos",
+    });
+    expect(slow).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, 30);
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
+  });
+
+  it("sends nothing for a topic too long, and makes no channel", async () => {
+    await expect(
+      attemptCreateChannel(filled({ topic: "x".repeat(1_025) }), SPACE_ID, enCatalog, false),
+    ).resolves.toEqual({ kind: "topicError", message: MANAGE.channelTopicTooLong });
+    expect(create).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("makes a voice channel when the kind says so", async () => {

@@ -1,5 +1,5 @@
 import { Hash, Megaphone, Volume2 } from "lucide-react";
-import { useEffect, useReducer, useRef, type RefObject } from "react";
+import { useEffect, useReducer, useRef, useState, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
@@ -9,12 +9,11 @@ import type { ScopedCategorySummary, ScopedSpaceMember } from "../../bridge/scop
 import { toast } from "../../shared/ui/overlay/toast";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
-import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
-import { HubField, type HubFieldControlProps } from "../../shared/ui/primitive/HubField";
+import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 
-import { ScopedChannelAccessFields } from "./ScopedChannelAccessFields";
+import { ScopedCreateChannelSettings } from "./ScopedCreateChannelSettings";
 import { ScopedIconField } from "./ScopedIconField";
 import {
   attemptCreateChannel,
@@ -37,24 +36,25 @@ import {
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 
 const NO_CATEGORIES: readonly ScopedCategorySummary[] = [];
-/** The category select's value for "no category"; a category's own value is its 64-character id. */
-const NO_CATEGORY = "none";
 
 /**
  * Create channel (design-system 10.7, md; plan slice F): the channel kind as
  * choice cards (Text, "Messages and files"; Voice, "Talk live"; Announcement,
- * "Everyone reads, chosen people write"), chosen for good; the name; an
- * optional icon shown before the name (test round 1, T19); the category, as a
- * select, once the Space has categories; and, for a text or voice channel, a
- * private switch that opens the picker of who reads and writes it -- for an
- * announcement channel the picker of who writes it, always shown
- * (`ScopedChannelAccessFields`). The Space's members and roles are fetched
- * when the dialog opens, for that picker. The dialog closes, and a new text
- * or announcement channel opens, only once the backend confirms the creation;
- * a typed refusal shows in the feedback slot. A chosen category is a move
- * after the creation: if it fails the channel exists, the failure shows in the
- * feedback slot, Try again repeats only the move and Skip leaves. A new voice
- * channel is not opened: it appears in the list, where one click joins it.
+ * "Everyone reads, chosen people write"), chosen for good, then the name and
+ * an optional icon shown before it (test round 1, T19). The optional "Channel
+ * settings" section carries the category, as a select, once the Space has
+ * categories; the topic the channel header shows; the slow mode; and, for a
+ * text or voice channel, a private switch that opens the picker of who reads
+ * and writes it -- for an announcement channel the picker of who writes it,
+ * always shown (`ScopedChannelAccessFields`). The Space's members and roles
+ * are fetched when the dialog opens, for that picker. The dialog closes, and a
+ * new text or announcement channel opens, only once the backend confirms the
+ * creation and every optional setting it carries; a typed refusal, or a
+ * setting left unsaved, shows in the feedback slot. The topic and slow mode
+ * are saved after the creation, then a chosen category is a move: if one
+ * fails the channel exists, Try again repeats only the steps owed and Skip
+ * leaves. A new voice channel is not opened: it appears in the list, where one
+ * click joins it.
  */
 export function ScopedCreateChannelDialog({
   accountId,
@@ -73,7 +73,9 @@ export function ScopedCreateChannelDialog({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const [state, dispatch] = useReducer(createChannelReducer, CREATE_CHANNEL_START);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
+  const topicRef = useRef<HTMLTextAreaElement>(null);
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
@@ -91,13 +93,24 @@ export function ScopedCreateChannelDialog({
     membersEntry.status === "loading" ||
     rolesEntry.status === "loading";
 
-  // Each opening starts empty, in the category it was opened from.
+  // Each opening starts empty, in the category it was opened from, with its settings closed.
   useEffect(() => {
     if (!open) return;
     dispatch({ kind: "open", categoryId: initialCategoryId });
+    setSettingsOpen(false);
     void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
     void fetchScopedSpaceRoles(scopedSpaceQueryStore, spaceId);
   }, [initialCategoryId, open, spaceId]);
+
+  // A topic too long shows inside the optional section: open it, then put the caret in the field.
+  useEffect(() => {
+    if (state.topicError === null) return;
+    if (!settingsOpen) {
+      setSettingsOpen(true);
+      return;
+    }
+    topicRef.current?.focus();
+  }, [settingsOpen, state.topicError]);
 
   /** Ends the dialog; a new text or announcement channel opens. */
   function finish(channelId: string) {
@@ -119,17 +132,24 @@ export function ScopedCreateChannelDialog({
       roles={roles}
       loading={loading}
       nameRef={nameRef}
+      topicRef={topicRef}
+      settingsOpen={settingsOpen}
+      onSettingsOpenChange={setSettingsOpen}
       dirty={
         state.createdChannelId === null &&
         (state.name.length > 0 ||
           state.channelKind !== "text" ||
           state.icon !== null ||
+          state.topic.length > 0 ||
+          state.slowModeSeconds > 0 ||
           state.categoryId !== initialCategoryId ||
           state.isPrivate)
       }
       onNameChange={(value) => dispatch({ kind: "name", value })}
       onChannelTypeChange={(value) => dispatch({ kind: "type", value })}
       onIconChange={(value) => dispatch({ kind: "icon", value })}
+      onTopicChange={(value) => dispatch({ kind: "topic", value })}
+      onSlowModeChange={(value) => dispatch({ kind: "slowMode", value })}
       onCategoryChange={(value) => dispatch({ kind: "category", value })}
       categoryNote={!canManageRoles}
       onPrivateChange={(value) => dispatch({ kind: "private", value })}
@@ -149,16 +169,25 @@ export function ScopedCreateChannelDialog({
             dispatch({ kind: "nameError", message: attempt.message });
             nameRef.current?.focus();
             return undefined;
+          case "topicError":
+            dispatch({ kind: "topicError", message: attempt.message });
+            return undefined;
           case "failed":
             return { ok: false, message: attempt.message };
-          case "created":
+          case "created": {
             dispatch({ kind: "created", channelId: attempt.channelId });
-            if (attempt.categoryError === null) {
+            const failure = [attempt.settingsError, attempt.categoryError]
+              .filter((message): message is string => message !== null && message !== undefined)
+              .join(" ");
+            if (failure.length === 0) {
               if (attempt.unsynced) toast.show({ tone: "info", title: messages.createForms.channelNotSyncedToast });
               finish(attempt.channelId);
               return { ok: true };
             }
-            return { ok: false, message: attempt.categoryError };
+            // The steps still owed live in the section: keep it open so they can be seen and retried.
+            setSettingsOpen(true);
+            return { ok: false, message: failure };
+          }
         }
       }}
     />
@@ -179,10 +208,15 @@ export function ScopedCreateChannelDialogView({
   roles,
   loading,
   nameRef,
+  topicRef,
+  settingsOpen = false,
+  onSettingsOpenChange = () => {},
   dirty,
   onNameChange,
   onChannelTypeChange,
   onIconChange,
+  onTopicChange = () => {},
+  onSlowModeChange = () => {},
   onCategoryChange,
   categoryNote = false,
   onPrivateChange,
@@ -199,10 +233,16 @@ export function ScopedCreateChannelDialogView({
   roles: readonly ScopedRoleSummary[];
   loading: boolean;
   nameRef?: RefObject<HTMLInputElement | null>;
+  topicRef?: RefObject<HTMLTextAreaElement | null>;
+  /** The optional "Channel settings" section; closed by default. */
+  settingsOpen?: boolean;
+  onSettingsOpenChange?(open: boolean): void;
   dirty: boolean;
   onNameChange(name: string): void;
   onChannelTypeChange(kind: ScopedChannelKind): void;
   onIconChange(icon: string | null): void;
+  onTopicChange?(topic: string): void;
+  onSlowModeChange?(seconds: number): void;
   onCategoryChange(categoryId: string | null): void;
   /** The creator may not set permissions: a chosen category's permissions will not reach the new channel yet. */
   categoryNote?: boolean;
@@ -239,9 +279,14 @@ export function ScopedCreateChannelDialogView({
         roles={roles}
         loading={loading}
         nameRef={nameRef}
+        topicRef={topicRef}
+        settingsOpen={settingsOpen}
+        onSettingsOpenChange={onSettingsOpenChange}
         onNameChange={onNameChange}
         onChannelTypeChange={onChannelTypeChange}
         onIconChange={onIconChange}
+        onTopicChange={onTopicChange}
+        onSlowModeChange={onSlowModeChange}
         onCategoryChange={onCategoryChange}
         categoryNote={categoryNote}
         onPrivateChange={onPrivateChange}
@@ -253,10 +298,11 @@ export function ScopedCreateChannelDialogView({
 
 /**
  * The create-channel form's fields, presentational: the channel kind as
- * choice cards, the name, the optional icon, the category (only while the
- * Space has any) and the access fields -- the private switch with its picker,
- * or for an announcement channel who writes it. Everything but the category is
- * locked once the channel exists.
+ * choice cards, the name and the optional icon, then the optional "Channel
+ * settings" disclosure with the category (only while the Space has any), the
+ * topic, the slow mode and the access fields -- the private switch with its
+ * picker, or for an announcement channel who writes it. Everything but the
+ * category is locked once the channel exists.
  */
 export function ScopedCreateChannelFields({
   spaceId,
@@ -266,9 +312,14 @@ export function ScopedCreateChannelFields({
   roles,
   loading,
   nameRef,
+  topicRef,
+  settingsOpen = false,
+  onSettingsOpenChange = () => {},
   onNameChange,
   onChannelTypeChange,
   onIconChange,
+  onTopicChange = () => {},
+  onSlowModeChange = () => {},
   onCategoryChange,
   categoryNote = false,
   onPrivateChange,
@@ -281,9 +332,15 @@ export function ScopedCreateChannelFields({
   roles: readonly ScopedRoleSummary[];
   loading: boolean;
   nameRef?: RefObject<HTMLInputElement | null>;
+  topicRef?: RefObject<HTMLTextAreaElement | null>;
+  /** The optional "Channel settings" section; closed by default. */
+  settingsOpen?: boolean;
+  onSettingsOpenChange?(open: boolean): void;
   onNameChange(name: string): void;
   onChannelTypeChange(kind: ScopedChannelKind): void;
   onIconChange(icon: string | null): void;
+  onTopicChange?(topic: string): void;
+  onSlowModeChange?(seconds: number): void;
   onCategoryChange(categoryId: string | null): void;
   /** The creator may not set permissions: a chosen category's permissions will not reach the new channel yet. */
   categoryNote?: boolean;
@@ -345,28 +402,20 @@ export function ScopedCreateChannelFields({
           }}
         />
       </HubField>
-      {categories.length > 0 && (
-        <HubField
-          label={messages.createForms.categoryLabel}
-          description={categoryNote && state.categoryId !== null ? messages.createForms.categoryNotSyncedNote : undefined}
-          messageLines={categoryNote && state.categoryId !== null ? 2 : 1}
-        >
-          <ScopedCategorySelect
-            categories={categories}
-            categoryId={state.categoryId}
-            onChange={onCategoryChange}
-          />
-        </HubField>
-      )}
-      <ScopedChannelAccessFields
+      <ScopedCreateChannelSettings
         spaceId={spaceId}
-        isPrivate={state.isPrivate}
-        announcement={state.channelKind === "announcement"}
-        chosen={state.chosen}
+        state={state}
+        categories={categories}
         members={members}
         roles={roles}
         loading={loading}
-        disabled={locked}
+        topicRef={topicRef}
+        settingsOpen={settingsOpen}
+        onSettingsOpenChange={onSettingsOpenChange}
+        onTopicChange={onTopicChange}
+        onSlowModeChange={onSlowModeChange}
+        onCategoryChange={onCategoryChange}
+        categoryNote={categoryNote}
         onPrivateChange={onPrivateChange}
         onToggle={onToggle}
       />
@@ -384,44 +433,4 @@ function ChannelKindGlyph({ kind }: { kind: ScopedChannelKind }) {
     case "announcement":
       return <Megaphone aria-hidden="true" size={20} />;
   }
-}
-
-/**
- * The category select, as a `HubField`'s control: No category, then the
- * Space's categories by name. The select names itself; the field lends it its
- * id and its description.
- */
-function ScopedCategorySelect({
-  id,
-  "aria-describedby": describedBy,
-  categories,
-  categoryId,
-  onChange,
-}: Pick<HubFieldControlProps, "id" | "aria-describedby"> & {
-  categories: readonly ScopedCategorySummary[];
-  categoryId: string | null;
-  onChange(categoryId: string | null): void;
-}) {
-  const { messages } = useI18n();
-  const form = messages.createForms;
-  return (
-    <HubSelect
-      id={id}
-      describedBy={describedBy}
-      label={form.categoryLabel}
-      labelVisibility="hidden"
-      value={categoryId ?? NO_CATEGORY}
-      placeholder={form.categoryNone}
-      width="match"
-      onValueChange={(value) => onChange(value === NO_CATEGORY ? null : value)}
-      options={[
-        { value: NO_CATEGORY, label: form.categoryNone },
-        ...categories.map((category) => ({
-          value: category.categoryId,
-          label: category.name,
-          labelNode: <span data-user-text="">{category.name}</span>,
-        })),
-      ]}
-    />
-  );
 }
