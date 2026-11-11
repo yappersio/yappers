@@ -233,8 +233,6 @@
   box-sizing: border-box;
   inline-size: 100%;
   block-size: 100%;
-  max-inline-size: var(--hub-layout-reading-max);
-  margin-inline: auto;
   padding: var(--hub-space-4) var(--hub-space-5) calc(var(--hub-layout-composer-h) + var(--hub-space-6));
   overflow: hidden;
   animation: messages-skeleton-in var(--hub-motion-control) var(--hub-ease-standard) var(--hub-delay-skeleton-show) both;

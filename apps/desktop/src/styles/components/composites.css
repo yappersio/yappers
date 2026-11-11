@@ -35,8 +35,6 @@
 
 .hub-scope-timeline.hub-part-content {
   display: flow-root;
-  max-inline-size: var(--hub-layout-reading-max);
-  margin-inline: auto;
   padding-block-end: var(--hub-space-3);
   animation: hub-timeline-fade var(--hub-motion-control) var(--hub-ease-standard) both;
 }
