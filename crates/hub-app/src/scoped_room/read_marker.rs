@@ -219,6 +219,109 @@ impl ScopedRoomUseCases {
         Err(ScopedRoomError::ActionAdmissionUnavailable.into())
     }
 
+    /// #217: "Mark all as read" for a whole Space. Marks every channel of `room_id` the local
+    /// account can access read through its newest locally held message, in one store write
+    /// (which also clears each channel's late arrivals, as [`Self::mark_channel_read`] does).
+    /// The unread and mention counts and the Space totals derive from these markers, so they
+    /// fall to zero with it. One sibling read-receipt publication covers every channel moved.
+    ///
+    /// Costs a point read and a one-row reverse range read per channel; nothing per member.
+    /// Returns each channel marked and its resulting marker; a channel with no held message
+    /// is left out.
+    pub fn mark_space_read(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<(RoomChannelId, ScopedMessageCursor)>, ScopedReadMarkerError> {
+        let local_account_id = self.local_account_id()?;
+        for _ in 0..2 {
+            let evidence_revision =
+                match super::space_directory::read_hint_admission(&self.app, room_id) {
+                    super::space_directory::ReadHintAdmission::Current(revision) => revision,
+                    super::space_directory::ReadHintAdmission::Departed => {
+                        return Err(ScopedRoomError::NotSpaceMember {
+                            room_id,
+                            account_id: local_account_id,
+                        }
+                        .into());
+                    }
+                    super::space_directory::ReadHintAdmission::Deferred => continue,
+                };
+            let state = governance::state(&self.app, room_id)?;
+            if !state.is_member(local_account_id) {
+                return Err(ScopedRoomError::NotSpaceMember {
+                    room_id,
+                    account_id: local_account_id,
+                }
+                .into());
+            }
+            self.settle_permissions(room_id, index::PermissionTarget::All)?;
+            index::ensure_index_ready(&self.app, room_id)?;
+            let store = self.app.store();
+            let mut marks = Vec::new();
+            for (channel_id, _) in state.channels() {
+                if state
+                    .channel_lane_basis(channel_id, local_account_id)
+                    .is_none()
+                {
+                    continue;
+                }
+                if let Some((created_at_ms, operation_id)) =
+                    index::newest_listed(store, room_id, channel_id, u64::MAX)?
+                {
+                    marks.push((
+                        channel_id,
+                        RoomScopedReadMarkerPosition::new(created_at_ms, operation_id),
+                    ));
+                }
+            }
+            let Some(reads) = store.mark_room_scoped_channels_read_if_evidence_current(
+                local_account_id,
+                room_id,
+                &marks,
+                evidence_revision,
+            )?
+            else {
+                continue;
+            };
+            self.app.scoped_room_runtime.invalidate_dashboard(
+                &reads
+                    .iter()
+                    .map(|read| StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id: read.channel_id,
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            if reads.iter().any(|read| read.moved) {
+                // One flag for the whole Space: the sibling runtime signs one read chunk
+                // with every moved channel's newest position.
+                self.app.sibling_wake.read_changed();
+                // As for one channel (see `mark_channel_read_with_before_write`): the
+                // caller updates its channel counts from this result.
+                let _ = self.app.publish_state_invalidation(
+                    local_account_id,
+                    [
+                        StateInvalidationScope::SpaceList,
+                        StateInvalidationScope::SpaceDashboard { room_id },
+                    ],
+                );
+            }
+            return Ok(reads
+                .into_iter()
+                .map(|read| {
+                    (
+                        read.channel_id,
+                        ScopedMessageCursor::new(
+                            read.position.created_at_ms,
+                            read.position.operation_id,
+                        ),
+                    )
+                })
+                .collect());
+        }
+        Err(ScopedRoomError::ActionAdmissionUnavailable.into())
+    }
+
     /// The local account's current read marker for `channel_id`, or `None`
     /// if this device has never marked anything read there.
     ///

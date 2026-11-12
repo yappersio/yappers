@@ -239,6 +239,27 @@ impl Store {
         )
     }
 
+    /// #217: a Space-wide "mark all as read": [`Self::mark_room_scoped_channel_read_if_evidence_current`]
+    /// for each `(channel, candidate)` of `room_id`, all in ONE write under one account-evidence
+    /// check, so a Space with many channels costs one commit. `None` is deferral (the evidence
+    /// moved): nothing was written. Returns each channel's resulting position and whether this
+    /// write moved it or cleared any of its late-unread rows, in `marks` order.
+    pub fn mark_room_scoped_channels_read_if_evidence_current(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        marks: &[(RoomChannelId, RoomScopedReadMarkerPosition)],
+        evidence_revision: RoomScopedReadHintEvidence,
+    ) -> Result<Option<Vec<RoomScopedChannelRead>>, RoomScopedReadMarkerError> {
+        self.mark_read_in_one_write(
+            local_account_id,
+            room_id,
+            marks,
+            Some(evidence_revision),
+            true,
+        )
+    }
+
     fn advance_room_scoped_read_marker_inner(
         &self,
         local_account_id: AccountId,
@@ -248,48 +269,81 @@ impl Store {
         evidence_revision: Option<RoomScopedReadHintEvidence>,
         clear_late: bool,
     ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
-        validate_position(candidate)?;
-        let key = encode_key(local_account_id, room_id, channel_id);
+        Ok(self
+            .mark_read_in_one_write(
+                local_account_id,
+                room_id,
+                &[(channel_id, candidate)],
+                evidence_revision,
+                clear_late,
+            )?
+            .and_then(|reads| reads.first().map(|read| read.position)))
+    }
+
+    fn mark_read_in_one_write(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        marks: &[(RoomChannelId, RoomScopedReadMarkerPosition)],
+        evidence_revision: Option<RoomScopedReadHintEvidence>,
+        clear_late: bool,
+    ) -> Result<Option<Vec<RoomScopedChannelRead>>, RoomScopedReadMarkerError> {
+        for (_, candidate) in marks {
+            validate_position(*candidate)?;
+        }
         let write = self.database().begin_write()?;
         if let Some(expected) = evidence_revision
             && !read_hint_evidence_matches_in_write(&write, local_account_id, expected)?
         {
             return Ok(None);
         }
-        let (selected, changed) = {
-            let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
-            let current = table
-                .get(key.as_slice())?
-                .map(|value| decode_value(value.value()))
-                .transpose()?;
-            let selected = match current {
-                Some(current) if current >= candidate => current,
-                _ => candidate,
-            };
-            if current != Some(selected) {
-                if current.is_none() && at_capacity(table.len()?)? {
-                    evict_oldest_read_position(&mut table)?;
-                }
-                table.insert(key.as_slice(), encode_value(selected).as_slice())?;
-            }
-            (selected, current != Some(selected))
-        };
+        let mut reads = Vec::with_capacity(marks.len());
+        let mut any_changed = false;
         let mut late = RoomScopedIndexDelta::for_room(room_id);
-        if clear_late {
-            let (start, end) = late_unread_range(local_account_id, room_id, channel_id);
-            let physical = RoomScopedIndexTable::LateUnread.physical();
-            let table = write.open_table(physical.definition())?;
-            for row in physical.range(
-                &table,
-                std::ops::Bound::Included(start.as_slice()),
-                std::ops::Bound::Included(end.as_slice()),
-            )? {
-                let (key, _) = row?;
-                late.delete(
-                    RoomScopedIndexTable::LateUnread,
-                    &physical.logical(key.value()),
-                );
+        for &(channel_id, candidate) in marks {
+            let key = encode_key(local_account_id, room_id, channel_id);
+            let (position, changed) = {
+                let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
+                let current = table
+                    .get(key.as_slice())?
+                    .map(|value| decode_value(value.value()))
+                    .transpose()?;
+                let selected = match current {
+                    Some(current) if current >= candidate => current,
+                    _ => candidate,
+                };
+                if current != Some(selected) {
+                    if current.is_none() && at_capacity(table.len()?)? {
+                        evict_oldest_read_position(&mut table)?;
+                    }
+                    table.insert(key.as_slice(), encode_value(selected).as_slice())?;
+                }
+                (selected, current != Some(selected))
+            };
+            let mut cleared = false;
+            if clear_late {
+                let (start, end) = late_unread_range(local_account_id, room_id, channel_id);
+                let physical = RoomScopedIndexTable::LateUnread.physical();
+                let table = write.open_table(physical.definition())?;
+                for row in physical.range(
+                    &table,
+                    std::ops::Bound::Included(start.as_slice()),
+                    std::ops::Bound::Included(end.as_slice()),
+                )? {
+                    let (key, _) = row?;
+                    late.delete(
+                        RoomScopedIndexTable::LateUnread,
+                        &physical.logical(key.value()),
+                    );
+                    cleared = true;
+                }
             }
+            any_changed |= changed;
+            reads.push(RoomScopedChannelRead {
+                channel_id,
+                position,
+                moved: changed || cleared,
+            });
         }
         if !late.is_empty() {
             apply_index_delta_in_write(&write, &late).map_err(|error| match error {
@@ -299,14 +353,24 @@ impl Store {
         }
         // An unchanged position and no late row commit nothing: dropping the write aborts it.
         // Anything else does not wait for the disk (see the module doc).
-        if changed || !late.is_empty() {
+        if any_changed || !late.is_empty() {
             self.commit_deferred(write)?;
         }
         if !late.is_empty() {
             self.note_mirror_source_change(Some(room_id));
         }
-        Ok(Some(selected))
+        Ok(Some(reads))
     }
+}
+
+/// One channel's outcome in [`Store::mark_room_scoped_channels_read_if_evidence_current`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomScopedChannelRead {
+    pub channel_id: RoomChannelId,
+    /// The marker's position after the write.
+    pub position: RoomScopedReadMarkerPosition,
+    /// Whether the write moved the marker or cleared late-unread rows of the channel.
+    pub moved: bool,
 }
 
 fn validate_position(
