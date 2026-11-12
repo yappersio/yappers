@@ -1001,6 +1001,10 @@ struct ScopedEnforcement {
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
     transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
     device_fixes: DeviceFixes,
+    /// The Admin appointments with effect, which protect their subject from
+    /// a denial or purge they race (adversarial review 2026-11-12, G1),
+    /// whichever canonical order folds first.
+    appointments: BTreeMap<RoomOperationId, ScopedRoleGrant>,
 }
 
 impl ScopedEnforcement {
@@ -1026,6 +1030,7 @@ impl ScopedEnforcement {
         operations.extend(self.role_removals.keys().copied());
         operations.extend(self.access_revocations.keys().copied());
         operations.extend(self.transfers.keys().copied());
+        operations.extend(self.appointments.keys().copied());
         operations
     }
 }
@@ -2038,15 +2043,9 @@ impl ScopedSpaceState {
         admitted.iter().chain(enforced)
     }
 
-    /// Test-only: the revocations the fold's last enforcement pass enforced
-    /// whose enforcement differs from the records admitted with effect, in either
-    /// direction -- only ever there when [`admit_enforcing`]'s passes ended without
-    /// settling (difference 3 of the `governance` module: mutual losses are
-    /// ranked there, settled by passes here). The fold judged operations
-    /// against them all the same.
-    #[cfg(test)]
-    pub(crate) fn unsettled_revocations(&self) -> BTreeSet<RoomOperationId> {
-        let admitted = ScopedEnforcement {
+    /// What a later pass of [`admit_enforcing`] enforces of this state.
+    fn enforcement(&self) -> ScopedEnforcement {
+        ScopedEnforcement {
             denials: self.denials.clone(),
             records: self.revocation_records.clone(),
             roles: role_changes(&self.roles),
@@ -2056,8 +2055,24 @@ impl ScopedSpaceState {
             access_revocations: self.access_revocations.clone(),
             transfers: self.transfers.clone(),
             device_fixes: self.device_fixes.clone(),
-        };
-        let admitted = admitted.operations();
+            appointments: self
+                .role_grants
+                .iter()
+                .filter(|(_, grant)| grant.role_id.is_none())
+                .map(|(id, grant)| (*id, grant.clone()))
+                .collect(),
+        }
+    }
+
+    /// Test-only: the revocations the fold's last enforcement pass enforced
+    /// whose enforcement differs from the records admitted with effect, in either
+    /// direction -- only ever there when [`admit_enforcing`]'s passes ended without
+    /// settling (difference 3 of the `governance` module: mutual losses are
+    /// ranked there, settled by passes here). The fold judged operations
+    /// against them all the same.
+    #[cfg(test)]
+    pub(crate) fn unsettled_revocations(&self) -> BTreeSet<RoomOperationId> {
+        let admitted = self.enforcement().operations();
         self.enforced
             .operations()
             .symmetric_difference(&admitted)
@@ -3106,17 +3121,7 @@ fn admit_enforcing(
         attempt.enforced = Arc::new(enforcement.clone());
         let mut remaining = unadmitted.clone();
         admit_to_fixed_point(&mut attempt, &mut remaining);
-        let admitted = ScopedEnforcement {
-            denials: attempt.denials.clone(),
-            records: attempt.revocation_records.clone(),
-            roles: role_changes(&attempt.roles),
-            everyone_writes: attempt.everyone_writes.clone(),
-            override_writes: attempt.override_writes.clone(),
-            role_removals: attempt.role_removals.clone(),
-            access_revocations: attempt.access_revocations.clone(),
-            transfers: attempt.transfers.clone(),
-            device_fixes: attempt.device_fixes.clone(),
-        };
+        let admitted = attempt.enforcement();
         passes.push(enforcement);
         if passes.contains(&admitted) || passes.len() == MAX_ENFORCEMENT_PASSES {
             *state = attempt;
@@ -4915,7 +4920,9 @@ fn authorize_member_purged(
     if verdict != ScopedAuthorization::Admit || by_owner {
         return verdict;
     }
-    if admin_seen_at(state, &place, action.subject_account_id) {
+    if admin_seen_at(state, &place, action.subject_account_id)
+        || admin_racing_at(state, &place, action.subject_account_id)
+    {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     verdict
@@ -6548,6 +6555,22 @@ fn admin_seen_at(state: &ScopedSpaceState, place: &ScopedSpacePlace, account: Ac
     grant_seen_at(state, place, None, account)
 }
 
+/// Whether an Admin appointment of `account` with effect races the denial or
+/// purge at `place`: neither had seen the other (adversarial review
+/// 2026-11-12, G1), as the evaluator's `Ctx::admin_racing` reads it: one the
+/// fold applied so far, or one the previous pass did (see
+/// [`admit_enforcing`]), since canonical order may fold the appointment
+/// after the record it races.
+fn admin_racing_at(state: &ScopedSpaceState, place: &ScopedSpacePlace, account: AccountId) -> bool {
+    let enforced = state.enforced.appointments.values();
+    state.role_grants.values().chain(enforced).any(|grant| {
+        grant.role_id.is_none()
+            && grant.account_id == account
+            && !place.has_seen(&grant.place)
+            && !grant.place.has_seen(place)
+    })
+}
+
 /// An issuer's Admin class at its position, kept against concurrent removals.
 /// The class comes from an appointment, never from a role's permission mask.
 fn author_is_admin(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> bool {
@@ -6884,7 +6907,9 @@ fn authorize_denial(
     {
         return verdict;
     }
-    if admin_seen_at(state, &place, action.subject_account_id) {
+    if admin_seen_at(state, &place, action.subject_account_id)
+        || admin_racing_at(state, &place, action.subject_account_id)
+    {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     verdict

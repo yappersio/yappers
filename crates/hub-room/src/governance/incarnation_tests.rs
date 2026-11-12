@@ -313,3 +313,68 @@ fn an_unban_revives_no_join_concurrent_with_its_ban() {
     assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
     assert_eq!(state.membership(MEMBER), Some(rejoin));
 }
+
+/// THIRD (X) joins and the owner assigns it a moderator role; MEMBER (M)
+/// joins and the owner then appoints M an Admin, after the assignment, so
+/// neither X's join nor its role had seen the appointment. Returns the story,
+/// the appointment and M's incarnation.
+fn moderator_and_later_admin(cast: &[Author], seed: u64) -> (Story<'_>, [RoomOperationId; 3]) {
+    let bits = member_bits().difference(RoomPermissions::KICK);
+    let mut story = Story::new(cast, seed, bits);
+    let genesis = story.genesis;
+    let invite_third = story.invite(0, THIRD, vec![genesis]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+    let moderator = RoomPermissions::KICK
+        .union(RoomPermissions::BAN)
+        .union(RoomPermissions::DELETE_OTHERS_MESSAGES);
+    let role = story.define_role(0, moderator, vec![third]);
+    let assignment = story.assign(0, role, THIRD, third, vec![role]);
+    let invite_member = story.invite(0, MEMBER, vec![assignment]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let appointment = story.appoint(0, MEMBER, member, vec![member]);
+    (story, [assignment, appointment, member])
+}
+
+/// Adversarial review 2026-11-12, G1: a moderator's kick, ban or purge of an
+/// Admin whose appointment it had not seen, and that had not seen it, has no
+/// effect -- an Admin is protected from a lagging frontier as the owner is.
+/// The kick, ban and purge each name only the moderator's assignment as
+/// parent. The fold agrees, in every order.
+#[test]
+fn a_lagging_moderator_cannot_deny_or_purge_a_concurrent_admin() {
+    let cast = cast();
+    let (mut story, [assignment, appointment, member]) = moderator_and_later_admin(&cast, 9801);
+    let kick = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![assignment, member],
+    );
+    let ban = story.deny(
+        4,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        MEMBER,
+        None,
+        vec![assignment, member],
+    );
+    let purge = purge_record(&mut story, 4, MEMBER, vec![assignment, member]);
+    let evaluator = assert_order_independent(&story, 9801);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        appointment,
+        GovernanceVerdict::Effective,
+    );
+    for denied in [kick, ban, purge] {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            denied,
+            no_effect(ScopedRejectReason::PrivilegedSubject),
+        );
+    }
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
+    assert!(state.is_member(MEMBER));
+}

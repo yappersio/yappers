@@ -4623,7 +4623,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || standing.owner {
             return Ok(verdict);
         }
-        if self.subject_is_admin(node, subject) {
+        if self.subject_is_admin(node, subject) || self.admin_racing(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
@@ -4681,6 +4681,27 @@ impl<'a> Ctx<'a> {
     fn subject_is_admin(&self, node: NodeId, account: AccountId) -> bool {
         self.incarnations(account).into_iter().any(|incarnation| {
             self.role_subject_is_admin(node, account, self.record(incarnation).id())
+        })
+    }
+
+    /// Whether an effective Admin appointment of `account` races `node`, a
+    /// denial or purge: neither had seen the other (adversarial review
+    /// 2026-11-12, G1). Such an Admin is one to the record, as an owner it
+    /// faces is (see [`Ctx::owner_facing`]): a moderator lagging its frontier
+    /// on purpose cannot deny or purge an Admin by not seeing the
+    /// appointment.
+    fn admin_racing(&self, node: NodeId, account: AccountId) -> bool {
+        self.incarnations(account).into_iter().any(|incarnation| {
+            let subject = SubjectId::Admin(self.record(incarnation).id());
+            self.effective_of(subject).any(|appointment| {
+                matches!(
+                    &self.record(appointment).action,
+                    Action::AdminAppointed(action) if action.subject_account_id == account
+                ) && !self.dominates(node, subject, appointment)
+                    && !self.frontier_contains(node, appointment)
+                    && !self.graph.in_past(node, appointment)
+                    && !self.graph.in_past(appointment, node)
+            })
         })
     }
 
@@ -4766,7 +4787,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
-        if self.subject_is_admin(node, subject) {
+        if self.subject_is_admin(node, subject) || self.admin_racing(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
