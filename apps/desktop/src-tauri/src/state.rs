@@ -2,7 +2,7 @@ use std::{
     fmt,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -1063,8 +1063,6 @@ fn android_profile_diagnostic(category: &'static str, io: Option<&std::io::Error
 
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopOpenError {
-    #[error("mailbox catalog configuration could not be installed")]
-    MailboxConfiguration,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -1109,9 +1107,9 @@ impl DesktopStartupFailure {
             }
             DesktopOpenError::PairingRecovery(_) => Self::PairingJournal,
             DesktopOpenError::Deadhand(_) => Self::WipeUnfinished,
-            DesktopOpenError::MailboxConfiguration
-            | DesktopOpenError::NetworkConfig(_)
-            | DesktopOpenError::ContentStorage(_) => Self::StoreOpen,
+            DesktopOpenError::NetworkConfig(_) | DesktopOpenError::ContentStorage(_) => {
+                Self::StoreOpen
+            }
         }
     }
 
@@ -1440,9 +1438,8 @@ impl DesktopState {
         operator: mailbox_settings::CatalogSources,
     ) -> Result<Self, DesktopOpenError> {
         self.mailbox_settings = DesktopMailboxSettings::open(self.app.store().data_dir(), operator);
-        self.mailbox_settings
-            .install(&self.app)
-            .map_err(|_| DesktopOpenError::MailboxConfiguration)?;
+        // A choice this start cannot honour degrades the mailbox only; the app still opens.
+        self.mailbox_settings.install_at_start(&self.app);
         if !disabled {
             self.network
                 .get_mut()
@@ -1451,10 +1448,7 @@ impl DesktopState {
                     self.relay_settings.choice(),
                     self.relay_status.clone(),
                 ));
-            let account = *self
-                .account
-                .lock()
-                .map_err(|_| DesktopOpenError::MailboxConfiguration)?;
+            let account = *self.account.lock().unwrap_or_else(PoisonError::into_inner);
             self.set_network_condition_for_generation(
                 self.network_generation_value.load(Ordering::Acquire),
                 NetworkCondition::healthy(initial_network_status(account, true)),
@@ -1504,11 +1498,10 @@ impl DesktopState {
         let session_id = NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let voice = DesktopVoice::open(Arc::clone(&app));
         let dm_calls = DesktopDmCalls::open(&app);
+        // Installed by `finish_open_runtime` once the operator catalog is known: a provisional
+        // install against an empty catalog refused the Mixed choice and released every enrollment.
         let mailbox_settings =
             DesktopMailboxSettings::open(app.store().data_dir(), Default::default());
-        mailbox_settings
-            .install(&app)
-            .map_err(|_| DesktopOpenError::MailboxConfiguration)?;
         let mut connection_privacy = DesktopConnectionPrivacy::open(app.store().data_dir());
         connection_privacy.mode_override = network_config.as_ref().map(DesktopNetworkConfig::mode);
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());

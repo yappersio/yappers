@@ -34,7 +34,9 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let operator = catalog::compile(self.mailbox_settings.operator.as_slice())
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
-        let status = if load.catalog.stores().next().is_some() {
+        let status = if self.mailbox_settings.unavailable.load(Ordering::Acquire) {
+            MailboxConfigurationStatus::Unavailable
+        } else if load.catalog.stores().next().is_some() {
             self.mailbox_account_setup_status()
         } else if load.issues.is_empty() {
             MailboxConfigurationStatus::MissingCatalog
@@ -286,6 +288,9 @@ impl DesktopState {
             self.app
                 .configure_mailbox_providers(load.catalog, providers)
                 .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
+            self.mailbox_settings
+                .unavailable
+                .store(false, Ordering::Release);
             self.push_settings.network_changed();
             self.restart_network_for_settings(&mut network, generation)
                 .await
