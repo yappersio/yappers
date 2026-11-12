@@ -132,6 +132,8 @@ const QUIET_WINDOW_MS = 300;
 const QUIET_POLL_MS = 50;
 const QUIET_TIMEOUT_MS = 4_000;
 const ACTION_TIMEOUT_MS = 5_000;
+/** A finite animation that keeps restarting fails the channel window instead of hanging it. */
+const FINITE_ANIMATION_TIMEOUT_MS = 5_000;
 
 /**
  * `experienceSwitch.ts`'s own mark names (design-system 2.10 step 3): a
@@ -1383,20 +1385,24 @@ async function selfTest() {
  * loops are infinite and are left to `waitForQuiet`.
  */
 async function waitForFiniteAnimations(page) {
-  await page.evaluate(async () => {
+  await page.evaluate(async (timeoutMs) => {
     const finite = (animation) => {
       const end = animation.effect?.getComputedTiming?.().endTime;
       return typeof end === "number" && Number.isFinite(end) && end > 0;
     };
+    const deadline = performance.now() + timeoutMs;
     let quietFrames = 0;
     while (quietFrames < 2) {
+      if (performance.now() >= deadline) {
+        throw new Error(`finite animations kept restarting for ${timeoutMs} ms`);
+      }
       await new Promise((resolve) => requestAnimationFrame(resolve));
       const running = document.getAnimations().some(
         (animation) => finite(animation) && animation.playState === "running",
       );
       quietFrames = running ? 0 : quietFrames + 1;
     }
-  });
+  }, FINITE_ANIMATION_TIMEOUT_MS);
 }
 
 /**

@@ -59,7 +59,7 @@ const forwarded = process.argv.slice(2).filter((arg, index, args) => {
 });
 
 const buildCode = await run(npmCommand(), ["run", "build:web", "--", "--mode", "preview", "--logLevel", "warn",
-  "--outDir", outDir], {
+  "--outDir", outDir, "--emptyOutDir"], {
   shell: process.platform === "win32",
 });
 if (buildCode !== 0) process.exit(buildCode);
