@@ -353,6 +353,7 @@ impl DesktopState {
             context.identity.account_id(),
             friend_invite_account(&friend_invite)?,
             work_bits,
+            now_ms()?,
         )
         .await
         .map_err(|_| DesktopStateError::FriendNetworkUnavailable)?;

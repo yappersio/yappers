@@ -58,6 +58,16 @@ fn provenance(
     }
 }
 pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestEvent {
+    requested_at(author, peer, marker, u64::from(marker))
+}
+
+/// [`requested`], signed as made at `created_at_ms`.
+pub(crate) fn requested_at(
+    author: AccountId,
+    peer: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+) -> TestEvent {
     let id = RelationshipEventId::from_bytes([marker; 32]);
     TestEvent::Request(AcceptedPairRelationshipEvent {
         event_id: id,
@@ -74,6 +84,7 @@ pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestE
             author,
             ManifestId::from_bytes([marker.wrapping_add(10); 32]),
         ),
+        created_at_ms,
     })
 }
 

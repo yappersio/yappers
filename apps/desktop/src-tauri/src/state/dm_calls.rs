@@ -97,6 +97,8 @@ pub(crate) enum DmCallErrorKind {
     InvalidCallId,
     Unavailable,
     StateChanged,
+    /// US-04: the friend declined or missed this device's recent calls.
+    DeclinedTryLater,
 }
 
 impl DmCallErrorKind {
@@ -109,6 +111,7 @@ impl DmCallErrorKind {
             Self::InvalidCallId => "dm_call_invalid_id",
             Self::Unavailable => "dm_call_unavailable",
             Self::StateChanged => "dm_call_state_changed",
+            Self::DeclinedTryLater => "dm_call_declined_try_later",
         }
     }
 }
@@ -121,6 +124,7 @@ pub(super) const fn map_dm_call_error(error: DmCallError) -> DesktopStateError {
         DmCallError::NetworkUnavailable => DmCallErrorKind::NetworkUnavailable,
         DmCallError::UnknownCall => DmCallErrorKind::UnknownCall,
         DmCallError::Unavailable => DmCallErrorKind::Unavailable,
+        DmCallError::DeclinedTryLater => DmCallErrorKind::DeclinedTryLater,
     })
 }
 fn map_dm_call_target_error(error: DmCallError) -> DesktopStateError {
@@ -429,6 +433,8 @@ enum DmCallOutcomeDto {
     Missed,
     NoAnswer,
     Declined,
+    /// US-04: the friend declined or missed recent calls; try later.
+    DeclinedTryLater,
     Busy,
     Unavailable,
     Cancelled,
@@ -628,6 +634,7 @@ fn log_entry(record: DmCallRecord) -> DmCallLogEntry {
             DmCallOutcome::Missed => DmCallOutcomeDto::Missed,
             DmCallOutcome::NoAnswer => DmCallOutcomeDto::NoAnswer,
             DmCallOutcome::Declined => DmCallOutcomeDto::Declined,
+            DmCallOutcome::DeclinedTryLater => DmCallOutcomeDto::DeclinedTryLater,
             DmCallOutcome::Busy => DmCallOutcomeDto::Busy,
             DmCallOutcome::Unavailable => DmCallOutcomeDto::Unavailable,
             DmCallOutcome::Cancelled => DmCallOutcomeDto::Cancelled,
@@ -1458,6 +1465,7 @@ mod tests {
             (DmCallOutcome::Missed, "missed"),
             (DmCallOutcome::NoAnswer, "no_answer"),
             (DmCallOutcome::Declined, "declined"),
+            (DmCallOutcome::DeclinedTryLater, "declined_try_later"),
             (DmCallOutcome::Busy, "busy"),
             (DmCallOutcome::Unavailable, "unavailable"),
             (DmCallOutcome::Cancelled, "cancelled"),

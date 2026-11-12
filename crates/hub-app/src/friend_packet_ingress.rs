@@ -286,6 +286,17 @@ impl FriendPacketIngress {
                 return Err(error);
             }
         };
+        // US-03 (`live_dm_rate.rs`): an accepted contact's live DM items are paced; the excess is
+        // refused without a receipt and waits in its sender's outbox for a retry.
+        if authenticated_sender.is_some()
+            && peer_authored_dm_item(content)
+            && !self
+                .app
+                .live_dm_rate
+                .admit(envelope.to_account, envelope.from_account, now_ms)
+        {
+            return Err(FriendPacketIngressError::LiveDmRateLimited);
+        }
         let verified_packet = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
@@ -808,6 +819,9 @@ fn unix_time_ms() -> u64 {
 pub enum FriendPacketIngressError {
     #[error("profile cache capacity is exhausted; retry after contact metadata is reclaimed")]
     ProfileCacheCapacity,
+    /// US-03: the contact's live DM bucket is empty; its sender retries later.
+    #[error("the contact's live DM rate is exhausted; retry later")]
+    LiveDmRateLimited,
     #[error("friend packet content is unsupported")]
     UnsupportedFriendPacketContent,
     #[error(transparent)]
@@ -911,6 +925,9 @@ impl FriendPacketIngressError {
     fn service_rejection(&self) -> &'static str {
         const INVALID: &str = "invalid or unauthorized friend packet";
         const CHANGING: &str = "this device's contacts were changing while it took the packet";
+        if matches!(self, Self::LiveDmRateLimited) {
+            return "the sender's DMs arrive faster than this device takes them; retry later";
+        }
         let Self::AcceptedArtifactIngress(error) = self else {
             return INVALID;
         };
@@ -964,7 +981,7 @@ impl FriendPacketIngressError {
             Self::UnsupportedFriendPacketContent | Self::Canonical(_) => {
                 LocalDiagnosticFriendPacketFailure::Payload
             }
-            Self::Inbox(_) | Self::ProfileCacheCapacity => {
+            Self::Inbox(_) | Self::ProfileCacheCapacity | Self::LiveDmRateLimited => {
                 LocalDiagnosticFriendPacketFailure::DurableIngress
             }
             Self::RecipientDeviceInactive
@@ -1098,6 +1115,10 @@ mod diagnostic_tests {
             ),
             (
                 FriendPacketIngressError::Inbox(hub_store::InboxStoreError::PacketConflict),
+                Failure::DurableIngress,
+            ),
+            (
+                FriendPacketIngressError::LiveDmRateLimited,
                 Failure::DurableIngress,
             ),
             (

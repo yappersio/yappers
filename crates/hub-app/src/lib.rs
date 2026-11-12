@@ -88,6 +88,7 @@ mod dm_typing;
 pub mod downloads;
 #[cfg(test)]
 mod limits_test_support;
+mod live_dm_rate;
 mod lock_settings;
 mod own_devices;
 mod runtime_actor;
@@ -386,8 +387,8 @@ pub use friend_private_decision::{
     FriendUnblockOutcome,
 };
 pub use friend_request_outbound::{
-    FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
-    send_friend_request, solve_friend_request_work,
+    FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, FriendRequestWork,
+    send_friend_accept, send_friend_request, solve_friend_request_work,
 };
 pub use friend_request_policy::{
     FriendRequestSources, FriendRequestSourcesError,
@@ -755,6 +756,8 @@ pub struct HubApp {
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
+    /// US-03: per-contact pacing of live DM ingress.
+    live_dm_rate: live_dm_rate::LiveDmRate,
     dm_history_sessions: dm_history::SessionAdmission,
     /// P-SIBLING-MAILBOX-CARRIER: per sibling, how far it holds this device's DM history log, as
     /// live sessions prove; the carrier slots a mailbox copy only to the siblings that lack a row.
@@ -948,6 +951,7 @@ impl HubApp {
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
+            live_dm_rate: live_dm_rate::LiveDmRate::default(),
             dm_history_sessions: dm_history::SessionAdmission::default(),
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),

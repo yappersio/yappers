@@ -45,6 +45,8 @@ pub struct AcceptedPairRelationshipEvent {
     pub referenced_event_id: Option<RelationshipEventId>,
     pub causal_parents: Vec<RelationshipEventId>,
     pub provenance: RelationshipEventProvenance,
+    /// The signed creation time of the event, by its author device's clock.
+    pub created_at_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -443,6 +445,7 @@ fn collect_events(
                 referenced_event_id: body.selected_reference(),
                 causal_parents: edges.clone(),
                 provenance: accepted.provenance().clone(),
+                created_at_ms: event.unsigned.id_body.created_at_ms,
             },
             body,
             edges,

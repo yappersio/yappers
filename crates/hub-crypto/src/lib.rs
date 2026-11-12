@@ -220,5 +220,5 @@ pub use voice_link::{
 };
 pub use work::{
     WorkChallenge, WorkError, WorkEvaluator, WorkParams, friend_request_work_challenge,
-    join_link_work_challenge, solve_work, verify_work,
+    join_link_work_challenge, solve_work, verify_friend_request_work, verify_work,
 };

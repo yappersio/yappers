@@ -278,6 +278,7 @@ fn validate(
         referenced_event_id: None,
         causal_parents: Vec::new(),
         provenance,
+        created_at_ms: request.created_at,
     })
 }
 fn canonical_failure(error: CanonicalWireError) -> RelationshipRequestStatus {

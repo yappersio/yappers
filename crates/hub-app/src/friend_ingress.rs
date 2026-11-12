@@ -29,9 +29,9 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, WorkParams, decrypt_verified_packet, friend_request_work_challenge,
+    DeviceKeyBundle, WorkParams, decrypt_verified_packet, verify_friend_request_work,
     verify_governance_operation_crypto, verify_manifest_authority_binding_signature,
-    verify_manifest_governance_proof, verify_receipt_for_manifest, verify_work,
+    verify_manifest_governance_proof, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, FriendControlBody, FriendRequestService, FriendRequestServiceError,
@@ -129,16 +129,6 @@ pub(crate) enum IngressAdmission {
     RefusedAtLimit,
 }
 
-/// What a received control would open a relationship with.
-#[derive(Clone, Copy, Debug)]
-enum Opening<'a> {
-    /// A friend request, with the work it carries (backlog item 7h).
-    Request {
-        work: Option<&'a RequestWork>,
-    },
-    Decision,
-}
-
 /// Transport proof remains typed; portable authority is never interpreted as a carriage signature.
 #[derive(Clone, Copy)]
 pub(crate) enum ReceivedControlSource<'a> {
@@ -147,15 +137,12 @@ pub(crate) enum ReceivedControlSource<'a> {
     Portable(&'a hub_crypto::mailbox::VerifiedPacketArtifact),
 }
 
-/// Whether a received packet may open a new relationship.
+/// Whether a received decision may open a new relationship.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NewRelationshipAdmission {
     Admit,
     /// Refused and answered as received, so a block is never revealed.
     Refuse,
-    /// A request refused at the full pending window, answered `RETRY_LATER` (R-FRIEND-6). A
-    /// blocked sender meets the full window the same way, so the answer reveals no block.
-    RetryLater,
 }
 
 impl std::fmt::Debug for FriendRequestIngress {
@@ -327,18 +314,13 @@ impl FriendRequestIngress {
     }
 
     /// A blocked account cannot open a new relationship. Existing reservations retain
-    /// their store admission rules. A new request must pass the request setting and carry the
-    /// work asked of strangers (backlog item 7h, [`Self::admits_request_source`]); one that
-    /// fails is refused as received, so the setting is never revealed. Until CF2 retirement
-    /// reclaims reservations, a full pending window refuses new reservations instead of
-    /// burning the lifetime peer budget. A request refused there is told to retry later
-    /// (R-FRIEND-6); a decision is refused.
+    /// their store admission rules. Until CF2 retirement reclaims reservations, a full pending
+    /// window refuses new reservations instead of burning the lifetime peer budget. Requests
+    /// arrive on their own path (`live_request.rs`, the mailbox), never here.
     fn admits_new_relationship(
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
-        now_ms: u64,
-        opening: Opening<'_>,
     ) -> Result<NewRelationshipAdmission, FriendIngressError> {
         let blocked = self
             .app
@@ -364,72 +346,50 @@ impl FriendRequestIngress {
         {
             return Ok(NewRelationshipAdmission::Admit);
         }
-        // The request setting and the stranger work refuse as received: a sender can never
-        // tell them from a block, so neither the setting nor the difficulty is revealed.
-        if !blocked
-            && let Opening::Request { work } = opening
-            && !self.admits_request_source(local_account, peer_account, work, now_ms)
-        {
-            return Ok(NewRelationshipAdmission::Refuse);
-        }
-        let is_request = matches!(opening, Opening::Request { .. });
         let window_full = view.pending_inbound_slots() >= MAX_PENDING_INBOUND_REQUESTS;
-        if !is_request || !window_full {
-            return Ok(if blocked || window_full {
-                NewRelationshipAdmission::Refuse
-            } else {
-                NewRelationshipAdmission::Admit
-            });
-        }
-        if blocked {
-            return Ok(NewRelationshipAdmission::RetryLater);
-        }
-        let evicted = match self.app.friend_private_decisions().evict_oldest_pending(
-            &self.recipient,
-            peer_account,
-            now_ms,
-            SettleWait::Skip,
-        ) {
-            Ok(evicted) => evicted,
-            Err(error) => {
-                tracing::debug!(?error, "pending inbound replacement deferred");
-                false
-            }
-        };
-        let admitted = evicted && !self.pending_inbound_window_full(local_account)?;
-        Ok(if admitted {
-            NewRelationshipAdmission::Admit
+        Ok(if blocked || window_full {
+            NewRelationshipAdmission::Refuse
         } else {
-            NewRelationshipAdmission::RetryLater
+            NewRelationshipAdmission::Admit
         })
     }
 
     /// Backlog item 7h: whether the request setting lets `peer_account`'s new request in, and
-    /// when it is a stranger's while work is asked, whether `work` makes it. Only then, and
-    /// only within the sender's verification budget, is the work verified.
+    /// when it is a stranger's while work is asked, whether `work` makes it for that `request`
+    /// (its id and signed creation time, L-05). Only then, and only within the sender's
+    /// verification budget, is the work verified.
     fn admits_request_source(
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
         work: Option<&RequestWork>,
+        request: (&[u8; 16], u64),
         now_ms: u64,
     ) -> bool {
         let sources = self.app.friend_request_sources();
         let required = self.app.required_friend_request_work_bits(now_ms);
+        // US-01: a shared Space admits without work only while that Space's members hold
+        // fewer than `SPACE_REQUEST_SHARE` of the requests waiting here; past it the request
+        // is a stranger's, which work (or a code, while none is asked) still lets in.
         let shares_space = sources.needs_space(required)
-            && self
-                .app
-                .scoped_rooms()
-                .shares_space_with(local_account, peer_account, now_ms);
+            && self.app.scoped_rooms().shares_space_with_room(
+                local_account,
+                peer_account,
+                &self.requests_waiting(local_account),
+                now_ms,
+            );
         match sources.verdict(shares_space, required) {
             SourceVerdict::Admit => true,
             SourceVerdict::Refuse => false,
             SourceVerdict::NeedsWork(bits) => work.is_some_and(|work| {
                 self.app
                     .take_friend_request_verification(peer_account, now_ms)
-                    && verify_work(
+                    && verify_friend_request_work(
                         WorkParams::STANDARD,
-                        &friend_request_work_challenge(peer_account, local_account),
+                        peer_account,
+                        local_account,
+                        request.0,
+                        request.1,
                         work,
                         bits,
                     )
@@ -438,15 +398,30 @@ impl FriendRequestIngress {
         }
     }
 
-    fn pending_inbound_window_full(
+    /// US-01: the accounts whose requests wait here, published (the view's pending inbound
+    /// requests) or still staged from a live link. Each is bounded by 128.
+    fn requests_waiting(
         &self,
         local_account: hub_core::ids::AccountId,
-    ) -> Result<bool, FriendIngressError> {
-        let (view, _) = self
+    ) -> std::collections::BTreeSet<hub_core::ids::AccountId> {
+        let mut waiting = self
             .app
             .friend_view(local_account, SettleWait::Skip)
-            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
-        Ok(view.pending_inbound_slots() >= MAX_PENDING_INBOUND_REQUESTS)
+            .map(|(view, _)| view.pending_inbound_peers().clone())
+            .unwrap_or_default();
+        let mailbox = self.app.store().mailbox();
+        let mut after = None;
+        loop {
+            let Ok(page) = mailbox.live_request_events(local_account, after, 64) else {
+                break;
+            };
+            waiting.extend(page.events.iter().map(|event| event.peer));
+            match page.after {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        waiting
     }
 
     fn receive_inner(
@@ -466,7 +441,6 @@ impl FriendRequestIngress {
             body.validate_immutable_shape()?;
         }
         let envelope = &body.packet;
-        let payload_kind = PayloadKind::Decision;
         // The reads under the admission lock never wait for a relationship publication in
         // flight (`SettleWait::Skip`), so the wait happens here, before the lock: a request
         // arriving while one's live attempt failed waits for the runtime to finish it.
@@ -511,15 +485,6 @@ impl FriendRequestIngress {
             {
                 hub_crypto::verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                     .map_err(FriendIngressError::PersistedReceiptCrypto)?;
-                if payload_kind == PayloadKind::Request {
-                    // A pending publication may prevent rebuilding the view. Recover the exact
-                    // durable packet before inspecting its resulting inbound window.
-                    crate::relationship_publication::RelationshipPublicationRecovery::new(
-                        &self.app,
-                    )
-                    .reconcile_one(envelope.to_account, envelope.packet_id)
-                    .map_err(|error| FriendIngressError::Publication(Box::new(error)))?;
-                }
                 return Ok((receipt, IngressAdmission::Admitted));
             }
             body.validate_shape()?;
@@ -582,12 +547,7 @@ impl FriendRequestIngress {
             )?,
         };
         let plaintext = verified_packet.plaintext();
-        let payload = decode_payload(
-            payload_kind,
-            plaintext,
-            envelope.from_account,
-            envelope.to_account,
-        )?;
+        let payload = decode_payload(plaintext, envelope.from_account, envelope.to_account)?;
         let (verified_return_hub_card, prepared_return_hub_card) = if payload
             .return_hub_card
             .unsigned
@@ -619,18 +579,7 @@ impl FriendRequestIngress {
             historical_governance,
         )?;
 
-        let opening = match payload_kind {
-            PayloadKind::Request => Opening::Request {
-                work: payload.work.as_ref(),
-            },
-            PayloadKind::Decision => Opening::Decision,
-        };
-        let admission = self.admits_new_relationship(
-            envelope.to_account,
-            envelope.from_account,
-            now_ms,
-            opening,
-        )?;
+        let admission = self.admits_new_relationship(envelope.to_account, envelope.from_account)?;
         let (growth_view, growth_receipt) = self
             .app
             .friend_view(envelope.to_account, SettleWait::Skip)
@@ -695,22 +644,11 @@ impl FriendRequestIngress {
                 Some(&growth),
             )?;
         if received.staging == Some(RelationshipStagingDisposition::Muted) {
-            // R-SYNC-2: acknowledged so the sender stops, and nothing of it kept. A request
-            // refused at the full pending window is told to come again (R-FRIEND-6); the
-            // stored receipt went with the rest, so the answer is signed afresh.
-            let receipt = if admission == NewRelationshipAdmission::RetryLater {
-                self.retry_later_receipt(received.inbox.receipt)?
-            } else {
-                received.inbox.receipt
-            };
-            return Ok((receipt, IngressAdmission::RefusedAtLimit));
+            // R-SYNC-2: acknowledged so the sender stops, and nothing of it kept.
+            return Ok((received.inbox.receipt, IngressAdmission::RefusedAtLimit));
         }
         let _imported_return_hub_card =
             crate::ImportedHubCard::new(verified_return_hub_card, received.hub_card);
-        if payload_kind == PayloadKind::Request {
-            // The pending window may have grown past a level of work (backlog item 7h).
-            self.app.signal_friend_request_window();
-        }
 
         // Receipt is durable now. Publication failure leaves its recovery marker intact.
         let publication = publish_staged_relationship_live(
@@ -729,12 +667,6 @@ impl FriendRequestIngress {
                 envelope.to_account,
                 [crate::StateInvalidationScope::AccountProjection],
             );
-        }
-        if payload_kind == PayloadKind::Request {
-            // Test round #32: an accepted friend asking again is answered off this path, once
-            // the request is published.
-            self.app
-                .schedule_friend_resync(envelope.to_account, envelope.from_account);
         }
         if published
             && let Some(history) = &payload.history
@@ -760,23 +692,6 @@ impl FriendRequestIngress {
                 .signal_delivery_retry(envelope.to_account, envelope.from_account);
         }
         Ok((received.inbox.receipt, IngressAdmission::Admitted))
-    }
-
-    /// `receipt` restated as `RETRY_LATER` under this device's signature.
-    fn retry_later_receipt(
-        &self,
-        receipt: hub_core::receipt::Receipt,
-    ) -> Result<hub_core::receipt::Receipt, FriendIngressError> {
-        let receipt = self
-            .recipient
-            .sign_receipt(ReceiptUnsigned {
-                status: ReceiptStatus::RETRY_LATER,
-                ..receipt.unsigned
-            })
-            .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
-        verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
-            .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
-        Ok(receipt)
     }
 
     fn prepare_durable_receipt(
@@ -1017,49 +932,27 @@ pub(crate) fn validate_local_manifest_authority(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PayloadKind {
-    Request,
-    Decision,
-}
-
 struct DecodedPayload {
     proof: RelationshipLaneProofCarrier,
     target_event: hub_core::ids::RelationshipEventId,
     return_hub_card: hub_core::hub_card::HubCard,
-    /// A request's proof of work (backlog item 7h).
-    work: Option<RequestWork>,
     /// A re-sync acceptance's copy of this account's own older events (test round #32).
     history: Option<hub_core::relationship::RelationshipLaneEvents>,
 }
 
 fn decode_payload(
-    kind: PayloadKind,
     plaintext: &[u8],
     sender: hub_core::ids::AccountId,
     receiver: hub_core::ids::AccountId,
 ) -> Result<DecodedPayload, FriendIngressError> {
-    let (proof, target_event, return_hub_card, work, history) = match kind {
-        PayloadKind::Request => return Err(FriendIngressError::WrongCarrier),
-        PayloadKind::Decision => {
-            let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)?;
-            payload.validate_for_accounts(sender, receiver)?;
-            let target_event = payload.target_event()?.unsigned.event_id;
-            (
-                payload.proof,
-                target_event,
-                payload.return_hub_card,
-                None,
-                payload.ext.history,
-            )
-        }
-    };
+    let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)?;
+    payload.validate_for_accounts(sender, receiver)?;
+    let target_event = payload.target_event()?.unsigned.event_id;
     Ok(DecodedPayload {
-        proof,
+        proof: payload.proof,
         target_event,
-        return_hub_card,
-        work,
-        history,
+        return_hub_card: payload.return_hub_card,
+        history: payload.ext.history,
     })
 }
 

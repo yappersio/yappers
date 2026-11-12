@@ -53,7 +53,13 @@ impl FriendRequestIngress {
             .account_views()
             .accepted_contact_since_published(account, request.sender)?;
         let admit = known
-            || self.admits_request_source(account, request.sender, body.ext.work.as_ref(), now);
+            || self.admits_request_source(
+                account,
+                request.sender,
+                body.ext.work.as_ref(),
+                (&request.request_id, request.created_at),
+                now,
+            );
         let staged = repo.stage_live_request(prepared, admit)?;
         // Test 0.0.1 #62: every live request's intake shows in the log.
         let outcome = match staged {

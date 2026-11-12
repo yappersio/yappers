@@ -828,3 +828,187 @@ async fn a_detached_dm_call_network_frees_its_endpoint_port_for_the_next_bind() 
     );
     rebound.close().await;
 }
+
+/// US-04: a declined caller is refused before anything rings for 60 s, then
+/// 120 s after a second decline; the declined device itself does not even
+/// dial, and its other device (which keeps no book of its own) hears
+/// "declined, try later".
+#[tokio::test(start_paused = true)]
+async fn a_declined_call_re_ringing_is_refused_and_the_cooldown_doubles() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let alice_laptop = device(&network, 1, 12);
+    let bob = device(&network, 2, 21);
+
+    let first = alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob, ringing).await;
+    bob.app.dm_calls().decline(first.call_id).unwrap();
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Declined
+    );
+    view_until(&bob, idle).await;
+    assert_eq!(
+        alice
+            .app
+            .dm_calls()
+            .start(account(2), live_audio_media_channel().1),
+        Err(DmCallError::DeclinedTryLater),
+        "the declined caller does not dial"
+    );
+
+    assert_eq!(
+        call_refused(&alice_laptop, &bob, 1).await,
+        DmCallOutcome::DeclinedTryLater
+    );
+    assert_eq!(
+        bob.records.borrow().len(),
+        1,
+        "a refused ring leaves no record"
+    );
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+    let second = alice_laptop
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob, ringing).await;
+    bob.app.dm_calls().decline(second.call_id).unwrap();
+    assert_eq!(
+        records_until(&alice_laptop, 2).await[1].outcome,
+        DmCallOutcome::Declined
+    );
+    view_until(&bob, idle).await;
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+    assert_eq!(
+        call_refused(&alice_laptop, &bob, 3).await,
+        DmCallOutcome::DeclinedTryLater,
+        "the second decline holds off for 120 s"
+    );
+    tokio::time::advance(Duration::from_secs(61)).await;
+    alice_laptop
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob, ringing).await;
+    alice_laptop.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+/// Account 1 calls account 2 from `caller` and cancels once account 2 rings.
+async fn ring_and_cancel(caller: &Device, callee: &Device) {
+    caller
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(callee, ringing).await;
+    caller.app.dm_calls().hang_up();
+    view_until(caller, idle).await;
+    view_until(callee, idle).await;
+}
+
+/// US-04: calling by mistake and hanging up holds no one off: neither the
+/// caller's own book nor the callee's, so the call goes out again at once.
+#[tokio::test]
+async fn a_cancelled_call_re_rings_at_once() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    ring_and_cancel(&alice, &bob).await;
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .expect("the caller's own cancel never cools it down");
+    view_until(&bob, ringing).await;
+    alice.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+/// US-04: ring-and-cancel spam: the third caller-cancelled ring in a row
+/// within 5 min starts the missed-ring cooldown on the callee; the caller's
+/// own book stays clear, so it dials and hears "declined, try later".
+#[tokio::test(start_paused = true)]
+async fn the_third_cancel_within_5_minutes_starts_the_cooldown() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    ring_and_cancel(&alice, &bob).await;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    ring_and_cancel(&alice, &bob).await;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    ring_and_cancel(&alice, &bob).await;
+    assert_eq!(
+        call_refused(&alice, &bob, 4).await,
+        DmCallOutcome::DeclinedTryLater
+    );
+    // Bob holds Alice off for 30 s; Alice, told to try later, waits 60 s.
+    tokio::time::advance(Duration::from_secs(61)).await;
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob, ringing).await;
+    alice.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+/// US-04: a ring left unanswered until the ring timeout starts the missed
+/// cooldown on both sides: the caller does not dial again, and its other
+/// device is refused before anything rings.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_ring_at_the_timeout_starts_the_cooldown() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let alice_laptop = device(&network, 1, 12);
+    let bob = device(&network, 2, 21);
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob, ringing).await;
+    tokio::time::advance(DM_CALL_RING_TIMEOUT).await;
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::NoAnswer
+    );
+    assert_eq!(
+        records_until(&bob, 1).await[0].outcome,
+        DmCallOutcome::Missed
+    );
+    view_until(&bob, idle).await;
+    assert_eq!(
+        alice
+            .app
+            .dm_calls()
+            .start(account(2), live_audio_media_channel().1),
+        Err(DmCallError::DeclinedTryLater)
+    );
+    assert_eq!(
+        call_refused(&alice_laptop, &bob, 1).await,
+        DmCallOutcome::DeclinedTryLater
+    );
+}
+
+/// Calls account 2 from `caller` and returns how its `records`th call ended,
+/// asserting that nothing rang on `callee`.
+async fn call_refused(caller: &Device, callee: &Device, records: usize) -> DmCallOutcome {
+    caller
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    let outcome = records_until(caller, records).await[records - 1].outcome;
+    assert!(callee.app.dm_calls().current().is_none(), "nothing rang");
+    outcome
+}

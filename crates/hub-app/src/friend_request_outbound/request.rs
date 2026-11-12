@@ -8,7 +8,7 @@ pub async fn send_friend_request(
     node: &LocalDeviceNode,
     peer_card: &HubCard,
     display_name: FriendDisplayName,
-    work: Option<RequestWork>,
+    work: Option<FriendRequestWork>,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
     send_friend_request_on_endpoint(
@@ -30,7 +30,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
     device: std::sync::Arc<hub_crypto::DeviceKeyBundle>,
     peer_card: &HubCard,
     display_name: FriendDisplayName,
-    work: Option<RequestWork>,
+    work: Option<FriendRequestWork>,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
     let direct_deadline = tokio::time::Instant::now() + FRIEND_DIRECT_WAIT;

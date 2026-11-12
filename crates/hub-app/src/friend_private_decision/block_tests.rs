@@ -2483,3 +2483,36 @@ async fn acceptance_reloads_after_an_unrelated_private_write_changes_its_cas() {
             == 1
     );
 }
+
+/// US-03 (`live_dm_rate.rs`): a contact's live DM burst past 30 is refused without a receipt --
+/// deferred, not dropped -- and the refused DM is taken once the bucket refilled, as the
+/// sender's outbox retries it. Its mailbox copy is not metered.
+#[tokio::test]
+async fn a_live_dm_burst_over_the_bucket_is_deferred_then_delivered() {
+    const AT: u64 = 2_000_000;
+    let Friends { alice, bob } = friends().await;
+    let burst: Vec<_> = (0..=crate::live_dm_rate::BURST)
+        .map(|index| queue_dm(&bob, &alice, &format!("burst {index}"), AT + index))
+        .collect();
+    let now = AT + 1_000;
+    for delivery in &burst[..burst.len() - 1] {
+        deliver_dm(&bob, &alice, delivery, Path::Direct { now_ms: now }).unwrap();
+    }
+    let last = burst.last().unwrap();
+    assert!(matches!(
+        deliver_dm(&bob, &alice, last, Path::Direct { now_ms: now }),
+        Err(crate::FriendPacketIngressError::LiveDmRateLimited)
+    ));
+    let shown = shown_dms(&alice, bob.account_id);
+    assert_eq!(shown.len(), burst.len() - 1, "the 31st is not taken yet");
+    assert!(!shown.contains(&"burst 30".to_owned()));
+
+    deliver_dm(&bob, &alice, last, Path::Direct { now_ms: now + 500 })
+        .expect("the retry after the refill is taken");
+    assert_eq!(
+        shown_dms(&alice, bob.account_id).last().map(String::as_str),
+        Some("burst 30")
+    );
+    let mailed = queue_dm(&bob, &alice, "by mailbox", AT + 100);
+    deliver_dm(&bob, &alice, &mailed, Path::Mailbox).expect("the mailbox path is not metered");
+}

@@ -175,6 +175,8 @@ async fn admit_verified_request_once(
             IncomingRequestCommit::Published(_) => {
                 let projection_ready = app.account_view_after_write(event.account).is_ok();
                 app.notify_account_state_changed(event.account);
+                // The pending window may have grown past a level of work (backlog item 7h).
+                app.signal_friend_request_window();
                 app.schedule_friend_resync(event.account, event.peer);
                 let _ = app.publish_state_invalidation(
                     event.account,
