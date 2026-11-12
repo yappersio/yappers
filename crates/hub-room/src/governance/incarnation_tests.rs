@@ -649,3 +649,38 @@ fn a_backdated_rejoin_after_a_kick_cannot_exceed_the_cap() {
     );
     assert_eq!(evaluator.membership(FOURTH), None);
 }
+
+/// ADR 0055 decision 28, unchanged by H1: a leave that reached governance
+/// still needs a new invite. MEMBER leaves; its acceptance of an invite from
+/// before the leave, having seen the leave, has no effect
+/// (StaleInviteAfterDenial), and one of an invite issued after the leave
+/// founds a new incarnation. The fold agrees, in every order.
+#[test]
+fn an_honest_leave_still_needs_a_new_invite() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9808, member_bits());
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let old_invite = story.invite(0, MEMBER, vec![member]);
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![old_invite],
+    );
+    let stale = story.accept(3, old_invite, vec![old_invite, left]);
+    let new_invite = story.invite(0, MEMBER, vec![left]);
+    let rejoin = story.accept(3, new_invite, vec![new_invite]);
+    let evaluator = assert_order_independent(&story, 9808);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        stale,
+        no_effect(ScopedRejectReason::StaleInviteAfterDenial),
+    );
+    assert_verdict_matches_fold(&evaluator, &state, rejoin, GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
+}
