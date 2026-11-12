@@ -1136,11 +1136,11 @@ function compositingFailureReasons(traceEvents, advancingNodeIds) {
 /**
  * Marks every element whose animation is seen `"running"` with `data-motion-seen-running`: the
  * one page-side signal `compositingFailureReasons` needs to tell a `holdAmbient()` pause from an
- * animation that composited fine the whole time. Starts are recorded from the document's
- * `animationstart`/`transitionrun` events, and WAAPI loops resumed through `play()` are caught by
- * patching `Animation.prototype.play`, since that fires no event; the initial `getAnimations()`
- * scan covers animations already running at install time. Stopped by the returned function;
- * `collectAdvancingNodeIds` reads the marks.
+ * animation that composited fine the whole time. `document.getAnimations()` is sampled once per
+ * frame, so an `Element.animate()` loop started in the window and a CSS `animation-play-state`
+ * resume are both seen even though neither fires a start event; the initial scan covers
+ * animations already running at install time. `play()` is patched too, as a cheap early mark.
+ * Stopped by the returned function; `collectAdvancingNodeIds` reads the marks.
  */
 async function installAnimationWatch(page) {
   await page.evaluate(() => {
@@ -1150,6 +1150,11 @@ async function installAnimationWatch(page) {
       seen.add(target);
       target.setAttribute("data-motion-seen-running", "");
     };
+    const markRunning = () => {
+      for (const animation of document.getAnimations()) {
+        if (animation.playState === "running") mark(animation.effect?.target);
+      }
+    };
     // `ambientPolicy.ts`'s resume calls `play()`: no animationstart or transition event follows.
     const nativePlay = Animation.prototype.play;
     Animation.prototype.play = function patchedPlay(...args) {
@@ -1158,10 +1163,12 @@ async function installAnimationWatch(page) {
       return result;
     };
     const onStart = (event) => mark(event.target);
-    // Existing animations at install time; CSS starts arrive as events from here on.
-    for (const animation of document.getAnimations()) {
-      if (animation.playState === "running") mark(animation.effect?.target);
-    }
+    // Existing animations at install time; every later frame catches starts and play-state resumes.
+    markRunning();
+    let frame = window.requestAnimationFrame(function sample() {
+      markRunning();
+      frame = window.requestAnimationFrame(sample);
+    });
     document.addEventListener("animationstart", onStart, true);
     document.addEventListener("transitionrun", onStart, true);
     document.addEventListener("transitionstart", onStart, true);
@@ -1169,6 +1176,7 @@ async function installAnimationWatch(page) {
       document.removeEventListener("animationstart", onStart, true);
       document.removeEventListener("transitionrun", onStart, true);
       document.removeEventListener("transitionstart", onStart, true);
+      window.cancelAnimationFrame(frame);
       Animation.prototype.play = nativePlay;
     };
   });
@@ -1281,13 +1289,88 @@ function selfTestCompositingGrade() {
   );
 }
 
-function selfTest() {
+/**
+ * The animation watch against fake page globals: an `Element.animate()` loop started after
+ * install and a CSS animation resumed through `animation-play-state` are both running at a
+ * sampled frame, and the stop cancels the frame loop. No browser.
+ */
+async function selfTestAnimationWatch() {
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    Animation: globalThis.Animation,
+  };
+  class FakeElement {
+    marked = false;
+    setAttribute(name) {
+      if (name === "data-motion-seen-running") this.marked = true;
+    }
+  }
+  class FakeAnimation {
+    play() {}
+  }
+  const initial = new FakeElement();
+  const animated = new FakeElement();
+  const resumedElement = new FakeElement();
+  const animations = [{ playState: "running", effect: { target: initial } }];
+  const frames = [];
+  const cancelled = new Set();
+  let nextFrame = 0;
+  const fakeWindow = {
+    __motionWatchStop__: null,
+    requestAnimationFrame(callback) {
+      frames.push(callback);
+      nextFrame += 1;
+      return nextFrame;
+    },
+    cancelAnimationFrame(id) {
+      cancelled.add(id);
+    },
+  };
+  const fakeDocument = {
+    getAnimations: () => animations,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.window = fakeWindow;
+  globalThis.document = fakeDocument;
+  globalThis.Element = FakeElement;
+  globalThis.Animation = FakeAnimation;
+  try {
+    const fakePage = { evaluate: async (callback) => callback() };
+    const stop = await installAnimationWatch(fakePage);
+    assert.equal(initial.marked, true, "a running Element.animate loop at install is seen");
+    // A loop started by Element.animate() during the window.
+    animations.push({ playState: "running", effect: { target: animated } });
+    // A CSS animation resumed by animation-play-state.
+    const resumed = { playState: "paused", effect: { target: resumedElement } };
+    animations.push(resumed);
+    assert.equal(resumedElement.marked, false, "a paused CSS animation is not running yet");
+    resumed.playState = "running";
+    const frame = frames.shift();
+    assert.equal(typeof frame, "function", "the watch scheduled a frame");
+    frame();
+    assert.equal(animated.marked, true, "an Element.animate loop started in the window is seen");
+    assert.equal(resumedElement.marked, true, "a CSS animation-play-state resume is seen");
+    await stop();
+    assert.ok(cancelled.size > 0, "stopping cancels the frame loop");
+  } finally {
+    if (saved.window === undefined) delete globalThis.window; else globalThis.window = saved.window;
+    if (saved.document === undefined) delete globalThis.document; else globalThis.document = saved.document;
+    if (saved.Element === undefined) delete globalThis.Element; else globalThis.Element = saved.Element;
+    if (saved.Animation === undefined) delete globalThis.Animation; else globalThis.Animation = saved.Animation;
+  }
+}
+
+async function selfTest() {
   const checks = [
     ["compositing grade", selfTestCompositingGrade],
     ["presented frame drops", selfTestPresentedFrameDrops],
+    ["animation watch", selfTestAnimationWatch],
   ];
   for (const [label, check] of checks) {
-    check();
+    await check();
     process.stdout.write(`ok  ${label}\n`);
   }
   process.stdout.write(`${checks.length} self-test(s) passed\n`);
@@ -1762,6 +1845,6 @@ async function main() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  if (process.argv.includes("--self-test")) selfTest();
+  if (process.argv.includes("--self-test")) await selfTest();
   else await main();
 }
