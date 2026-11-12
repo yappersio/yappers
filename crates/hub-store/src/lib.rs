@@ -287,10 +287,9 @@ pub use message_archive::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
     ArchivedMessageBody, ArchivedReaction, AttachmentIndexBackfill, CopiedArchiveMessage,
     DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, DmSiblingCarrierSubject,
-    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE,
-    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
+    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
+    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     PendingArchiveCleanupProgress,
 };
 pub use mirror_bookkeeping::{

@@ -26,7 +26,8 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
     assert_eq!(app.store().local_sources().head(d2_source).unwrap(), None);
     let pending_before = pending_identity_set(&app);
     let archive_before = archive_identity_set(&app, account_id, peer_account_id);
-    let text = b"queued before later retry proof failure";
+    let text = "queued before later retry proof failure";
+    let payload = DirectMessage::encode_text(text, None).unwrap();
 
     let delivery: hub_store::OutboxDelivery = app
         .friend_packet_authoring()
@@ -34,8 +35,9 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
             Arc::clone(&device_d2),
             authority.clone(),
             peer_account_id,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            text,
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &payload,
             3_400,
             &mut PatternEntropy(182),
         )
@@ -56,7 +58,7 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
             &delivery.envelope,
         )
         .unwrap(),
-        text
+        payload
     );
     let mut expected_pending = pending_before.clone();
     assert!(expected_pending.insert((
@@ -91,7 +93,7 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
         .iter()
         .find(|message| message.delivery_id == delivery.envelope.delivery_id)
         .unwrap();
-    assert_eq!(queued_message.text.as_bytes(), text);
+    assert_eq!(queued_message.text, text);
     assert_eq!(queued_message.direction, LocalMessageDirection::Outgoing);
 
     let prepared = owner
@@ -189,7 +191,7 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
         .iter()
         .find(|message| message.delivery_id == delivery.envelope.delivery_id)
         .unwrap();
-    assert_eq!(reopened_message.text.as_bytes(), text);
+    assert_eq!(reopened_message.text, text);
     assert_eq!(reopened_message.packet_id, delivery.envelope.packet_id);
     assert_eq!(reopened_message.direction, LocalMessageDirection::Outgoing);
 }
@@ -214,8 +216,13 @@ async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_err
                 .current_manifest_authority(route_fixture.local_account_id())
                 .unwrap(),
             route_fixture.peer_account_id(),
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"current authority without route card",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "current authority without route card",
+                None,
+            )
+            .unwrap(),
             3_500,
             &mut PatternEntropy(191),
         )
@@ -269,8 +276,13 @@ async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_err
                 .current_manifest_authority(entropy_fixture.local_account_id())
                 .unwrap(),
             entropy_fixture.peer_account_id(),
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"entropy precommit failure",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "entropy precommit failure",
+                None,
+            )
+            .unwrap(),
             3_600,
             &mut entropy,
         )

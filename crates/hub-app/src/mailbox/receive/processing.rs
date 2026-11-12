@@ -230,8 +230,7 @@ pub(crate) fn classify_packet(packet: &PacketEnvelope) -> MailboxResult<ReceiveC
     )
     .map_err(|_| MailboxError::InvalidInput("retired or invalid packet content"))?
     {
-        Content::TextPlain
-        | Content::DirectMessageReply
+        Content::DirectMessage
         | Content::DirectMessageAttachments
         | Content::DirectMessageEdit
         | Content::DirectMessageDelete

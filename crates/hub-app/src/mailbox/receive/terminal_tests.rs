@@ -16,8 +16,8 @@ fn quarantined(error: MailboxError) {
         &f,
         1,
         101,
-        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"terminal evidence",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("terminal evidence", None).unwrap(),
     )
     .remove(0);
     let source = Fixture::stores()[0];
@@ -98,8 +98,8 @@ async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_do
         &f,
         1,
         102,
-        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"removed contact",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("removed contact", None).unwrap(),
     );
     let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
     let mut receiver = RepositoryFetchReceiver::new(

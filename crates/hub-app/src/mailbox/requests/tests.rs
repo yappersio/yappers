@@ -296,12 +296,9 @@ async fn first_contact_installs_a_root_free_ticket_then_an_offline_reply_reaches
     assert_eq!(history.messages.len(), 1);
     assert_eq!(history.messages[0].delivery_id(), delivery);
     assert_eq!(
-        hub_crypto::open_local_message(
-            &device,
-            &history.messages[0].binding(&device).unwrap(),
-            history.messages[0].sealed()
-        )
-        .unwrap(),
+        crate::message_history::open_archived(&device, &history.messages[0])
+            .unwrap()
+            .text,
         reply::MESSAGE
     );
     assert_eq!(

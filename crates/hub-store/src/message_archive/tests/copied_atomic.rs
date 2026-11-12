@@ -8,7 +8,7 @@ use hub_core::{
     wire::ActivityDirection,
 };
 
-fn copied(account: AccountId, peer: AccountId) -> CopiedArchiveMessage<'static> {
+fn copied(account: AccountId, peer: AccountId, body: &[u8]) -> CopiedArchiveMessage<'_> {
     let _ = account;
     CopiedArchiveMessage {
         sibling_device_id: DeviceId::from_bytes([99; 32]),
@@ -18,8 +18,8 @@ fn copied(account: AccountId, peer: AccountId) -> CopiedArchiveMessage<'static> 
         delivery_id: DeliveryId::from_bytes([31; 16]),
         packet_id: PacketId::from_bytes([31; 32]),
         created_at_ms: 1000,
-        content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-        body: b"atomic sibling body",
+        content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        body,
     }
 }
 fn edit() -> DmHistoryEdit {
@@ -43,7 +43,8 @@ fn copied_message_rolls_back_with_caller_and_live_retry_deduplicates() {
     let device = test_device(31);
     let account = test_account(31);
     let peer = test_account(32);
-    let copied = copied(account, peer);
+    let body = text_body("atomic sibling body");
+    let copied = copied(account, peer, &body);
     let prepared = admission::prepare_copied_message(
         &store,
         &device,
@@ -99,7 +100,7 @@ fn copied_edit_compares_replay_rows_before_shared_writer_effect() {
         .admit_copied(
             &device,
             account,
-            copied(account, peer),
+            copied(account, peer, &text_body("atomic sibling body")),
             3000,
             &mut TestEntropy(41),
         )

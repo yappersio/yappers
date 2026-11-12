@@ -43,8 +43,8 @@ use super::{
         record_key,
     },
     model::{
-        ArchivedEdit, ArchivedMessage, EDIT_BINDING_SEQ,
-        MessageArchiveRepository, MessageArchiveStoreError,
+        ArchivedEdit, ArchivedMessage, EDIT_BINDING_SEQ, MessageArchiveRepository,
+        MessageArchiveStoreError,
     },
     usage::{
         load_conversation_usage_in_write, load_global_usage_in_write, metadata_from_record,

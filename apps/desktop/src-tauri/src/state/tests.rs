@@ -4353,8 +4353,9 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             std::time::Duration::from_secs(2),
             state_a.send_packet(
                 account_b_id.clone(),
-                "text/plain; charset=utf-8".to_owned(),
-                b"hello from desktop A".to_vec(),
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                hub_core::direct_message::DirectMessage::encode_text("hello from desktop A", None)
+                    .unwrap(),
             ),
         )
         .await
@@ -4412,7 +4413,10 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             .unwrap();
         assert_eq!(sent["direction"], "outgoing");
         assert_eq!(sent["state"], "received");
-        assert_eq!(sent["contentType"], "text/plain; charset=utf-8");
+        assert_eq!(
+            sent["contentType"],
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE
+        );
         assert!(sent.get("payload").is_none());
         assert!(sent.get("ciphertext").is_none());
 

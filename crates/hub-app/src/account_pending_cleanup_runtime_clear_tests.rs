@@ -1,7 +1,7 @@
 use super::*;
 use hub_core::ids::{DeliveryId, DeviceId, PacketId};
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
-use hub_store::{CopiedArchiveMessage, MESSAGE_ARCHIVE_CONTENT_TYPE};
+use hub_store::CopiedArchiveMessage;
 
 #[tokio::test]
 async fn startup_finishes_a_local_clear_interrupted_between_batches() {
@@ -28,8 +28,9 @@ async fn startup_finishes_a_local_clear_interrupted_between_batches() {
                     delivery_id: DeliveryId::from_bytes(id),
                     packet_id: PacketId::from_bytes(packet),
                     created_at_ms: 1000 + index,
-                    content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                    body: b"restart",
+                    content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &hub_core::direct_message::DirectMessage::encode_text("restart", None)
+                        .unwrap(),
                 },
                 2000,
                 &mut OsEntropy,

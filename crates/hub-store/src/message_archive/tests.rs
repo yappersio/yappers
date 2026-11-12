@@ -9,12 +9,12 @@ use std::fs;
 
 use hub_core::{
     bounded::BoundedVec,
-    codec::encode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     content::ContentFileName,
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage,
         DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageContentKey, DirectMessageReply, DirectMessageText,
+        DirectMessageContentKey, DirectMessageText,
     },
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, EncryptionKeyId,
@@ -39,10 +39,7 @@ use crate::{Store, schema};
 use super::{
     insert_in_write,
     keys::record_key,
-    model::{
-        ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome,
-        MessageArchiveStoreError,
-    },
+    model::{ArchivedMessageBody, MessageArchiveInsertOutcome, MessageArchiveStoreError},
 };
 
 #[test]
@@ -62,7 +59,7 @@ fn message_archive_roundtrip_and_restart_audit() {
             account,
             LocalMessageDirection::Outgoing,
             &outgoing,
-            b"hello out",
+            &text_body("hello out"),
             1_000
         )
         .unwrap(),
@@ -75,7 +72,7 @@ fn message_archive_roundtrip_and_restart_audit() {
             account,
             LocalMessageDirection::Incoming,
             &incoming,
-            b"hello in",
+            &text_body("hello in"),
             1_001
         )
         .unwrap(),
@@ -122,7 +119,7 @@ fn message_archive_plaintext_is_absent_from_database_bytes() {
     let device = test_device(3);
     let account = test_account(3);
     let peer = test_account(4);
-    let plaintext = b"archive plaintext sentinel 7f3d20c1";
+    let sentinel = b"archive plaintext sentinel 7f3d20c1";
     let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 3);
     insert(
         &store,
@@ -130,7 +127,7 @@ fn message_archive_plaintext_is_absent_from_database_bytes() {
         account,
         LocalMessageDirection::Outgoing,
         &packet,
-        plaintext,
+        &text_body(std::str::from_utf8(sentinel).unwrap()),
         2_000,
     )
     .unwrap();
@@ -140,8 +137,8 @@ fn message_archive_plaintext_is_absent_from_database_bytes() {
     let bytes = fs::read(database_path).unwrap();
     assert!(
         !bytes
-            .windows(plaintext.len())
-            .any(|window| window == plaintext)
+            .windows(sentinel.len())
+            .any(|window| window == sentinel)
     );
 }
 
@@ -164,7 +161,7 @@ fn message_archive_rejects_wrong_carrier_content_and_device() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"body",
+            &text_body("body"),
             3_000
         ),
         Err(MessageArchiveStoreError::InvalidEnvelope)
@@ -180,7 +177,7 @@ fn message_archive_rejects_wrong_carrier_content_and_device() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"body",
+            &text_body("body"),
             3_001
         ),
         Err(MessageArchiveStoreError::InvalidEnvelope)
@@ -196,7 +193,7 @@ fn message_archive_rejects_wrong_carrier_content_and_device() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"body",
+            &text_body("body"),
             3_002
         ),
         Err(MessageArchiveStoreError::InvalidEnvelope)
@@ -210,7 +207,7 @@ fn message_archive_rejects_wrong_carrier_content_and_device() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"body",
+            &text_body("body"),
             3_003
         ),
         Err(MessageArchiveStoreError::WrongDevice)
@@ -233,7 +230,7 @@ fn message_archive_deduplicates_exactly_and_conflicts_fail_closed() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"same",
+            &text_body("same"),
             4_000
         )
         .unwrap(),
@@ -246,7 +243,7 @@ fn message_archive_deduplicates_exactly_and_conflicts_fail_closed() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"same",
+            &text_body("same"),
             4_100
         )
         .unwrap(),
@@ -259,7 +256,7 @@ fn message_archive_deduplicates_exactly_and_conflicts_fail_closed() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"different",
+            &text_body("different"),
             4_100
         ),
         Err(MessageArchiveStoreError::DeliveryConflict)
@@ -296,7 +293,7 @@ fn message_archive_clear_preserves_unrelated_conversations() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"kept sealed",
+            &text_body("kept sealed"),
             3_000 + u64::from(marker),
         )
         .unwrap();
@@ -356,7 +353,7 @@ fn message_archive_read_cursor_is_incoming_and_monotonic() {
             account,
             LocalMessageDirection::Incoming,
             &packet,
-            b"incoming",
+            &text_body("incoming"),
             4_000 + u64::from(marker),
         )
         .unwrap();
@@ -391,7 +388,7 @@ fn message_archive_read_cursor_is_incoming_and_monotonic() {
         account,
         LocalMessageDirection::Outgoing,
         &outgoing,
-        b"outgoing",
+        &text_body("outgoing"),
         4_100,
     )
     .unwrap();
@@ -418,11 +415,11 @@ fn message_archive_keeps_a_reply_target_beside_plain_records() {
         account,
         LocalMessageDirection::Incoming,
         &original,
-        b"lunch?",
+        &text_body("lunch?"),
         5_000,
     )
     .unwrap();
-    let reply = reply_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 22);
+    let reply = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 22);
     let body = reply_body(original.delivery_id, "on my way");
     assert_eq!(
         insert(
@@ -485,7 +482,7 @@ fn message_archive_refuses_malformed_or_conflicting_replies() {
     let device = test_device(23);
     let account = test_account(23);
     let peer = test_account(24);
-    let reply = reply_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 23);
+    let reply = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 23);
     let insert_reply = |plaintext: &[u8]| {
         insert(
             &store,
@@ -544,7 +541,7 @@ fn message_archive_pages_around_a_delivery() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"message",
+            &text_body("message"),
             7_000 + u64::from(marker),
         )
         .unwrap();
@@ -563,7 +560,7 @@ fn message_archive_pages_around_a_delivery() {
         account,
         LocalMessageDirection::Outgoing,
         &elsewhere,
-        b"elsewhere",
+        &text_body("elsewhere"),
         7_100,
     )
     .unwrap();
@@ -766,23 +763,14 @@ fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec
     .unwrap()
 }
 
-fn reply_envelope(
-    device: &DeviceKeyBundle,
-    account_id: AccountId,
-    peer_account_id: AccountId,
-    direction: LocalMessageDirection,
-    marker: u8,
-) -> PacketEnvelope {
-    let mut reply = envelope(device, account_id, peer_account_id, direction, marker);
-    reply.content_type = ContentType::new(DIRECT_MESSAGE_REPLY_CONTENT_TYPE.to_owned()).unwrap();
-    refresh_packet_id(&mut reply);
-    reply
+fn text_body(text: &str) -> Vec<u8> {
+    DirectMessage::encode_text(text, None).unwrap()
 }
 
 fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
-    unchecked_plaintext(&DirectMessageReply {
+    unchecked_plaintext(&DirectMessage {
         version: WireVersion::new(),
-        reply_to,
+        reply_to: Some(reply_to),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
     })
@@ -814,7 +802,12 @@ fn insert(
 }
 
 fn open(device: &DeviceKeyBundle, message: &super::ArchivedMessage) -> String {
-    open_local_message(device, &message.binding(device).unwrap(), message.sealed()).unwrap()
+    let body = open_local_message_body(device, &message.binding(device).unwrap(), message.sealed())
+        .unwrap();
+    decode_canonical_body::<DirectMessage>(&body)
+        .unwrap()
+        .text
+        .into_inner()
 }
 
 fn test_device(marker: u8) -> DeviceKeyBundle {
@@ -872,7 +865,7 @@ fn envelope(
         sender_manifest_id: ManifestId::from_bytes([0x73; 32]),
         recipient_manifest_id: ManifestId::from_bytes([0x74; 32]),
         kind: PacketKind::GENERIC,
-        content_type: ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+        content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
         schema_version: 1,
         payload_class: PayloadClass::INLINE,
         key_wrap_suite: KeyWrapSuite::new(),

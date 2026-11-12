@@ -17,7 +17,7 @@ fn cold_account_scan_is_bounded_isolated_incremental_and_preserves_sealed_rows_o
             own,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"cold source",
+            &text_body("cold source"),
             1_000 + u64::from(marker),
         )
         .unwrap();
@@ -36,7 +36,7 @@ fn cold_account_scan_is_bounded_isolated_incremental_and_preserves_sealed_rows_o
         other,
         LocalMessageDirection::Outgoing,
         &foreign,
-        b"different account",
+        &text_body("different account"),
         1_009,
     )
     .unwrap();
@@ -66,7 +66,7 @@ fn cold_account_scan_is_bounded_isolated_incremental_and_preserves_sealed_rows_o
         own,
         LocalMessageDirection::Outgoing,
         &tail,
-        b"incremental tail",
+        &text_body("incremental tail"),
         1_010,
     )
     .unwrap();

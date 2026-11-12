@@ -64,8 +64,7 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
     match content {
         Ok(SupportedFriendPacketContent::Unknown) => Ok(()),
         Ok(
-            known @ (SupportedFriendPacketContent::TextPlain
-            | SupportedFriendPacketContent::DirectMessageReply
+            known @ (SupportedFriendPacketContent::DirectMessage
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageDelete

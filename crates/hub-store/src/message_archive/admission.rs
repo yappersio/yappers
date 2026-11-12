@@ -14,10 +14,10 @@ pub(super) const MAX_COPIED_PREPARED_ATTEMPTS: usize = 8;
 use hub_core::{
     codec::decode_canonical_body,
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageAttachments, DirectMessageDelete,
-        DirectMessageEdit, DirectMessageReaction, DirectMessageReply,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachments,
+        DirectMessageDelete, DirectMessageEdit, DirectMessageReaction,
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -25,8 +25,7 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
-    MAX_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, open_local_message_body,
-    seal_local_message, seal_local_message_body,
+    MAX_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message_body, seal_local_message_body,
 };
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -46,8 +45,8 @@ use super::{
     },
     model::{
         ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, GlobalUsage,
-        MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome, MessageArchiveStoreError,
-        PreparedMessageArchiveInsert, PreparedRecord,
+        MessageArchiveInsertOutcome, MessageArchiveStoreError, PreparedMessageArchiveInsert,
+        PreparedRecord,
     },
     usage::{
         load_conversation_usage_in_write, load_global_usage_in_read, load_global_usage_in_write,
@@ -750,13 +749,11 @@ pub(crate) fn insert_in_write(
 }
 
 /// What one archived DM keeps of its packet's plaintext (test round 1, T20):
-/// what it seals, and the delivery it answers. A plain DM seals its whole
-/// plaintext as text; a reply seals the text inside its
-/// [`DirectMessageReply`], whose target the record keeps beside the sealed
-/// text. A DM that carries files (test round 1, T29h) seals its whole
-/// canonical [`DirectMessageAttachments`] as a body, and the record keeps its
-/// reply target beside it too; its files go to the audience index
-/// (R-FRIEND-3).
+/// the whole canonical body it seals, extension region included, and the
+/// delivery it answers, which the record keeps beside the sealed body. A DM
+/// with text seals its [`DirectMessage`]; one that carries files (test round
+/// 1, T29h) its [`DirectMessageAttachments`], whose files also go to the
+/// audience index (R-FRIEND-3).
 struct ArchiveBody<'plaintext> {
     sealed: Cow<'plaintext, [u8]>,
     reply_to: Option<DeliveryId>,
@@ -765,36 +762,18 @@ struct ArchiveBody<'plaintext> {
 }
 
 impl ArchiveBody<'_> {
-    fn validate_content(&self) -> Result<(), MessageArchiveStoreError> {
-        let text = match self.kind {
-            ArchivedMessageBody::Text => std::str::from_utf8(&self.sealed)
-                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?
-                .to_owned(),
-            ArchivedMessageBody::Attachments => {
-                decode_canonical_body::<DirectMessageAttachments>(&self.sealed)
-                    .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?
-                    .text
-                    .into_inner()
-            }
-        };
-        hub_core::bounded::check_characters(&text, hub_core::limits::MESSAGE_TEXT_CHARS)
-            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)
-    }
-
     fn seal(
         &self,
         device: &DeviceKeyBundle,
         binding: &LocalMessageBinding,
         entropy: &mut impl EntropySource,
     ) -> Result<SealedLocalMessage, MessageArchiveStoreError> {
-        Ok(match self.kind {
-            ArchivedMessageBody::Text => {
-                seal_local_message(device, binding, &self.sealed, entropy)?
-            }
-            ArchivedMessageBody::Attachments => {
-                seal_local_message_body(device, binding, &self.sealed, entropy)?
-            }
-        })
+        Ok(seal_local_message_body(
+            device,
+            binding,
+            &self.sealed,
+            entropy,
+        )?)
     }
 
     /// Whether `existing`, archived under the same delivery, holds exactly
@@ -808,14 +787,7 @@ impl ArchiveBody<'_> {
             return Ok(false);
         }
         let binding = existing.binding(device)?;
-        let opened = match self.kind {
-            ArchivedMessageBody::Text => {
-                open_local_message(device, &binding, &existing.sealed)?.into_bytes()
-            }
-            ArchivedMessageBody::Attachments => {
-                open_local_message_body(device, &binding, &existing.sealed)?
-            }
-        };
+        let opened = open_local_message_body(device, &binding, &existing.sealed)?;
         Ok(opened.as_slice() == &*self.sealed)
     }
 }
@@ -889,22 +861,17 @@ fn archive_body<'plaintext>(
     delivery_id: DeliveryId,
     plaintext: &'plaintext [u8],
 ) -> Result<ArchiveBody<'plaintext>, MessageArchiveStoreError> {
+    // Each body's own shape check holds its text to the character limit.
     let body = match content_type {
-        MESSAGE_ARCHIVE_CONTENT_TYPE => ArchiveBody {
-            sealed: Cow::Borrowed(plaintext),
-            reply_to: None,
-            kind: ArchivedMessageBody::Text,
-            attachments: Vec::new(),
-        },
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE => {
-            let reply = decode_canonical_body::<DirectMessageReply>(plaintext)
+        DIRECT_MESSAGE_CONTENT_TYPE => {
+            let message = decode_canonical_body::<DirectMessage>(plaintext)
                 .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
-            if reply.reply_to == delivery_id {
+            if message.reply_to == Some(delivery_id) {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
             ArchiveBody {
-                sealed: Cow::Owned(reply.text.into_inner().into_bytes()),
-                reply_to: Some(reply.reply_to),
+                sealed: Cow::Borrowed(plaintext),
+                reply_to: message.reply_to,
                 kind: ArchivedMessageBody::Text,
                 attachments: Vec::new(),
             }
@@ -924,12 +891,9 @@ fn archive_body<'plaintext>(
         }
         _ => return Err(MessageArchiveStoreError::InvalidEnvelope),
     };
-    if body.sealed.len() > MAX_LOCAL_MESSAGE_BYTES
-        || (body.kind == ArchivedMessageBody::Text && std::str::from_utf8(&body.sealed).is_err())
-    {
+    if body.sealed.len() > MAX_LOCAL_MESSAGE_BYTES {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
     }
-    body.validate_content()?;
     Ok(body)
 }
 

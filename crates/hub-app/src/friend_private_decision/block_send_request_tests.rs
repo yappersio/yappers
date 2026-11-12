@@ -41,7 +41,8 @@ fn text_deliveries_to(local: &LocalAccount, peer: AccountId) -> usize {
         .iter()
         .filter(|delivery| {
             delivery.envelope.to_account == peer
-                && delivery.envelope.content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE
+                && delivery.envelope.content_type.as_str()
+                    == hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE
         })
         .count()
 }
@@ -195,8 +196,8 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
         &alice.device,
         alice.account_id,
         bob.account_id,
-        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        b"revoked",
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text("revoked", None).unwrap(),
         2_100,
         request_id,
     );
@@ -210,8 +211,8 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
         &alice.device,
         alice.account_id,
         bob.account_id,
-        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        b"revoked",
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text("revoked", None).unwrap(),
         2_200,
         request_id,
     );
@@ -278,8 +279,8 @@ async fn a_send_request_retries_view_invalidation_only_once() {
         &alice.device,
         alice.account_id,
         bob.account_id,
-        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        b"twice refused",
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text("twice refused", None).unwrap(),
         2_100,
         request_id,
     );
@@ -340,8 +341,8 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
         &alice.device,
         alice.account_id,
         bob.account_id,
-        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        b"after preflight",
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text("after preflight", None).unwrap(),
         2_100,
         request_id,
     )
@@ -377,8 +378,8 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
         &alice.device,
         alice.account_id,
         bob.account_id,
-        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        b"after preflight",
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text("after preflight", None).unwrap(),
         2_200,
         request_id,
     )
@@ -429,8 +430,10 @@ async fn a_send_holding_the_desktop_lock_never_waits_for_the_account_view() {
                 &alice.device,
                 alice.account_id,
                 bob.account_id,
-                ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-                b"under the lock",
+                ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                    .unwrap(),
+                &hub_core::direct_message::DirectMessage::encode_text("under the lock", None)
+                    .unwrap(),
                 at_ms,
                 request_id,
             )
@@ -551,8 +554,9 @@ async fn a_send_request_racing_a_block_or_unfriend_never_uses_stale_authorizatio
             &alice.device,
             alice.account_id,
             bob.account_id,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"refused",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("refused", None).unwrap(),
             2_100,
             request_id,
         );
@@ -618,14 +622,15 @@ async fn a_dm_for_a_send_request_is_queued_once_and_a_retry_answers_with_it() {
             .unwrap(),
         PendingSendPut::Added
     );
-    let text = ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap();
+    let text =
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap();
     let first = enqueue_friend_packet_completing_send(
         &alice.app,
         &alice.device,
         alice.account_id,
         bob.account_id,
         text.clone(),
-        b"hello bob",
+        &hub_core::direct_message::DirectMessage::encode_text("hello bob", None).unwrap(),
         2_100,
         request_id,
     )
@@ -639,7 +644,7 @@ async fn a_dm_for_a_send_request_is_queued_once_and_a_retry_answers_with_it() {
         alice.account_id,
         bob.account_id,
         text.clone(),
-        b"hello bob",
+        &hub_core::direct_message::DirectMessage::encode_text("hello bob", None).unwrap(),
         2_200,
         request_id,
     )
@@ -666,7 +671,7 @@ async fn a_dm_for_a_send_request_is_queued_once_and_a_retry_answers_with_it() {
         alice.account_id,
         AccountId::from_bytes([0x77; 32]),
         text,
-        b"hello bob",
+        &hub_core::direct_message::DirectMessage::encode_text("hello bob", None).unwrap(),
         2_400,
         request_id,
     );

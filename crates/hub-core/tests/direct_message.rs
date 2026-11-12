@@ -9,7 +9,7 @@ use hub_core::{
 };
 
 fn vector(name: &str) -> Vec<u8> {
-    let hex = include_str!("../../../testdata/wire-v1/direct-message-reply-vectors.txt")
+    let hex = include_str!("../../../testdata/wire-v1/direct-message-vectors.txt")
         .lines()
         .find_map(|line| {
             line.strip_prefix(name)
@@ -22,59 +22,88 @@ fn vector(name: &str) -> Vec<u8> {
         .collect()
 }
 
-fn reply(target: u8, text: &str) -> DirectMessageReply {
-    DirectMessageReply {
+fn message(target: Option<u8>, text: &str) -> DirectMessage {
+    DirectMessage {
         version: WireVersion::new(),
-        reply_to: DeliveryId::from_bytes([target; 16]),
+        reply_to: target.map(|target| DeliveryId::from_bytes([target; 16])),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
     }
 }
 
+/// The golden vectors: a plain DM, a reply, the largest DM 4,000 characters
+/// make, and one carrying an ignorable field, which reads back and
+/// re-encodes byte for byte.
 #[test]
-fn reply_vectors_round_trip_at_the_character_and_byte_bounds() {
-    let maximum = reply(6, &"\u{1f980}".repeat(4_000));
+fn message_vectors_round_trip_at_the_character_and_byte_bounds() {
+    let maximum = message(Some(6), &"\u{1f980}".repeat(4_000));
+    let mut extension = message(None, "on my way");
+    extension.ext = postcard::from_bytes(&[3, 2, 1, 0xa5]).unwrap();
     for (name, value) in [
-        ("value", reply(5, "on my way")),
+        ("plain", message(None, "on my way")),
+        ("reply", message(Some(5), "on my way")),
         ("maximum", maximum.clone()),
+        ("extension", extension),
     ] {
         let encoded = encode_canonical_body(&value).unwrap();
-        assert_eq!(encoded, vector(&format!("reply.{name}")));
+        assert_eq!(encoded, vector(&format!("message.{name}")), "{name}");
         assert_eq!(
-            decode_canonical_body::<DirectMessageReply>(&encoded).unwrap(),
+            decode_canonical_body::<DirectMessage>(&encoded).unwrap(),
             value
         );
     }
-    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_REPLY_BYTES);
+    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_BYTES);
+    assert_eq!(
+        DirectMessage::encode_text("on my way", None).unwrap(),
+        vector("message.plain")
+    );
+    assert_eq!(
+        DirectMessage::encode_text("on my way", Some(DeliveryId::from_bytes([5; 16]))).unwrap(),
+        vector("message.reply")
+    );
 }
 
 #[test]
-fn reply_rejects_a_zero_target_and_an_empty_or_over_long_text() {
-    assert!(encode_canonical_body(&reply(0, "hello")).is_err());
-    let mut empty = reply(5, "hello");
-    empty.text = DirectMessageText::new(String::new()).unwrap();
-    assert!(encode_canonical_body(&empty).is_err());
+fn message_rejects_a_zero_target_and_an_empty_or_over_long_text() {
+    assert!(encode_canonical_body(&message(Some(0), "hello")).is_err());
+    assert!(DirectMessage::encode_text("", None).is_err());
+    assert!(DirectMessage::encode_text(&"d".repeat(4_001), None).is_err());
+    assert!(DirectMessage::encode_text(&"d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1), None).is_err());
     assert!(DirectMessageText::new("d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1)).is_err());
 }
 
 #[test]
-fn reply_rejects_unknown_version_and_noncanonical_or_truncated_encodings() {
-    let raw = vector("reply.value");
+fn message_rejects_unknown_version_critical_fields_and_noncanonical_or_truncated_encodings() {
+    let raw = vector("message.reply");
     let mut bad = raw.clone();
     bad[0] = 2;
-    assert!(decode_canonical_body::<DirectMessageReply>(&bad).is_err());
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     let mut bad = raw.clone();
     bad.push(0);
-    assert!(decode_canonical_body::<DirectMessageReply>(&bad).is_err());
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     let mut bad = raw.clone();
-    bad[1..17].fill(0);
-    assert!(decode_canonical_body::<DirectMessageReply>(&bad).is_err());
+    bad[2..18].fill(0);
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
+
+    // An `Option` tag other than 0 or 1 is no DM.
+    let mut bad = raw.clone();
+    bad[1] = 2;
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     for end in 0..raw.len() {
-        assert!(decode_canonical_body::<DirectMessageReply>(&raw[..end]).is_err());
+        assert!(decode_canonical_body::<DirectMessage>(&raw[..end]).is_err());
     }
+
+    // A critical (odd) field this build does not know makes the DM unknown.
+    let mut critical = vector("message.extension");
+    let field = critical.len() - 3;
+    critical[field] = 3;
+    assert!(matches!(
+        decode_canonical_body::<DirectMessage>(&critical),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
 }
 
 fn attachment(marker: u8) -> DirectMessageAttachment {

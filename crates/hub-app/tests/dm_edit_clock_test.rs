@@ -2,7 +2,6 @@
 //! Public current request, decision and packet authoring APIs; no sockets or services.
 use hub_core::{friend::FriendDisplayName, wire::ContentType};
 use hub_crypto::OsEntropy;
-use hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE;
 use std::sync::Arc;
 #[path = "support/request_admission.rs"]
 mod admission;
@@ -72,8 +71,9 @@ async fn a_visible_edit_can_be_replaced_after_correcting_a_fast_clock() {
             Arc::clone(&local.device),
             local.app.current_manifest_authority(account).unwrap(),
             friend,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"original",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("original", None).unwrap(),
             now + 2,
             &mut OsEntropy,
         )

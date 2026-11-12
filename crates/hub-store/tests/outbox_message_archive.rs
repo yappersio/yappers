@@ -2,6 +2,8 @@ mod support;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    codec::decode_canonical_body,
+    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
     dm_history::DmHistoryDelete,
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
@@ -11,7 +13,7 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection, open_local_message,
+    DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection, open_local_message_body,
 };
 use hub_store::{
     CopiedArchiveMessage, MessageArchiveInsertOutcome, MessageArchiveStoreError, OutboxAllocation,
@@ -19,7 +21,21 @@ use hub_store::{
 };
 use support::outbox::open_store_with_accepted_contact;
 
-const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
+const TEXT_CONTENT_TYPE: &str = DIRECT_MESSAGE_CONTENT_TYPE;
+
+fn text_body(text: &str) -> Vec<u8> {
+    DirectMessage::encode_text(text, None).unwrap()
+}
+
+/// The text of an archived DM, opened with `device`.
+fn opened_text(device: &DeviceKeyBundle, message: &hub_store::ArchivedMessage) -> String {
+    let body = open_local_message_body(device, &message.binding(device).unwrap(), message.sealed())
+        .unwrap();
+    decode_canonical_body::<DirectMessage>(&body)
+        .unwrap()
+        .text
+        .into_inner()
+}
 
 #[test]
 fn text_enqueue_archives_and_decrypts_message() {
@@ -28,7 +44,7 @@ fn text_enqueue_archives_and_decrypts_message() {
     let sender = sender(&device);
     let peer = account(2);
     let store = open_store_with_accepted_contact(directory.path(), sender.account_id, peer);
-    let plaintext = b"outgoing archive text";
+    let plaintext = text_body("outgoing archive text");
     let mut entropy = PatternEntropy::new(10);
 
     let queued = store
@@ -38,7 +54,7 @@ fn text_enqueue_archives_and_decrypts_message() {
             peer,
             &[],
             &device,
-            plaintext,
+            &plaintext,
             2_000,
             &mut entropy,
             |allocation, entropy| {
@@ -58,15 +74,7 @@ fn text_enqueue_archives_and_decrypts_message() {
     let message = &page.messages[0];
     assert_eq!(message.direction(), LocalMessageDirection::Outgoing);
     assert_eq!(message.delivery_id(), queued.envelope.delivery_id);
-    assert_eq!(
-        open_local_message(
-            &device,
-            &message.binding(&device).unwrap(),
-            message.sealed()
-        )
-        .unwrap(),
-        "outgoing archive text"
-    );
+    assert_eq!(opened_text(&device, message), "outgoing archive text");
 }
 
 #[test]
@@ -91,7 +99,7 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
                     packet_id: PacketId::from_bytes([92; 32]),
                     created_at_ms: u64::MAX,
                     content_type: TEXT_CONTENT_TYPE,
-                    body: b"future incoming",
+                    body: &text_body("future incoming"),
                 },
                 1_000,
                 &mut PatternEntropy::new(40),
@@ -115,7 +123,7 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
                 peer,
                 &[],
                 &device,
-                b"fresh native send",
+                &text_body("fresh native send"),
                 1_001 + index as u64,
                 &mut PatternEntropy::new(50 + index as u8 * 10),
                 |allocation, entropy| {
@@ -136,15 +144,7 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
             .unwrap();
         assert_eq!(message.direction(), LocalMessageDirection::Outgoing);
         assert_eq!(message.created_at_ms(), created_at_ms);
-        assert_eq!(
-            open_local_message(
-                &device,
-                &message.binding(&device).unwrap(),
-                message.sealed()
-            )
-            .unwrap(),
-            "fresh native send"
-        );
+        assert_eq!(opened_text(&device, &message), "fresh native send");
         let refreshed = store
             .outbox()
             .refresh_revision(
@@ -227,7 +227,7 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
             peer,
             &[],
             &device,
-            b"deleted native send",
+            &text_body("deleted native send"),
             1_011,
             &mut PatternEntropy::new(100),
             |allocation, entropy| {
