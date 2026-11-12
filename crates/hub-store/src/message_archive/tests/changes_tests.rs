@@ -195,7 +195,7 @@ fn receive(
         account,
         LocalMessageDirection::Incoming,
         &packet,
-        text.as_bytes(),
+        &text_body(text),
         20_000 + u64::from(marker),
     )
     .unwrap();

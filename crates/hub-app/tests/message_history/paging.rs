@@ -101,7 +101,7 @@ async fn page_around_holds_the_named_message_with_newer_ones_above_it() {
     for marker in 81..=85_u8 {
         let text = format!("m{marker}");
         fixture
-            .receive_incoming(text, marker, 2_000 + u64::from(marker))
+            .receive_incoming(&text, marker, 2_000 + u64::from(marker))
             .await;
     }
     let history = fixture.app.message_history();

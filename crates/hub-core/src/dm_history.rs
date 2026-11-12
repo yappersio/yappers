@@ -126,7 +126,7 @@ pub const DM_SIBLING_COPY_CONTENT_TYPE: &str = "application/vnd.hub.dm-sibling-c
 const DM_SIBLING_COPY_FRAMING_BYTES: usize = 64;
 
 /// One encoded [`DmSiblingCopy`]'s bound: its largest entry's payload, the framing, then the
-/// extension region. About 23 KiB, far under the inline payload.
+/// extension region. About 24 KiB, far under the inline payload.
 pub const DM_SIBLING_COPY_BODY_BYTES: usize =
     DM_HISTORY_ENTRY_PAYLOAD_BYTES + DM_SIBLING_COPY_FRAMING_BYTES + SMALL_EXTENSION_BYTES;
 

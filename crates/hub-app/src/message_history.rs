@@ -470,7 +470,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         target: DeliveryId,
         text: &str,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
-        let message = self.own_message(local_account, peer, target)?;
+        self.own_message(local_account, peer, target)?;
         if text.trim().is_empty() {
             return Err(MessageHistoryError::EmptyEdit);
         }
