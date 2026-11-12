@@ -704,8 +704,28 @@ fn pair(
 }
 
 use crate::relationship_test_support::{
-    accepted, account, direction, event_id, request_id, requested,
+    accepted, accepted_after, account, direction, event_id, removed, request_id, requested,
 };
+
+/// Finding #3: a removed friendship stays removed in the contact projection when the ex-friend
+/// signs a new acceptance of the old request on top of the removal.
+#[test]
+fn a_revived_acceptance_after_a_removal_projects_no_contact() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(local, peer, 1);
+    let acceptance = accepted(peer, local, &request, 2);
+    let removal = removed(local, peer, &acceptance, 3);
+    let revival = accepted_after(peer, local, &request, &[&removal], 4);
+    let pair = pair(
+        local,
+        peer,
+        vec![request, removal],
+        vec![acceptance, revival],
+    );
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert!(projection.contact().is_none());
+}
 
 #[test]
 fn an_outgoing_display_winner_cannot_hide_an_inbound_pending_slot() {

@@ -83,6 +83,21 @@ pub(crate) fn accepted(
     request: &TestEvent,
     marker: u8,
 ) -> TestEvent {
+    accepted_after(author, peer, request, &[], marker)
+}
+
+/// An acceptance of `request` that also names `seen` as causal parents.
+pub(crate) fn accepted_after(
+    author: AccountId,
+    peer: AccountId,
+    request: &TestEvent,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    let mut parents: Vec<_> = seen.iter().map(|event| event_id(event)).collect();
+    parents.push(event_id(request));
+    parents.sort_unstable();
+    parents.dedup();
     let selected = RelationshipContactAccepted {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -96,7 +111,7 @@ pub(crate) fn accepted(
         marker,
         RelationshipEventKind::CONTACT_ACCEPTED,
         encode_canonical_body(&selected).unwrap(),
-        vec![event_id(request)],
+        parents,
     )
 }
 
