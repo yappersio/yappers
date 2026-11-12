@@ -5,7 +5,9 @@
     inset-block-start: 0;
     inset-inline-start: 0;
     transform-origin: 0 0;
-    z-index: calc(var(--workspace-floating-layer, 30) - 1);
+    /* Above unfocused tiled frames (1/2), below a focused tiled window (24/25) and every
+       floating window (30+). A raised panel takes a layer above all floating windows. */
+    z-index: var(--workspace-call-layer, 20);
     box-sizing: border-box;
   }
   .workspace-call-panel[hidden] { display: none; }

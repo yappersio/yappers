@@ -65,6 +65,7 @@ export function WorkspaceRoute(props: Props) {
   const callKey = callOwner === null ? null
     : callOwner.kind === "dm" ? `dm:${callOwner.call.callId}` : `voice:${callOwner.channel.joinId}`;
   const callPanel = useCanvasCallPanel();
+  const [callPanelRaised, setCallPanelRaised] = useState(false);
   // The left column folds away for more room (#19, #110, #206); the choice belongs to this
   // Canvas in the account's layout document, and a Canvas with no panels never folds.
   const column = useColumnDrawer(workspace);
@@ -149,6 +150,8 @@ export function WorkspaceRoute(props: Props) {
     if (callKey === null) hideCanvasCallPanel();
     else showCanvasCallPanel();
   }, [callKey, ready, workspace.id]);
+  // A call or Canvas change starts the panel unraised; a window focus lowers it too.
+  useEffect(() => { setCallPanelRaised(false); }, [callKey, callPanel.hidden, workspace.id]);
   useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
@@ -178,6 +181,7 @@ export function WorkspaceRoute(props: Props) {
 
   const focusWindow = useCallback((id: string, moveFocus = false) => {
     if (!isCurrentOwner(owner)) return;
+    setCallPanelRaised(false);
     const current = activeWorkspace.current;
     if (!current.windows[id]) return;
     if (current.focusedId !== id) workspaceStore.updateWorkspace(current.id, value => value.focusedId === id ? value : ({ ...value, focusedId: id }));
@@ -191,6 +195,13 @@ export function WorkspaceRoute(props: Props) {
     if (workspace.focusedId && gestures.presentation.floating[workspace.focusedId]) ids.push(workspace.focusedId);
     return new Map(ids.map((id, index) => [id, 30 + index * 3]));
   }, [gestures.presentation.floating, workspace.focusedId]);
+  // A raised call panel goes one step above the highest floating window.
+  const callPanelAboveLayer = useMemo(() => {
+    let layer = 30;
+    for (const value of floatingLayers.values()) layer = Math.max(layer, value + 3);
+    return layer;
+  }, [floatingLayers]);
+  const raiseCallPanel = useCallback(() => setCallPanelRaised(true), []);
   useWorkspaceRectMotion({ stage, workspaceId: `${props.accountId}:${workspace.id}`, projection: gestures.projection, movingId: gestures.movingId,
     resizing: gestures.resizing, active: gestures.active, origins: origins.current.rects, pendingOrigin: pendingOrigin.current, stageKey: `${bounds.width}x${bounds.height}:${gap}` });
   const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
@@ -466,7 +477,8 @@ export function WorkspaceRoute(props: Props) {
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
         {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={showMembers} />; })}
         {ready && stageMeasured && callOwner !== null && !isMobileRuntime() && <WorkspaceCallPanel accountId={props.accountId}
-          bounds={bounds} hidden={callPanel.hidden} onHide={hideCanvasCallPanel} />}
+          bounds={bounds} hidden={callPanel.hidden} raised={callPanelRaised} aboveLayer={callPanelAboveLayer}
+          onRaise={raiseCallPanel} onHide={hideCanvasCallPanel} />}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}
         {!gestures.active && gestures.projection.splits.map(split => <button key={split.id} type="button" className={`workspace-separator is-${split.axis}`} role="separator" aria-label={split.axis === "x" ? text.resizeColumn : text.resizeRow} aria-orientation={split.axis === "x" ? "vertical" : "horizontal"} aria-valuenow={Math.round(split.ratio * 100)} aria-valuemin={Math.round(split.min / split.span * 100)} aria-valuemax={Math.round(split.max / split.span * 100)} style={split.axis === "x" ? { left: split.rect.x + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, top: split.rect.y, width: 10, height: split.rect.height } : { left: split.rect.x, top: split.rect.y + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, height: 10, width: split.rect.width }} onPointerDown={event => gestures.split(split, event)} onKeyDown={event => { if (event.key.startsWith("Arrow")) { event.preventDefault(); event.stopPropagation(); editSplit(split, event.key === "ArrowLeft" || event.key === "ArrowUp" ? -.05 : .05); } }} onContextMenu={event => { event.preventDefault(); setMenu({ split: split.id, anchor: event.currentTarget, position: { x: event.clientX, y: event.clientY } }); }} />)}

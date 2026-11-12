@@ -11,6 +11,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
@@ -34,6 +35,15 @@ import "./workspaceCallPanel.css";
 
 const MIN_WIDTH = 240;
 const MIN_HEIGHT = 160;
+
+/** One keyboard step for moving or resizing, the same 20 px the corner handles use. */
+function arrowStep(key: string): { x: number; y: number } | null {
+  if (!key.startsWith("Arrow")) return null;
+  return {
+    x: key === "ArrowLeft" ? -20 : key === "ArrowRight" ? 20 : 0,
+    y: key === "ArrowUp" ? -20 : key === "ArrowDown" ? 20 : 0,
+  };
+}
 
 function clampRect(rect: WorkspaceRect, bounds: WorkspaceRect): WorkspaceRect {
   const width = Math.max(Math.min(MIN_WIDTH, bounds.width), Math.min(rect.width, bounds.width));
@@ -75,10 +85,15 @@ interface Drag {
   frame: number;
 }
 
-export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
+export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLayer, onRaise, onHide }: {
   accountId: string;
   bounds: WorkspaceRect;
   hidden: boolean;
+  /** The reader pressed or focused the panel: it moves above every floating window. */
+  raised: boolean;
+  /** The layer a raised panel takes, one step above the highest floating window. */
+  aboveLayer: number;
+  onRaise(): void;
   onHide(): void;
 }) {
   const { locale, messages } = useI18n();
@@ -231,14 +246,24 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
 
   const title = model?.name ?? (scoped !== null ? messages.voice.panelLabel : messages.calls.panelLabel);
   const status = model?.status ?? "";
+  const layerStyle = raised ? { "--workspace-call-layer": aboveLayer } as CSSProperties : undefined;
   return <div ref={frame} className="workspace-call-panel" data-workspace-call-panel hidden={hidden}
-    style={{ width: rect.width, height: rect.height }}
-    onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}>
+    style={{ width: rect.width, height: rect.height, ...layerStyle }}
+    onPointerDownCapture={onRaise} onFocusCapture={onRaise}
+    onKeyDown={event => { event.stopPropagation(); }}>
     <div className="workspace-material is-floating" aria-hidden="true" />
     <section className="workspace-window is-floating" role="region" aria-label={title}
       data-workspace-call-window="">
-      <header className="workspace-window-header" data-workspace-grip="call-panel" tabIndex={-1}
-        aria-label={title} onPointerDown={event => begin("move", event)}>
+      <header className="workspace-window-header" data-workspace-grip="call-panel" tabIndex={0}
+        aria-label={title} onPointerDown={event => begin("move", event)}
+        onKeyDown={event => {
+          if (event.target !== event.currentTarget) return;
+          const delta = arrowStep(event.key);
+          if (delta === null) return;
+          event.preventDefault(); event.stopPropagation();
+          setRect(value => clampedFloatingRect({ ...value, x: value.x + delta.x, y: value.y + delta.y },
+            current.current.bounds));
+        }}>
         <PhoneCall aria-hidden="true" className="workspace-window-kind" size={14} />
         <div className="workspace-window-identity">
           <HubTooltip kind="truncation" label={title}><span className="workspace-window-title" data-type="panel-title" data-user-text="">{title}</span></HubTooltip>
@@ -258,10 +283,9 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
       className={`workspace-corner is-${corner} is-floating`} aria-label={text.resize}
       data-resize-axis="both" onPointerDown={event => begin("resize", event, corner)}
       onKeyDown={event => {
-        if (!event.key.startsWith("Arrow")) return;
-        event.preventDefault();
-        const delta = { x: event.key === "ArrowLeft" ? -20 : event.key === "ArrowRight" ? 20 : 0,
-          y: event.key === "ArrowUp" ? -20 : event.key === "ArrowDown" ? 20 : 0 };
+        const delta = arrowStep(event.key);
+        if (delta === null) return;
+        event.preventDefault(); event.stopPropagation();
         if (delta.x === 0 && delta.y === 0) return;
         setRect(value => resized(value, corner, delta.x, delta.y, current.current.bounds));
       }} />)}
