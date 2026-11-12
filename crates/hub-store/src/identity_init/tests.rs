@@ -207,6 +207,30 @@ fn corrupted_local_identity_marker_blocks_restart() {
     ));
 }
 
+/// A newer app's identity marker (a higher leading version) is good data: the open asks for an
+/// update and leaves the marker as it was.
+#[test]
+fn newer_local_identity_marker_asks_for_an_update_and_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let (identity, _) = identity(85);
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.install_initial_identity(&identity).unwrap();
+    }
+    let path = directory.path().join(marker::MARKER_FILE);
+    let mut encoded = std::fs::read(&path).unwrap();
+    // The postcard varint of version 3 is one byte right after the magic.
+    assert_eq!(encoded[8], 2);
+    encoded[8] = 3;
+    encoded.extend_from_slice(b"a newer field");
+    std::fs::write(&path, &encoded).unwrap();
+    for _ in 0..2 {
+        let error = Store::open(Some(directory.path())).err().unwrap();
+        assert!(matches!(error, StoreError::NeedsNewerApp(_)), "{error:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), encoded);
+    }
+}
+
 #[test]
 fn missing_local_identity_marker_blocks_account_access_and_reinitialization() {
     let directory = tempfile::tempdir().unwrap();

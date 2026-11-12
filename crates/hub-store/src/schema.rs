@@ -560,6 +560,8 @@ pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
+/// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.
+pub(crate) const MIN_READER_KEY: &str = "min_reader_level";
 
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_backup_friends");

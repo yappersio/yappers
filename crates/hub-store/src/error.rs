@@ -40,6 +40,11 @@ pub enum StoreError {
     UnsupportedSchema { found: u64, supported: u64 },
     #[error("Hub database schema metadata is missing")]
     MissingSchema,
+    /// Local data a newer app wrote in a format this build cannot read: the database stamped a
+    /// higher reader level, or a newer vault bundle or identity marker. Updating the app reads
+    /// it; the data is good and is never moved aside.
+    #[error("{0} was written by a newer app; update the app to open it")]
+    NeedsNewerApp(&'static str),
     #[error("Hub durable index is corrupt: {0}")]
     Corrupt(&'static str),
     /// A retained account body has future semantics; callers keep it read-only.
@@ -107,6 +112,8 @@ pub enum StoreFailureKind {
     Corrupt,
     /// The database was written by a build with another schema.
     Schema,
+    /// Good data a newer app wrote: only updating the app reads it.
+    NeedsNewerApp,
     /// Anything else.
     Other,
 }
@@ -135,6 +142,7 @@ impl StoreError {
                 _ => StoreFailureKind::Other,
             },
             Self::UnsupportedSchema { .. } | Self::MissingSchema => StoreFailureKind::Schema,
+            Self::NeedsNewerApp(_) => StoreFailureKind::NeedsNewerApp,
             Self::Corrupt(_)
             | Self::VaultCodec(_)
             | Self::VaultCorrupt { .. }
