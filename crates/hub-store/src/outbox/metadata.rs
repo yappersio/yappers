@@ -30,6 +30,7 @@ pub(super) fn encode_meta(meta: &DeliveryMeta) -> Result<Vec<u8>, OutboxStoreErr
         peer: meta.to_account,
         active_revision: meta.active_revision,
         created_at_ms: meta.created_at_ms,
+        queue_seq: meta.queue_seq,
         attempt_count: meta.attempt_count,
         next_retry_at_ms: meta.next_retry_at_ms,
         envelope_bytes: meta.envelope_bytes,
@@ -54,9 +55,12 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
             );
         }
     };
-    if body.device_generation == 0 || body.active_revision >= MAX_REVISIONS_PER_DELIVERY {
+    if body.device_generation == 0
+        || body.queue_seq == 0
+        || body.active_revision >= MAX_REVISIONS_PER_DELIVERY
+    {
         return Err(OutboxStoreError::Corrupt(
-            "outbox sender generation or active revision",
+            "outbox sender generation, queue sequence or active revision",
         ));
     }
     if body.envelope_bytes > MAX_PENDING_BYTES
@@ -84,6 +88,7 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
         to_account: body.peer,
         active_revision: body.active_revision,
         created_at_ms: body.created_at_ms,
+        queue_seq: body.queue_seq,
         attempt_count: body.attempt_count,
         next_retry_at_ms: body.next_retry_at_ms,
         envelope_bytes: body.envelope_bytes,

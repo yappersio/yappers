@@ -1,15 +1,16 @@
 //! The pending-route index (A-9, schema 87): one row per pending outbox
-//! delivery, keyed by its route and delivery id and holding its next retry
-//! time. A route's retry sweep ranges over its own rows instead of reading the
-//! whole outbox. A delivery's route never changes, so its meta alone names its
-//! row. A second index holds the same rows by sender and next retry time, for a
+//! delivery, keyed by its route, its queue sequence and its delivery id and
+//! holding its next retry time. A route's retry sweep ranges over its own rows
+//! instead of reading the whole outbox, in the order they were queued (schema
+//! 136: the random delivery id alone sent a burst out of order). A delivery's
+//! route and queue sequence never change, so its meta alone names its row. A second index holds the same rows by sender and next retry time, for a
 //! sender's earliest retry. Both are derived from the outbox rows: the deferred
 //! audit's repair rebuilds them from them.
 
 use super::*;
 use redb::ReadableTableMetadata;
 
-const PENDING_INDEX_KEY_BYTES: usize = 2 * AccountId::BYTE_LEN + DeliveryId::BYTE_LEN;
+const PENDING_INDEX_KEY_BYTES: usize = 2 * AccountId::BYTE_LEN + 8 + DeliveryId::BYTE_LEN;
 const PENDING_DUE_KEY_BYTES: usize = AccountId::BYTE_LEN + 8 + DeliveryId::BYTE_LEN;
 
 /// A pending delivery's row in the due index: its sender account, then its next retry time, so
@@ -113,35 +114,42 @@ impl OutboxRepository<'_> {
             .map_err(OutboxStoreError::from)
     }
 
-    /// One bounded page of a peer's pending deliveries, independent of retry deadlines/history.
+    /// One bounded page of a peer's pending deliveries in queue order, independent of retry
+    /// deadlines/history.
     pub fn pending_route_page(
         &self,
         local: AccountId,
         peer: AccountId,
-        after: Option<DeliveryId>,
+        after: Option<PendingRouteCursor>,
         limit: usize,
-    ) -> Result<(Vec<OutboxDelivery>, Option<DeliveryId>), OutboxStoreError> {
+    ) -> Result<(Vec<OutboxDelivery>, Option<PendingRouteCursor>), OutboxStoreError> {
         if limit == 0 || limit > 100 {
             return Err(OutboxStoreError::InvalidQueryLimit);
         }
         let (start, end) = pending_route_bounds(local, peer);
-        let after_key = after.map(|id| pending_index_key(local, peer, id));
+        // A cursor from another route cannot escape the requested prefix.
+        let after_key = after
+            .map(|cursor| cursor.0)
+            .filter(|key| *key >= start && *key <= end);
         let read = self.store.database().begin_read()?;
         let index = read.open_table(schema::OUTBOX_PENDING_ROUTES)?;
         use std::ops::Bound::{Excluded, Included};
         let lower = after_key
             .as_ref()
             .map_or(Included(start.as_slice()), |key| Excluded(key.as_slice()));
-        let mut ids = Vec::new();
+        let mut keys = Vec::new();
         for row in index
             .range::<&[u8]>((lower, Included(end.as_slice())))?
             .take(limit + 1)
         {
-            let (key, _) = row?;
-            ids.push(decode_pending_index_key(key.value())?.2);
+            keys.push(index_key(row?.0.value())?);
         }
-        let next = (ids.len() > limit).then(|| ids[limit - 1]);
-        ids.truncate(limit);
+        let next = (keys.len() > limit).then(|| PendingRouteCursor(keys[limit - 1]));
+        keys.truncate(limit);
+        let ids = keys
+            .iter()
+            .map(|key| decode_pending_index_key(key).map(|(_, _, id)| id))
+            .collect::<Result<Vec<_>, _>>()?;
         drop(index);
         drop(read);
         let mut deliveries = Vec::new();
@@ -193,11 +201,13 @@ impl OutboxRepository<'_> {
         let start = pending_index_key(
             local,
             AccountId::from_bytes([0; 32]),
+            0,
             DeliveryId::from_bytes([0; 16]),
         );
         let end = pending_index_key(
             local,
             AccountId::from_bytes([0xff; 32]),
+            u64::MAX,
             DeliveryId::from_bytes([0xff; 16]),
         );
         let read = self.store.database().begin_read()?;
@@ -223,8 +233,8 @@ impl OutboxRepository<'_> {
             };
             let (key, deadline) = row?;
             page.examined_rows += 1;
-            let (_, peer, delivery) = decode_pending_index_key(key.value())?;
-            after = Some(pending_index_key(local, peer, delivery));
+            let (_, peer, _) = decode_pending_index_key(key.value())?;
+            after = Some(index_key(key.value())?);
             if due_at.is_none_or(|now| deadline.value() <= now) {
                 page.peers.push(peer);
                 // The owner flushes this route, so skip its remaining rows without decoding them.
@@ -236,16 +246,30 @@ impl OutboxRepository<'_> {
     }
 }
 
+/// A pending delivery's row in the route index: its route, then its queue sequence, so a
+/// route's rows are in the order they were queued; the delivery id only makes the key unique.
 fn pending_index_key(
     from_account: AccountId,
     to_account: AccountId,
+    queue_seq: u64,
     delivery_id: DeliveryId,
 ) -> [u8; PENDING_INDEX_KEY_BYTES] {
     let mut key = [0_u8; PENDING_INDEX_KEY_BYTES];
     key[..32].copy_from_slice(from_account.as_bytes());
     key[32..64].copy_from_slice(to_account.as_bytes());
-    key[64..].copy_from_slice(delivery_id.as_bytes());
+    key[64..72].copy_from_slice(&queue_seq.to_be_bytes());
+    key[72..].copy_from_slice(delivery_id.as_bytes());
     key
+}
+
+/// The route index key of the delivery `meta` describes.
+fn meta_index_key(delivery_id: DeliveryId, meta: &DeliveryMeta) -> [u8; PENDING_INDEX_KEY_BYTES] {
+    pending_index_key(
+        meta.sender.account_id,
+        meta.to_account,
+        meta.queue_seq,
+        delivery_id,
+    )
 }
 
 /// The first and last possible keys of one route's rows.
@@ -254,24 +278,33 @@ pub(super) fn pending_route_bounds(
     to_account: AccountId,
 ) -> ([u8; PENDING_INDEX_KEY_BYTES], [u8; PENDING_INDEX_KEY_BYTES]) {
     (
-        pending_index_key(from_account, to_account, DeliveryId::from_bytes([0; 16])),
-        pending_index_key(from_account, to_account, DeliveryId::from_bytes([0xff; 16])),
+        pending_index_key(from_account, to_account, 0, DeliveryId::from_bytes([0; 16])),
+        pending_index_key(
+            from_account,
+            to_account,
+            u64::MAX,
+            DeliveryId::from_bytes([0xff; 16]),
+        ),
     )
+}
+
+/// A stored route index key, checked for its size.
+fn index_key(key: &[u8]) -> Result<[u8; PENDING_INDEX_KEY_BYTES], OutboxStoreError> {
+    key.try_into()
+        .map_err(|_| OutboxStoreError::Corrupt("outbox pending index key is invalid"))
 }
 
 /// The sender account, recipient account and delivery id of an index row.
 pub(super) fn decode_pending_index_key(
     key: &[u8],
 ) -> Result<(AccountId, AccountId, DeliveryId), OutboxStoreError> {
-    let key: &[u8; PENDING_INDEX_KEY_BYTES] = key
-        .try_into()
-        .map_err(|_| OutboxStoreError::Corrupt("outbox pending index key is invalid"))?;
+    let key = &index_key(key)?;
     let mut from_account = [0_u8; AccountId::BYTE_LEN];
     from_account.copy_from_slice(&key[..32]);
     let mut to_account = [0_u8; AccountId::BYTE_LEN];
     to_account.copy_from_slice(&key[32..64]);
     let mut delivery_id = [0_u8; DeliveryId::BYTE_LEN];
-    delivery_id.copy_from_slice(&key[64..]);
+    delivery_id.copy_from_slice(&key[72..]);
     Ok((
         AccountId::from_bytes(from_account),
         AccountId::from_bytes(to_account),
@@ -290,7 +323,7 @@ pub(super) fn reindex_pending_in_write(
     if meta.state != OutboxState::Pending {
         crate::pins::dm_cleanup::delivery_settled(write, meta.sender.account_id, delivery_id)?;
     }
-    let key = pending_index_key(meta.sender.account_id, meta.to_account, delivery_id);
+    let key = meta_index_key(delivery_id, meta);
     let mut index = write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
     let previous = if meta.state == OutboxState::Pending {
         index.insert(key.as_slice(), meta.next_retry_at_ms)?
@@ -376,8 +409,8 @@ fn fill_pending_index(write: &redb::WriteTransaction) -> Result<(), StoreError> 
             continue;
         };
         index.insert(key.as_slice(), next_retry_at_ms)?;
-        let delivery_id = DeliveryId::from_bytes(key[64..].try_into().expect("delivery id bytes"));
-        let from_account = AccountId::from_bytes(key[..32].try_into().expect("account id bytes"));
+        let (from_account, _, delivery_id) = decode_pending_index_key(&key)
+            .map_err(|_| StoreError::Corrupt("outbox pending index key is invalid"))?;
         due.insert(
             pending_due_key(from_account, next_retry_at_ms, delivery_id).as_slice(),
             next_retry_at_ms,
@@ -391,12 +424,8 @@ fn fill_pending_index(write: &redb::WriteTransaction) -> Result<(), StoreError> 
 fn decodable_pending_row(key: &[u8], value: &[u8]) -> Option<([u8; PENDING_INDEX_KEY_BYTES], u64)> {
     let delivery_id = DeliveryId::from_bytes(key.try_into().ok()?);
     let meta = decode_meta(value).ok()?;
-    (meta.state == OutboxState::Pending).then(|| {
-        (
-            pending_index_key(meta.sender.account_id, meta.to_account, delivery_id),
-            meta.next_retry_at_ms,
-        )
-    })
+    (meta.state == OutboxState::Pending)
+        .then(|| (meta_index_key(delivery_id, &meta), meta.next_retry_at_ms))
 }
 
 #[cfg(test)]
@@ -410,7 +439,7 @@ mod tests {
             for &(peer, number, deadline) in rows {
                 let mut id = [0; 16];
                 id[..2].copy_from_slice(&number.to_be_bytes());
-                let key = pending_index_key(local, peer, DeliveryId::from_bytes(id));
+                let key = pending_index_key(local, peer, 1, DeliveryId::from_bytes(id));
                 index.insert(key.as_slice(), deadline).unwrap();
             }
         }

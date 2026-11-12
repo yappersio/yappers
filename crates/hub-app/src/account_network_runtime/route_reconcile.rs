@@ -13,7 +13,7 @@ const MAX_RETIREMENT_HEADS: usize = 32;
 
 #[derive(Default)]
 struct RemovalScan {
-    after: Option<DeliveryId>,
+    after: Option<hub_store::PendingRouteCursor>,
     found: Option<DeliveryId>,
 }
 

@@ -9,7 +9,8 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
-pub const CURRENT_SCHEMA_VERSION: u64 = 135;
+/// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
+pub const CURRENT_SCHEMA_VERSION: u64 = 136;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;

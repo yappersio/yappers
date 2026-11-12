@@ -219,8 +219,9 @@ pub(crate) const OUTBOX_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
 // (the table's length) without reading the outbox.
 pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_terminal_index");
-// A-9 (schema 87): one row per pending outbox delivery, keyed by sender account, recipient account
-// and delivery id and holding its next retry time, so a route's retry sweep reads its own rows.
+// A-9 (schema 87; FIFO since 136): one row per pending outbox delivery, keyed by sender account,
+// recipient account, queue sequence and delivery id and holding its next retry time, so a route's
+// retry sweep reads its own rows in the order they were queued.
 pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
     TableDefinition::new("outbox_pending_routes");
 // The same pending deliveries by sender account and next retry time, so the earliest retry of a
