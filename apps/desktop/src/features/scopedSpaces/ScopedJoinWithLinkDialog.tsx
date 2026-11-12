@@ -306,6 +306,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
         setJoinFailure(null);
         if (scopedJoinPreviewIsFull(query.getSnapshot())) {
           setJoinFailure(text.spaceFull);
+          mobileHaptic("error");
           return;
         }
         if (answer?.status === "alreadyMember" && answer.spaceId !== null) {
@@ -323,6 +324,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
             setJoining(false);
             const message = text.errorMessage(commandErrorCode(error));
             setJoinFailure(message);
+            mobileHaptic("error");
             return;
           }
           if (!current()) { setJoining(false); return; }
