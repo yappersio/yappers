@@ -135,6 +135,25 @@ describe("scopedKeyPendingRunStarts", () => {
   it("is empty for no messages", () => {
     expect(scopedKeyPendingRunStarts([]).size).toBe(0);
   });
+
+  it("moves the run start to the next message when the first unlocks", () => {
+    expect([...scopedKeyPendingRunStarts([
+      locked("m3", BASE + 2 * MINUTE),
+      locked("m2", BASE + MINUTE),
+    ])]).toEqual(["m2"]);
+    // m2 unlocked (now available): the run now starts at m3.
+    expect([...scopedKeyPendingRunStarts([
+      locked("m3", BASE + 2 * MINUTE),
+      message("m2", PEER, BASE + MINUTE),
+    ])]).toEqual(["m3"]);
+  });
+
+  it("moves the run start back when an older page adds a locked message before it", () => {
+    const page = [locked("m2", BASE + MINUTE), locked("m1", BASE)];
+    expect([...scopedKeyPendingRunStarts(page)]).toEqual(["m1"]);
+    const withOlder = [locked("m2", BASE + MINUTE), locked("m1", BASE), locked("m0", BASE - MINUTE)];
+    expect([...scopedKeyPendingRunStarts(withOlder)]).toEqual(["m0"]);
+  });
 });
 
 describe("blocked authors' runs", () => {

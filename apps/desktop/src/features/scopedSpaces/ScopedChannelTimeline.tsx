@@ -302,6 +302,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       roles,
       spaceId,
       timeFormat,
+      keyPendingStarts,
     ],
   );
 
