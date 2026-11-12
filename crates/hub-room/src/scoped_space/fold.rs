@@ -1391,17 +1391,11 @@ impl ScopedSpaceState {
     /// (ADR 0055 plan slice S38), judged against the chain the fold knows:
     /// `account` owns the latest link the record had seen, or a later one
     /// that had not seen the record -- a record from a chain that never saw
-    /// a transfer to its subject meets the new owner all the same -- unless
-    /// the record is a denial by `denier` racing that link's handover: one
-    /// that had not seen the new owner's incarnation, signed no later than
-    /// it and not by the transfer's own author, races that incarnation as
-    /// it races any join (the subject model's `races_handover`).
-    fn owner_facing(
-        &self,
-        place: &ScopedSpacePlace,
-        account: AccountId,
-        denier: Option<AccountId>,
-    ) -> bool {
+    /// a transfer to its subject meets the new owner all the same (ADR 0055
+    /// owner decision 91). No denial races a handover: by causal facts a
+    /// lagging or backdated denial is one concurrent with it (security hunt
+    /// 2026-11-12, #2).
+    fn owner_facing(&self, place: &ScopedSpacePlace, account: AccountId) -> bool {
         let chain = self.ownership_chain(self.known_transfers());
         let seen = chain
             .iter()
@@ -1420,21 +1414,7 @@ impl ScopedSpaceState {
                         .place
                         .is_none_or(|link_place| !link_place.has_seen(place))
             })
-            .any(|(index, link)| {
-                let races = |denier: AccountId| {
-                    let (Some(membership), Some(transfer)) = (
-                        self.admitted.get(&link.membership_operation_id),
-                        self.admitted.get(&link.record),
-                    ) else {
-                        return false;
-                    };
-                    let membership = &membership.unsigned.id_body;
-                    denier != transfer.unsigned.id_body.author_account_id
-                        && !place.has_seen_operation(membership)
-                        && place.created_at_ms <= membership.created_at_ms
-                };
-                link.owner == account && (index == seen || !denier.is_some_and(races))
-            })
+            .any(|(_, link)| link.owner == account)
     }
 
     /// Whom the operation at `place` had seen own the Space (ADR 0055 plan
@@ -4069,15 +4049,17 @@ fn issuer_invites_at(
         .contains(RoomPermissions::INVITE)
 }
 
-/// Whether a join may found a membership despite earlier denials of the
-/// joining account (ADR 0055 owner decision 28). A join its denials' own
-/// authors had already admitted -- at or below every denial's cutoff for
-/// its chain -- stands, and those denials end it. A later join stands only
-/// through an invite issued after each such denial, so no invite from
-/// before a kick, ban or leave ever revives; and after a ban only through
-/// an invite that also follows an admitted unban of that ban, so a join
-/// concurrent with a ban, or made while it holds, has no effect even once
-/// the ban is lifted.
+/// Whether a join may found a membership despite denials of the joining
+/// account (ADR 0055 owner decision 28). A join its denials' own authors had
+/// already admitted -- at or below every denial's cutoff for its chain --
+/// stands, and those denials end it. A join that had seen a denial stands
+/// only through an invite issued after it, so no invite from before a kick,
+/// ban or leave ever revives; and after a ban only through an invite that
+/// also follows an admitted unban of that ban. A join concurrent with a
+/// denial -- neither had seen the other -- stands, and the denial takes it
+/// from then on (a ban as it holds the account, a kick or leave by ending
+/// it, see [`end_concurrent_incarnations`]): never voided after the fact
+/// (security hunt 2026-11-12, #2).
 fn join_standing(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -4087,15 +4069,22 @@ fn join_standing(
     let device = body.author_device_id;
     let generation = body.author_device_generation;
     let mut invite_past = None;
+    let mut join_past = None;
     for (denial_id, denial) in state.denials_of(body.author_account_id) {
         if body.author_seq <= denial.cutoffs.cutoff(None, device, generation) {
             continue;
         }
         let past = invite_past.get_or_insert_with(|| causal_past(state, invitation));
         if !past.contains(&denial_id) {
-            return Err(ScopedAuthorization::NoEffect(
-                ScopedRejectReason::StaleInviteAfterDenial,
-            ));
+            if join_past
+                .get_or_insert_with(|| causal_past(state, operation))
+                .contains(&denial_id)
+            {
+                return Err(ScopedAuthorization::NoEffect(
+                    ScopedRejectReason::StaleInviteAfterDenial,
+                ));
+            }
+            continue;
         }
         let unbanned = state
             .unbans
@@ -4830,7 +4819,7 @@ fn authorize_member_purged(
         return verdict;
     }
     let place = ScopedSpacePlace::of(state, operation);
-    if state.owner_facing(&place, action.subject_account_id, None) {
+    if state.owner_facing(&place, action.subject_account_id) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBePurged);
     }
     let by_owner = state.owned_link(operation).is_ok();
@@ -6794,11 +6783,7 @@ fn authorize_denial(
     let owner = if action.kind == RoomScopedDenialKind::MEMBER_LEFT {
         state.owner_seen_at(&place) == Some(action.subject_account_id)
     } else {
-        state.owner_facing(
-            &place,
-            action.subject_account_id,
-            Some(body.author_account_id),
-        )
+        state.owner_facing(&place, action.subject_account_id)
     };
     if owner {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeDenied);
@@ -7023,7 +7008,7 @@ fn authorize_role_assigned(
         return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
     }
     let by_owner = state.owned_link(operation).is_ok();
-    if !by_owner && state.owner_facing(&place, subject, None) {
+    if !by_owner && state.owner_facing(&place, subject) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     if !by_owner && !author_is_admin(state, operation) && admin_seen_at(state, &place, subject) {
@@ -7067,7 +7052,7 @@ fn authorize_role_unassigned(
     let by_owner = state.owned_link(operation).is_ok();
     if verdict == ScopedAuthorization::Admit
         && !by_owner
-        && (state.owner_facing(&place, grant.account_id, None)
+        && (state.owner_facing(&place, grant.account_id)
             || (!author_is_admin(state, operation)
                 && admin_seen_at(state, &place, grant.account_id)))
     {
@@ -7228,6 +7213,38 @@ fn require_grant(
         return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleGrantExceedsAuthor);
     }
     verdict
+}
+
+/// Adds to the kick or leave `denial_id`'s ended incarnations each of
+/// `founded` concurrent with it -- neither had seen the other -- so it wins
+/// over a concurrent rejoin from then on, as the evaluator's `Ctx::ends`
+/// does, without voiding the join (security hunt 2026-11-12, #2). A ban
+/// takes such an incarnation as it holds the account instead.
+fn end_concurrent_incarnations(
+    state: &mut ScopedSpaceState,
+    denial_id: RoomOperationId,
+    founded: &BTreeSet<RoomOperationId>,
+) {
+    let Some(denial) = state.denials.get(&denial_id) else {
+        return;
+    };
+    if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED {
+        return;
+    }
+    let raced: Vec<RoomOperationId> = founded
+        .iter()
+        .copied()
+        .filter(|founding| !denial.ended.contains(founding))
+        .filter(|founding| {
+            state.admitted.get(founding).is_some_and(|operation| {
+                !denial.place.has_seen_operation(&operation.unsigned.id_body)
+                    && !ScopedSpacePlace::of(state, operation).has_seen(&denial.place)
+            })
+        })
+        .collect();
+    if let Some(denial) = state.denials.get_mut(&denial_id) {
+        denial.ended.extend(raced);
+    }
 }
 
 /// The membership incarnations a ban ends (see [`ScopedSpaceDenial::ended`]):
@@ -8132,6 +8149,16 @@ fn apply_admitted_governance(
             state
                 .incarnations
                 .insert(operation_id, action.target_account_id);
+            let founded = BTreeSet::from([operation_id]);
+            let denials: Vec<RoomOperationId> = state
+                .denials
+                .iter()
+                .filter(|(_, denial)| denial.subject_account_id == action.target_account_id)
+                .map(|(denial_id, _)| *denial_id)
+                .collect();
+            for denial_id in denials {
+                end_concurrent_incarnations(state, denial_id, &founded);
+            }
             let history = join_history_policy(state, operation);
             state.join_histories.insert(operation_id, history);
         }
@@ -8317,6 +8344,13 @@ fn apply_admitted_governance(
                     place,
                 },
             );
+            let founded: BTreeSet<RoomOperationId> = state
+                .incarnations
+                .iter()
+                .filter(|(_, account)| **account == action.subject_account_id)
+                .map(|(founding, _)| *founding)
+                .collect();
+            end_concurrent_incarnations(state, operation_id, &founded);
         }
         DecodedRoomScopedControlAction::ObservedUnban(action) => {
             for ban_id in action.observed_ban_ids.into_inner() {

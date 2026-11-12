@@ -1953,6 +1953,23 @@ impl GovernanceState {
             })
     }
 
+    /// The open invites `issuer` issued, expired or not: effective, neither
+    /// accepted nor cancelled, and ones a join through would stand by. What
+    /// the issuer's own devices cancel once expired; a walk of the open
+    /// invites alone, never of the members.
+    pub fn open_invites_by(
+        &self,
+        issuer: AccountId,
+    ) -> impl Iterator<Item = (RoomOperationId, &ScopedSpaceInvite)> + '_ {
+        self.open_invites
+            .values()
+            .flatten()
+            .filter_map(move |invite_id| {
+                let invite = self.invites.get(invite_id)?;
+                (invite.issuer_account_id == issuer).then_some((*invite_id, invite))
+            })
+    }
+
     #[must_use]
     pub fn channel(&self, channel_id: RoomChannelId) -> Option<&ScopedSpaceChannel> {
         self.channels.get(&channel_id)
