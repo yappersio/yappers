@@ -32,7 +32,8 @@
 //! Turning a trigger on needs proof that the account outlives the wipe:
 //! three recovery words from this device's root vault, or another active
 //! device of the account. Settings are per device: another device of the
-//! account keeps its own, and a wipe here touches only this data directory.
+//! account keeps its own, and a wipe here touches only this data directory
+//! and the folders Start fresh moved aside from it ([`is_moved_aside_name`]).
 //!
 //! ## The wipe
 //!
@@ -40,6 +41,9 @@
 //! finishes the wipe whatever happened in between ([`deadhand_start`]). The
 //! keys go first: every OS keystore credential a vault record names, then the
 //! vault files, so a crash from there on leaves nothing this device can open.
+//! The same goes for every folder Start fresh moved aside next to the data
+//! directory (`<name>.moved-<stamp>`): its credentials and vault files go with
+//! the live ones, and the whole folder is deleted with the rest.
 //! The rest of the data directory goes at the next start, before the store
 //! opens (the running process holds it open): the desktop restarts itself
 //! right after [`HubApp::begin_deadhand_wipe`], and the app then starts at
@@ -54,6 +58,7 @@
 //! self-revocation a device key can sign (only a root key revokes).
 
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
@@ -86,6 +91,8 @@ const ACTIVITY_MAGIC: &[u8; 8] = b"HUBDHA1\0";
 const ACTIVITY_WRITE_ATTEMPTS: u8 = 5;
 const ACTIVITY_RETRY_DELAY: Duration = Duration::from_millis(50);
 const WIPE_MARKER_FILE: &str = "deadhand.wipe";
+/// What Start fresh puts between the data directory's name and its stamp.
+const MOVED_ASIDE_INFIX: &[u8] = b".moved-";
 /// When the inactivity wipe was armed (see the module doc), big-endian ms.
 const ARMED_FILE: &str = "deadhand.armed";
 /// How long after the inactivity wipe is armed a check may wipe.
@@ -415,6 +422,16 @@ impl HubApp {
         }
         if let Err(error) = destroy_keys(data_dir).await {
             tracing::warn!(%error, "the deadhand wipe destroys the keys at the next start");
+        }
+        match moved_aside_siblings(data_dir) {
+            Ok(siblings) => {
+                for sibling in siblings {
+                    destroy_moved_aside_keys(&sibling).await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the deadhand wipe finds moved-aside folders at the next start");
+            }
         }
         Ok(())
     }
@@ -1007,12 +1024,17 @@ fn wipe_marker_present(data_dir: &Path) -> Result<bool, DeadhandError> {
     }
 }
 
-/// Destroys the keys (again, for a wipe cut short), deletes everything else,
-/// and last the marker.
+/// Destroys the keys (again, for a wipe cut short) of the data directory and
+/// of every folder Start fresh moved aside from it, deletes everything else
+/// and those folders, and last the marker.
 async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
     destroy_keys(data_dir).await?;
+    let siblings = moved_aside_siblings(data_dir)?;
+    for sibling in &siblings {
+        destroy_moved_aside_keys(sibling).await;
+    }
     let mut attempt = 1;
-    while let Err(error) = delete_data(data_dir, keep) {
+    while let Err(error) = delete_data(data_dir, keep).and(delete_moved_aside(&siblings)) {
         if attempt == DELETE_ATTEMPTS {
             return Err(error);
         }
@@ -1043,6 +1065,84 @@ async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
         }
     }
     remove_vault_directory(data_dir).map_err(DeadhandError::Store)
+}
+
+/// Whether `candidate` names a folder Start fresh moved aside from a data
+/// directory named `data_dir_name`: exactly `<data_dir_name>.moved-<stamp>`,
+/// where the stamp is digits in one to three dash-separated groups (the
+/// desktop's `20261006-141320`, the mobile builds' Unix seconds, and a `-2`,
+/// `-3` for a taken name). Anything else beside the data directory is not ours.
+pub fn is_moved_aside_name(data_dir_name: &OsStr, candidate: &OsStr) -> bool {
+    let Some(stamp) = candidate
+        .as_encoded_bytes()
+        .strip_prefix(data_dir_name.as_encoded_bytes())
+        .and_then(|rest| rest.strip_prefix(MOVED_ASIDE_INFIX))
+    else {
+        return false;
+    };
+    let mut groups = 0;
+    for group in stamp.split(|byte| *byte == b'-') {
+        groups += 1;
+        if groups > 3 || group.is_empty() || !group.iter().all(u8::is_ascii_digit) {
+            return false;
+        }
+    }
+    groups > 0
+}
+
+/// The folders Start fresh moved aside from `data_dir`: real directories
+/// beside it whose names [`is_moved_aside_name`] accepts. A symlink or a
+/// junction with such a name is left alone, and never followed.
+fn moved_aside_siblings(data_dir: &Path) -> Result<Vec<PathBuf>, DeadhandError> {
+    let (Some(parent), Some(name)) = (data_dir.parent(), data_dir.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(io_error("read directory", parent, source)),
+    };
+    let mut siblings = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| io_error("read directory", parent, source))?;
+        if !is_moved_aside_name(name, &entry.file_name()) {
+            continue;
+        }
+        let path = parent.join(entry.file_name());
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_dir() => siblings.push(path),
+            Ok(_) => tracing::warn!("the deadhand wipe left a moved-aside name that is no folder"),
+            Err(source) if source.kind() == ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error("read metadata", &path, source)),
+        }
+    }
+    Ok(siblings)
+}
+
+/// Destroys a moved-aside folder's keys as [`destroy_keys`] does the live
+/// ones. A vault that does not read is still deleted with its folder.
+async fn destroy_moved_aside_keys(sibling: &Path) {
+    if let Err(error) = destroy_keys(sibling).await {
+        tracing::warn!(%error, "a moved-aside vault is deleted with its folder");
+    }
+}
+
+/// Deletes every moved-aside folder, going on past a failure, and reports the first one.
+fn delete_moved_aside(siblings: &[PathBuf]) -> Result<(), DeadhandError> {
+    let mut failure = None;
+    for sibling in siblings {
+        match fs::remove_dir_all(sibling) {
+            Ok(()) => {}
+            Err(source) if source.kind() == ErrorKind::NotFound => {}
+            Err(source) => {
+                failure.get_or_insert_with(|| io_error("delete", sibling, source));
+            }
+        }
+    }
+    if let Some(parent) = siblings.first().and_then(|sibling| sibling.parent()) {
+        sync_directory(parent).map_err(|source| io_error("sync directory", parent, source))?;
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 /// One pass over `data_dir`: deletes every entry but the wipe marker and

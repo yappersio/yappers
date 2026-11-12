@@ -114,6 +114,8 @@ pub(crate) async fn wipe_and_restart<T>(
     if let Some(window) = &window {
         let _ = window.clear_all_browsing_data();
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    crate::received_file_safety::wipe_mobile_caches(app);
     #[cfg(target_os = "ios")]
     if let Some(alias) = biometric_alias {
         crate::ios_biometric::delete(alias);
@@ -139,15 +141,19 @@ pub(crate) fn emit_deadhand_status(app: &AppHandle) {
     }
 }
 
-/// After the desktop state is managed: clears the webview's own storage once
-/// more when this start finished a wipe (a clear the wiped process asked for
-/// may not have landed), and starts the running inactivity timer.
+/// After the desktop state is managed: clears the webview's own storage (and on mobile the
+/// file caches outside the data folder) once more when this start finished a wipe (a clear the
+/// wiped process asked for may not have landed), and starts the running inactivity timer.
 pub(crate) fn install(app: &AppHandle) {
     let state = app.state::<DesktopState>();
     if state.deadhand_wiped_at_start()
         && let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL)
     {
         let _ = window.clear_all_browsing_data();
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if state.deadhand_wiped_at_start() {
+        crate::received_file_safety::wipe_mobile_caches(app);
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

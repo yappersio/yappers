@@ -275,7 +275,8 @@ pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {
 
 /// Renames `data_dir` to a sibling named after it and `seconds` (`yappers` becomes
 /// `yappers.moved-20261006-141320`; a taken name tries `-2`, `-3` and on), and answers the new
-/// path. Nothing is deleted, and an existing sibling is never replaced.
+/// path. Nothing is deleted, and an existing sibling is never replaced. A deadhand wipe deletes
+/// these siblings with the data folder: keep the name `hub_app::is_moved_aside_name` accepts.
 fn move_data_aside(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
     let (Some(parent), Some(name)) = (data_dir.parent(), data_dir.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -461,6 +462,22 @@ mod tests {
         assert_eq!(moved, root.path().join("yappers.moved-20260921-141320-2"));
         assert_eq!(fs::read(taken.join("kept")).unwrap(), b"earlier");
         assert!(!data_dir.exists());
+    }
+
+    /// The deadhand wipe finds the folders this moves aside by their name: every name this
+    /// makes is one the wipe recognizes.
+    #[test]
+    fn the_deadhand_wipe_recognizes_every_moved_aside_name() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        for _ in 0..3 {
+            fs::create_dir(&data_dir).unwrap();
+            let moved = move_data_aside(&data_dir, MOVED_AT).unwrap();
+            assert!(hub_app::is_moved_aside_name(
+                data_dir.file_name().unwrap(),
+                moved.file_name().unwrap()
+            ));
+        }
     }
 
     #[test]
