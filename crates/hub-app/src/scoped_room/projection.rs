@@ -2770,15 +2770,17 @@ impl ScopedRoomUseCases {
 }
 
 /// What the edit `edit` of the message whose create is `create` shows: the
-/// edit's text, and the create's attachments and reply -- an edit changes
-/// the text only (see [`ScopedRoomUseCases::open_shown_message_body`]).
+/// edit's text and extension region, and the create's attachments and reply
+/// -- an edit changes the text only (see
+/// [`ScopedRoomUseCases::open_shown_message_body`]), and carries on the
+/// region the message showed when it was written (`super::edited_body`).
 pub(super) fn shown_revision(
     create: ChannelMessageBody,
     edit: ChannelMessageBody,
 ) -> ChannelMessageBody {
     ChannelMessageBody {
         payload: ChannelMessagePayload {
-            ext: Default::default(),
+            ext: edit.payload.ext,
             version: edit.payload.version,
             text: edit.payload.text,
             attachments: create.payload.attachments,

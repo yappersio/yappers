@@ -109,6 +109,9 @@ mod checkpoint;
 // channel's whole content, and one channel's fold ceiling contained to it.
 #[cfg(test)]
 mod content_fold_tests;
+// An edit keeps the message's extension region, on write and on read.
+#[cfg(test)]
+mod edit_extension_tests;
 // ADR 0055 plan slice M07e1, owner decision 57: the delivery evidence behind
 // the double tick, from authenticated sessions, and the watermarks it raises.
 mod delivery;
@@ -3878,19 +3881,8 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        // An edit changes the text only: it carries on the attachments and
-        // the reply (test round 1, T20) the message shows, which are its
-        // create's, as a DM edit keeps its files.
-        let mut body = ChannelMessageBody {
-            payload: channel_message_payload(text)?,
-            reply_to: None,
-        };
-        if let Some(shown) =
-            self.shown_message_body(device, room_id, channel_id, create_operation_id)?
-        {
-            body.payload.attachments = shown.payload.attachments;
-            body.reply_to = shown.reply_to;
-        }
+        let shown = self.shown_message_body(device, room_id, channel_id, create_operation_id)?;
+        let body = edited_body(channel_message_payload(text)?, shown);
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -5339,6 +5331,31 @@ fn channel_message_payload(text: &str) -> Result<ChannelMessagePayload, ScopedRo
         text,
         attachments: BoundedVec::new(Vec::new())?,
     })
+}
+
+/// The body an edit of a message showing `shown` carries: `edit`'s text, and
+/// everything else the message shows -- its attachments, its reply (test round
+/// 1, T20) and its extension region, the fields of a newer build included --
+/// as a DM edit keeps its files. Without a shown body (not opened on this
+/// device yet) the edit carries its text alone.
+fn edited_body(
+    edit: ChannelMessagePayload,
+    shown: Option<ChannelMessageBody>,
+) -> ChannelMessageBody {
+    let Some(shown) = shown else {
+        return ChannelMessageBody {
+            payload: edit,
+            reply_to: None,
+        };
+    };
+    ChannelMessageBody {
+        payload: ChannelMessagePayload {
+            attachments: shown.payload.attachments,
+            ext: shown.payload.ext,
+            ..edit
+        },
+        reply_to: shown.reply_to,
+    }
 }
 
 /// `account_id`'s accepted authority for `room_id` from its governance
