@@ -305,7 +305,8 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
         if (!current() || !canSubmit) return;
         setJoinFailure(null);
         if (scopedJoinPreviewIsFull(query.getSnapshot())) {
-          return { ok: false, message: text.spaceFull };
+          setJoinFailure(text.spaceFull);
+          return;
         }
         if (answer?.status === "alreadyMember" && answer.spaceId !== null) {
           close();
@@ -322,7 +323,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
             setJoining(false);
             const message = text.errorMessage(commandErrorCode(error));
             setJoinFailure(message);
-            return { ok: false, message };
+            return;
           }
           if (!current()) { setJoining(false); return; }
         }
@@ -349,7 +350,8 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
             }
             setJoining(false);
             setJoinFailure(attempt.message);
-            return { ok: false, message: attempt.message };
+            mobileHaptic("error");
+            return;
           case "pending":
             // #35: the request waits in the Spaces list ("Waiting for approval"), not in this
             // dialog; the backend completes the join when it is approved.

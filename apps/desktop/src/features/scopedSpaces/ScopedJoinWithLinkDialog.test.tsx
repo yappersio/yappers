@@ -118,6 +118,7 @@ describe("joining", () => {
     expect(html).toContain("Invite code or link");
     expect(html).toContain("That Space is full.");
     expect(html).toMatch(/data-part="feedback-notice"[^>]*role="alert"/);
+    expect(html.match(/data-part="feedback-notice"/g)).toHaveLength(1);
   });
 });
 
