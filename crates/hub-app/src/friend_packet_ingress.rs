@@ -272,10 +272,11 @@ impl FriendPacketIngress {
         // refused without a receipt and waits in its sender's outbox for a retry.
         if authenticated_sender.is_some()
             && peer_authored_dm_item(content)
-            && !self
-                .app
-                .live_dm_rate
-                .admit(envelope.to_account, envelope.from_account, now_ms)
+            && !self.app.live_dm_rate.admit(
+                envelope.to_account,
+                envelope.from_account,
+                tokio::time::Instant::now(),
+            )
         {
             return Err(FriendPacketIngressError::LiveDmRateLimited);
         }
