@@ -684,10 +684,11 @@ impl FriendRequestIngress {
             envelope.to_account,
             [crate::StateInvalidationScope::Activity],
         );
-        if matches!(authenticated_sender, ReceivedControlSource::Direct(_)) {
+        if let ReceivedControlSource::Direct(endpoint) = authenticated_sender {
             // Test round 1, T33: the peer's device just reached this one, so
             // whatever this account still owes the peer -- a crossing
             // request, an acceptance -- goes now, its backoff reset.
+            self.app.note_device_reached(endpoint);
             self.app
                 .signal_delivery_retry(envelope.to_account, envelope.from_account);
         }

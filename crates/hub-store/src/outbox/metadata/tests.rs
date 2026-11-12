@@ -14,6 +14,7 @@ fn pending() -> DeliveryMeta {
         to_account: AccountId::from_bytes([3; 32]),
         active_revision: 0,
         created_at_ms: 1000,
+        queue_seq: 1,
         attempt_count: 0,
         next_retry_at_ms: 1000,
         envelope_bytes: 1,

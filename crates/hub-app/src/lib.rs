@@ -699,6 +699,8 @@ pub struct HubApp {
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
+    /// Report A: the peer devices a dial just failed to reach, which wait for their mailbox copy.
+    unreachable_devices: delivery_retry::unreachable_devices::UnreachableDevices,
     network_route_changes: network_route_changes::NetworkRouteChanges,
     action_slots: Arc<action_limits::ActionSlots>,
     account_restore: account_restore::AccountRestoreState,
@@ -916,6 +918,7 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
+            unreachable_devices: Default::default(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),
             account_restore: account_restore::AccountRestoreState::default(),

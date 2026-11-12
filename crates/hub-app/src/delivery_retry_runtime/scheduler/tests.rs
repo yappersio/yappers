@@ -184,25 +184,69 @@ async fn cancelling_owned_peer_work_drops_parked_operation() {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    let (report_tx, report_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(run_cancellable_peer_work(
-        async move {
+        Box::pin(async move {
             let _ = entered_tx.send(());
             let _ = release_rx.await;
-            DeliveryRetryRuntimeReport {
+            let _ = report_tx.send(DeliveryRetryRuntimeReport {
                 attempted: 1,
                 ..DeliveryRetryRuntimeReport::default()
-            }
-        },
+            });
+        }),
+        report_rx,
         cancel_rx,
     ));
 
     entered_rx.await.expect("parked work must start");
     cancel_tx.send(()).expect("owner must still receive cancel");
-    let (report, cancelled) = task.await.expect("owned work must join cleanly");
+    let (report, cancelled, rest) = task.await.expect("owned work must join cleanly");
 
     assert!(cancelled);
+    assert!(rest.is_none(), "cancelled work is not handed back");
     assert_eq!(report, DeliveryRetryRuntimeReport::default());
     assert!(release_tx.send(()).is_err(), "parked work must be dropped");
+}
+
+/// Report A: a flush that reported hands its route on at once and comes back to finish the
+/// tails of its delivered fan-outs; one that ended reports what it sent.
+#[tokio::test]
+async fn reported_peer_work_hands_back_its_tails_and_finished_work_reports() {
+    let (report_tx, report_rx) = tokio::sync::oneshot::channel();
+    let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let reported = DeliveryRetryRuntimeReport {
+        delivered: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+    let (report, cancelled, rest) = run_cancellable_peer_work(
+        Box::pin(async move {
+            let _ = report_tx.send(reported);
+            let _ = release_rx.await;
+        }),
+        report_rx,
+        cancel_rx,
+    )
+    .await;
+    assert_eq!(report, reported);
+    assert!(!cancelled);
+    let rest = rest.expect("the tails come back to run");
+    release_tx.send(()).expect("the tails still run");
+    rest.await;
+
+    let (report_tx, report_rx) = tokio::sync::oneshot::channel();
+    let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    let (report, cancelled, rest) = run_cancellable_peer_work(
+        Box::pin(async move {
+            let _ = report_tx.send(reported);
+        }),
+        report_rx,
+        cancel_rx,
+    )
+    .await;
+    assert_eq!(report, reported);
+    assert!(!cancelled);
+    assert!(rest.is_none(), "finished work has nothing left to run");
 }
 
 #[test]

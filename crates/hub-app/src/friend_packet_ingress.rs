@@ -125,7 +125,10 @@ impl FriendPacketIngress {
         log_sender_authority_refusal(sender, &result);
         match &result {
             // An accepted friend's packet over a live link: its app runs now (#3).
-            Ok(_) => self.app.note_direct_contact(local, sender, now_ms),
+            Ok(_) => {
+                self.app.note_direct_contact(local, sender, now_ms);
+                self.app.note_device_reached(peer.endpoint_id());
+            }
             // #181: refused on the sender's authority -- a device this one does not hold, or
             // one it holds an older manifest of -- so that device's account manifest is pulled
             // from it now; the sender's retry then lands. The refusal itself stands.
