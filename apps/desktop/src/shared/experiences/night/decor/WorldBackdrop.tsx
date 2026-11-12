@@ -327,6 +327,45 @@ function panelWidthsKey(): string {
   return `${shell.dataset.sysnav ?? ""}:${shell.dataset.context ?? ""}:${shell.dataset.drawer ?? ""}:${sessionSheetWidth("hub-shell-context") ?? "auto"}`;
 }
 
+/**
+ * The panel state `panelWidthsKey` names, as state. The shell root's attributes change with the
+ * nav, drawer and context modes; the nav, stage and context sheet change size with the layout or
+ * the reader's sheet resize. Observing both makes the key follow a panel change instead of
+ * waiting for an unrelated NightPlace render. Only the first mount reads the DOM directly.
+ */
+function usePanelWidthsKey(root: RefObject<HTMLDivElement | null>): string {
+  const [key, setKey] = useState(() => panelWidthsKey());
+  useEffect(() => {
+    const shell = root.current?.closest<HTMLElement>('[data-scope="shell"][data-part="root"]') ?? null;
+    if (shell === null) return undefined;
+    const read = () => setKey((current) => {
+      const next = panelWidthsKey();
+      return next === current ? current : next;
+    });
+    const attributes = new MutationObserver(read);
+    attributes.observe(shell, { attributes: true, attributeFilter: ["data-sysnav", "data-context", "data-drawer"] });
+    let timer = 0;
+    const settled = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(read, BOX_SETTLE_MS);
+    };
+    const resize = new ResizeObserver(settled);
+    for (const selector of [
+      '[data-scope="shell"][data-part="nav"]',
+      '[data-scope="shell"][data-part="stage"]',
+      '[data-scope="shell"][data-part="context"] [data-scope="sheet"][data-part="content"]',
+    ]) {
+      for (const panel of shell.querySelectorAll<HTMLElement>(selector)) resize.observe(panel);
+    }
+    return () => {
+      attributes.disconnect();
+      resize.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [root]);
+  return key;
+}
+
 /** A box's CSS size: the first measure at once, later ones once they settle; null before the first. */
 function useSettledBoxSize(ref: RefObject<HTMLElement | null>, cacheKey: string): { width: number; height: number } | null {
   const [size, setSize] = useState<{ width: number; height: number } | null>(() => BOX_SIZE_CACHE.get(cacheKey) ?? null);
@@ -389,7 +428,8 @@ export function NightPlace({
   const layout = useStore(appliedAppearanceStore, (state) =>
     `${state.effective.look}:${state.effective.material}:${state.effective.density}:${state.effective.dpr}`);
   const viewport = typeof window === "undefined" ? "0x0" : `${window.innerWidth}x${window.innerHeight}`;
-  const size = useSettledBoxSize(box, `${layout}:${use}:${viewport}:${panelWidthsKey()}`);
+  const panelKey = usePanelWidthsKey(box);
+  const size = useSettledBoxSize(box, `${layout}:${use}:${viewport}:${panelKey}`);
   const modes = useLoopModes();
   const flying = useStore(portalStore, (state) => state.phase !== "idle" && state.phase !== "preparing");
   const [view, setView] = useState<PlaceView | null>(null);
