@@ -66,16 +66,89 @@ fn authority_conflict_is_durable_integrity_custody() {
     ));
 }
 #[test]
-fn exhausted_state_changed_is_durable_integrity_custody() {
-    quarantined(MailboxError::StateChanged);
-}
-#[test]
 fn missing_state_is_durable_integrity_custody() {
     quarantined(MailboxError::NotFound);
 }
+/// L7: a friend's message whose receive lost a compare-and-swap race is held, tried again on
+/// the retry backoff, and lands then; it never ends in integrity custody.
+fn lost_race_is_retried_and_lands(error: MailboxError) {
+    let f = Fixture::new();
+    install(&f);
+    let copy = message_copies(
+        &f,
+        1,
+        101,
+        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
+        b"a friend's message",
+    )
+    .remove(0);
+    let source = Fixture::stores()[0];
+    let account = f.local.account();
+    let peer = f.peer.account();
+    let id = copy.decode().unwrap().header.decode().unwrap().copy_id;
+    processing::quarantine(&f.store, account, source, &copy, 2000, error).unwrap();
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert!(
+        plan.missing.is_empty(),
+        "the held copy needs no second download"
+    );
+    let page = f
+        .store
+        .mailbox()
+        .claim_quarantine_page(
+            account,
+            32000,
+            None,
+            QuarantineTrigger::Due,
+            64,
+            1024 * 1024,
+        )
+        .unwrap();
+    assert_eq!(page.rows.len(), 1, "a lost race is tried again once due");
+    let held = page.rows[0].copy.clone();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let device = Arc::new(f.local.device);
+    let action = processing::receive(
+        &app,
+        account,
+        &device,
+        &[],
+        source,
+        held,
+        processing::ReceiveTimes {
+            observed_at: 2000,
+            now: 32000,
+        },
+    )
+    .unwrap();
+    assert!(matches!(action, processing::Action::Committed { .. }));
+    assert_eq!(
+        app.store()
+            .message_archive()
+            .page_at(account, peer, None, 64, 32000)
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+}
 #[test]
-fn conflicting_state_is_durable_integrity_custody() {
-    quarantined(MailboxError::Conflict);
+fn a_lost_state_race_is_retried_and_the_message_lands() {
+    lost_race_is_retried_and_lands(MailboxError::StateChanged);
+}
+#[test]
+fn a_lost_conflict_race_is_retried_and_the_message_lands() {
+    lost_race_is_retried_and_lands(MailboxError::Conflict);
+}
+#[test]
+fn a_lost_prepared_archive_race_is_retried_and_the_message_lands() {
+    lost_race_is_retried_and_lands(MailboxError::Archive(
+        hub_store::MessageArchiveStoreError::PreparedStateChanged,
+    ));
 }
 #[test]
 fn stale_state_is_durable_integrity_custody() {
