@@ -13,8 +13,9 @@
 //!   invite from this account's device over the Space session, which hands it out only while
 //!   this switch is on (`account_short_codes::member_friend_invite`). US-01: a Space counts
 //!   only while its members hold fewer than 32 of the requests waiting here
-//!   (`scoped_room::member_profiles::SPACE_REQUEST_SHARE`); past that a member's request is a
-//!   stranger's, which work still lets in.
+//!   (`scoped_room::member_profiles::SPACE_REQUEST_SHARE`), and none once the members of all
+//!   shared Spaces hold 64 or 96 requests wait in all (F3, so the last 32 slots only take
+//!   work); past that a member's request is a stranger's, which work still lets in.
 //!
 //! A request the setting does not allow is dropped on receipt the way a block or a full
 //! pending window drops one (`friend_ingress`): acknowledged, nothing of it kept, so the
