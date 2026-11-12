@@ -312,7 +312,7 @@ pub struct ArchivedAttachmentAudience {
     pub ciphertext_bytes: u64,
 }
 
-/// The DMs archived before schema 77 whose files the audience index does not hold yet: archive
+/// The DMs whose files a repaired audience index lost and does not hold again yet: archive
 /// sequences after `after_seq` through `through_seq`. hub-app opens them with the device key and
 /// hands their files to `MessageArchiveRepository::index_backfilled_attachments`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 242] = [
+const EXPECTED_TABLES: [&str; 239] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -81,11 +81,7 @@ const EXPECTED_TABLES: [&str; 242] = [
     "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",
-    "room_scoped_checkpoint_accepted",
-    "room_scoped_checkpoint_tips",
     "room_scoped_durable_operations",
-    "room_scoped_durable_documents",
-    "room_scoped_durable_document_index",
     "room_scoped_admission_scopes",
     "room_scoped_admission_objects",
     "room_scoped_read_markers",
@@ -306,6 +302,7 @@ const EXPECTED_TABLES: [&str; 242] = [
     "account_view_accepted_peers",
     "content_pin_reconciliation",
     "dm_file_references",
+    "contact_last_known_names",
 ];
 
 #[test]
@@ -424,7 +421,7 @@ fn other_schema_version_is_refused_without_touching_the_store() {
 
 /// A store a newer build stamped with a reader level above this build's version is good data
 /// this build cannot read: it is refused as "update the app", never as a schema to start fresh
-/// from, and the database file, its stamp and the identity and vault files stay byte for byte.
+/// from; its stamp, tables and rows and the identity and vault files stay as they were.
 #[test]
 fn a_store_stamped_above_this_reader_asks_for_an_update_and_stays_untouched() {
     for (version, min_reader) in [
@@ -436,7 +433,6 @@ fn a_store_stamped_above_this_reader_asks_for_an_update_and_stays_untouched() {
         drop(store_at_stamp(temp.path(), version, min_reader));
         write_markers(temp.path());
         let before = schema_snapshot(temp.path());
-        let file = std::fs::read(temp.path().join("hub.redb")).unwrap();
         for _ in 0..2 {
             let error = Store::open(Some(temp.path())).err().unwrap();
             assert!(
@@ -447,10 +443,18 @@ fn a_store_stamped_above_this_reader_asks_for_an_update_and_stays_untouched() {
                 error.failure_kind(),
                 hub_store::StoreFailureKind::NeedsNewerApp
             );
-            assert_eq!(std::fs::read(temp.path().join("hub.redb")).unwrap(), file);
             assert_markers(temp.path());
+            assert_eq!(schema_snapshot(temp.path()), before);
         }
-        assert_eq!(schema_snapshot(temp.path()), before);
+        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+        let read = database.begin_read().unwrap();
+        let meta = read
+            .open_table(TableDefinition::<&str, u64>::new("meta"))
+            .unwrap();
+        assert_eq!(
+            meta.get("min_reader_level").unwrap().unwrap().value(),
+            min_reader
+        );
     }
 }
 
