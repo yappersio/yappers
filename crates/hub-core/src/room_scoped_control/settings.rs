@@ -46,9 +46,12 @@ pub struct RoomScopedSpaceAvatar {
 
 impl RoomScopedSpaceAvatar {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        self.image
-            .validate_shape()
-            .map_err(|_| RoomScopedControlShapeError::InvalidSpaceAvatarImage)?;
+        self.image.validate_shape().map_err(|error| match error {
+            RoomMetadataShapeError::UnknownAvatarMediaType(code) => {
+                RoomScopedControlShapeError::UnknownKind(code)
+            }
+            _ => RoomScopedControlShapeError::InvalidSpaceAvatarImage,
+        })?;
         if self.content_key.as_bytes() == &[0; 32]
             || self.ciphertext_blob_hash.as_bytes() == &[0; 32]
         {

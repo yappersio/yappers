@@ -1,16 +1,17 @@
 use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
-        CapabilitySecret, ContactState, ContentKeyCiphertext, ContentType, ContentTypeError,
-        DescriptorCarrierKind, DeviceCatalogKind, DeviceOperationKind, DeviceSyncCarrierKind,
-        DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind, Ed25519PublicKey,
-        Ed25519Signature, FriendDecisionKind, FriendSubmissionSecret, GovernanceActionKind,
-        HpkeEncapsulation, HubCardGovernanceBootstrapPurpose,
-        HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite, ManifestRefreshKind, PacketKind,
-        PacketNonce, PairingCarrierKind, PairingMode, PairingNonce, PayloadClass,
-        PeerGovernanceKind, PrivateRelationshipPolicyCode, ReceiptStatus, RecoveryCapability,
-        RelationshipEventKind, ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind,
-        WrappedKeyCiphertext, X25519PublicKey, derive_capability_id, derive_encryption_key_id,
+        BackupBuddyOutcome, BackupBuddyRequestKind, CapabilitySecret, ContactState,
+        ContentKeyCiphertext, ContentType, ContentTypeError, DescriptorCarrierKind,
+        DeviceCatalogKind, DeviceOperationKind, DeviceSyncCarrierKind, DeviceSyncErrorCode,
+        DeviceSyncRecordKind, DocumentKind, Ed25519PublicKey, Ed25519Signature, FriendDecisionKind,
+        FriendSubmissionSecret, GovernanceActionKind, HpkeEncapsulation,
+        HubCardGovernanceBootstrapPurpose, HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite,
+        ManifestRefreshKind, PacketKind, PacketNonce, PairingCarrierKind, PairingMode,
+        PairingNonce, PayloadClass, PeerGovernanceKind, PrivateRelationshipPolicyCode,
+        ReceiptStatus, RecoveryCapability, RelationshipEventKind, ScopeKind, SparseMerkleRoot,
+        SparseMerkleSiblingKind, WrappedKeyCiphertext, X25519PublicKey, derive_capability_id,
+        derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -144,11 +145,6 @@ macro_rules! assert_registry {
 
 #[test]
 fn closed_u16_registries_accept_only_frozen_codes() {
-    assert_registry!(RelationshipEventKind, [
-        RelationshipEventKind::CONTACT_ACCEPTED => 2,
-        RelationshipEventKind::REQUEST_WITHDRAWN => 3,
-        RelationshipEventKind::CONTACT_REMOVED => 4,
-    ], reserved [1]);
     assert_registry!(SparseMerkleSiblingKind, [
         SparseMerkleSiblingKind::VALUE => 1,
         SparseMerkleSiblingKind::MERGE_WITH_ZERO => 2,
@@ -163,46 +159,107 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceOperationKind::DOMAIN_OPERATION => 1,
     ], reserved [2]);
     assert_registry!(ScopeKind, [ScopeKind::ACCOUNT => 1]);
-    assert_registry!(DocumentKind, [
+    assert_registry!(HubCardGovernanceBootstrapPurpose, [
+        HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT => 1,
+    ]);
+    assert_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
+}
+
+/// An open registry keeps its codes, decodes and re-encodes a code this build does not know as
+/// unknown, and refuses only its retired codes.
+macro_rules! assert_open_registry {
+    ($type:ty, [$($constant:expr => $code:literal),+ $(,)?]) => {{
+        assert_open_registry!($type, [$($constant => $code),+], reserved []);
+    }};
+    (
+        $type:ty,
+        [$($constant:expr => $code:literal),+ $(,)?],
+        reserved [$($reserved:literal),*]
+    ) => {{
+        $(
+            assert_eq!($constant.code(), $code);
+            assert!($constant.is_known());
+            assert_eq!(<$type>::from_code($code), Some($constant));
+            let encoded = postcard::to_allocvec(&$constant).unwrap();
+            assert_eq!(encoded, [$code]);
+            assert_eq!(postcard::from_bytes::<$type>(&encoded).unwrap(), $constant);
+            assert!(!<$type>::is_reserved($code));
+        )+
+
+        for code in [0_u8, 127] {
+            let future = postcard::from_bytes::<$type>(&[code]).unwrap();
+            assert!(!future.is_known());
+            assert_eq!(future.code(), u16::from(code));
+            assert_eq!(postcard::to_allocvec(&future).unwrap(), [code]);
+        }
+
+        let reserved: &[u16] = &[$($reserved),*];
+        assert_eq!(<$type>::RESERVED, reserved);
+        for &code in reserved {
+            assert!(<$type>::is_reserved(code));
+            assert!(<$type>::from_code(code).is_none());
+            let encoded = postcard::to_allocvec(&code).unwrap();
+            assert!(postcard::from_bytes::<$type>(&encoded).is_err());
+        }
+    }};
+}
+
+#[test]
+fn open_u16_registries_keep_frozen_codes_and_decode_future_codes_as_unknown() {
+    assert_open_registry!(RelationshipEventKind, [
+        RelationshipEventKind::CONTACT_ACCEPTED => 2,
+        RelationshipEventKind::REQUEST_WITHDRAWN => 3,
+        RelationshipEventKind::CONTACT_REMOVED => 4,
+    ], reserved [1]);
+    assert_open_registry!(DocumentKind, [
         DocumentKind::ACCOUNT_CORE => 1,
         DocumentKind::NOTE => 2,
     ], reserved [3]);
-    assert_registry!(PacketKind, [
+    assert_open_registry!(PacketKind, [
         PacketKind::GENERIC => 1,
         PacketKind::FRIEND_DECISION => 3,
     ], reserved [2]);
-    assert_registry!(PayloadClass, [
+    assert_open_registry!(PayloadClass, [
         PayloadClass::INLINE => 1,
         PayloadClass::CONTENT_REF => 2,
         PayloadClass::SESSION_CONTROL => 3,
     ]);
-    assert_registry!(FriendDecisionKind, [
+    assert_open_registry!(FriendDecisionKind, [
         FriendDecisionKind::ACCEPTED => 1,
         FriendDecisionKind::WITHDRAWN => 2,
         FriendDecisionKind::REMOVED => 3,
     ]);
-    assert_registry!(DeviceCatalogKind, [
+    assert_open_registry!(BackupBuddyRequestKind, [
+        BackupBuddyRequestKind::MEET => 1,
+        BackupBuddyRequestKind::OFFER => 2,
+        BackupBuddyRequestKind::RETRIEVE => 3,
+    ]);
+    assert_open_registry!(BackupBuddyOutcome, [
+        BackupBuddyOutcome::OK => 1,
+        BackupBuddyOutcome::NOT_TRUSTED => 2,
+        BackupBuddyOutcome::REFUSED => 3,
+        BackupBuddyOutcome::NOT_HELD => 4,
+    ]);
+    assert_open_registry!(DeviceCatalogKind, [
         DeviceCatalogKind::REQUEST => 1,
         DeviceCatalogKind::PAGE => 2,
         DeviceCatalogKind::MANIFEST_AUTHORITY_PAGE => 3,
         DeviceCatalogKind::PROFILE_REVISIONS_PAGE => 4,
         DeviceCatalogKind::PROFILE_CARDS_PAGE => 5,
     ]);
-    assert_registry!(PeerGovernanceKind, [
+    assert_open_registry!(PeerGovernanceKind, [
         PeerGovernanceKind::REQUEST => 1,
         PeerGovernanceKind::PAGE => 2,
+        PeerGovernanceKind::MANIFEST_AUTHORITY_PAGE => 3,
     ]);
-    assert_registry!(ManifestRefreshKind, [
+    assert_open_registry!(ManifestRefreshKind, [
         ManifestRefreshKind::REQUEST => 1,
         ManifestRefreshKind::PAGE => 2,
         ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_REQUEST => 3,
         ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_ANCHOR => 4,
         ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE => 5,
     ]);
-    assert_registry!(HubCardGovernanceBootstrapPurpose, [
-        HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT => 1,
-    ]);
-    assert_registry!(DeviceSyncErrorCode, [
+    assert_open_registry!(DeviceSyncErrorCode, [
         DeviceSyncErrorCode::INVALID_OPEN => 1,
         DeviceSyncErrorCode::UNAUTHORIZED => 2,
         DeviceSyncErrorCode::LIMIT_EXCEEDED => 3,
@@ -211,7 +268,7 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceSyncErrorCode::INTERNAL => 6,
         DeviceSyncErrorCode::BUSY => 7,
     ]);
-    assert_registry!(PairingCarrierKind, [
+    assert_open_registry!(PairingCarrierKind, [
         PairingCarrierKind::PRE_AUTHORIZATION => 1,
         PairingCarrierKind::CONFIRMATION => 2,
         PairingCarrierKind::COMPLETION => 3,
@@ -220,10 +277,13 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         PairingCarrierKind::BOOTSTRAP_ENVELOPE => 6,
         PairingCarrierKind::ACCOUNT_GOVERNANCE_REQUEST => 7,
         PairingCarrierKind::ACCOUNT_GOVERNANCE_PAGE => 8,
-        PairingCarrierKind::BOOTSTRAP_CONFIRMATION => 9
+        PairingCarrierKind::BOOTSTRAP_CONFIRMATION => 9,
+        PairingCarrierKind::RECOVERY_REQUEST => 10,
+        PairingCarrierKind::RECOVERY_BOOTSTRAP => 11,
+        PairingCarrierKind::RECOVERY_INSTALLED => 12,
+        PairingCarrierKind::MANIFEST_AUTHORITY_PAGE => 13,
     ]);
-    assert_registry!(PairingMode, [PairingMode::QR => 1]);
-    assert_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
+    assert_open_registry!(PairingMode, [PairingMode::QR => 1]);
 }
 
 #[test]
@@ -340,11 +400,12 @@ fn receipt_status_registry_is_open_and_preserves_received() {
 }
 
 #[test]
-fn hpke_suite_has_exact_shape_and_rejects_any_substitution() {
+fn hpke_suite_has_exact_shape_and_decodes_any_substitution_as_unknown() {
     let suite = KeyWrapSuite::new();
     assert_eq!(suite.kem_id(), 0x0020);
     assert_eq!(suite.kdf_id(), 0x0001);
     assert_eq!(suite.aead_id(), 0x0003);
+    assert_eq!(suite.unknown_id(), None);
 
     let encoded = postcard::to_allocvec(&suite).unwrap();
     assert_eq!(encoded, [0x20, 0x01, 0x03]);
@@ -353,7 +414,14 @@ fn hpke_suite_has_exact_shape_and_rejects_any_substitution() {
         suite
     );
 
-    assert!(postcard::from_bytes::<KeyWrapSuite>(&[0x21, 0x01, 0x03]).is_err());
-    assert!(postcard::from_bytes::<KeyWrapSuite>(&[0x20, 0x02, 0x03]).is_err());
-    assert!(postcard::from_bytes::<KeyWrapSuite>(&[0x20, 0x01, 0x04]).is_err());
+    for (bytes, unknown) in [
+        ([0x21, 0x01, 0x03], 0x21),
+        ([0x20, 0x02, 0x03], 0x02),
+        ([0x20, 0x01, 0x04], 0x04),
+    ] {
+        let future = postcard::from_bytes::<KeyWrapSuite>(&bytes).unwrap();
+        assert_eq!(future.unknown_id(), Some(unknown));
+        assert_eq!(postcard::to_allocvec(&future).unwrap(), bytes);
+    }
+    assert!(postcard::from_bytes::<KeyWrapSuite>(&[0x20, 0x01]).is_err());
 }

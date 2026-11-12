@@ -14,7 +14,7 @@ use crate::{
     },
     manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
-    packet::PacketEnvelope,
+    packet::{PacketEnvelope, PacketShapeError},
     receipt::Receipt,
     sender_authority::{ArtifactAuthorityCarrier, ArtifactSubject},
     stream::is_stream_control_content_type,
@@ -143,9 +143,10 @@ fn validate_sender_packet(
     expected_content_type: Option<&str>,
     expected_payload_class: PayloadClass,
 ) -> Result<(), FriendCarrierError> {
-    packet
-        .validate_integrity()
-        .map_err(|_| FriendCarrierError::InvalidPacket)?;
+    packet.validate_integrity().map_err(|error| match error {
+        PacketShapeError::Unknown(code) => FriendCarrierError::Unknown(code),
+        _ => FriendCarrierError::InvalidPacket,
+    })?;
     if version != WireVersion::new()
         || packet.kind != expected_kind
         || packet.payload_class != expected_payload_class
@@ -177,6 +178,9 @@ fn validate_sender_authority(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FriendCarrierError {
+    /// The packet names a kind, payload class or key-wrap suite this build does not know.
+    #[error("friend carrier packet names code {0} this build does not know")]
+    Unknown(u16),
     #[error("friend carrier packet is invalid")]
     InvalidPacket,
     #[error("friend carrier packet role, schema, class, or content type is invalid")]
@@ -193,11 +197,25 @@ pub enum FriendCarrierError {
     InvalidReceipt,
 }
 
+impl FriendCarrierError {
+    /// This error at a canonical boundary: an unknown code stays unknown, anything else is
+    /// `invalid`.
+    #[must_use]
+    pub const fn into_canonical(self, invalid: &'static str) -> CanonicalShapeError {
+        match self {
+            Self::Unknown(code) => CanonicalShapeError::unknown(code),
+            _ => CanonicalShapeError::new(invalid),
+        }
+    }
+}
+
 canonical_body!(
     FriendDecisionBody,
     "friend-decision-body-v1",
     FRIEND_DECISION_BODY_BYTES,
-    FriendDecisionBody::validate_shape;
+    FriendDecisionBody::validate_shape => |error| error.into_canonical(
+        "invalid friend-decision-body-v1"
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &FriendDecisionBody| {
 crate::codec::validate_nested_body(&value.authority)?;
@@ -210,7 +228,9 @@ canonical_body!(
     FriendPacketBody,
     "friend-packet-body-v1",
     PACKET_BODY_BYTES,
-    FriendPacketBody::validate_shape;
+    FriendPacketBody::validate_shape => |error| error.into_canonical(
+        "invalid friend-packet-body-v1"
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &FriendPacketBody| {
 crate::codec::validate_nested_body(&value.authority)?;

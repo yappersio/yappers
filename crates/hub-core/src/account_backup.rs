@@ -47,9 +47,12 @@ pub struct AccountBackupMetadata {
 }
 
 impl AccountBackupMetadata {
+    /// A newer build's AEAD is unknown, never malformed: a backup this build cannot open.
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.aead != ACCOUNT_BACKUP_XCHACHA20_POLY1305 {
+            return Err(CanonicalShapeError::unknown(self.aead));
+        }
         if self.payload_schema == 0
-            || self.aead != ACCOUNT_BACKUP_XCHACHA20_POLY1305
             || self.ciphertext_len < ACCOUNT_BACKUP_TAG_BYTES as u32
             || self.ciphertext_len as usize > MAX_ACCOUNT_BACKUP_BYTES
         {

@@ -248,6 +248,11 @@ impl PublicBody {
     }
 }
 
+/// The lane position, `(lane_seq, previous_event_id)`, of each event of a kind this build does
+/// not know (P-FORWARD-COMPAT): a link of its lane with no effect on the pair. No edge waits on
+/// one, and no event may select one.
+type UnknownLinks = BTreeMap<RelationshipEventId, (u16, Option<RelationshipEventId>)>;
+
 #[derive(Clone)]
 struct IndexedEvent {
     accepted: AcceptedPairRelationshipEvent,
@@ -404,6 +409,18 @@ fn collect_events(
             limit: MAX_RELATIONSHIP_PAIR_EVENTS,
         });
     }
+    let unknown: UnknownLinks = input
+        .local_direction
+        .accepted()
+        .iter()
+        .chain(input.peer_direction.accepted())
+        .map(|accepted| &accepted.event().unsigned)
+        .filter(|event| !event.id_body.event_kind.is_known())
+        .map(|event| {
+            let body = &event.id_body;
+            (event.event_id, (body.lane_seq, body.previous_event_id))
+        })
+        .collect();
     let mut events = BTreeMap::<RelationshipEventId, IndexedEvent>::new();
     for accepted in input
         .local_direction
@@ -412,12 +429,16 @@ fn collect_events(
         .chain(input.peer_direction.accepted())
     {
         let event = accepted.event();
+        if unknown.contains_key(&event.unsigned.event_id) {
+            continue;
+        }
         let body =
             decode_public_body(event).ok_or(RelationshipPairReduceError::DuplicateEventConflict)?;
         let mut edges = event.unsigned.id_body.causal_parents.as_slice().to_vec();
         if let Some(previous) = event.unsigned.id_body.previous_event_id {
             edges.push(previous);
         }
+        edges.retain(|edge| !unknown.contains_key(edge));
         edges.sort_unstable();
         edges.dedup();
         let candidate = IndexedEvent {
@@ -492,7 +513,7 @@ fn collect_events(
         }
     }
     let mut steps = 0;
-    history::restore(input, &mut events, &mut steps)?;
+    history::restore(input, &mut events, &unknown, &mut steps)?;
     Ok((events, steps))
 }
 
@@ -593,10 +614,17 @@ fn validate_event(
             EventStatus::Accepted => {}
         }
     }
-    if let Some(reference) = event.body.selected_reference()
-        && let Err(reason) = validate_selected_reference(event, reference, &events[&reference])
-    {
-        return EventStatus::Rejected(reason);
+    if let Some(reference) = event.body.selected_reference() {
+        // Every selected reference is a causal parent, so one absent here is an event of a kind
+        // this build does not know, which no known event may select.
+        let Some(target) = events.get(&reference) else {
+            return EventStatus::Rejected(RelationshipPairRejectionReason::WrongReferencedKind {
+                event_id: reference,
+            });
+        };
+        if let Err(reason) = validate_selected_reference(event, reference, target) {
+            return EventStatus::Rejected(reason);
+        }
     }
     EventStatus::Accepted
 }

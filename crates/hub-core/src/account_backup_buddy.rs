@@ -260,6 +260,9 @@ impl CanonicalBody for BackupBuddyRequest {
         Some(&self.ext)
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.kind.is_known() {
+            return Err(CanonicalShapeError::unknown(self.kind.code()));
+        }
         let file = self.file_len as usize;
         let shaped = match self.kind {
             BackupBuddyRequestKind::MEET => {
@@ -310,6 +313,9 @@ impl CanonicalBody for BackupBuddyResponse {
         Some(&self.ext)
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.outcome.is_known() {
+            return Err(CanonicalShapeError::unknown(self.outcome.code()));
+        }
         let refused = self.outcome != BackupBuddyOutcome::OK;
         if refused && (self.held.is_some() || self.file_len != 0)
             || self.file_len as usize > MAX_ACCOUNT_BACKUP_BYTES
@@ -459,6 +465,51 @@ mod tests {
             decode_canonical_body::<BackupBuddyRequest>(&bytes).unwrap(),
             ignorable
         );
+    }
+
+    /// The canonical bytes of a body ending in an empty region, encoded without validation.
+    fn unvalidated<T: Serialize>(value: &T) -> Vec<u8> {
+        let mut bytes = postcard::to_allocvec(value).unwrap();
+        assert_eq!(bytes.pop(), Some(0));
+        bytes
+    }
+
+    #[test]
+    fn a_newer_request_kind_or_outcome_is_unknown_and_a_known_one_keeps_its_shape() {
+        use crate::codec::{CanonicalWireError, UnknownPart};
+
+        let request = BackupBuddyRequest {
+            version: WireVersion::new(),
+            kind: BackupBuddyRequestKind::from_code(9).unwrap(),
+            trust: None,
+            nonce: [4; 32],
+            file_len: 0,
+            retrieve: None,
+            ext: OpaqueExtensions::default(),
+        };
+        assert!(matches!(
+            decode_canonical_body::<BackupBuddyRequest>(&unvalidated(&request)),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(9)))
+        ));
+        let mut meet_without_trust = request;
+        meet_without_trust.kind = BackupBuddyRequestKind::MEET;
+        assert!(matches!(
+            decode_canonical_body::<BackupBuddyRequest>(&unvalidated(&meet_without_trust)),
+            Err(CanonicalWireError::InvalidShape { .. })
+        ));
+
+        let response = BackupBuddyResponse {
+            version: WireVersion::new(),
+            outcome: BackupBuddyOutcome::from_code(8).unwrap(),
+            trust: None,
+            held: None,
+            file_len: 0,
+            ext: OpaqueExtensions::default(),
+        };
+        assert!(matches!(
+            decode_canonical_body::<BackupBuddyResponse>(&unvalidated(&response)),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(8)))
+        ));
     }
 
     #[test]

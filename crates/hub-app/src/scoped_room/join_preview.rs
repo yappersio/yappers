@@ -481,6 +481,10 @@ async fn remote_preview(
                         tracing::debug!(%refusal, "scoped join preview: the link's device needs to update");
                         Ok(None)
                     }
+                    Ok(Err(PreviewExchangeError::Canonical(CanonicalWireError::Unknown(part)))) => {
+                        tracing::debug!(?part, "scoped join preview: newer answer");
+                        Ok(None)
+                    }
                     Ok(result) => result.map(Some).map_err(|error| error.to_string()),
                     Err(_elapsed) => Err("timed out".to_owned()),
                 }

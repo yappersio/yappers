@@ -52,6 +52,24 @@ fn braced(text: &str, from: usize) -> &str {
     ""
 }
 
+/// The text from the start up to the parenthesis that closes the first one opened.
+fn parenthesized(text: &str) -> &str {
+    let mut depth = 0_usize;
+    for (offset, byte) in text.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[..offset];
+                }
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 fn identifier_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     let rest = &text[text.find(marker)? + marker.len()..];
     let end = rest
@@ -94,7 +112,7 @@ fn every_body_checks_each_child_that_carries_a_region() {
 
     let mut bodies = BTreeMap::new();
     for at in positions(&text, "canonical_body!(") {
-        let args = &text[at..at + text[at..].find(");").unwrap()];
+        let args = parenthesized(&text[at..]);
         let name = args["canonical_body!(".len()..]
             .trim_start()
             .split([',', ' ', '\n'])

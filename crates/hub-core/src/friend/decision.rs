@@ -75,7 +75,7 @@ impl FriendDecisionPayload {
             if selected.request_id != self.request_id {
                 return Err(FriendPayloadError::RequestIdMismatch);
             }
-        } else {
+        } else if self.decision_kind == FriendDecisionKind::REMOVED {
             if body.event_kind != RelationshipEventKind::CONTACT_REMOVED {
                 return Err(FriendPayloadError::EventKindMismatch);
             }
@@ -85,6 +85,8 @@ impl FriendDecisionPayload {
             if selected.request_id != self.request_id {
                 return Err(FriendPayloadError::RequestIdMismatch);
             }
+        } else {
+            return Err(FriendPayloadError::UnknownDecisionKind);
         }
         Ok(())
     }
@@ -162,6 +164,9 @@ fn validate_accounts(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 /// Invalid decrypted friend-control bindings; none grants contact consent.
 pub enum FriendPayloadError {
+    #[error("friend decision kind is unknown to this build")]
+    /// A newer peer's decision kind, which this build never acts on.
+    UnknownDecisionKind,
     #[error("friend payload has an invalid relationship proof")]
     /// The selected event proof is absent or invalid.
     InvalidProof,
@@ -203,6 +208,9 @@ impl CanonicalBody for FriendDecisionPayload {
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.decision_kind.is_known() {
+            return Err(CanonicalShapeError::unknown(self.decision_kind.code()));
+        }
         FriendDecisionPayload::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid friend-decision-payload-v1"))
     }

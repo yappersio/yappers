@@ -184,10 +184,12 @@ impl RoomDevicePastFixedAction {
 /// decision 32): one membership incarnation of a member -- its
 /// `TARGET_INVITE_ACCEPTED`, the Space genesis for the owner -- with which the
 /// grant ends, every holder of a role, or every member. Manually tagged with
-/// the closed codes 1, 2 and 3 followed by the variant's own fields, the shape
-/// `RoomScopedAttachmentPermitResult` already uses. The tag stays closed: the
-/// variant's fields sit inside the action's core, so a grantee this build does
-/// not know cannot be skipped, and fails to decode.
+/// the codes 1, 2 and 3 followed by the variant's own fields, the shape
+/// `RoomScopedAttachmentPermitResult` already uses. The tag is open
+/// (P-FORWARD-COMPAT D3): the variant's fields sit inside the action's core,
+/// of a length only the build knowing the tag can tell, so
+/// [`RoomChannelAccessGrantedAction::decode`] reads the tag ahead of them and
+/// reports a grant naming one this build does not know as unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomChannelAccessGrantee {
     Member {
@@ -202,6 +204,12 @@ pub enum RoomChannelAccessGrantee {
 }
 
 impl RoomChannelAccessGrantee {
+    /// Whether this build knows the grantee `tag`.
+    #[must_use]
+    pub const fn is_known_tag(tag: u16) -> bool {
+        matches!(tag, 1..=3)
+    }
+
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         let zero = match self {
             Self::Member {
@@ -281,6 +289,7 @@ impl<'de> Deserialize<'de> for RoomChannelAccessGrantee {
                             .ok_or_else(|| de::Error::invalid_length(1, &self))?;
                         Ok(RoomChannelAccessGrantee::Everyone)
                     }
+                    // Read ahead by `RoomChannelAccessGrantedAction::decode`.
                     _ => Err(de::Error::custom("unknown channel access grantee tag")),
                 }
             }
@@ -303,6 +312,22 @@ pub struct RoomChannelAccessGrantedAction {
     pub history: RoomHistoryEntitlement,
     pub mode: RoomChannelAccessMode,
     pub ext: OpaqueExtensions,
+}
+
+impl RoomChannelAccessGrantedAction {
+    /// Decodes a grant's canonical body. A grant whose canonical version and grantee tag lead
+    /// its body, the tag one this build does not know, is
+    /// [`CanonicalWireError::Unknown`]: what follows the tag is that grantee's, unreadable here.
+    pub fn decode(bytes: &[u8]) -> Result<Self, CanonicalWireError> {
+        if bytes.len() <= <Self as CanonicalBody>::MAX_BODY_BYTES
+            && let Ok(((version, tag), _)) = postcard::take_from_bytes::<(WireVersion, u16)>(bytes)
+            && !RoomChannelAccessGrantee::is_known_tag(tag)
+            && postcard::to_allocvec(&(version, tag)).is_ok_and(|lead| bytes.starts_with(&lead))
+        {
+            return Err(CanonicalWireError::Unknown(UnknownPart::Kind(tag)));
+        }
+        decode_canonical_body(bytes)
+    }
 }
 
 /// Revokes one channel access grant of its own channel (ADR 0055 plan slice

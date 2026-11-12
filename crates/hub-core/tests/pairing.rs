@@ -1052,3 +1052,44 @@ fn parse_vectors(input: &str) -> BTreeMap<&str, Vec<u8>> {
         })
         .collect()
 }
+
+#[test]
+fn a_newer_pairing_mode_or_carrier_kind_decodes_as_unknown() {
+    let unknown = |error: Result<(), CanonicalWireError>| match error {
+        Err(CanonicalWireError::Unknown(hub_core::codec::UnknownPart::Kind(code))) => code,
+        other => panic!("expected an unknown kind, got {other:?}"),
+    };
+    let mut offer = offer();
+    offer.mode = PairingMode::from_code(9).unwrap();
+    assert_eq!(
+        offer.validate_shape(),
+        Err(PairingShapeError::UnknownMode(9))
+    );
+    assert_eq!(
+        unknown(
+            decode_canonical_body::<PairingSessionOffer>(&postcard::to_allocvec(&offer).unwrap())
+                .map(|_| ())
+        ),
+        9
+    );
+
+    let transcript = transcript();
+    let mut body = PairingBody::from_pre_authorization(&transcript).unwrap();
+    body.control_kind = PairingCarrierKind::from_code(99).unwrap();
+    let mut bytes = postcard::to_allocvec(&body).unwrap();
+    // The empty region is absent from the canonical encoding.
+    assert_eq!(bytes.pop(), Some(0));
+    assert_eq!(
+        unknown(decode_canonical_body::<PairingBody>(&bytes).map(|_| ())),
+        99
+    );
+    // A known kind with a broken carrier stays malformed.
+    body.control_kind = PairingCarrierKind::CONFIRMATION;
+    body.expires_at_ms = 0;
+    let mut bytes = postcard::to_allocvec(&body).unwrap();
+    assert_eq!(bytes.pop(), Some(0));
+    assert!(matches!(
+        decode_canonical_body::<PairingBody>(&bytes),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+}

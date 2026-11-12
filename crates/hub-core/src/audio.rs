@@ -144,8 +144,6 @@ impl AudioSessionContext {
             return Err(AudioControlShapeError::SameAccount);
         }
         self.scope.validate_shape()?;
-        AudioCodecProfile::from_code(self.codec_profile.code())
-            .map_err(|_| AudioControlShapeError::InvalidCodecProfile)?;
         if self.codec_profile != AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS
             || self.channels != AUDIO_CHANNELS
             || self.sample_rate_hz != AUDIO_SAMPLE_RATE_HZ

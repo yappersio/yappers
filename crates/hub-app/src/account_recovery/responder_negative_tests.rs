@@ -146,7 +146,7 @@ async fn paged_exchange(
         &mut stream,
         &mut budget,
         honest,
-        RecoveryClaimKind::Response,
+        RecoveryClaimKind::RESPONSE,
         remote,
         nonce,
     )
@@ -159,7 +159,7 @@ async fn paged_exchange(
             &mut stream,
             &mut budget,
             context,
-            RecoveryClaimKind::Request,
+            RecoveryClaimKind::REQUEST,
             local,
             nonce,
         )
@@ -171,7 +171,7 @@ async fn paged_exchange(
             let mut body = RecoveryClaimHeaderBody {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                kind: RecoveryClaimKind::Request,
+                kind: RecoveryClaimKind::REQUEST,
                 account_id: context.account_id,
                 topic_id: context.material.topic_id(),
                 device_id: context.device_id,
