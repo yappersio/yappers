@@ -393,11 +393,11 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       <span data-scope="voice-tile" data-part="level" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-level">
         <i />
       </span>
-      {!video && (pressable || onActivate) && (
+      {!video && ((pressable && menu.available) || onActivate) && (
         <button type="button"
-          {...(pressable ? menuTargetProps : { onClick: onActivate })}
+          {...(pressable && menu.available ? menuTargetProps : { onClick: onActivate })}
           data-scope="voice-tile" data-part="tile-activate"
-          aria-label={pressable ? text.participantActions(tile.name) : activateLabel}
+          aria-label={pressable && menu.available ? text.participantActions(tile.name) : activateLabel}
           className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-tile-activate" />
       )}
       {video && <VoiceVideoFace tile={tile} video={video} menu={menu.targetProps}

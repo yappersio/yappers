@@ -285,6 +285,17 @@ describe("ScopedVoiceTile", () => {
     expect(hasPart(html, "voice-tile", "tile-activate")).toBe(true);
   });
 
+  it("renders no actions button when this device's own tile has no menu", () => {
+    if (ownTile === undefined) throw new Error("no tile");
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <ScopedVoiceTile tile={ownTile} speaking={false} pressable />
+      </I18nProvider>,
+    );
+    expect(byRole(html, "button", "Actions for Deniz Aydin")).toBeNull();
+    expect(hasPart(html, "voice-tile", "tile-activate")).toBe(false);
+  });
+
   it("offers no profile action when the app has no profile to show", () => {
     const html = renderTile(false);
     expect(byRole(html, "button", "Mert Kaya's profile")).toBeNull();

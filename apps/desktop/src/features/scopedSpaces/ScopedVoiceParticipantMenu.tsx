@@ -76,6 +76,8 @@ export type VoiceParticipantMenuTargetProps = Pick<
 >;
 
 export interface VoiceParticipantMenu {
+  /** Whether this row has a menu at all; this device's own row does not. */
+  available: boolean;
   targetProps: VoiceParticipantMenuTargetProps;
   /** The open menu, else nothing; rendered inside the element, it opens in the floating layer. */
   layer: ReactNode;
@@ -86,7 +88,7 @@ interface MenuSession {
   anchor: HTMLElement | null;
 }
 
-const NO_MENU: VoiceParticipantMenu = { targetProps: {}, layer: null };
+const NO_MENU: VoiceParticipantMenu = { available: false, targetProps: {}, layer: null };
 const NO_ITEMS: readonly HubMenuEntry[] = [];
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
@@ -125,6 +127,7 @@ export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): Voi
   const profileAvailable = profile !== null && target.accountId.trim().length > 0;
   if (target.isLocal) return NO_MENU;
   return {
+    available: true,
     targetProps: pressable
       ? {
           onContextMenu: openAtPointer,
