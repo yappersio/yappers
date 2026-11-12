@@ -150,13 +150,24 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         let mut backups = tokio::task::JoinSet::new();
         let mut mailbox_error = None;
         let mut mailbox_done = false;
-        let mut mailbox_result = None;
+        let mut mailbox_result: Option<crate::account_restore::mailbox::GatheredMailboxRecovery> =
+            None;
         let mut fallback_end = None;
         let mut candidates_closed = false;
         let mut histories = Vec::new();
         let mut grace_end = None;
+        // #179 "Start empty": once a complete source is in hand and no friend read is still in
+        // flight, the windows that only wait for more answers end. Without one it waits on.
+        let mut start_empty = app.account_restore.start_empty.subscribe();
         let result = loop {
-            if candidates_closed && active.is_empty() && mailbox_done {
+            let complete = mailbox_result
+                .as_ref()
+                .is_some_and(|source| !source.candidates.is_empty())
+                || !histories.is_empty();
+            if (candidates_closed || (*start_empty.borrow() && complete))
+                && active.is_empty()
+                && mailbox_done
+            {
                 break words_install::gathered(mailbox_result, histories, mailbox_error);
             }
             let end = grace_end.or(fallback_end);
@@ -271,6 +282,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     });
                 },
                 _ = backups.join_next(), if !backups.is_empty() => {},
+                Ok(()) = start_empty.changed() => {},
                 result = active.join_next(), if !active.is_empty() => {
                     match result {
                         Some(Ok(Ok(history))) => {
@@ -311,11 +323,13 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         active.abort_all();
         while active.join_next().await.is_some() {}
         // The endpoint closes next: a backup copy still coming gets a short while, and the
-        // backup search after Ready finds one cut here.
-        let _ = tokio::time::timeout(BACKUP_DRAIN, async {
-            while backups.join_next().await.is_some() {}
-        })
-        .await;
+        // backup search after Ready finds one cut here. "Start empty" does not wait for it.
+        if !app.account_restore_start_empty_requested() {
+            let _ = tokio::time::timeout(BACKUP_DRAIN, async {
+                while backups.join_next().await.is_some() {}
+            })
+            .await;
+        }
         backups.abort_all();
         while backups.join_next().await.is_some() {}
         result

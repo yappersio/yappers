@@ -69,6 +69,8 @@ pub(super) struct AccountRestoreStatusSnapshot {
     pub(super) phase: &'static str,
     pub(super) reason: Option<&'static str>,
     pub(super) retrying: bool,
+    /// #179: the person chose "Start empty"; the app opens once the device is authorized.
+    pub(super) start_empty: bool,
     pub(super) binding: AccountRestoreBindingSnapshot,
 }
 
@@ -184,6 +186,7 @@ impl DesktopState {
                 }),
                 // A persisted deadline cannot establish a live native retry owner.
                 retrying: status.retrying && self.restore_status_is_owned(&status),
+                start_empty: self.app.account_restore_start_empty_requested(),
                 binding: AccountRestoreBindingSnapshot {
                     account_id: encode_id(status.account_id.as_bytes()),
                     local_device_id: encode_id(status.device_id.as_bytes()),

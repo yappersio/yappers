@@ -1906,6 +1906,108 @@ async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() 
     .expect("the owned completion child must recover without replacing the normal endpoint");
 }
 
+/// #179 "Start empty": the person enters at once with empty local data while the old device's
+/// state is out of reach (its mailbox down). When it comes back, the restore finishes in the
+/// background and the old device's data comes in by itself: the backup it sealed installs with
+/// no confirmation, since "Start empty" is no fresh start. The search never held the person.
+#[cfg(windows)]
+#[tokio::test]
+async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
+    use hub_net::EndpointMode;
+    use std::sync::Arc;
+    use tokio::time::{Duration, timeout};
+    let mut mailbox = crate::service_test_support::CurrentService::new(None).await;
+    timeout(Duration::from_secs(240), async {
+        let fixture = joined_friend_restore_fixture_with(Some(&mut mailbox), true).await;
+        fixture.restored.start_account_restore_empty();
+        let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
+        let activated = fixture
+            .restored
+            .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        let account = activated.identity.account_id();
+        // In, as the same account, with nothing of the old device's yet.
+        assert!(
+            fixture
+                .restored
+                .current_account_view(account)
+                .unwrap()
+                .snapshot
+                .id_body
+                .profile
+                .is_none()
+        );
+        assert!(fixture.restored.backups_held_back_for_restore());
+        fixture
+            .restored
+            .offer_retrieved_backup_for_restore(fixture.owner_backup.as_ref().unwrap())
+            .unwrap();
+        let network = crate::AccountNetworkRuntime::start(
+            Arc::clone(&fixture.restored),
+            EndpointMode::LocalOnly,
+        )
+        .await
+        .unwrap();
+
+        // The old device's data source comes back online.
+        mailbox.lookup(network.endpoint());
+        mailbox.resume().await;
+        timeout(Duration::from_secs(120), async {
+            loop {
+                let status = fixture.restored.account_restore_status().unwrap().unwrap();
+                if status.phase == AccountRestorePhase::Ready {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the restore finishes in the background");
+        timeout(Duration::from_secs(15), async {
+            loop {
+                match fixture.restored.restore_backup_search_status() {
+                    Some(crate::RestoreBackupSearchStatus::Installed { .. }) => break,
+                    Some(crate::RestoreBackupSearchStatus::Searching { foreground, .. }) => {
+                        assert!(
+                            !foreground,
+                            "start empty: the search never holds the person"
+                        );
+                    }
+                    Some(crate::RestoreBackupSearchStatus::ConfirmInstall { .. }) => {
+                        panic!("start empty is no skip: a found copy installs by itself")
+                    }
+                    _ => {}
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the old device's backup syncs in by itself");
+        assert_eq!(
+            fixture
+                .restored
+                .current_account_view(account)
+                .unwrap()
+                .snapshot
+                .id_body
+                .profile
+                .unwrap()
+                .display_name
+                .as_str(),
+            "Restored from backup"
+        );
+        assert!(!crate::account_restore::backup_search::chose_fresh_start(
+            &fixture.restored
+        ));
+        network.shutdown().await.unwrap();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+        mailbox.shutdown().await;
+    })
+    .await
+    .expect("start empty must enter at once and take the old device's data later");
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn normal_restore_service_lock_cancels_and_shutdown_joins_without_ready() {
@@ -2067,3 +2169,59 @@ async fn app_password_reseal_is_refused_while_an_installed_restore_is_incomplete
 
 #[cfg(windows)]
 mod mailbox_availability;
+
+/// #179: "Start empty" never installs, signs or publishes without a verified history. With no
+/// mailbox and no friend answering, the restore keeps waiting: no identity, no governance
+/// frontier, no manifest, no backup search. Starting over forgets the choice.
+#[tokio::test]
+async fn start_empty_without_any_history_installs_and_publishes_nothing() {
+    use std::sync::Arc;
+    use tokio::time::{Duration, timeout};
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let password = VaultPassword::new("start empty without history");
+    let AccountRestoreOutcome::Pending(status) = app
+        .import_account(WORDS, InitialVaultProtector::Password(&password))
+        .unwrap()
+    else {
+        panic!("a words restore without history is pending");
+    };
+    app.start_account_restore_empty();
+    assert!(app.account_restore_start_empty_requested());
+    let runtime = crate::AccountRestoreRuntime::start_with_password(
+        Arc::clone(&app),
+        hub_net::EndpointMode::LocalOnly,
+        password,
+        hub_core::time::unix_now_ms_saturating(),
+    )
+    .await
+    .unwrap();
+    let mut progress = runtime.subscribe();
+    timeout(Duration::from_secs(90), async {
+        while progress.borrow().phase != AccountRestorePhase::Incomplete {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the first attempt without any source ends incomplete");
+    let current = runtime.status();
+    assert_eq!(current.phase, AccountRestorePhase::Incomplete);
+    assert!(current.retrying, "it keeps waiting for a source");
+    assert!(app.store().local_identity().unwrap().is_none());
+    assert!(
+        app.store()
+            .governance()
+            .frontier(status.account_id)
+            .unwrap()
+            .is_empty(),
+        "nothing is signed on an unknown frontier"
+    );
+    assert!(
+        app.current_manifest_authority(status.account_id).is_err(),
+        "no manifest exists to publish"
+    );
+    assert_eq!(app.restore_backup_search_status(), None);
+    runtime.shutdown().await.unwrap();
+    app.abandon_account_restore().await.unwrap();
+    assert!(!app.account_restore_start_empty_requested());
+}

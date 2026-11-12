@@ -19,6 +19,10 @@
 //!   the search keeps looking, since the person may add a trusted friend again later. A copy
 //!   found after that waits for the person ([`RestoreBackupSearchStatus::ConfirmInstall`],
 //!   [`HubApp::install_found_restore_backup`] or [`HubApp::decline_restore_backup`]).
+//! - **Start empty (#179).** [`HubApp::start_account_restore_empty`] marks the window
+//!   `started_empty`: the search no longer holds the person on the restore step, but it keeps
+//!   looking, installs a found copy as before and keeps this device's backups back. Unlike a
+//!   skip it is no fresh start, so no backup of the empty account replaces a friend's copy.
 //! - **Root.** The words' root stays open after Ready for the foreground window only
 //!   ([`release_root_after_window`]); later the root opens for one retrieve or install and is
 //!   locked again, as at every network start. A root that does not open without the person
@@ -169,14 +173,19 @@ pub(crate) struct SearchState {
     merge: Mutex<Option<merge::MergeOffer>>,
 }
 
-/// The search file: when it opened, until when it runs (0: closed), and whether the person
-/// went on without a backup.
+/// The search file: when it opened, until when it runs (0: closed), whether the person went
+/// on without a backup, and whether they chose "Start empty" (#179).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SearchWindow {
     opened_ms: u64,
     until_ms: u64,
     skipped: bool,
+    started_empty: bool,
 }
+
+/// The search file's flag bits.
+const SKIPPED: u8 = 1;
+const STARTED_EMPTY: u8 = 2;
 
 fn search_path(app: &HubApp) -> PathBuf {
     app.store().data_dir().join(SEARCH_FILE)
@@ -185,15 +194,19 @@ fn search_path(app: &HubApp) -> PathBuf {
 fn read_window(app: &HubApp) -> Option<SearchWindow> {
     let bytes = std::fs::read(search_path(app)).ok()?;
     let body = bytes.strip_prefix(SEARCH_MAGIC.as_slice())?;
-    let (times, skipped) = match body.len() {
-        16 => (body, false),
-        17 => (&body[..16], body[16] == 1),
+    let (times, flags) = match body.len() {
+        16 => (body, 0),
+        17 => (&body[..16], body[16]),
         _ => return None,
     };
+    if flags & !(SKIPPED | STARTED_EMPTY) != 0 {
+        return None;
+    }
     Some(SearchWindow {
         opened_ms: u64::from_be_bytes(times[..8].try_into().ok()?),
         until_ms: u64::from_be_bytes(times[8..].try_into().ok()?),
-        skipped,
+        skipped: flags & SKIPPED != 0,
+        started_empty: flags & STARTED_EMPTY != 0,
     })
 }
 
@@ -207,7 +220,13 @@ fn write_window(app: &HubApp, window: SearchWindow) {
         file.write_all(SEARCH_MAGIC)?;
         file.write_all(&window.opened_ms.to_be_bytes())?;
         file.write_all(&window.until_ms.to_be_bytes())?;
-        file.write_all(&[u8::from(window.skipped)])?;
+        let flags = if window.skipped { SKIPPED } else { 0 }
+            | if window.started_empty {
+                STARTED_EMPTY
+            } else {
+                0
+            };
+        file.write_all(&[flags])?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&staged, directory.join(SEARCH_FILE))
@@ -246,17 +265,19 @@ pub(crate) fn release_root_after_window(app: &Arc<HubApp>) {
 impl HubApp {
     /// Opens the backup search of a restore that just reached Ready.
     pub(crate) fn open_restore_backup_search(&self, now_ms: u64) {
+        let started_empty = self.account_restore.start_empty.requested();
         write_window(
             self,
             SearchWindow {
                 opened_ms: now_ms,
                 until_ms: now_ms.saturating_add(SEARCH_WINDOW_MS),
                 skipped: false,
+                started_empty,
             },
         );
         self.set_search_status(Some(RestoreBackupSearchStatus::Searching {
             until_ms: now_ms.saturating_add(SEARCH_WINDOW_MS),
-            foreground: true,
+            foreground: !started_empty,
         }));
         self.account_restore.search.poke.notify_one();
     }
@@ -278,6 +299,7 @@ impl HubApp {
             journal_status(self, window.skipped).unwrap_or(RestoreBackupSearchStatus::Searching {
                 until_ms: window.until_ms,
                 foreground: !window.skipped
+                    && !window.started_empty
                     && now_ms < window.opened_ms.saturating_add(FOREGROUND_MS),
             })
         })
@@ -303,6 +325,40 @@ impl HubApp {
                 foreground: false,
             },
         )));
+    }
+
+    /// #179: "Start empty" after Ready: an open search stops holding the person. It keeps
+    /// looking and installing, and this device's backups stay held back, as before.
+    pub(crate) fn background_restore_backup_search(&self) {
+        let Some(window) = open_window(self, unix_now_ms_saturating()) else {
+            return;
+        };
+        if window.started_empty {
+            return;
+        }
+        write_window(
+            self,
+            SearchWindow {
+                started_empty: true,
+                ..window
+            },
+        );
+        let mut status = self
+            .account_restore
+            .search
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(RestoreBackupSearchStatus::Searching { foreground, .. }) = status.as_mut() {
+            *foreground = false;
+        }
+        drop(status);
+        if let Ok(Some(identity)) = self.store().local_identity() {
+            let _ = self.publish_state_invalidation(
+                identity.account_id(),
+                [crate::StateInvalidationScope::AccountProjection],
+            );
+        }
     }
 
     /// The person's "no" to a found copy: the search ends.
@@ -457,6 +513,32 @@ impl HubApp {
     pub(crate) fn restore_backup_search_open(&self, identity: LocalIdentity) -> bool {
         identity.kind() == hub_store::LocalIdentityKind::Restored
             && open_window(self, unix_now_ms_saturating()).is_some()
+    }
+
+    /// #58/#59/#179: whether this restored device still holds its own backups back: its search
+    /// is open, or it entered before its restore reached Ready (a local handoff, or "Start
+    /// empty") and has adopted no copy yet, when the search has not opened. Its still empty
+    /// account is never sealed for the buddies, and no own copy raises the floor a friend's
+    /// richer copy is measured against. Once it adopted a copy, its backups build on that one.
+    pub(crate) fn restore_holds_backups(&self, identity: LocalIdentity) -> bool {
+        let account = identity.account_id();
+        let restore_unfinished = || {
+            self.store().pending_account_restore().is_ok_and(|pending| {
+                pending.is_some_and(|pending| {
+                    pending.account_id == account
+                        && pending.phase != hub_store::AccountRestoreJournalPhase::Ready
+                })
+            })
+        };
+        let nothing_adopted = || {
+            self.store()
+                .own_account_backup_versions()
+                .state(account)
+                .is_ok_and(|state| state.adopted_floor.is_none())
+        };
+        identity.kind() == hub_store::LocalIdentityKind::Restored
+            && (open_window(self, unix_now_ms_saturating()).is_some()
+                || (restore_unfinished() && nothing_adopted()))
     }
 }
 
@@ -1319,6 +1401,52 @@ mod tests {
         assert!(task.is_cancelled(), "no more renewals");
         assert!(open_window(&app, now).is_none());
         assert_eq!(restored_at_ms(&app), Some(now));
+    }
+
+    /// #179: "Start empty" stops the search holding the person, before or after Ready, but it
+    /// stays open, unlike a skip: no fresh start, and a found copy is no confirmation prompt.
+    #[test]
+    fn start_empty_backgrounds_the_search_without_a_fresh_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let now = unix_now_ms_saturating();
+        let until_ms = now + SEARCH_WINDOW_MS;
+        app.open_restore_backup_search(now);
+        assert_eq!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Searching {
+                until_ms,
+                foreground: true
+            })
+        );
+        app.start_account_restore_empty();
+        let window = read_window(&app).unwrap();
+        assert!(window.started_empty && !window.skipped);
+        assert!(
+            !chose_fresh_start(&app),
+            "the empty account is no fresh start"
+        );
+        assert!(open_window(&app, now).is_some(), "the search keeps looking");
+        let background = Some(RestoreBackupSearchStatus::Searching {
+            until_ms,
+            foreground: false,
+        });
+        assert_eq!(app.restore_backup_search_status(), background);
+        app.set_search_status(None);
+        assert_eq!(app.restore_backup_search_status(), background, "read back");
+        assert_eq!(journal_status(&app, window.skipped), None);
+
+        // Chosen before Ready: the search opens in the background.
+        let other = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(other.path())).unwrap();
+        app.start_account_restore_empty();
+        assert_eq!(read_window(&app), None, "no search before Ready");
+        app.open_restore_backup_search(now);
+        assert_eq!(app.restore_backup_search_status(), background);
+        assert!(read_window(&app).unwrap().started_empty);
+        app.skip_restore_backup_search();
+        let window = read_window(&app).unwrap();
+        assert!(window.skipped && window.started_empty);
     }
 
     /// The search's locator outlives its renewal: a friend that looks two hours after the last
