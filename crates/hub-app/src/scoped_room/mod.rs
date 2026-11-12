@@ -112,6 +112,10 @@ mod content_fold_tests;
 // An edit keeps the message's extension region, on write and on read.
 #[cfg(test)]
 mod edit_extension_tests;
+// #220: stable channel, person and role references in message text.
+mod text_refs;
+#[cfg(test)]
+mod text_refs_tests;
 // ADR 0055 plan slice M07e1, owner decision 57: the delivery evidence behind
 // the double tick, from authenticated sessions, and the watermarks it raises.
 mod delivery;
@@ -463,6 +467,7 @@ pub use session::{
 };
 pub use space_avatar::ScopedSpaceAvatarImage;
 pub use targeted_invites::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
+pub use text_refs::{ScopedTextReference, ScopedTextReferenceTarget};
 pub use typing::ScopedTypingChange;
 // `pub(crate)`: the avatar-fetch counterpart of `projection::scoped_message_view`
 // -- `crate::scoped_attachment_fetch` (outside `scoped_room`) resolves the
@@ -523,7 +528,10 @@ use std::{
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_message_payload::{ChannelMessageBody, ChannelMessagePayload, ChannelMessageText},
+    channel_message_payload::{
+        ChannelMessageBody, ChannelMessagePayload, ChannelMessagePayloadExt, ChannelMessageText,
+        TextRef,
+    },
     channel_object::{
         ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
         derive_room_scoped_message_id,
@@ -3436,7 +3444,7 @@ impl ScopedRoomUseCases {
         text: &str,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(device, room_id, channel_id, text, None, None, now_ms)
+        self.author_text(device, room_id, channel_id, text, &[], None, None, now_ms)
     }
 
     /// [`Self::send_text`] for a message answering the message
@@ -3455,7 +3463,16 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let reply_to = Some(target_operation_id);
-        self.author_text(device, room_id, channel_id, text, reply_to, None, now_ms)
+        self.author_text(
+            device,
+            room_id,
+            channel_id,
+            text,
+            &[],
+            reply_to,
+            None,
+            now_ms,
+        )
     }
 
     /// [`Self::send_text`], or [`Self::send_reply`] when `reply_to` names the
@@ -3472,7 +3489,9 @@ impl ScopedRoomUseCases {
     ///
     /// `mentions`, the accounts the mention picker picked, are told of the
     /// message ([`Self::notify_mentions`], best effort) only when this call
-    /// authored it: a receipt's answer sends no notice again.
+    /// authored it: a receipt's answer sends no notice again. `refs` are the
+    /// message's references, byte ranges of `text` (#220,
+    /// `text_refs::author_text_refs`).
     #[allow(clippy::too_many_arguments)]
     pub fn send_text_completing_send(
         &self,
@@ -3480,6 +3499,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         text: &str,
+        refs: &[TextRef],
         reply_to: Option<RoomOperationId>,
         mentions: &[AccountId],
         request_id: hub_store::SendRequestId,
@@ -3509,6 +3529,7 @@ impl ScopedRoomUseCases {
             room_id,
             channel_id,
             text,
+            refs,
             reply_to,
             Some(request),
             now_ms,
@@ -3540,6 +3561,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         text: &str,
+        refs: &[TextRef],
         reply_to: Option<RoomOperationId>,
         completes: Option<hub_store::PendingSendRequest>,
         now_ms: u64,
@@ -3556,6 +3578,10 @@ impl ScopedRoomUseCases {
 
         let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        // #220: before anything is judged or signed, the references this
+        // account may make, and no private channel's name in the text.
+        let (text, refs) = text_refs::author_text_refs(&context_state, account_id, text, refs);
+        let text = text.as_str();
         let reply_to = reply_to
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
@@ -3638,7 +3664,7 @@ impl ScopedRoomUseCases {
             message: Some(message_id_body),
         };
         let body = ChannelMessageBody {
-            payload: channel_message_payload(text)?,
+            payload: channel_message_payload(text, &refs)?,
             reply_to,
         };
         let payload_bytes = body.encode()?;
@@ -3776,6 +3802,7 @@ impl ScopedRoomUseCases {
     /// and with [`ScopedRoomError::MessageAlreadyDeleted`] if a tombstone
     /// with effect deletes the message: an edit of it would be stored (ADR
     /// 0055 plan slice S28b), so refusing it is this method's own job.
+    #[allow(clippy::too_many_arguments)]
     pub fn edit_text(
         &self,
         device: &DeviceKeyBundle,
@@ -3783,6 +3810,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
         text: &str,
+        refs: &[TextRef],
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -3800,6 +3828,10 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        // #220: the edit's own references replace the message's, made as a
+        // new message's are.
+        let (text, refs) = text_refs::author_text_refs(&context_state, account_id, text, refs);
+        let text = text.as_str();
         // Test round 1, T34: an edit is refused as a new message would be, before anything
         // is signed.
         self.refuse_blocked_text(&context_state, text)?;
@@ -3882,7 +3914,7 @@ impl ScopedRoomUseCases {
             message: Some(message_id_body),
         };
         let shown = self.shown_message_body(device, room_id, channel_id, create_operation_id)?;
-        let body = edited_body(channel_message_payload(text)?, shown);
+        let body = edited_body(channel_message_payload(text, &refs)?, shown);
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -5318,26 +5350,35 @@ fn sent_by_receipt(
 /// [`ScopedRoomError::Limit`] before either caller signs anything -- the
 /// framed successor to the old bare-UTF8 format's implicit object-ceiling
 /// check (see each caller's own doc comment).
-fn channel_message_payload(text: &str) -> Result<ChannelMessagePayload, ScopedRoomError> {
+///
+/// `refs` (#220) are the references the author may make in `text`, already
+/// checked by `text_refs::author_text_refs`.
+fn channel_message_payload(
+    text: &str,
+    refs: &[TextRef],
+) -> Result<ChannelMessagePayload, ScopedRoomError> {
     hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
     let text = if text.is_empty() {
         None
     } else {
         Some(ChannelMessageText::new(text.to_owned())?)
     };
+    let mut ext = ChannelMessagePayloadExt::default();
+    ext.set_text_refs(refs);
     Ok(ChannelMessagePayload {
-        ext: Default::default(),
+        ext,
         version: WireVersion::new(),
         text,
         attachments: BoundedVec::new(Vec::new())?,
     })
 }
 
-/// The body an edit of a message showing `shown` carries: `edit`'s text, and
-/// everything else the message shows -- its attachments, its reply (test round
-/// 1, T20) and its extension region, the fields of a newer build included --
-/// as a DM edit keeps its files. Without a shown body (not opened on this
-/// device yet) the edit carries its text alone.
+/// The body an edit of a message showing `shown` carries: `edit`'s text and
+/// references (#220), which replace the message's together, and everything
+/// else the message shows -- its attachments, its reply (test round 1, T20)
+/// and the rest of its extension region, the fields of a newer build
+/// included -- as a DM edit keeps its files. Without a shown body (not opened
+/// on this device yet) the edit carries its own parts alone.
 fn edited_body(
     edit: ChannelMessagePayload,
     shown: Option<ChannelMessageBody>,
@@ -5348,10 +5389,14 @@ fn edited_body(
             reply_to: None,
         };
     };
+    let mut ext = shown.payload.ext;
+    ext.channel_refs = edit.ext.channel_refs;
+    ext.member_refs = edit.ext.member_refs;
+    ext.role_refs = edit.ext.role_refs;
     ChannelMessageBody {
         payload: ChannelMessagePayload {
             attachments: shown.payload.attachments,
-            ext: shown.payload.ext,
+            ext,
             ..edit
         },
         reply_to: shown.reply_to,

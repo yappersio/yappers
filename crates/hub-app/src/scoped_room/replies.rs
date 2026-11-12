@@ -125,7 +125,7 @@ impl ScopedRoomUseCases {
                 &message.create,
                 current,
             )? {
-                MessageBodyRead::Opened(body) => Some(body),
+                MessageBodyRead::Opened(body) => Some(*body),
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
                 | MessageBodyRead::Malformed => None,
@@ -262,13 +262,16 @@ impl ScopedRoomUseCases {
             &message.create,
             current,
         )? {
-            MessageBodyRead::Opened(body) => body,
+            MessageBodyRead::Opened(body) => *body,
             MessageBodyRead::ContentPending
             | MessageBodyRead::KeyPending
             | MessageBodyRead::Malformed => return Ok(ReplyTarget::Missing),
         };
+        // #220: the excerpt reads the text as this reader shows it, its
+        // references resolved (`super::text_refs`).
         let text = body.payload.text.map(|text| text.into_inner());
-        let filtered = self.filter_revision(state, channel_id, current, text)?;
+        let refs = self.local_shown_refs(state, room_id, text.as_deref(), &body.payload.ext)?;
+        let filtered = self.filter_revision(state, channel_id, current, text, &refs)?;
         if !reader.shows_review(author_account_id, filtered.review.as_ref()) {
             return Ok(ReplyTarget::Missing);
         }

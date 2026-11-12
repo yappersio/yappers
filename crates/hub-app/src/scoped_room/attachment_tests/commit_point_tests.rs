@@ -52,12 +52,14 @@ async fn pinned_blobs(owner: &TestAccount) -> usize {
 fn is_caption_bound(result: &Result<impl std::fmt::Debug, ScopedRoomError>) -> bool {
     matches!(
         result,
-        Err(ScopedRoomError::Limit(LimitError::StringBytes { actual, limit }))
-            if *actual == CHANNEL_MESSAGE_TEXT_BYTES + 1 && *limit == CHANNEL_MESSAGE_TEXT_BYTES
+        Err(ScopedRoomError::Limit(LimitError::Characters { actual, limit }))
+            if *actual == hub_core::limits::MESSAGE_TEXT_CHARS + 1
+                    && *limit == hub_core::limits::MESSAGE_TEXT_CHARS
     )
 }
 
-/// BE-04: a caption one UTF-8 byte over the bound is refused with nothing
+/// BE-04: a caption one UTF-8 byte over the bound -- since the freeze bounds,
+/// one character over 4,000 -- is refused with nothing
 /// committed, for one attachment and for the most a message carries, at the
 /// commit boundary (staged first) and through the one-call send; repeating
 /// it leaves nothing behind either. A caption exactly at the bound, an empty
@@ -101,8 +103,14 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
                 )
                 .await
                 .unwrap();
-            let result =
-                scoped.commit_staged_attachments(owner.device(), &mut staged, &over, None, now + 1);
+            let result = scoped.commit_staged_attachments(
+                owner.device(),
+                &mut staged,
+                &over,
+                &[],
+                None,
+                now + 1,
+            );
             assert!(is_caption_bound(&result), "{result:?}");
             scoped
                 .finish_staged_attachments(&owner.blobs, staged)

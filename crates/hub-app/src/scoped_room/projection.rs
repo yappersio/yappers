@@ -145,6 +145,7 @@ use std::{
 use hub_core::{
     channel_message_payload::{
         ChannelMessageAttachmentReference, ChannelMessageBody, ChannelMessagePayload,
+        ChannelMessagePayloadExt,
     },
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
@@ -169,7 +170,8 @@ use hub_room::{
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, blocks, delivery::ScopedDeliveryWatermarks,
-    derived, governance, index, member_profiles, word_filter::ScopedMessageReview,
+    derived, governance, index, member_profiles, text_refs::ScopedTextReference,
+    word_filter::ScopedMessageReview,
 };
 
 /// Bounds one [`ScopedRoomUseCases::messages`] page. A request naming a
@@ -934,6 +936,11 @@ pub struct ScopedMessageView {
     pub newcomer: bool,
     /// A plaintext mention of a role currently assigned to the reader.
     pub role_mention: bool,
+    /// #220: the message's `#channel`, `@person` and `@role` references as
+    /// this reader shows them: byte ranges of `content`'s text, which already
+    /// reads each under its current name, or neutrally where this reader may
+    /// not know it (`super::text_refs`). Empty for content without text.
+    pub references: Vec<ScopedTextReference>,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -993,7 +1000,7 @@ pub struct ScopedReactionSummary {
 /// ([`ScopedRoomUseCases::open_message_body`]): its decoded body, or which
 /// [`ScopedMessageContent`] state stands in for it.
 pub(super) enum MessageBodyRead {
-    Opened(ChannelMessageBody),
+    Opened(Box<ChannelMessageBody>),
     ContentPending,
     KeyPending,
     Malformed,
@@ -2291,6 +2298,7 @@ impl ScopedRoomUseCases {
                 review: None,
                 newcomer: message.newcomer,
                 role_mention: false,
+                references: Vec::new(),
             });
         }
         let Some(current) = &message.current else {
@@ -2311,10 +2319,11 @@ impl ScopedRoomUseCases {
                 review: None,
                 newcomer: message.newcomer,
                 role_mention: false,
+                references: Vec::new(),
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
-        let (content, reply_target) = self.open_scoped_message_content_in_state(
+        let (content, reply_target, ext) = self.open_scoped_message_content_in_state(
             device,
             room_id,
             channel_id,
@@ -2323,17 +2332,21 @@ impl ScopedRoomUseCases {
             state,
         )?;
         // Test round 1, T34: the Space's word filter masks the text, and may
-        // hold this revision for review.
-        let (content, review) = match state {
+        // hold this revision for review; #220: its references resolve for
+        // this reader.
+        let shown = match state {
             Some(state) => self.filter_message_content_in_state(
                 room_id,
                 channel_id,
                 current,
                 content,
+                &ext,
                 Some(state),
             )?,
-            None => self.filter_message_content(room_id, channel_id, current, content)?,
+            None => self.filter_message_content(room_id, channel_id, current, content, &ext)?,
         };
+        let content = shown.content;
+        let review = shown.review;
 
         Ok(ScopedMessageView {
             message_id,
@@ -2357,6 +2370,7 @@ impl ScopedRoomUseCases {
             review,
             newcomer: message.newcomer,
             role_mention: false,
+            references: shown.references,
         })
     }
 
@@ -2387,16 +2401,24 @@ impl ScopedRoomUseCases {
         create: &SignedRoomScopedOperation,
         current: &SignedRoomScopedOperation,
         state: Option<&Arc<GovernanceState>>,
-    ) -> Result<(ScopedMessageContent, Option<RoomOperationId>), ScopedProjectionError> {
+    ) -> Result<
+        (
+            ScopedMessageContent,
+            Option<RoomOperationId>,
+            ChannelMessagePayloadExt,
+        ),
+        ScopedProjectionError,
+    > {
+        let unopened = |content| Ok((content, None, ChannelMessagePayloadExt::default()));
         let body = match self
             .open_shown_message_body_in_state(device, room_id, channel_id, create, current, state)?
         {
-            MessageBodyRead::Opened(body) => body,
+            MessageBodyRead::Opened(body) => *body,
             MessageBodyRead::ContentPending => {
-                return Ok((ScopedMessageContent::ContentPending, None));
+                return unopened(ScopedMessageContent::ContentPending);
             }
-            MessageBodyRead::KeyPending => return Ok((ScopedMessageContent::KeyPending, None)),
-            MessageBodyRead::Malformed => return Ok((ScopedMessageContent::Malformed, None)),
+            MessageBodyRead::KeyPending => return unopened(ScopedMessageContent::KeyPending),
+            MessageBodyRead::Malformed => return unopened(ScopedMessageContent::Malformed),
         };
         let reply_target = body.reply_to.map(|reply| reply.target_operation_id);
         let payload: ChannelMessagePayload = body.payload;
@@ -2409,7 +2431,7 @@ impl ScopedRoomUseCases {
             text: payload.text.map(|text| text.into_inner()),
             attachments,
         };
-        Ok((content, reply_target))
+        Ok((content, reply_target, payload.ext))
     }
 
     /// The body a message shows: its current revision `current`'s text over
@@ -2451,7 +2473,7 @@ impl ScopedRoomUseCases {
         }
         Ok(MessageBodyRead::Opened(
             match self.open_message_body_in_state(device, room_id, channel_id, create, state)? {
-                MessageBodyRead::Opened(original) => shown_revision(original, body),
+                MessageBodyRead::Opened(original) => Box::new(shown_revision(*original, *body)),
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
                 | MessageBodyRead::Malformed => body,
@@ -2552,7 +2574,7 @@ impl ScopedRoomUseCases {
             &object.ciphertext,
         )?;
         Ok(match ChannelMessageBody::decode(&plaintext) {
-            Ok(body) => MessageBodyRead::Opened(body),
+            Ok(body) => MessageBodyRead::Opened(Box::new(body)),
             Err(_) => MessageBodyRead::Malformed,
         })
     }

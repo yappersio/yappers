@@ -462,6 +462,7 @@ fn the_owner_admits_the_members_later_edit_in_a_batch_of_its_own() {
             channel_id,
             draft.create_operation_id,
             "final text",
+            &[],
             1_220,
         )
         .expect("the member edits its message");

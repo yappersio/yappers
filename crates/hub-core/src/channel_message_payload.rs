@@ -33,11 +33,26 @@
 //! references, the reference stays inside the encrypted body; which channel
 //! its target lies in is checked where it can be, by the author before it
 //! signs and by each reader against what it holds, never by admission.
+//!
+//! # References (#220)
+//!
+//! A `#channel`, `@person` or `@role` mention is a stable reference: the
+//! text keeps a readable stand-in (`#name`, `@name`), and the payload's
+//! extension region ([`ChannelMessagePayloadExt`]) carries, per mention, the
+//! byte span of that stand-in and the id it names. Every field is ignorable
+//! (even): a reader that does not know it shows the text as typed. Decoding
+//! bounds only the counts; whether a span is usable is judged where it is
+//! used ([`valid_text_refs`]), and an unusable one is skipped, never making
+//! the message unreadable. Each reader resolves the references against what
+//! it may see (`hub_app`'s scoped room projection), so a private channel's
+//! name never reaches one who does not read it, and the author writes no
+//! private channel's name into the text at all ([`CHANNEL_REF_NEUTRAL`]).
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
+    codec::extensions,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
@@ -46,8 +61,11 @@ use crate::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName,
         content_chunk_count,
     },
-    ids::{CiphertextBlobHash, ContentId, RoomOperationId},
-    limits::{CHANNEL_MESSAGE_EXTENSION_BYTES, CHANNEL_OBJECT_PLAINTEXT_BYTES},
+    ids::{AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomOperationId},
+    limits::{
+        CHANNEL_MESSAGE_EXTENSION_BYTES, CHANNEL_OBJECT_PLAINTEXT_BYTES, DISPLAY_NAME_BYTES,
+        ROOM_CHANNEL_NAME_BYTES,
+    },
     wire::{ContentType, WireVersion},
 };
 
@@ -146,7 +164,243 @@ pub struct ChannelMessagePayload {
     pub version: WireVersion,
     pub text: Option<ChannelMessageText>,
     pub attachments: ChannelMessageAttachmentRefs,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: ChannelMessagePayloadExt,
+}
+
+/// The most `#channel` references one message carries; a later mention is
+/// plain text.
+pub const CHANNEL_MESSAGE_CHANNEL_REFS: usize = 16;
+/// The most `@person` references one message carries.
+pub const CHANNEL_MESSAGE_MEMBER_REFS: usize = 16;
+/// The most `@role` references one message carries.
+pub const CHANNEL_MESSAGE_ROLE_REFS: usize = 8;
+
+/// The neutral stand-in of a channel mention: what an author writes for a
+/// mention of a private channel, whose name never travels, and what a reader
+/// shows for a channel it may not see.
+pub const CHANNEL_REF_NEUTRAL: &str = "#\u{2026}";
+
+/// A `#channel` mention: `len` bytes of the text from byte `start` -- a `#`
+/// and the channel's name as the author saw it, or [`CHANNEL_REF_NEUTRAL`]
+/// -- naming `channel_id` of this message's Space. At most 3 + 3 + 32 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRef {
+    pub start: u16,
+    pub len: u16,
+    pub channel_id: RoomChannelId,
+}
+
+/// An `@person` mention: the span of `@` and the person's name as the author
+/// saw it, naming `account_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRef {
+    pub start: u16,
+    pub len: u16,
+    pub account_id: AccountId,
+}
+
+/// An `@role` mention: the span of `@` and the role's name as the author saw
+/// it, naming the role its definition's operation `role_id` founded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRef {
+    pub start: u16,
+    pub len: u16,
+    pub role_id: RoomOperationId,
+}
+
+pub type ChannelRefs = BoundedVec<ChannelRef, CHANNEL_MESSAGE_CHANNEL_REFS>;
+pub type MemberRefs = BoundedVec<MemberRef, CHANNEL_MESSAGE_MEMBER_REFS>;
+pub type RoleRefs = BoundedVec<RoleRef, CHANNEL_MESSAGE_ROLE_REFS>;
+
+extensions! {
+    /// P-FORWARD-COMPAT: the fields a message payload gained after its core.
+    /// Every one is ignorable: a reader that does not know it shows the text
+    /// as typed. With every list full the region is about 1.4 KiB of its
+    /// 4,096 bytes.
+    pub struct ChannelMessagePayloadExt {
+        /// `#channel` references, ascending by `start`.
+        2 => channel_refs: ChannelRefs,
+        /// `@person` references, ascending by `start`.
+        4 => member_refs: MemberRefs,
+        /// `@role` references, ascending by `start`.
+        6 => role_refs: RoleRefs,
+    }
+}
+
+/// What one reference names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextRefTarget {
+    Channel(RoomChannelId),
+    Member(AccountId),
+    Role(RoomOperationId),
+}
+
+impl TextRefTarget {
+    /// The character a mention of this kind starts with.
+    #[must_use]
+    pub const fn sigil(self) -> char {
+        match self {
+            Self::Channel(_) => '#',
+            Self::Member(_) | Self::Role(_) => '@',
+        }
+    }
+
+    /// The longest span a mention of this kind covers: its sigil and the
+    /// longest name of its kind.
+    const fn max_len(self) -> usize {
+        match self {
+            Self::Channel(_) | Self::Role(_) => 1 + ROOM_CHANNEL_NAME_BYTES,
+            Self::Member(_) => 1 + DISPLAY_NAME_BYTES,
+        }
+    }
+
+    fn is_zero(self) -> bool {
+        let bytes = match &self {
+            Self::Channel(id) => id.as_bytes(),
+            Self::Member(id) => id.as_bytes(),
+            Self::Role(id) => id.as_bytes(),
+        };
+        bytes == &[0; 32]
+    }
+}
+
+/// One reference as the byte range `start..end` of a text, whatever its
+/// kind: what [`valid_text_refs`] returns and what an author hands
+/// [`ChannelMessagePayloadExt::set_text_refs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextRef {
+    pub start: usize,
+    pub end: usize,
+    pub target: TextRefTarget,
+}
+
+impl TextRef {
+    /// Whether this reference is usable in `text`: inside it, on character
+    /// boundaries, starting with its kind's sigil, at least one more byte
+    /// after it and no longer than its kind's longest mention, naming a
+    /// nonzero id.
+    #[must_use]
+    pub fn fits(&self, text: &str) -> bool {
+        self.start < self.end
+            && self.end <= text.len()
+            && self.end - self.start >= 2
+            && self.end - self.start <= self.target.max_len()
+            && text.is_char_boundary(self.start)
+            && text.is_char_boundary(self.end)
+            && text[self.start..].starts_with(self.target.sigil())
+            && !self.target.is_zero()
+    }
+}
+
+/// The usable references of `ext` in `text`, ascending and never
+/// overlapping. Within each kind's list, an entry that does not
+/// [`TextRef::fits`], or starts before the previous kept one ends, is
+/// skipped; across kinds, one overlapping an earlier kept one is skipped. An
+/// unusable reference never makes a message unreadable: its span is plain
+/// text.
+#[must_use]
+pub fn valid_text_refs(text: &str, ext: &ChannelMessagePayloadExt) -> Vec<TextRef> {
+    fn keep(text: &str, refs: impl Iterator<Item = TextRef>, out: &mut Vec<TextRef>) {
+        let mut end = 0;
+        for reference in refs {
+            if reference.start >= end && reference.fits(text) {
+                end = reference.end;
+                out.push(reference);
+            }
+        }
+    }
+    fn span(start: u16, len: u16, target: TextRefTarget) -> TextRef {
+        let start = usize::from(start);
+        TextRef {
+            start,
+            end: start + usize::from(len),
+            target,
+        }
+    }
+    let mut all = Vec::new();
+    let channels = ext.channel_refs.iter().flat_map(BoundedVec::as_slice);
+    keep(
+        text,
+        channels.map(|r| span(r.start, r.len, TextRefTarget::Channel(r.channel_id))),
+        &mut all,
+    );
+    let members = ext.member_refs.iter().flat_map(BoundedVec::as_slice);
+    keep(
+        text,
+        members.map(|r| span(r.start, r.len, TextRefTarget::Member(r.account_id))),
+        &mut all,
+    );
+    let roles = ext.role_refs.iter().flat_map(BoundedVec::as_slice);
+    keep(
+        text,
+        roles.map(|r| span(r.start, r.len, TextRefTarget::Role(r.role_id))),
+        &mut all,
+    );
+    all.sort_by_key(|reference| reference.start);
+    let mut kept: Vec<TextRef> = Vec::with_capacity(all.len());
+    for reference in all {
+        if kept.last().is_none_or(|last| reference.start >= last.end) {
+            kept.push(reference);
+        }
+    }
+    kept
+}
+
+impl ChannelMessagePayloadExt {
+    /// Replaces this region's references with `refs`, usable in the text they
+    /// go with and ascending: each kind keeps its first
+    /// [`CHANNEL_MESSAGE_CHANNEL_REFS`], [`CHANNEL_MESSAGE_MEMBER_REFS`] or
+    /// [`CHANNEL_MESSAGE_ROLE_REFS`], a later one is plain text, and a kind
+    /// with none is absent. A span past `u16` is dropped (a text's bound is
+    /// far below it). Every other field is kept.
+    pub fn set_text_refs(&mut self, refs: &[TextRef]) {
+        let mut channels = Vec::new();
+        let mut members = Vec::new();
+        let mut roles = Vec::new();
+        for reference in refs {
+            let (Ok(start), Ok(len)) = (
+                u16::try_from(reference.start),
+                u16::try_from(reference.end - reference.start),
+            ) else {
+                continue;
+            };
+            match reference.target {
+                TextRefTarget::Channel(channel_id)
+                    if channels.len() < CHANNEL_MESSAGE_CHANNEL_REFS =>
+                {
+                    channels.push(ChannelRef {
+                        start,
+                        len,
+                        channel_id,
+                    });
+                }
+                TextRefTarget::Member(account_id)
+                    if members.len() < CHANNEL_MESSAGE_MEMBER_REFS =>
+                {
+                    members.push(MemberRef {
+                        start,
+                        len,
+                        account_id,
+                    });
+                }
+                TextRefTarget::Role(role_id) if roles.len() < CHANNEL_MESSAGE_ROLE_REFS => {
+                    roles.push(RoleRef {
+                        start,
+                        len,
+                        role_id,
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.channel_refs = BoundedVec::new(channels)
+            .ok()
+            .filter(|refs| !refs.is_empty());
+        self.member_refs = BoundedVec::new(members)
+            .ok()
+            .filter(|refs| !refs.is_empty());
+        self.role_refs = BoundedVec::new(roles).ok().filter(|refs| !refs.is_empty());
+    }
 }
 
 /// One attachment's binding from inside a message's encrypted payload (owner

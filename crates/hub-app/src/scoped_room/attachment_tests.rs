@@ -1612,6 +1612,7 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
             owner.device(),
             &mut staged,
             "staged, then sent",
+            &[],
             None,
             1_200,
         )
@@ -1696,7 +1697,7 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
         .send_text(owner.device(), room_id, channel_id, "sent between", 1_200)
         .unwrap();
     let sent = scoped
-        .commit_staged_attachments(owner.device(), &mut staged, "", None, 1_300)
+        .commit_staged_attachments(owner.device(), &mut staged, "", &[], None, 1_300)
         .unwrap();
     scoped
         .finish_staged_attachments(&owner.blobs, staged)
@@ -1782,7 +1783,7 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
         .unwrap()
         .len();
     let result =
-        scoped.commit_staged_attachments(owner.device(), &mut staged, "too late", None, 1_300);
+        scoped.commit_staged_attachments(owner.device(), &mut staged, "too late", &[], None, 1_300);
     scoped
         .finish_staged_attachments(&owner.blobs, staged)
         .await
@@ -2365,6 +2366,7 @@ async fn editing_a_message_keeps_its_attachments() {
             channel_id,
             sent.operation_id,
             "after",
+            &[],
             1_200,
         )
         .unwrap();
@@ -2502,6 +2504,7 @@ async fn a_stored_text_only_edit_still_shows_the_creates_attachments() {
             channel_id,
             sent.operation_id,
             "caption 2",
+            &[],
             1_300,
         )
         .unwrap();
@@ -4266,7 +4269,7 @@ async fn later_origin_failure_preserves_first_committed_origin_only_and_retry_cu
         .unwrap();
     super::attachment_authoring::damage_second_staged_binding(&mut staged);
     let result =
-        scoped.commit_staged_attachments(owner.device(), &mut staged, "partial", None, 1200);
+        scoped.commit_staged_attachments(owner.device(), &mut staged, "partial", &[], None, 1200);
     assert!(
         matches!(
             result,

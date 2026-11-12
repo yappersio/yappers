@@ -290,7 +290,7 @@ fn payload_and_reply_regions_have_separate_unambiguous_boundaries() {
                 reply_to: Some(reply_value()),
             };
             if payload_field {
-                body.payload.ext = postcard::from_bytes(&[3, 2, 1, 0xa5]).unwrap();
+                body.payload.ext = postcard::from_bytes(&[3, 8, 1, 0xa5]).unwrap();
             }
             if reply_field {
                 body.reply_to.as_mut().unwrap().ext =
@@ -449,4 +449,169 @@ fn four_thousand_emoji_or_cjk_characters_with_a_reply_and_eight_files_encode() {
 
 fn maximum_text() -> String {
     "\u{1f980}".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 4) + &"m".repeat(CHANNEL_MESSAGE_TEXT_BYTES % 4)
+}
+
+fn channel_ref(start: u16, len: u16, marker: u8) -> ChannelRef {
+    ChannelRef {
+        start,
+        len,
+        channel_id: hub_core::ids::RoomChannelId::from_bytes([marker; 32]),
+    }
+}
+
+fn member_ref(start: u16, len: u16, marker: u8) -> MemberRef {
+    MemberRef {
+        start,
+        len,
+        account_id: hub_core::ids::AccountId::from_bytes([marker; 32]),
+    }
+}
+
+fn with_refs(
+    text: &str,
+    channels: Vec<ChannelRef>,
+    members: Vec<MemberRef>,
+) -> ChannelMessagePayload {
+    let mut value = payload(Some(text), vec![]);
+    value.ext.channel_refs = (!channels.is_empty()).then(|| ChannelRefs::new(channels).unwrap());
+    value.ext.member_refs = (!members.is_empty()).then(|| MemberRefs::new(members).unwrap());
+    value
+}
+
+/// #220: the references vector, and round trips with none, one and the most
+/// of each kind.
+#[test]
+fn references_round_trip_and_match_the_vector() {
+    let value = with_refs(
+        "see #general and @Ana",
+        vec![channel_ref(4, 8, 0x21)],
+        vec![member_ref(17, 4, 0x22)],
+    );
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(encoded, vector("payload.refs"));
+    assert_eq!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+        value
+    );
+    assert_eq!(
+        valid_text_refs("see #general and @Ana", &value.ext),
+        vec![
+            TextRef {
+                start: 4,
+                end: 12,
+                target: TextRefTarget::Channel(hub_core::ids::RoomChannelId::from_bytes(
+                    [0x21; 32]
+                )),
+            },
+            TextRef {
+                start: 17,
+                end: 21,
+                target: TextRefTarget::Member(hub_core::ids::AccountId::from_bytes([0x22; 32])),
+            },
+        ]
+    );
+
+    let text =
+        "#c ".repeat(CHANNEL_MESSAGE_CHANNEL_REFS) + &"@m ".repeat(CHANNEL_MESSAGE_MEMBER_REFS);
+    let channels = (0..CHANNEL_MESSAGE_CHANNEL_REFS)
+        .map(|index| channel_ref(u16::try_from(index * 3).unwrap(), 2, 1))
+        .collect::<Vec<_>>();
+    let members = (0..CHANNEL_MESSAGE_MEMBER_REFS)
+        .map(|index| member_ref(u16::try_from(48 + index * 3).unwrap(), 2, 2))
+        .collect::<Vec<_>>();
+    let full = with_refs(&text, channels.clone(), members);
+    let encoded = encode_canonical_body(&full).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+        full
+    );
+    assert_eq!(valid_text_refs(&text, &full.ext).len(), 32);
+    let mut over = channels;
+    over.push(channel_ref(0, 2, 1));
+    assert!(ChannelRefs::new(over).is_err());
+}
+
+/// #220: every unusable reference is skipped and the rest kept: off a
+/// character boundary, not at its sigil, overlapping, out of order, past the
+/// end, too short, a zero id, and one kind overlapping another.
+#[test]
+fn unusable_references_are_skipped_and_the_rest_kept() {
+    let text = "a\u{e9} #one #two @x";
+    // "a" (0), "é" (1..3), " " (3), "#one" (4..8), " " (8), "#two" (9..13), " " (13), "@x" (14..16).
+    let good = channel_ref(4, 4, 1);
+    let cases = [
+        channel_ref(2, 3, 1), // inside "é"
+        channel_ref(3, 5, 1), // starts at a space
+        channel_ref(5, 3, 1), // not at '#'
+        channel_ref(9, 8, 1), // past the end
+        channel_ref(9, 1, 1), // the sigil alone
+        channel_ref(9, 4, 0), // zero id
+    ];
+    for bad in cases {
+        let value = with_refs(text, vec![good, bad], vec![]);
+        assert_eq!(valid_text_refs(text, &value.ext).len(), 1, "{bad:?}");
+    }
+    // Out of order and overlapping within a kind: the later one is skipped.
+    let value = with_refs(text, vec![channel_ref(9, 4, 2), good], vec![]);
+    assert_eq!(valid_text_refs(text, &value.ext).len(), 1);
+    let value = with_refs(text, vec![good, channel_ref(6, 2, 2)], vec![]);
+    assert_eq!(valid_text_refs(text, &value.ext).len(), 1);
+    // A member reference may not start at '#', nor overlap a channel one.
+    let value = with_refs(
+        text,
+        vec![good],
+        vec![member_ref(4, 4, 3), member_ref(14, 2, 3)],
+    );
+    let kept = valid_text_refs(text, &value.ext);
+    assert_eq!(kept.len(), 2);
+    assert_eq!((kept[1].start, kept[1].end), (14, 16));
+    // No text: nothing is usable.
+    let mut none = payload(None, vec![reference_value()]);
+    none.ext.channel_refs = Some(ChannelRefs::new(vec![good]).unwrap());
+    assert!(valid_text_refs("", &none.ext).is_empty());
+}
+
+/// #220: an ignorable field a newer build adds beside the references
+/// survives a decode and re-encode, a critical one makes the payload
+/// unknown, and the author's setter keeps it and caps each kind.
+#[test]
+fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
+    let mut value = with_refs("#a", vec![channel_ref(0, 2, 1)], vec![]);
+    let mut raw = encode_canonical_body(&value).unwrap();
+    // Append field 8 (ignorable) after field 2: rebuild the region by hand.
+    let region_at = encode_canonical_body(&payload(Some("#a"), vec![]))
+        .unwrap()
+        .len();
+    let mut entries = raw[region_at + 1..].to_vec();
+    entries.extend_from_slice(&[8, 1, 0xa5]);
+    raw.truncate(region_at);
+    raw.push(u8::try_from(entries.len()).unwrap());
+    raw.extend_from_slice(&entries);
+    let decoded = decode_canonical_body::<ChannelMessagePayload>(&raw).unwrap();
+    assert_eq!(decoded.ext.unknown.len(), 1);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), raw);
+
+    let mut critical = raw.clone();
+    let field = critical.len() - 3;
+    critical[field] = 9;
+    assert!(matches!(
+        decode_canonical_body::<ChannelMessagePayload>(&critical),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
+
+    value.ext = decoded.ext;
+    let refs = (0..CHANNEL_MESSAGE_ROLE_REFS + 1)
+        .map(|_| TextRef {
+            start: 0,
+            end: 2,
+            target: TextRefTarget::Role(hub_core::ids::RoomOperationId::from_bytes([3; 32])),
+        })
+        .collect::<Vec<_>>();
+    value.ext.set_text_refs(&refs);
+    assert_eq!(
+        value.ext.role_refs.as_ref().unwrap().as_slice().len(),
+        CHANNEL_MESSAGE_ROLE_REFS
+    );
+    assert!(value.ext.channel_refs.is_none() && value.ext.member_refs.is_none());
+    assert_eq!(value.ext.unknown.len(), 1);
 }
