@@ -212,6 +212,7 @@ impl Fixture {
             media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             provider_device_id: local.device.device_id(),
             provider_device_generation: local.device.generation(),
+            ext: Default::default(),
         };
         let draft = local
             .app

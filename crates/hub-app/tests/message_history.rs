@@ -294,6 +294,7 @@ fn picture_body(fixture: &Fixture) -> Vec<u8> {
             media_type: ContentType::new("image/png".to_owned()).unwrap(),
             provider_device_id: fixture.peer.device.device_id(),
             provider_device_generation: fixture.peer.device.generation(),
+            ext: Default::default(),
         }])
         .unwrap(),
         ext: Default::default(),

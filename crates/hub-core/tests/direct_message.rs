@@ -117,7 +117,20 @@ fn attachment(marker: u8) -> DirectMessageAttachment {
         media_type: ContentType::new("image/png".to_owned()).unwrap(),
         provider_device_id: DeviceId::from_bytes([marker.wrapping_add(3); 32]),
         provider_device_generation: 1,
+        ext: Default::default(),
     }
+}
+
+/// A region of exactly `encoded_len` bytes, its length prefix included,
+/// holding one field `field` this build does not know.
+fn region(encoded_len: usize, field: u8) -> hub_core::codec::OpaqueExtensions {
+    let entries = encoded_len - 2;
+    let value = entries - 1 - 2;
+    assert!((128..1 << 14).contains(&entries) && (128..1 << 14).contains(&value));
+    let mut raw = vec![(entries as u8) | 0x80, (entries >> 7) as u8, field];
+    raw.extend_from_slice(&[(value as u8) | 0x80, (value >> 7) as u8]);
+    raw.resize(raw.len() + value, 0x5a);
+    postcard::from_bytes(&raw).unwrap()
 }
 
 fn attachments(
@@ -137,8 +150,9 @@ fn attachments(
 /// Test round 1, T29h: a DM with files round-trips, with or without a caption
 /// or a reply, and the largest one -- 4,000 four-byte characters, a reply
 /// and eight files at their worst case -- stays within its stated bound, which
-/// still archives as one DM. The text's byte bound sits above what 4,000
-/// characters can fill, so the bound itself is never reached.
+/// still archives as one DM. Each file carries a full extension region. The
+/// text's byte bound sits above what 4,000 characters can fill, so the bound
+/// itself is never reached.
 #[test]
 fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
     for value in [
@@ -158,6 +172,7 @@ fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
         file_name: ContentFileName::new("f".repeat(CONTENT_FILE_NAME_BYTES)).unwrap(),
         media_type: ContentType::new("m".repeat(ContentType::MAX_BYTES)).unwrap(),
         provider_device_generation: u32::MAX,
+        ext: region(DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES, 100),
         ..attachment(marker)
     };
     let maximum = attachments(
@@ -184,6 +199,35 @@ fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
         DirectMessageAttachmentsText::new("t".repeat(DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES + 1))
             .is_err()
     );
+}
+
+/// A file's own extension region: an ignorable field survives a round trip,
+/// a region over its cap is refused, and a critical field this build does
+/// not know makes the whole DM unknown.
+#[test]
+fn attachment_regions_keep_ignorable_fields_and_refuse_critical_or_oversized_ones() {
+    let mut kept = attachment(1);
+    kept.ext = postcard::from_bytes(&[3, 2, 1, 0xa5]).unwrap();
+    let value = attachments(None, "look", vec![kept, attachment(2)]);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DirectMessageAttachments>(&encoded).unwrap(),
+        value
+    );
+
+    let mut over = attachment(1);
+    over.ext = region(DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES + 1, 100);
+    assert!(encode_canonical_body(&attachments(None, "", vec![over])).is_err());
+
+    let mut critical = attachment(1);
+    critical.ext = postcard::from_bytes(&[3, 3, 1, 0xa5]).unwrap();
+    let raw = postcard::to_allocvec(&attachments(None, "", vec![critical])).unwrap();
+    // The body's own empty region is its last byte, which canonical bytes omit.
+    let raw = &raw[..raw.len() - 1];
+    assert!(matches!(
+        decode_canonical_body::<DirectMessageAttachments>(raw),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
 }
 
 /// Test round 1, T29h: no file, one file twice, a zero id, key or device

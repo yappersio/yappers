@@ -169,13 +169,19 @@ pub const DIRECT_MESSAGE_CONTENT_KEY_BYTES: usize = 32;
 /// (6 each: Postcard varints of values below 2^42, and both bounds are below
 /// 2^37) + `content_key` (32) + `file_name` (2-byte varint + 255) +
 /// `media_type` (1-byte varint + 127) + `provider_device_id` (32) +
-/// `provider_device_generation` (5, a `u32` varint). 32 + 32 + 6 + 6 + 32 +
-/// 257 + 128 + 32 + 5 = 530.
-const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530;
+/// `provider_device_generation` (5, a `u32` varint) + its own extension
+/// region ([`DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES`], its length prefix
+/// included; an empty region is that one zero byte, since the region is not
+/// the body's last). 32 + 32 + 6 + 6 + 32 + 257 + 128 + 32 + 5 + 256 = 786.
+const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530 + DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES;
+
+/// The extension region cap of one [`DirectMessageAttachment`], its length
+/// prefix included.
+pub const DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
 /// One encoded [`DirectMessageAttachments`]'s exact worst case: `version`
 /// (1), `reply_to` (1 + 16), the text (3-byte varint at 16384, and 16384)
-/// and the files (1-byte count, and 8 * 530): 1 + 17 + 16387 + 4241 = 20646.
+/// and the files (1-byte count, and 8 * 786): 1 + 17 + 16387 + 6289 = 22694.
 pub const DIRECT_MESSAGE_ATTACHMENTS_BYTES: usize = 1
     + 1
     + DeliveryId::BYTE_LEN
@@ -228,7 +234,10 @@ impl std::fmt::Debug for DirectMessageContentKey {
 /// fetches from `provider_device_id` at `provider_device_generation` -- the
 /// sender's device that imported it -- and verifies against these values
 /// alone. `content_key` opens it; `file_name`, `media_type` and
-/// `plaintext_bytes` are the sender's claims, shown but never trusted.
+/// `plaintext_bytes` are the sender's claims, shown but never trusted. `ext`
+/// is the file's own extension region (P-FORWARD-COMPAT): a newer sender's
+/// ignorable per-file fields are kept, and a critical one makes the whole DM
+/// unknown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageAttachment {
     pub content_id: ContentId,
@@ -240,6 +249,7 @@ pub struct DirectMessageAttachment {
     pub media_type: ContentType,
     pub provider_device_id: DeviceId,
     pub provider_device_generation: u32,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageAttachment {
@@ -306,6 +316,18 @@ impl CanonicalBody for DirectMessageAttachments {
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
+    }
+    /// Each file's region is held to its cap, and a critical field this
+    /// build does not know in any of them makes the DM unknown.
+    fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
+        for attachment in self.attachments.as_slice() {
+            crate::codec::validate_nested_region(
+                &attachment.ext,
+                DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES,
+                "direct-message-attachment-v1",
+            )?;
+        }
+        Ok(())
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()

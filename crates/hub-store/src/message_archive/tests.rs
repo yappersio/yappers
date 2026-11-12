@@ -756,6 +756,7 @@ fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec
             media_type: ContentType::new("image/png".to_owned()).unwrap(),
             provider_device_id: DeviceId::from_bytes([marker; 32]),
             provider_device_generation: 1,
+            ext: Default::default(),
         }])
         .unwrap(),
         ext: Default::default(),
