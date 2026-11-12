@@ -1688,6 +1688,13 @@ fn subject_model_matches_fold() {
         }
         assert!(compared > 0, "{family}: no record compared");
     }
+    // The random histories themselves must compare records without effect,
+    // not only the hand-built stories below (adversarial review 2026-11-12,
+    // G8).
+    assert!(
+        compared_ineffective > 0,
+        "no record without effect compared in the random histories"
+    );
     let cast_four = cast_with_fourth();
     let stories = [
         ("moderator and Admin", moderation_of_an_admin(&cast).0),
