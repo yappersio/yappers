@@ -3,10 +3,14 @@
 //!
 //! - M17: the join key seals this device owes as an issuer whose acceptance committed and whose
 //!   seals did not -- a crash between the two commits
-//!   ([`super::ScopedRoomUseCases::pay_owed_join_seals`]).
+//!   ([`super::ScopedRoomUseCases::pay_owed_join_seals`]);
+//! - L4: one page of each room's deletion of purged and pruned content
+//!   ([`super::ScopedRoomUseCases::continue_moderation_deletion`]), which otherwise moves on only
+//!   when the room's next commit arrives.
 //!
-//! Each pass runs on a blocking thread and does at most a page of work. One task runs beside
-//! each `super::session_runtime::ScopedRoomSessionRuntime` and stops with it.
+//! Each pass runs on a blocking thread and does at most a page of work per room, so a large
+//! purge is deleted over several passes. One task runs beside each
+//! `super::session_runtime::ScopedRoomSessionRuntime` and stops with it.
 
 use std::{sync::Arc, time::Duration};
 
@@ -45,8 +49,16 @@ async fn run(app: Arc<HubApp>, device: Arc<DeviceKeyBundle>, cancel: Cancellatio
     }
 }
 
-/// One pass: the owed join seals.
+/// One pass: the owed join seals, then a deletion page of every room this device holds.
 pub(super) fn pass(app: &Arc<HubApp>, device: &DeviceKeyBundle) {
-    app.scoped_rooms()
-        .pay_owed_join_seals(device, hub_core::time::unix_now_ms_saturating());
+    let rooms = app.scoped_rooms();
+    rooms.pay_owed_join_seals(device, hub_core::time::unix_now_ms_saturating());
+    match app.store().room_scoped_known_rooms() {
+        Ok(known) => {
+            for room_id in known {
+                rooms.continue_moderation_deletion(room_id);
+            }
+        }
+        Err(error) => tracing::warn!(?error, "scoped maintenance: reading the known rooms failed"),
+    }
 }

@@ -130,7 +130,8 @@ pub use device_cleanup::ScopedDeviceMessage;
 mod due_content;
 #[cfg(test)]
 mod end_to_end_tests;
-// M17: pays owed join seals at start and on a timer, beside each scoped session runtime.
+// M17 and L4: pays owed join seals and deletes purged content at start and on a timer, beside
+// each scoped session runtime.
 mod maintenance;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
 // invite ticket and a scoped join link carry.
@@ -2164,6 +2165,20 @@ impl ScopedRoomUseCases {
             tracing::warn!(room = ?room_id, ?error, "scoped join: the paid seal debt stays");
         }
         Ok(())
+    }
+
+    /// L4: one page of `room_id`'s background deletion of purged and pruned content, under the
+    /// room's lock, without waiting for the room's next commit.
+    pub(super) fn continue_moderation_deletion(&self, room_id: RoomId) {
+        let owner = match self.room_owner(room_id) {
+            Ok(owner) => owner,
+            Err(error) => {
+                tracing::warn!(room = ?room_id, ?error, "scoped moderation: the room lock is unavailable");
+                return;
+            }
+        };
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        purge::continue_moderation_deletion(&self.app, room_id);
     }
 
     /// M17: pays the join seals this device owes as an issuer whose acceptance committed and

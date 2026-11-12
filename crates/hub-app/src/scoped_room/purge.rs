@@ -474,8 +474,9 @@ fn deletion_cursor_key(room_id: RoomId, job: Option<(RoomOperationId, RoomChanne
 
 /// The next page of the background deletion of `room_id`'s purged and
 /// pruned content (see the module doc), run after each admission and
-/// authored commit under the room lock. Best effort: a failure is logged
-/// and the next commit tries again.
+/// authored commit under the room lock, and at start and on a timer
+/// (`super::maintenance`, L4) so a quiet room finishes too. Best effort: a
+/// failure is logged and the next commit or pass tries again.
 pub(super) fn continue_moderation_deletion(app: &HubApp, room_id: RoomId) {
     if let Err(error) = moderation_deletion_page(app, room_id) {
         tracing::warn!(

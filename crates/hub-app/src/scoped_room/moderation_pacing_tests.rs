@@ -1763,3 +1763,39 @@ fn prune_deduplicates_pins_and_refuses_to_drop_any_over_the_bound() {
             .any(|message| message.message_id == pin.message_id)
     }));
 }
+
+/// L4: a purge's deletion pages run at start and on the maintenance timer, so the content of a
+/// room that sees no later traffic is deleted too.
+#[test]
+fn a_quiet_room_finishes_its_deletion_on_the_maintenance_pass() {
+    let owner = TestAccount::create("l4-quiet-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    for index in 0..5 {
+        owner.send(
+            room_id,
+            channel_id,
+            &format!("old {index}"),
+            10_000 + index * 1_000,
+        );
+    }
+    let sent = messages_of(
+        &owner,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    purge::DELETION_PAGE_LIMIT.with(|limit| limit.set(Some(2)));
+    owner
+        .app
+        .scoped_rooms()
+        .prune_content(owner.device(), room_id, None, 20_000, false, 30_000)
+        .expect("prune the channel");
+    assert_eq!(
+        held_objects(&owner, &sent),
+        3,
+        "the prune's commit takes one page"
+    );
+    super::maintenance::pass(&owner.app, owner.device());
+    assert_eq!(held_objects(&owner, &sent), 1);
+    super::maintenance::pass(&owner.app, owner.device());
+    assert_eq!(held_objects(&owner, &sent), 0);
+    purge::DELETION_PAGE_LIMIT.with(|limit| limit.set(None));
+}
