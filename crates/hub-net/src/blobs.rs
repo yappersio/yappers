@@ -1342,6 +1342,15 @@ async fn await_space_blob_get(
             }
             Ok(Some(GetProgressItem::Progress(_))) => {}
             Ok(Some(GetProgressItem::Done(_))) => return Ok(()),
+            // Test 0.0.1 #212: the holder's side of the connection broke, which a later fetch
+            // may resume past; anything else -- a local write, a bad request -- stays a fault.
+            Ok(Some(GetProgressItem::Error(error)))
+                if error.open().is_some()
+                    || error.remote_read().is_some()
+                    || error.remote_write().is_some() =>
+            {
+                return Err(BlobStoreError::SpaceBlobFetchInterrupted);
+            }
             Ok(Some(GetProgressItem::Error(error))) => {
                 return Err(BlobStoreError::upstream("download Space attachment", error));
             }
@@ -1591,6 +1600,11 @@ pub enum BlobStoreError {
     SpaceBlobFetchClosed,
     #[error("Space attachment fetch made no verified progress before its idle deadline")]
     SpaceBlobFetchIdleTimeout,
+    /// The holder's connection or stream broke mid-transfer (it went offline, quit or reset
+    /// the stream): the verified ranges stay, and a later fetch resumes after them. A local
+    /// write failure or bytes that do not verify are never this.
+    #[error("Space attachment fetch was interrupted by its holder")]
+    SpaceBlobFetchInterrupted,
     #[error("Space attachment fetch size differs: expected {expected}, actual {actual}")]
     SpaceBlobFetchSizeMismatch { expected: u64, actual: u64 },
     #[error("blob store {operation} failed: {detail}")]
