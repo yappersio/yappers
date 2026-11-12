@@ -554,6 +554,11 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
+// #185: the Spaces this device waits to leave until it holds enough of them
+// to sign the leave, by room (`room_scoped_pending_leave`).
+pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_pending_leaves");
+
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =

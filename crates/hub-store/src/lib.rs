@@ -178,6 +178,8 @@ pub use room_scoped_history_window::{
 };
 mod room_scoped_lane_floor;
 pub use room_scoped_lane_floor::{RoomScopedLaneFloor, RoomScopedLowerSegment};
+mod room_scoped_pending_leave;
+pub use room_scoped_pending_leave::{MAX_PENDING_LEAVES, RoomScopedPendingLeaveError};
 mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
