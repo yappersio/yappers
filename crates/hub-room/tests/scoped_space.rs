@@ -6725,9 +6725,12 @@ fn unban_restores_no_membership_and_revives_no_earlier_invite() {
     assert!(!state.is_banned(MEMBER));
     assert!(!state.is_member(MEMBER));
     assert_eq!(ended_by(&state, ban_id), vec![accept_id]);
+    // MEMBER's join through the pre-ban invite had seen neither the ban
+    // nor anything ending its first incarnation, which it had seen: it
+    // founds no second one (deep audit 2026-11-12, H1).
     assert_eq!(
         state.ineffective_reason(join_before.unsigned.operation_id),
-        Some(&ScopedRejectReason::StaleInviteAfterDenial)
+        Some(&ScopedRejectReason::TargetAlreadyMember)
     );
     assert_eq!(
         state.ineffective_reason(join_during.unsigned.operation_id),
@@ -6814,9 +6817,12 @@ fn rejoined_member_writes_in_a_new_lane_while_its_old_lane_stays_cut() {
     ];
     let ops = world.with(&extra);
     let state = reduce_scoped_space(world.room, &ops).unwrap();
+    // The join through the pre-kick invite had not seen the kick but had
+    // seen MEMBER's live first incarnation: it founds no second one (deep
+    // audit 2026-11-12, H1).
     assert_eq!(
         state.ineffective_reason(stale_join.unsigned.operation_id),
-        Some(&ScopedRejectReason::StaleInviteAfterDenial)
+        Some(&ScopedRejectReason::TargetAlreadyMember)
     );
     assert_eq!(state.membership(MEMBER), Some(rejoin_id));
     assert_eq!(
