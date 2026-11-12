@@ -704,8 +704,39 @@ fn pair(
 }
 
 use crate::relationship_test_support::{
-    accepted, accepted_after, account, direction, event_id, removed, request_id, requested,
+    accepted, accepted_after, account, direction, event_id, removed, removed_after, request_id,
+    requested,
 };
+
+/// The pair reduction and the projection share one definition of closed: a removal that rests
+/// on a refused revival is refused with it, yet still closes its own request in both.
+#[test]
+fn a_closure_refused_with_a_revival_still_closes_its_request_in_both() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(local, peer, 1);
+    let first_acceptance = accepted(peer, local, &first, 2);
+    let first_removal = removed(local, peer, &first_acceptance, 3);
+    let revival = accepted_after(peer, local, &first, &[&first_removal], 4);
+    let second = requested(local, peer, 5);
+    let second_acceptance = accepted(peer, local, &second, 6);
+    let second_removal = removed_after(peer, local, &second_acceptance, &[&revival], 7);
+    let pair = pair(
+        local,
+        peer,
+        vec![first, first_removal, second],
+        vec![
+            first_acceptance,
+            revival,
+            second_acceptance,
+            second_removal.clone(),
+        ],
+    );
+    assert!(pair.rejected_event(event_id(&second_removal)).is_some());
+    assert!(pair.contact().is_none());
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert!(projection.contact().is_none());
+}
 
 /// Finding #3: a removed friendship stays removed in the contact projection when the ex-friend
 /// signs a new acceptance of the old request on top of the removal.

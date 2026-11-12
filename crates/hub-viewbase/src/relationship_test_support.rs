@@ -144,6 +144,21 @@ pub(crate) fn removed(
     acceptance: &TestEvent,
     marker: u8,
 ) -> TestEvent {
+    removed_after(author, peer, acceptance, &[], marker)
+}
+
+/// A removal of `acceptance` that also names `seen` as causal parents.
+pub(crate) fn removed_after(
+    author: AccountId,
+    peer: AccountId,
+    acceptance: &TestEvent,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    let mut parents: Vec<_> = seen.iter().map(|event| event_id(event)).collect();
+    parents.push(event_id(acceptance));
+    parents.sort_unstable();
+    parents.dedup();
     let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -157,7 +172,7 @@ pub(crate) fn removed(
         marker,
         RelationshipEventKind::CONTACT_REMOVED,
         encode_canonical_body(&selected).unwrap(),
-        vec![event_id(acceptance)],
+        parents,
     )
 }
 

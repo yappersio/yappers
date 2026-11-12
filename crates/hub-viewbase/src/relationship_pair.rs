@@ -96,9 +96,21 @@ pub struct RelationshipPairReduction {
     accepted: Vec<AcceptedPairRelationshipEvent>,
     buffered: Vec<BufferedPairRelationshipEvent>,
     rejected: Vec<RejectedPairRelationshipEvent>,
+    /// The requests a public closure ended, as (request id, requester), sorted: the one
+    /// definition of "closed" the pair reduction and the contact projection share.
+    closed_requests: Vec<(FriendRequestId, AccountId)>,
 }
 
 impl RelationshipPairReduction {
+    /// Whether a public closure (`Withdrawn` or `Removed`) ended the request `request_id` made by
+    /// `requester`. Such a request stays closed whatever the causality (security finding #3).
+    #[must_use]
+    pub fn is_request_closed(&self, request_id: FriendRequestId, requester: AccountId) -> bool {
+        self.closed_requests
+            .binary_search(&(request_id, requester))
+            .is_ok()
+    }
+
     #[must_use]
     pub fn local_account(&self) -> AccountId {
         self.local_account
@@ -382,6 +394,10 @@ pub fn reduce_relationship_pair(
         accepted,
         buffered,
         rejected,
+        closed_requests: closed
+            .into_iter()
+            .map(|key| (key.request_id, key.requester))
+            .collect(),
     })
 }
 

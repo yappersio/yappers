@@ -214,6 +214,7 @@ pub fn project_relationship_contact(
             ),
             None => project_request_contact(
                 peer_account,
+                input.public_pair,
                 &public,
                 &private,
                 &parents,
@@ -488,6 +489,7 @@ fn block_ancestors(
 
 fn project_request_contact(
     peer_account: AccountId,
+    public_pair: &RelationshipPairReduction,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
@@ -495,9 +497,6 @@ fn project_request_contact(
     traversal_steps: &mut usize,
 ) -> Result<(Option<ContactView>, bool), RelationshipContactProjectionError> {
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
-    // A public closure is terminal for its request, whatever the causality (the pair reduction
-    // already refuses an acceptance no closure saw); only a new request starts again.
-    let mut publicly_closed = BTreeSet::<RequestKey>::new();
     for event in public.values() {
         if inert.contains(&NodeId::Public(event.event_id)) {
             continue;
@@ -537,15 +536,16 @@ fn project_request_contact(
                 let Some(request) = public.get(&requested) else {
                     continue;
                 };
-                let key = RequestKey {
-                    request_id: event.request_id,
-                    requester: request.event_account,
-                };
-                publicly_closed.insert(key);
-                requests.entry(key).or_default().push(RequestEvent::Closed {
-                    node: NodeId::Public(event.event_id),
-                    requested,
-                });
+                requests
+                    .entry(RequestKey {
+                        request_id: event.request_id,
+                        requester: request.event_account,
+                    })
+                    .or_default()
+                    .push(RequestEvent::Closed {
+                        node: NodeId::Public(event.event_id),
+                        requested,
+                    });
             }
             PublicRelationshipEventKind::Removed => {
                 let Some(accepted) = event.referenced_event_id else {
@@ -560,15 +560,16 @@ fn project_request_contact(
                 let Some(request) = public.get(&requested) else {
                     continue;
                 };
-                let key = RequestKey {
-                    request_id: event.request_id,
-                    requester: request.event_account,
-                };
-                publicly_closed.insert(key);
-                requests.entry(key).or_default().push(RequestEvent::Closed {
-                    node: NodeId::Public(event.event_id),
-                    requested,
-                });
+                requests
+                    .entry(RequestKey {
+                        request_id: event.request_id,
+                        requester: request.event_account,
+                    })
+                    .or_default()
+                    .push(RequestEvent::Closed {
+                        node: NodeId::Public(event.event_id),
+                        requested,
+                    });
             }
         }
     }
@@ -624,7 +625,9 @@ fn project_request_contact(
 
     let mut candidates = Vec::new();
     for (key, events) in requests {
-        if publicly_closed.contains(&key) {
+        // A public closure is terminal for its request, whatever the causality: the pair
+        // reduction's definition of closed decides (security finding #3).
+        if public_pair.is_request_closed(key.request_id, key.requester) {
             continue;
         }
         let frontier = frontier_nodes(
