@@ -943,7 +943,17 @@ fn start_services(app: &AppHandle) {
     spawn_content_storage_start(app.clone());
     spawn_content_gc(app.clone());
     spawn_backup_production(app.clone());
+    spawn_device_cleanup_resume(app.clone());
     content_signals::spawn(app.clone());
+}
+
+/// L5: finishes a removed device's message cleanup a quit or crash left half done.
+fn spawn_device_cleanup_resume(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        app.state::<state::DesktopState>()
+            .resume_device_cleanups()
+            .await;
+    });
 }
 
 /// P-ACCOUNT-BACKUP: produces the backup for trusted friends when the account's friends,

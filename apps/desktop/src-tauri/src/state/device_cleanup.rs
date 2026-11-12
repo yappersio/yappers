@@ -1,14 +1,41 @@
 //! ADR 0062: the cleanup a device removal offers -- every message the removed device wrote in
 //! the last hour, day or week, deleted for everyone in Spaces, groups and DMs through the
 //! ordinary deletes, one per message.
+//!
+//! L5: a cleanup is a durable intent (`device-cleanup.json`) written before its first delete
+//! and removed after its last. A quit or crash in between leaves it, and the next start runs it
+//! again over the same window: the messages since the time the owner asked, never a window
+//! moved on by the restart. What was deleted already is no longer listed, so nothing is deleted
+//! twice.
 
 use hub_app::ScopedDeviceMessage;
 use hub_core::ids::{AccountId, DeliveryId};
+use serde::{Deserialize, Serialize};
 
 use super::{
     DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms,
     scoped_spaces::{map_scoped_room_error, scoped_stale_binding},
+    settings_file::{read_settings_file, write_settings_file},
 };
+
+/// The cleanups asked for and not finished yet.
+const INTENT_FILE: &str = "device-cleanup.json";
+
+/// How long a cleanup that could not resume (the account not ready, the app locked) waits
+/// before it tries again.
+const RESUME_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One cleanup asked for: the removed device and the start of its window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CleanupIntent {
+    device_id: String,
+    device_generation: u32,
+    since_ms: u64,
+}
+
+/// One cleanup runs at a time, so two never interleave their intent file writes.
+static CLEANUP_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The windows the removal dialog offers: one hour, one day and one week.
 const CLEANUP_WINDOWS_MS: [u64; 3] = [3_600_000, 86_400_000, 604_800_000];
@@ -28,23 +55,113 @@ impl DesktopState {
         device_generation: u32,
         window_ms: u64,
     ) -> Result<u32, DesktopStateError> {
+        let since_ms = window_start(window_ms)?;
         let (spaces, dms) = self
-            .device_messages(&device_id, device_generation, window_ms)
+            .device_messages(&device_id, device_generation, since_ms)
             .await?;
         Ok(u32::try_from(spaces.len() + dms.len()).unwrap_or(u32::MAX))
     }
 
     /// Deletes for everyone every message the device `device_id` at `device_generation` wrote
     /// in the last `window_ms` that this device shows, each through its ordinary delete; one
-    /// that fails is logged and skipped. Returns how many were deleted.
+    /// that fails is logged and skipped. Returns how many were deleted. The intent is durable
+    /// first (see the module doc).
     pub async fn delete_device_messages(
         &self,
         device_id: String,
         device_generation: u32,
         window_ms: u64,
     ) -> Result<u32, DesktopStateError> {
+        let intent = CleanupIntent {
+            device_id,
+            device_generation,
+            since_ms: window_start(window_ms)?,
+        };
+        let _run = CLEANUP_RUN.lock().await;
+        let mut intents = self.cleanup_intents();
+        intents.retain(|kept| {
+            (kept.device_id.as_str(), kept.device_generation)
+                != (intent.device_id.as_str(), intent.device_generation)
+        });
+        intents.push(intent.clone());
+        self.write_cleanup_intents(&intents)?;
+        let deleted = self.run_cleanup(&intent).await?;
+        self.finish_cleanup(&intent)?;
+        Ok(deleted)
+    }
+
+    /// L5: runs again every cleanup a quit or crash left unfinished, over its own window. One
+    /// that cannot run yet (no ready account, a locked app) is tried again after
+    /// [`RESUME_RETRY`]; this returns once none is left.
+    pub async fn resume_device_cleanups(&self) {
+        loop {
+            let resumed = {
+                let _run = CLEANUP_RUN.lock().await;
+                let mut resumed = Ok(());
+                for intent in self.cleanup_intents() {
+                    match self.run_cleanup(&intent).await {
+                        Ok(deleted) => {
+                            tracing::info!(deleted, "device cleanup: resumed and finished");
+                            if let Err(error) = self.finish_cleanup(&intent) {
+                                resumed = Err(error);
+                            }
+                        }
+                        // A device id no build writes can never run: it is dropped.
+                        Err(DesktopStateError::InvalidDeviceId) => {
+                            tracing::warn!("device cleanup: an unreadable cleanup was dropped");
+                            if let Err(error) = self.finish_cleanup(&intent) {
+                                resumed = Err(error);
+                            }
+                        }
+                        Err(error) => resumed = Err(error),
+                    }
+                }
+                resumed
+            };
+            match resumed {
+                Ok(()) => return,
+                Err(error) => {
+                    tracing::debug!(?error, "device cleanup: resuming waits");
+                    tokio::time::sleep(RESUME_RETRY).await;
+                }
+            }
+        }
+    }
+
+    fn cleanup_intents(&self) -> Vec<CleanupIntent> {
+        read_settings_file(&self.app.store().data_dir().join(INTENT_FILE))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "device cleanup: the unfinished cleanups could not be read");
+                None
+            })
+            .unwrap_or_default()
+    }
+
+    fn write_cleanup_intents(&self, intents: &[CleanupIntent]) -> Result<(), DesktopStateError> {
+        let path = self.app.store().data_dir().join(INTENT_FILE);
+        let written = if intents.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            }
+        } else {
+            write_settings_file(&path, &intents)
+        };
+        written.map_err(|error| {
+            tracing::warn!(%error, "device cleanup: the cleanup intent could not be written");
+            DesktopStateError::StateUnavailable
+        })
+    }
+
+    fn finish_cleanup(&self, intent: &CleanupIntent) -> Result<(), DesktopStateError> {
+        let mut intents = self.cleanup_intents();
+        intents.retain(|kept| kept != intent);
+        self.write_cleanup_intents(&intents)
+    }
+
+    async fn run_cleanup(&self, intent: &CleanupIntent) -> Result<u32, DesktopStateError> {
         let (spaces, dms) = self
-            .device_messages(&device_id, device_generation, window_ms)
+            .device_messages(&intent.device_id, intent.device_generation, intent.since_ms)
             .await?;
         let mut deleted = 0_usize;
         if !spaces.is_empty() {
@@ -86,13 +203,9 @@ impl DesktopState {
         &self,
         device_id: &str,
         device_generation: u32,
-        window_ms: u64,
+        since_ms: u64,
     ) -> Result<DeviceMessages, DesktopStateError> {
-        if !CLEANUP_WINDOWS_MS.contains(&window_ms) {
-            return Err(DesktopStateError::InvalidSendRequest);
-        }
         let device_id = super::device::parse_device_id(device_id)?;
-        let since_ms = now_ms()?.saturating_sub(window_ms);
         let local_account = {
             let _operation = self.operations.lock().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
@@ -112,5 +225,75 @@ impl DesktopState {
             .device_messages_since(local_account, device_id, device_generation, since_ms)
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         Ok((spaces, dms))
+    }
+}
+
+/// The start of the last `window_ms`, one of the windows the dialog offers.
+fn window_start(window_ms: u64) -> Result<u64, DesktopStateError> {
+    if !CLEANUP_WINDOWS_MS.contains(&window_ms) {
+        return Err(DesktopStateError::InvalidSendRequest);
+    }
+    Ok(now_ms()?.saturating_sub(window_ms))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// L5: a cleanup a quit interrupted is still on disk at the next start, with the window the
+    /// owner asked for, and the resume finishes it and removes the intent.
+    #[tokio::test]
+    async fn an_interrupted_cleanup_resumes_over_the_same_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let intent = CleanupIntent {
+            device_id: "11".repeat(32),
+            device_generation: 1,
+            since_ms: 1_790_000_000_000,
+        };
+        // The quit came after the intent was written and before the cleanup finished.
+        state
+            .write_cleanup_intents(std::slice::from_ref(&intent))
+            .unwrap();
+        drop(state);
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        assert_eq!(state.cleanup_intents(), vec![intent]);
+        state.resume_device_cleanups().await;
+        assert!(state.cleanup_intents().is_empty());
+        assert!(!directory.path().join(INTENT_FILE).exists());
+    }
+
+    /// A finished cleanup leaves no intent behind.
+    #[tokio::test]
+    async fn a_finished_cleanup_leaves_no_intent() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        assert_eq!(
+            state
+                .delete_device_messages("22".repeat(32), 1, CLEANUP_WINDOWS_MS[0])
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(state.cleanup_intents().is_empty());
+        assert!(!directory.path().join(INTENT_FILE).exists());
+    }
+
+    /// An intent no build writes is dropped instead of retried forever.
+    #[tokio::test]
+    async fn an_unreadable_intent_is_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .write_cleanup_intents(&[CleanupIntent {
+                device_id: "not a device".to_owned(),
+                device_generation: 1,
+                since_ms: 0,
+            }])
+            .unwrap();
+        state.resume_device_cleanups().await;
+        assert!(state.cleanup_intents().is_empty());
     }
 }
