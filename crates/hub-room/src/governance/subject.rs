@@ -715,6 +715,27 @@ pub(super) fn clock_for(graph: &Graph, node: NodeId, subject: SubjectId) -> Opti
     })
 }
 
+/// Whether `node` had seen `other` (ADR 0055 design section 3.1.3): its
+/// clock for `subject` holds `other`'s dot, and `other`'s does not hold its
+/// own -- two records each holding the other's dot, as two forks of one
+/// chain at one position do, are concurrent. A truncated clock that omits a
+/// chain falls back to the causal past.
+pub(super) fn dominates(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
+    node != other
+        && holds_dot(graph, node, subject, other)
+        && !holds_dot(graph, other, subject, node)
+}
+
+/// Whether `node`'s clock for `subject` holds `other`'s dot.
+fn holds_dot(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
+    let Some(clock) = clock_for(graph, node, subject) else {
+        return false;
+    };
+    let other_record = &graph.nodes[other];
+    let chain = graph.chains[other_record.chain].chain_ref;
+    holds(clock, chain, other_record.seq()).unwrap_or_else(|| graph.in_past(node, other))
+}
+
 /// Whether `clock` holds the dot `(chain, seq)`: `None` when a truncated
 /// clock omits the chain, which only the causal past then decides.
 pub(super) fn holds(clock: &SubjectClock, chain: ChainRef, seq: u64) -> Option<bool> {

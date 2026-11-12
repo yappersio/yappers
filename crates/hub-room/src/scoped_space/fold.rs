@@ -1467,16 +1467,28 @@ impl ScopedSpaceState {
         self.genesis.as_ref().map(|genesis| genesis.operation_id)
     }
 
-    /// The account's current membership incarnation: its latest one, unless
-    /// a kick, ban or leave ended it or an effective ban holds the account
-    /// (ADR 0055 owner decision 28).
+    /// The account's current membership incarnation: the latest, by time
+    /// then id, of its incarnations no kick, ban or leave ended, while no
+    /// effective ban holds the account (ADR 0055 owner decision 28; deep
+    /// audit 2026-11-12, H1).
     #[must_use]
     pub fn membership(&self, account_id: AccountId) -> Option<RoomOperationId> {
-        let founding = *self.memberships.get(&account_id)?;
-        if self.incarnation_ended(founding) || self.is_banned(account_id) {
+        if self.is_banned(account_id) {
             return None;
         }
-        Some(founding)
+        self.incarnations
+            .iter()
+            .filter(|(founding, account)| {
+                **account == account_id && !self.incarnation_ended(**founding)
+            })
+            .map(|(founding, _)| *founding)
+            .max_by_key(|founding| {
+                let created_at_ms = self
+                    .admitted
+                    .get(founding)
+                    .map(|operation| operation.unsigned.id_body.created_at_ms);
+                (created_at_ms, *founding)
+            })
     }
 
     #[must_use]
@@ -3929,6 +3941,9 @@ fn authorize_target_invite_accepted(
     if let Err(verdict) = join_standing(state, operation, invitation) {
         return verdict;
     }
+    if live_incarnation_in_past(state, operation, action.target_account_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::TargetAlreadyMember);
+    }
     if group_approval_required_at(state, invitation) {
         let view = RoleView::at_acceptance(state, operation);
         let issuer = invitation.unsigned.id_body.author_account_id;
@@ -4097,6 +4112,46 @@ fn join_standing(
         }
     }
     Ok(())
+}
+
+/// Whether the acceptance `operation` by `account` had seen an incarnation
+/// of `account` that no denial it had seen took (ADR 0054
+/// `TargetAlreadyMember`; deep audit 2026-11-12, H1), as the evaluator's
+/// `Ctx::live_incarnation_in_past` reads it: a denial, admitted with effect
+/// or without, takes an incarnation it names or that was not founded after
+/// it.
+fn live_incarnation_in_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    account: AccountId,
+) -> bool {
+    let past = causal_past(state, operation);
+    let denials: Vec<(RoomOperationId, Option<RoomOperationId>)> = past
+        .iter()
+        .filter_map(
+            |id| match decode_room_scoped_control_action(state.admitted.get(id)?) {
+                Ok(DecodedRoomScopedControlAction::Denial(action))
+                    if action.subject_account_id == account =>
+                {
+                    Some((*id, action.grant_operation_id))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    state.incarnations.iter().any(|(founding, founder)| {
+        *founder == account
+            && past.contains(founding)
+            && state
+                .admitted
+                .get(founding)
+                .is_some_and(|founding_operation| {
+                    let founding_past = causal_past(state, founding_operation);
+                    !denials.iter().any(|(denial, named)| {
+                        *named == Some(*founding) || !founding_past.contains(denial)
+                    })
+                })
+    })
 }
 
 fn authorize_target_invite_cancelled(
@@ -4406,10 +4461,7 @@ fn grant_membership(
             missing: vec![(scope, membership)],
         });
     };
-    let latest = state.memberships.get(&subject) == Some(&membership);
-    let ended = state.incarnations.get(&membership) == Some(&subject)
-        && state.incarnation_ended(membership);
-    if latest || ended {
+    if state.incarnations.get(&membership) == Some(&subject) {
         return Ok(());
     }
     // A membership without effect is admitted but never recorded as one,
@@ -7219,11 +7271,13 @@ fn require_grant(
 /// `founded` concurrent with it -- neither had seen the other -- so it wins
 /// over a concurrent rejoin from then on, as the evaluator's `Ctx::ends`
 /// does, without voiding the join (security hunt 2026-11-12, #2). A ban
-/// takes such an incarnation as it holds the account instead.
+/// takes such an incarnation as it holds the account instead. `founded`
+/// are the founding operations themselves, since an acceptance being
+/// applied is not yet among the admitted ones.
 fn end_concurrent_incarnations(
     state: &mut ScopedSpaceState,
     denial_id: RoomOperationId,
-    founded: &BTreeSet<RoomOperationId>,
+    founded: &[&SignedRoomScopedOperation],
 ) {
     let Some(denial) = state.denials.get(&denial_id) else {
         return;
@@ -7233,26 +7287,26 @@ fn end_concurrent_incarnations(
     }
     let raced: Vec<RoomOperationId> = founded
         .iter()
-        .copied()
-        .filter(|founding| !denial.ended.contains(founding))
+        .filter(|founding| !denial.ended.contains(&founding.unsigned.operation_id))
         .filter(|founding| {
-            state.admitted.get(founding).is_some_and(|operation| {
-                !denial.place.has_seen_operation(&operation.unsigned.id_body)
-                    && !ScopedSpacePlace::of(state, operation).has_seen(&denial.place)
-            })
+            !denial.place.has_seen_operation(&founding.unsigned.id_body)
+                && !ScopedSpacePlace::of(state, founding).has_seen(&denial.place)
         })
+        .map(|founding| founding.unsigned.operation_id)
         .collect();
     if let Some(denial) = state.denials.get_mut(&denial_id) {
         denial.ended.extend(raced);
     }
 }
 
-/// The membership incarnations a ban ends (see [`ScopedSpaceDenial::ended`]):
-/// every effective incarnation of `subject` founded in the ban's causal past
-/// that no denial in that past already ended. A concurrent kick of one of
-/// them therefore intersects with the ban, while a kick the ban's author
-/// had seen stays that incarnation's only cut.
-fn ban_ended_incarnations(
+/// The membership incarnations a denial ends besides the one a kick or leave
+/// names (see [`ScopedSpaceDenial::ended`]): every effective incarnation of
+/// `subject` founded in the denial's causal past that no denial in that past
+/// already ended, so no second incarnation outlives a kick (deep audit
+/// 2026-11-12, H1). A concurrent kick of one of them therefore intersects
+/// with the denial, while a kick its author had seen stays that
+/// incarnation's only cut.
+fn held_incarnations(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     subject: AccountId,
@@ -8149,7 +8203,6 @@ fn apply_admitted_governance(
             state
                 .incarnations
                 .insert(operation_id, action.target_account_id);
-            let founded = BTreeSet::from([operation_id]);
             let denials: Vec<RoomOperationId> = state
                 .denials
                 .iter()
@@ -8157,7 +8210,7 @@ fn apply_admitted_governance(
                 .map(|(denial_id, _)| *denial_id)
                 .collect();
             for denial_id in denials {
-                end_concurrent_incarnations(state, denial_id, &founded);
+                end_concurrent_incarnations(state, denial_id, &[operation]);
             }
             let history = join_history_policy(state, operation);
             state.join_histories.insert(operation_id, history);
@@ -8324,10 +8377,8 @@ fn apply_admitted_governance(
                 .insert(operation_id, (applied, action.history));
         }
         DecodedRoomScopedControlAction::Denial(action) => {
-            let ended = match action.grant_operation_id {
-                Some(membership) => BTreeSet::from([membership]),
-                None => ban_ended_incarnations(state, operation, action.subject_account_id),
-            };
+            let mut ended = held_incarnations(state, operation, action.subject_account_id);
+            ended.extend(action.grant_operation_id);
             let place = ScopedSpacePlace::of(state, operation);
             state.denials.insert(
                 operation_id,
@@ -8344,12 +8395,14 @@ fn apply_admitted_governance(
                     place,
                 },
             );
-            let founded: BTreeSet<RoomOperationId> = state
+            let founded: Vec<Arc<SignedRoomScopedOperation>> = state
                 .incarnations
                 .iter()
                 .filter(|(_, account)| **account == action.subject_account_id)
-                .map(|(founding, _)| *founding)
+                .filter_map(|(founding, _)| state.admitted.get(founding).cloned())
                 .collect();
+            let founded: Vec<&SignedRoomScopedOperation> =
+                founded.iter().map(|founding| founding.as_ref()).collect();
             end_concurrent_incarnations(state, operation_id, &founded);
         }
         DecodedRoomScopedControlAction::ObservedUnban(action) => {

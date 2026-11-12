@@ -506,13 +506,37 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
             })
         })
     };
+    // The incarnation of `account` `cut` stands on, as `stands_on` reads it.
+    let incarnation_of = |account: AccountId| {
+        let first = graph.get(*authority.first()?)?;
+        let founding = match ownership_of(graph, first) {
+            Some((owner, membership)) if owner == account => graph.get(membership)?,
+            Some(_) => return None,
+            None => first,
+        };
+        let founds = match &graph.nodes[founding].action {
+            Action::SpaceCreated(created) => created.genesis.creator_account_id == account,
+            Action::TargetInviteAccepted(acceptance) => acceptance.target_account_id == account,
+            _ => false,
+        };
+        founds.then_some(founding)
+    };
     match &graph.nodes[taker].action {
+        // A kick or leave takes the incarnation it names and every other one
+        // its frontier holds (deep audit 2026-11-12, H1), as `Ctx::takers`
+        // reads it.
         Action::Denial(denial) => {
             let subject = denial.subject_account_id;
+            let held = |incarnation: NodeId| {
+                graph.nodes[taker]
+                    .frontier
+                    .as_ref()
+                    .is_some_and(|frontier| graph.contains(frontier, incarnation))
+            };
             subject == body.author_account_id
-                && denial
-                    .grant_operation_id
-                    .is_none_or(|membership| stands_on(subject, membership))
+                && denial.grant_operation_id.is_none_or(|membership| {
+                    stands_on(subject, membership) || incarnation_of(subject).is_some_and(held)
+                })
         }
         Action::RoleUnassigned(unassignment) => {
             authority.contains(&unassignment.assignment_operation_id)

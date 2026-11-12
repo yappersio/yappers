@@ -38,7 +38,7 @@ use super::{
     },
     member_count_accounts::MemberAccounts,
     member_count_cache::MemberCountCache,
-    subject::{GranteeId, OWNER, SubjectId, clock_for, conflict_class, holds},
+    subject::{self, GranteeId, OWNER, SubjectId, conflict_class},
 };
 use crate::{AccessLevel, ScopedRejectReason};
 
@@ -968,25 +968,9 @@ impl<'a> Ctx<'a> {
             .is_some_and(|frontier| self.graph.contains(frontier, node))
     }
 
-    /// Whether `node` had seen `other` (ADR 0055 design section 3.1.3): its
-    /// clock for `subject` holds `other`'s dot, and `other`'s does not hold
-    /// its own -- two records each holding the other's dot, as two forks of
-    /// one chain at one position do, are concurrent. A truncated clock that
-    /// omits a chain falls back to the causal past.
+    /// Whether `node` had seen `other` (see [`subject::dominates`]).
     pub(super) fn dominates(&self, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
-        node != other
-            && self.holds_dot(node, subject, other)
-            && !self.holds_dot(other, subject, node)
-    }
-
-    /// Whether `node`'s clock for `subject` holds `other`'s dot.
-    fn holds_dot(&self, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
-        let Some(clock) = clock_for(self.graph, node, subject) else {
-            return false;
-        };
-        let other_record = self.record(other);
-        let chain = self.graph.chains[other_record.chain].chain_ref;
-        holds(clock, chain, other_record.seq()).unwrap_or_else(|| self.graph.in_past(node, other))
+        subject::dominates(self.graph, node, subject, other)
     }
 
     /// Whether the loss `loss` takes what `node` relies on at `node`'s own
@@ -1712,16 +1696,21 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether the valid denial `denial` ends `incarnation`: a kick or leave
-    /// naming it or concurrent with it (see [`Ctx::concurrent_join`]), or a
-    /// ban whose causal past holds it while no denial there ended it (today's
-    /// `ban_ended_incarnations`).
-    fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
+    /// naming it or concurrent with it (see [`Ctx::concurrent_join`]), or any
+    /// denial whose causal past holds it while no denial there ended it
+    /// (today's `held_incarnations`). A kick or leave so ends every live
+    /// incarnation of its subject it had seen, not only the one it names, as
+    /// a ban does (deep audit 2026-11-12, H1): no second incarnation outlives
+    /// it.
+    pub(super) fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
         let Action::Denial(action) = &self.record(denial).action else {
             return false;
         };
-        if let Some(membership) = action.grant_operation_id {
-            return membership == self.record(incarnation).id()
-                || self.concurrent_join(denial, action.subject_account_id, incarnation);
+        if let Some(membership) = action.grant_operation_id
+            && (membership == self.record(incarnation).id()
+                || self.concurrent_join(denial, action.subject_account_id, incarnation))
+        {
+            return true;
         }
         if !self.frontier_contains(denial, incarnation) {
             return false;
@@ -1774,10 +1763,11 @@ impl<'a> Ctx<'a> {
     }
 
     /// Every valid denial taking `incarnation` of `account`, as judgments
-    /// read it: a kick or leave naming it or concurrent with it (see
-    /// [`Ctx::concurrent_join`]), and a ban the incarnation was not founded
-    /// after (today's `membership_at`: a join after a ban stands only as a
-    /// later incarnation, which that ban then does not take).
+    /// read it: a kick or leave naming it, holding it in its frontier or
+    /// concurrent with it (see [`Ctx::concurrent_join`]), and a ban the
+    /// incarnation was not founded after (today's `membership_at`: a join
+    /// after a ban stands only as a later incarnation, which that ban then
+    /// does not take).
     ///
     /// This depends on no denial's verdict but each taker's own. Taking a
     /// ban only while no kick ended the incarnation, or only while no unban
@@ -1793,6 +1783,7 @@ impl<'a> Ctx<'a> {
                 Action::Denial(action) => match action.grant_operation_id {
                     Some(membership) => {
                         membership == incarnation_id
+                            || self.frontier_contains(*denial, incarnation)
                             || self.concurrent_join(*denial, account, incarnation)
                     }
                     None => !self.dominates(incarnation, member, *denial),
@@ -3495,6 +3486,9 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
         self.join_standing(node, action.target_account_id, invite)?;
+        if self.live_incarnation_in_past(node, action.target_account_id) {
+            return Ok(no_effect(Reason::TargetAlreadyMember));
+        }
         let approval = self.require_group_approver(invite, node)?;
         if !approval.is_effective() {
             return Ok(approval);
@@ -3664,6 +3658,50 @@ impl<'a> Ctx<'a> {
             return Err(no_effect(ScopedRejectReason::StaleInviteAfterDenial));
         }
         Ok(())
+    }
+
+    /// Whether `node`, an acceptance by `account`, had seen an effective
+    /// incarnation of `account` that no denial it had seen took (ADR 0054
+    /// `TargetAlreadyMember`, deep audit 2026-11-12, H1): a member joins
+    /// again only once it is no member, so one account holds one live
+    /// incarnation, or more only while their acceptances are concurrent.
+    ///
+    /// A denial counts by what it is, not by its effect: one the acceptance
+    /// had seen, admitted with effect or without, takes an incarnation it
+    /// names or that was not founded after it, as [`Ctx::takers`] reads it.
+    /// Reading the denials' effect instead would let a kick cutting a leave
+    /// decide a rejoin after that leave, and through it a transfer under the
+    /// rejoin that decides the kick: a cycle whose verdicts flip with the
+    /// order records arrive in. A denial without effect that the acceptance
+    /// counts leaves at worst a second live incarnation, which the next kick
+    /// or leave ends with the first (see [`Ctx::ends`]).
+    fn live_incarnation_in_past(&self, node: NodeId, account: AccountId) -> bool {
+        let subject = SubjectId::Member(account);
+        let denials: Vec<(NodeId, Option<RoomOperationId>)> = self
+            .subject(subject)
+            .iter()
+            .copied()
+            .filter_map(|denial| match &self.record(denial).action {
+                Action::Denial(action) if action.subject_account_id == account => {
+                    Some((denial, action.grant_operation_id))
+                }
+                _ => None,
+            })
+            .filter(|(denial, _)| {
+                self.dominates(node, subject, *denial) && self.verdict(*denial).is_admitted()
+            })
+            .collect();
+        // Every record descends from the genesis, the founder's first
+        // incarnation, which writes no member subject.
+        let genesis = self.genesis();
+        self.incarnations(account).into_iter().any(|incarnation| {
+            let incarnation_id = self.record(incarnation).id();
+            incarnation != node
+                && (Some(incarnation) == genesis || self.dominates(node, subject, incarnation))
+                && !denials.iter().any(|(denial, named)| {
+                    *named == Some(incarnation_id) || !self.dominates(incarnation, subject, *denial)
+                })
+        })
     }
 
     /// Whether a transfer to `account` under `node`, its acceptance, keeps
@@ -5141,27 +5179,28 @@ impl<'a> Ctx<'a> {
 
     /// `account`'s current membership incarnation (today's
     /// `ScopedSpaceState::membership`): the one the owner owns the Space
-    /// under, else its latest effective one, by time then id, unless a
-    /// denial ended it or a ban holds the account.
+    /// under, else the latest of its effective ones no denial ended, by time
+    /// then id, while no ban holds the account. Two live ones exist only
+    /// when neither acceptance had seen the other (see
+    /// [`Ctx::acceptance_alone`]), and the next kick or leave ends both.
     pub(super) fn current_membership(&self, account: AccountId) -> Option<NodeId> {
         if self.owner() == Some(account) {
             return self.owner_incarnation();
         }
-        let latest = self
-            .incarnations(account)
-            .into_iter()
-            .max_by_key(|incarnation| {
-                let record = self.record(*incarnation);
-                (record.body().created_at_ms, record.id())
-            })?;
         let banned = self
             .denials_of(account)
             .into_iter()
             .any(|denial| self.is_ban(denial) && !self.lifted(account, denial));
-        if banned || !self.ended_by(account, latest).is_empty() {
+        if banned {
             return None;
         }
-        Some(latest)
+        self.incarnations(account)
+            .into_iter()
+            .filter(|incarnation| self.ended_by(account, *incarnation).is_empty())
+            .max_by_key(|incarnation| {
+                let record = self.record(*incarnation);
+                (record.body().created_at_ms, record.id())
+            })
     }
 
     /// Whether `grant` stands now: effective and no valid removal ended it.

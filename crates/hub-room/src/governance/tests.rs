@@ -4405,17 +4405,27 @@ fn new_owner_cannot_be_denied() {
     assert!(!state.is_member(OWNER));
 }
 
-/// MEMBER (`member`) and THIRD have joined; the owner invites MEMBER again
-/// while `kicker` -- its author lagging, having seen THIRD's join only --
-/// kicks MEMBER's first incarnation. MEMBER's other device accepts the new
-/// invite, which the kick had not seen, and the owner hands the Space over
-/// under that acceptance. Returns the kick, the acceptance and the transfer.
+/// MEMBER (`member`) and THIRD have joined, and MEMBER has left; the owner
+/// invites MEMBER again, having seen the leave, while `kicker` -- its author
+/// lagging, having seen THIRD's join only -- kicks MEMBER's first
+/// incarnation. MEMBER's other device accepts the new invite, which the kick
+/// had not seen, and the owner hands the Space over under that acceptance.
+/// (MEMBER leaves first since a member's acceptance that had seen its own
+/// live incarnation has no effect, deep audit 2026-11-12, H1.) Returns the
+/// kick, the acceptance and the transfer.
 fn kick_racing_a_transfer_under_a_rejoin(
     story: &mut Story<'_>,
     kicker: usize,
 ) -> (RoomOperationId, RoomOperationId, RoomOperationId) {
     let (member, third) = join_both(story);
-    let invite = story.invite(0, MEMBER, vec![third]);
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let invite = story.invite(0, MEMBER, vec![left]);
     let kick = story.deny(
         kicker,
         RoomScopedDenialKind::GRANT_REVOKED,
@@ -4643,9 +4653,18 @@ fn a_concurrent_denial_still_takes_a_join_going_forward() {
     assert!(!verdict(&evaluator, after_join).is_effective());
     assert!(!state.is_effective(after_join));
 
+    // MEMBER leaves before its rejoin, which has no effect while its first
+    // incarnation lives in its past (deep audit 2026-11-12, H1).
     let mut story = Story::new(&cast, 9402, member_bits());
     let (member, third) = join_both(&mut story);
-    let invite = story.invite(0, MEMBER, vec![third]);
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let invite = story.invite(0, MEMBER, vec![left]);
     let kick = story.deny(
         4,
         RoomScopedDenialKind::GRANT_REVOKED,
@@ -8079,6 +8098,9 @@ mod group_approval_tests;
 
 #[path = "infrastructure_tests.rs"]
 mod infrastructure_tests;
+
+#[path = "incarnation_tests.rs"]
+mod incarnation_tests;
 
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking

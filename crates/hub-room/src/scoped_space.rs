@@ -519,6 +519,8 @@ pub enum ScopedRejectReason {
     StaleInviteAfterDenial,
     #[error("the joining account is banned and its invite follows no unban of that ban")]
     BannedAccountJoin,
+    #[error("the joining account already holds a membership its join had seen")]
+    TargetAlreadyMember,
     #[error("the operation rests on an admitted operation that has no effect")]
     IneffectiveReference,
     #[error("issuer lacks manage_roles permission")]
