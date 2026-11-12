@@ -3,7 +3,7 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import { useDmSummaries } from "../messages/useDmSummaries";
 import { useI18n } from "../../i18n/I18nProvider";
 import { friendName } from "../people/personName";
-import { withoutSpaceLinks } from "../messageBody/spaceLinks";
+import { withoutPreviewSecrets } from "../messageBody/previewText";
 import { useGroups } from "./groupData";
 import { useGroupLabel } from "./groupMembers";
 import type { ChatRow } from "./chatModel";
@@ -18,18 +18,18 @@ export function useChatRows(accountId: string, contacts: readonly ContactSnapsho
   const data = useGroups(accountId);
   const { messages } = useI18n();
   const label = useGroupLabel();
-  const inviteLabel = messages.notifications.toast.inviteLink;
+  const previewLabels = messages.notifications.toast;
   return useMemo(() => [
     ...contacts.filter(c => c.state === "accepted").map<ChatRow>(c => {
       const summary = summaries[c.accountId];
       return { key: `dm:${c.accountId}`, name: friendName(c, messages),
-        preview: summary?.preview == null ? null : withoutSpaceLinks(summary.preview, inviteLabel),
+        preview: summary?.preview == null ? null : withoutPreviewSecrets(summary.preview, previewLabels, true),
         updatedAt: summary?.updatedAt ?? null,
         unread: summary?.unread ?? null, partial: summary?.unreadPartial ?? true };
     }),
     ...data.groups.map<ChatRow>(g => { const message = data.previews[g.groupId]; return { key: `group:${g.groupId}`,
       name: label(g), preview: message?.content.kind === "available" && message.content.text !== null
-        ? withoutSpaceLinks(message.content.text, inviteLabel) : null,
+        ? withoutPreviewSecrets(message.content.text, previewLabels, false) : null,
       updatedAt: g.lastActivityMs, unread: g.unreadCount, partial: g.unreadPartial }; }),
-  ], [contacts, messages, summaries, data, label, inviteLabel]);
+  ], [contacts, messages, summaries, data, label, previewLabels]);
 }

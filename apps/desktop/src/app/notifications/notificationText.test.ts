@@ -150,14 +150,19 @@ describe("a lookup code in a notice", () => {
   const code = `YAPPERS:${codeBody}`;
   const link = `https://yappers.io/#${codeBody}`;
 
-  it("hides a direct message's code and link as a friend code", () => {
+  it("hides a direct message's code as a plain code, and its link as a friend code", () => {
     expect(directNotice(en, { sender: "Alice", text: code, showContent: true })).toEqual({
       title: "Alice",
-      body: "Friend code",
+      body: "Code",
     });
     for (const text of [link, `http://yappers.io/#${codeBody}`, `yappers.io/#${codeBody}`, `HTTPS://YAPPERS.IO/#${codeBody}`]) {
       expect(directNotice(en, { sender: "Alice", text, showContent: true }).body).toBe("Friend code");
     }
+  });
+
+  it("does not name a direct chat's raw code a friend code, since it may be a Space's", () => {
+    expect(directNotice(en, { sender: "Alice", text: code, showContent: true }).body).not.toBe("Friend code");
+    expect(directNotice(tr, { sender: "Alice", text: code, showContent: true }).body).not.toBe("Arkadaş kodu");
   });
 
   it("hides a channel message's code as an invite link, and its link as a friend code", () => {
@@ -174,13 +179,26 @@ describe("a lookup code in a notice", () => {
       "YAPPERS: AAAQ EAYE AUDA OCAJ BIFQ YDIO B4",
       "yappers:AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4",
     ]) {
-      expect(directNotice(en, { sender: "Alice", text, showContent: true }).body).toBe("Friend code");
+      expect(directNotice(en, { sender: "Alice", text, showContent: true }).body).toBe("Code");
+    }
+  });
+
+  it("hides a code whose prefix carries whitespace, or that is glued to a word", () => {
+    for (const text of [
+      `YAPPERS : ${codeBody}`,
+      `YAP PERS:\n${codeBody}`,
+      `joinx${code}`,
+    ]) {
+      const body = directNotice(en, { sender: "Alice", text, showContent: true }).body;
+      expect(body).toContain("Code");
+      expect(body).not.toContain("YAPPERS");
+      expect(body).not.toContain(codeBody);
     }
   });
 
   it("hides the whole code before punctuation and keeps the words around it", () => {
     const excerpt = directNotice(en, { sender: "Alice", text: `code ${code}, then talk`, showContent: true });
-    expect(excerpt.body).toBe("code Friend code, then talk");
+    expect(excerpt.body).toBe("code Code, then talk");
     expect(excerpt.body).not.toContain("AAAQ");
     expect(excerpt.body).not.toContain(codeBody);
   });
@@ -195,9 +213,10 @@ describe("a lookup code in a notice", () => {
     expect(channelNotice(en, channelInput({ text: code, showContent: false })).body).toBe("New message");
   });
 
-  it("speaks Turkish for the new label", () => {
+  it("speaks Turkish for the new labels", () => {
     expect(tr.friendCode).toBe("Arkadaş kodu");
-    expect(directNotice(tr, { sender: "Alice", text: code, showContent: true }).body).toBe("Arkadaş kodu");
+    expect(tr.code).toBe("Kod");
+    expect(directNotice(tr, { sender: "Alice", text: code, showContent: true }).body).toBe("Kod");
     expect(directNotice(tr, { sender: "Alice", text: link, showContent: true }).body).toBe("Arkadaş kodu");
     expect(channelNotice(tr, channelInput({ text: code })).body).toBe("Alice: Davet bağlantısı");
     expect(channelNotice(tr, channelInput({ text: link })).body).toBe("Alice: Arkadaş kodu");
@@ -208,7 +227,7 @@ describe("a lookup code in a notice", () => {
     expect(excerpt).not.toContain("YAPPERS");
     expect(excerpt).not.toContain("AAAQ");
     expect(excerpt).not.toContain(codeBody);
-    expect(excerpt.endsWith("Friend code")).toBe(true);
+    expect(excerpt.endsWith("Code")).toBe(true);
   });
 });
 

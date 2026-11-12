@@ -114,6 +114,7 @@ export const notificationsMessages = {
     newMention: "New mention",
     inviteLink: "Invite link",
     friendCode: "Friend code",
+    code: "Code",
     newMessages: (count: string): string => `${count} new messages`,
     summaryBody: (count: string, text: string): string => `${count} new messages \u{00b7} ${text}`,
     channelTitle: (spaceName: string, channelName: string): string =>
