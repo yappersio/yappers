@@ -123,6 +123,27 @@ export interface NetworkDiagnostic {
   lifecycle: NetworkLifecycleTrace;
   /** The families of the latest rejected friend packets (`carrier`, `sender_authority`, ...). */
   friendPacketRejections: string[];
+  /**
+   * The latest Space file transfers, oldest first (#213); empty from a backend without them.
+   * Always set by `parseNetworkDiagnostic`; optional only so older typed fixtures still build.
+   */
+  attachmentTransfers?: AttachmentTransferDiagnostic[];
+}
+
+/** One Space file transfer (#213). */
+export interface AttachmentTransferDiagnostic {
+  /** Ciphertext bytes it fetched. */
+  bytes: number;
+  elapsedMs: number;
+  bytesPerSecond: number;
+  ranges: number;
+  holders: number;
+  /** `direct`, `relay`, `mixed` or `unknown`: the holders' blob connections when it ended. */
+  transport: string;
+  rttMs: number | null;
+  meanRangeMs: number;
+  /** Whether it ended with the whole file. */
+  complete: boolean;
 }
 
 /** The latest account sync pass between this account's devices. */
@@ -326,6 +347,27 @@ export function parseNetworkDiagnostic(value: unknown): NetworkDiagnostic {
     ).map((rejection) =>
       fields(rejection, `${context} friendPacketRejection`).code("failureFamily"),
     ),
+    attachmentTransfers:
+      diagnostic.raw("attachmentTransfers") === undefined
+        ? []
+        : array(diagnostic.raw("attachmentTransfers"), `${context} attachmentTransfers`).map(
+            (transfer) => parseAttachmentTransfer(transfer, `${context} attachmentTransfer`),
+          ),
+  };
+}
+
+function parseAttachmentTransfer(value: unknown, context: string): AttachmentTransferDiagnostic {
+  const transfer = fields(value, context);
+  return {
+    bytes: transfer.u64("bytes"),
+    elapsedMs: transfer.u64("elapsedMs"),
+    bytesPerSecond: transfer.u64("bytesPerSecond"),
+    ranges: transfer.u32("ranges"),
+    holders: transfer.u16("holders"),
+    transport: transfer.code("transport"),
+    rttMs: transfer.optionalU32("rttMs"),
+    meanRangeMs: transfer.u32("meanRangeMs"),
+    complete: transfer.flag("complete"),
   };
 }
 

@@ -813,6 +813,11 @@ impl DesktopState {
         progress
     }
 
+    /// The latest Space file transfers, oldest first, for the network diagnostic (#213).
+    pub fn attachment_transfer_stats(&self) -> Vec<hub_app::AttachmentTransferStats> {
+        self.app.recent_attachment_transfers()
+    }
+
     /// Cancels only the exact current session/device/delivery lease named by a downloading snapshot.
     /// Does not acquire the network lock, erase ciphertext, or retire a replacement.
     pub async fn dm_cancel_attachment_fetch(
@@ -1629,7 +1634,7 @@ fn scoped_shared_content_response(page: ScopedSharedContentPage) -> ScopedShared
                                     ScopedAttachmentState::NotDownloaded => {
                                         ScopedSharedAttachmentStateSnapshot::NotDownloaded
                                     }
-                                    ScopedAttachmentState::Waiting => {
+                                    ScopedAttachmentState::Waiting(_) => {
                                         ScopedSharedAttachmentStateSnapshot::Waiting
                                     }
                                     ScopedAttachmentState::Pending => {

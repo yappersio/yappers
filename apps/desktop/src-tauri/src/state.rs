@@ -235,7 +235,7 @@ pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
-    ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
+    ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
