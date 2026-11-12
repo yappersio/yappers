@@ -11,12 +11,12 @@ use crate::state::ScopedSpacesDashboardResponse;
 use crate::state::{
     DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
-    ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMessagePageResponse,
-    ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
-    ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
-    ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
-    ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
+    ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse,
+    ScopedMessagePageResponse, ScopedMessageReactorsResponse, ScopedMessageSentResponse,
+    ScopedMessagesAroundResponse, ScopedOperationResponse, ScopedOperationsResponse,
+    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse,
+    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -221,6 +221,18 @@ pub async fn scoped_mark_channel_read(
 ) -> Result<ScopedMarkChannelReadResponse, CommandError> {
     state
         .scoped_mark_channel_read(space_id, channel_id, operation_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// #217: marks every channel of a Space read through its newest held message.
+#[tauri::command]
+pub async fn scoped_mark_space_read(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedMarkSpaceReadResponse, CommandError> {
+    state
+        .scoped_mark_space_read(space_id)
         .await
         .map_err(Into::into)
 }
