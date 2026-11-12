@@ -76,15 +76,23 @@ export class ContextDockController {
   private releasePortal:(() => void) | null = null;
   private releaseSwitch:(() => void) | null = null;
   private switching = false;
+  /** The root and document zoom when the switch began, compared again at settle. */
+  private switchZoom = "";
   private opener:HTMLElement | null = null;
   private focusInside = false;
   private recordFrame = 0;
   private identity = "";
 
-  private layoutIdentity(): string {
+  private layoutSnapshot(): {identity:string, zoom:string} {
     const {effective} = appliedAppearanceStore.getState();
-    return `${effective.look}:${effective.material}:${effective.density}:${effective.dpr}:${this.root === null ? "" : getComputedStyle(this.root).zoom}:${getComputedStyle(document.documentElement).zoom}`;
+    const rootZoom = this.root === null ? "" : getComputedStyle(this.root).zoom;
+    const documentZoom = getComputedStyle(document.documentElement).zoom;
+    return {
+      identity: `${effective.look}:${effective.material}:${effective.density}:${effective.dpr}:${rootZoom}:${documentZoom}`,
+      zoom: `${rootZoom}:${documentZoom}`,
+    };
   }
+  private layoutIdentity(): string { return this.layoutSnapshot().identity; }
 
   private dockAnimations(): Animation[] {
     const dock = this.dock;
@@ -141,8 +149,10 @@ export class ContextDockController {
     this.opener = null;
     this.focusInside = false;
     this.root = root;
-    this.identity = this.layoutIdentity();
     this.switching = switchStatusStore.getState().phase !== "idle";
+    const layout = this.layoutSnapshot();
+    this.identity = layout.identity;
+    this.switchZoom = this.switching ? layout.zoom : "";
     roots.set(root, this);
     this.resize = new ResizeObserver((entries) => {
       // Expected grid size change belongs to this FLIP. A real root resize cancels it.
@@ -157,7 +167,8 @@ export class ContextDockController {
       if (changes.some((change) => change.target === document.documentElement || change.target === root)) {
         // A look switch is relayouting every token: probing computed zoom here
         // costs the switch's capture. A browser zoom also fires `resize`, whose
-        // handler snaps and records, so the probe can wait for the switch to end.
+        // handler snaps and records, and the settle subscriber compares zoom
+        // again, so the probe can wait for the switch to end.
         if (switchStatusStore.getState().phase === "idle") {
           const identity = this.layoutIdentity();
           if (identity !== this.identity) {
@@ -184,15 +195,20 @@ export class ContextDockController {
     });
     // The switch's new class is the new layout identity. Take it once the switch has settled, so
     // the first later class change (a theme token, a zoom) does not mistake it for a new layout
-    // and snap a dock run that is still playing. A real browser zoom still fires `resize`.
+    // and snap a dock run that is still playing. A zoom change during the switch is different:
+    // every box moved, so cancel the run instead of absorbing the new zoom into that identity.
     this.releaseSwitch = switchStatusStore.subscribe((state) => {
       if (state.phase !== "idle") {
+        if (!this.switching) this.switchZoom = this.layoutSnapshot().zoom;
         this.switching = true;
         return;
       }
       if (!this.switching) return;
       this.switching = false;
-      this.identity = this.layoutIdentity();
+      const layout = this.layoutSnapshot();
+      this.identity = layout.identity;
+      if (layout.zoom !== this.switchZoom) { this.snap(false); this.scheduleRecord(); }
+      this.switchZoom = "";
     });
   }
   private onFocus = (event:FocusEvent) => { this.focusInside = this.dock?.contains(event.target as Node) ?? false; };

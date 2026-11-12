@@ -185,6 +185,19 @@ describe("Context dock cohort",()=>{
     appliedAppearanceStore.setState(appearance);
     f.controller.dispose();
   });
+  it("cancels the dock run when the browser zoom changes during a switch", () => {
+    const f=fixture("none");f.open();tick();tick();
+    const html=document.documentElement as unknown as Node;
+    switchStatusStore.setState({phase:"animating"});
+    html.zoom="1.25";
+    mutations[0].callback([{target:html,type:"attributes"}]);
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    switchStatusStore.setState({phase:"idle"});
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(f.stage.animations[0].cancel).toHaveBeenCalledTimes(1);
+    expect(f.context.animations[0].cancel).toHaveBeenCalledTimes(1);
+    f.controller.dispose();
+  });
   it("cancels on a real document zoom change while no-op appearance publication preserves native motion", () => {
     const f=fixture("none");f.open();tick();tick();
     const html=document.documentElement as unknown as Node;
