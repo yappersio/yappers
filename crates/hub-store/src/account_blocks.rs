@@ -46,8 +46,11 @@ pub(crate) const MAX_BLOCK_INTERVALS_PER_PEER: usize = 16;
 
 /// An interval row's key: the account, the peer, the block's operation.
 const INTERVAL_KEY_BYTES: usize = AccountId::BYTE_LEN * 2 + OperationId::BYTE_LEN;
-/// An interval row's value: the block's signed time, then the unblock's, [`OPEN`] while none.
+/// An interval row's body: the block's signed time, then the unblock's, [`OPEN`] while none. The
+/// row value frames it (`crate::canonical_value`, version [`INTERVAL_ROW_VERSION`]).
 const INTERVAL_VALUE_BYTES: usize = 16;
+/// The row frame version of an interval row.
+const INTERVAL_ROW_VERSION: u16 = 1;
 /// The end of an interval no unblock lifted yet.
 const OPEN: u64 = u64::MAX;
 
@@ -191,7 +194,7 @@ pub(crate) fn record_intervals_in_write(
                 changed = true;
                 table.insert(
                     encode_interval_key(account_id, *peer_account, *block).as_slice(),
-                    encode_interval_value(interval).as_slice(),
+                    encode_interval_value(interval)?.as_slice(),
                 )?;
             }
         }
@@ -219,7 +222,7 @@ pub(crate) fn hash_intervals(
         hasher.update(&(list.len() as u64).to_be_bytes());
         for interval in list {
             hasher.update(interval.block_operation_id.as_bytes());
-            hasher.update(&encode_interval_value(interval));
+            hasher.update(&interval_body(interval));
         }
     }
 }
@@ -255,11 +258,20 @@ fn encode_interval_key(
     key
 }
 
-fn encode_interval_value(interval: &BlockInterval) -> [u8; INTERVAL_VALUE_BYTES] {
+fn interval_body(interval: &BlockInterval) -> [u8; INTERVAL_VALUE_BYTES] {
     let mut value = [0; INTERVAL_VALUE_BYTES];
     value[..8].copy_from_slice(&interval.blocked_at_ms.to_be_bytes());
     value[8..].copy_from_slice(&interval.unblocked_at_ms.unwrap_or(OPEN).to_be_bytes());
     value
+}
+
+fn encode_interval_value(interval: &BlockInterval) -> Result<Vec<u8>, StoreError> {
+    crate::canonical_value::frame(
+        INTERVAL_ROW_VERSION,
+        &interval_body(interval),
+        INTERVAL_VALUE_BYTES,
+    )
+    .map_err(|_| StoreError::Corrupt("block interval value is invalid"))
 }
 
 fn decode_interval(key: &[u8], value: &[u8]) -> Result<BlockInterval, StoreError> {
@@ -267,8 +279,10 @@ fn decode_interval(key: &[u8], value: &[u8]) -> Result<BlockInterval, StoreError
         .ok()
         .filter(|_| key.len() == INTERVAL_KEY_BYTES)
         .ok_or(StoreError::Corrupt("block interval key is invalid"))?;
-    let value = <[u8; INTERVAL_VALUE_BYTES]>::try_from(value)
-        .map_err(|_| StoreError::Corrupt("block interval value is invalid"))?;
+    let value = crate::canonical_value::body(value, INTERVAL_ROW_VERSION, INTERVAL_VALUE_BYTES)
+        .ok()
+        .and_then(|body| <[u8; INTERVAL_VALUE_BYTES]>::try_from(body).ok())
+        .ok_or(StoreError::Corrupt("block interval value is invalid"))?;
     let (blocked_at, unblocked_at) = value.split_at(8);
     let read = |bytes: &[u8]| {
         <[u8; 8]>::try_from(bytes)
@@ -379,8 +393,39 @@ mod tests {
     use hub_core::ids::{AccountId, OperationId};
     use hub_viewbase::BlockInterval;
 
-    use super::{MAX_BLOCK_INTERVALS_PER_PEER, record_intervals_in_write, replace_in_write};
+    use super::{
+        MAX_BLOCK_INTERVALS_PER_PEER, decode_interval, encode_interval_key, encode_interval_value,
+        record_intervals_in_write, replace_in_write,
+    };
     use crate::Store;
+
+    /// An interval row value, byte for byte: the frame (version 1, body length 16), the block's
+    /// signed time, then the unblock's, all ones while the block stands.
+    #[test]
+    fn interval_row_golden_vectors() {
+        let hex =
+            |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+        let lifted = interval(7, 0x0102, Some(0x0304));
+        let open = interval(7, 0x0102, None);
+        let lifted_bytes = encode_interval_value(&lifted).unwrap();
+        let open_bytes = encode_interval_value(&open).unwrap();
+        assert_eq!(
+            hex(&lifted_bytes),
+            "00010000001000000000000001020000000000000304"
+        );
+        assert_eq!(
+            hex(&open_bytes),
+            "0001000000100000000000000102ffffffffffffffff"
+        );
+        let key = encode_interval_key(
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+            OperationId::from_bytes([7; 32]),
+        );
+        assert_eq!(decode_interval(&key, &lifted_bytes).unwrap(), lifted);
+        assert_eq!(decode_interval(&key, &open_bytes).unwrap(), open);
+        assert!(decode_interval(&key, &lifted_bytes[6..]).is_err());
+    }
 
     fn interval(marker: u8, blocked_at_ms: u64, unblocked_at_ms: Option<u64>) -> BlockInterval {
         BlockInterval {

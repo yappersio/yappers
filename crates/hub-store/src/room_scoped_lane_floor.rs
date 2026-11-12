@@ -22,8 +22,9 @@
 //! design (`crate::room_scoped_held_from`): closure walks stop there.
 //!
 //! A row is keyed by the chain (`crate::lane_chain_key`: lane scope, device,
-//! generation) and holds `position (8, big-endian) ++ operation id (32) ++
-//! previous operation id (32)`, then, while a lower segment is held, `top
+//! generation) and holds, under the checked row frame
+//! (`crate::canonical_value`, version [`ROW_VERSION`]), `position (8,
+//! big-endian) ++ operation id (32) ++ previous operation id (32)`, then, while a lower segment is held, `top
 //! position (8, big-endian) ++ top operation id (32) ++ start tag (1)` and,
 //! for tag 1, the floor the segment starts from in the same 72-byte form.
 
@@ -37,6 +38,10 @@ use crate::{LANE_CHAIN_KEY_BYTES, Store, StoreError, StoreResult, lane_chain_key
 
 const FLOOR_BYTES: usize = 8 + 32 + 32;
 const SEGMENT_BYTES: usize = 8 + 32 + 1;
+/// The row frame version of a chain's floor row.
+const ROW_VERSION: u16 = 1;
+/// The longest row body: a floor, a segment and the floor it starts from.
+const MAX_ROW_BODY_BYTES: usize = FLOOR_BYTES + SEGMENT_BYTES + FLOOR_BYTES;
 
 /// Where this device holds one writer-lane chain from: `seq`, the operation
 /// there, and the operation before it, which this device does not hold.
@@ -111,7 +116,7 @@ struct ChainRow {
 
 impl ChainRow {
     fn encode(self) -> Vec<u8> {
-        let mut value = Vec::with_capacity(FLOOR_BYTES + SEGMENT_BYTES + FLOOR_BYTES);
+        let mut value = Vec::with_capacity(MAX_ROW_BODY_BYTES);
         self.floor.encode_into(&mut value);
         if let Some(lower) = self.lower {
             value.extend_from_slice(&lower.top_seq.to_be_bytes());
@@ -124,13 +129,15 @@ impl ChainRow {
                 None => value.push(0),
             }
         }
-        value
+        crate::canonical_value::frame(ROW_VERSION, &value, MAX_ROW_BODY_BYTES)
+            .expect("a floor row body is at most its fixed bound")
     }
 
     /// A row's floor and segment; `None` for a malformed one, which reads as
     /// no floor: the chain is then asked for from its start, as before
     /// floors.
     fn decode(value: &[u8]) -> Option<Self> {
+        let value = crate::canonical_value::body(value, ROW_VERSION, MAX_ROW_BODY_BYTES).ok()?;
         let floor = RoomScopedLaneFloor::decode(value.get(..FLOOR_BYTES)?)?;
         let rest = &value[FLOOR_BYTES..];
         if rest.is_empty() {
@@ -487,6 +494,45 @@ mod tests {
         )
     }
 
+    /// A floor row, byte for byte: the frame (version 1, body length), then the floor, then,
+    /// while a segment is held, its top and start tag.
+    #[test]
+    fn floor_row_golden_vectors() {
+        let floor = RoomScopedLaneFloor {
+            seq: 5,
+            operation_id: RoomOperationId::from_bytes([4; 32]),
+            previous: RoomOperationId::from_bytes([3; 32]),
+        };
+        let floor_hex = format!("0000000000000005{}{}", "04".repeat(32), "03".repeat(32));
+        let bare = ChainRow { floor, lower: None };
+        assert_eq!(hex(&bare.encode()), format!("000100000048{floor_hex}"));
+        let segment = ChainRow {
+            floor,
+            lower: Some(RoomScopedLowerSegment {
+                from: None,
+                top_seq: 2,
+                top: RoomOperationId::from_bytes([9; 32]),
+            }),
+        };
+        assert_eq!(
+            hex(&segment.encode()),
+            format!(
+                "000100000071{floor_hex}0000000000000002{}00",
+                "09".repeat(32)
+            )
+        );
+        for row in [bare, segment] {
+            assert_eq!(ChainRow::decode(&row.encode()), Some(row));
+            let mut newer = row.encode();
+            newer[1] = 2;
+            assert_eq!(ChainRow::decode(&newer), None, "another row version");
+        }
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     #[test]
     fn a_chain_without_a_floor_is_held_from_its_start_and_a_floor_moves_down() {
         let temp = tempfile::tempdir().unwrap();
@@ -579,7 +625,7 @@ mod tests {
             assert_eq!(ChainRow::decode(&row.encode()), Some(row));
         }
         let bare = ChainRow { floor, lower: None };
-        assert_eq!(bare.encode().len(), FLOOR_BYTES);
+        assert_eq!(bare.encode().len(), 6 + FLOOR_BYTES);
         assert_eq!(ChainRow::decode(&bare.encode()), Some(bare));
         for (top_seq, from) in [(40, None), (6, Some(seed)), (0, None)] {
             let row = ChainRow {

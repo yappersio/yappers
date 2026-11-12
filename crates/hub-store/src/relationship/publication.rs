@@ -214,7 +214,7 @@ impl RelationshipRepository<'_> {
             .get(key.as_slice())?
             .map(|value| {
                 let bytes = value.value();
-                decode_canonical_body::<RelationshipPublication>(bytes)
+                super::codec::decode_row::<RelationshipPublication>(bytes)
                     .map(|marker| (marker, bytes.len()))
             })
             .transpose()
@@ -233,7 +233,7 @@ impl RelationshipRepository<'_> {
             .get(key.as_slice())?
             .map(|value| {
                 let bytes = value.value();
-                decode_canonical_body::<RelationshipStaging>(bytes)
+                super::codec::decode_row::<RelationshipStaging>(bytes)
                     .map(|staging| (staging, bytes.len()))
             })
             .transpose()
@@ -373,8 +373,8 @@ impl RelationshipRepository<'_> {
                 break;
             }
             let (key_account, packet_id) = keys::decode_publication_key(key.value())?;
-            let marker =
-                decode_canonical_body::<RelationshipPublication>(value.value()).map_err(|_| {
+            let marker = super::codec::decode_row::<RelationshipPublication>(value.value())
+                .map_err(|_| {
                     RelationshipStoreError::Corrupt("relationship publication is invalid")
                 })?;
             marker.validate_shape().map_err(|_| {
@@ -412,13 +412,13 @@ impl RelationshipRepository<'_> {
         let marker = read
             .open_table(schema::RELATIONSHIP_PUBLICATION)?
             .get(key.as_slice())?
-            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
+            .map(|value| super::codec::decode_row::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let staging = read
             .open_table(schema::RELATIONSHIP_STAGING)?
             .get(key.as_slice())?
-            .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
+            .map(|value| super::codec::decode_row::<RelationshipStaging>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
         let (marker, staging) = match (marker, staging) {
@@ -462,7 +462,7 @@ impl RelationshipRepository<'_> {
         let marker = read
             .open_table(schema::RELATIONSHIP_PUBLICATION)?
             .get(key.as_slice())?
-            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
+            .map(|value| super::codec::decode_row::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let Some(marker) = marker else {
@@ -717,13 +717,13 @@ impl RelationshipRepository<'_> {
         let current_marker = write
             .open_table(schema::RELATIONSHIP_PUBLICATION)?
             .get(key.as_slice())?
-            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
+            .map(|value| super::codec::decode_row::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let current_staging = write
             .open_table(schema::RELATIONSHIP_STAGING)?
             .get(key.as_slice())?
-            .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
+            .map(|value| super::codec::decode_row::<RelationshipStaging>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
         if current_marker.as_ref() != Some(&candidate.marker)
@@ -821,9 +821,9 @@ impl RelationshipRepository<'_> {
         }
         let materialized = reservation.materialize()?;
 
-        let old_marker_bytes = encode_canonical_body(&candidate.marker)
+        let old_marker_bytes = super::codec::encode_row(&candidate.marker)
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-        let staging_bytes = encode_canonical_body(&candidate.staging)
+        let staging_bytes = super::codec::encode_row(&candidate.staging)
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
         let marker = RelationshipPublication {
             state: RelationshipPublicationState::PUBLISHED,
@@ -833,7 +833,7 @@ impl RelationshipRepository<'_> {
         marker
             .validate_shape()
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-        let marker_bytes = encode_canonical_body(&marker)
+        let marker_bytes = super::codec::encode_row(&marker)
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
         let mut account_usage = read_account_usage(&write, marker.local_account)?;
         let mut directory_usage = read_directory_usage(&write)?;
@@ -1883,7 +1883,7 @@ fn stage_in_write(
         None,
         admission,
     )?;
-    let staging_bytes = encode_canonical_body(staging)
+    let staging_bytes = super::codec::encode_row(staging)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let document_id =
         hub_core::document::derive_relationship_document_id(&staging.relationship_descriptor)
@@ -1902,7 +1902,7 @@ fn stage_in_write(
         state: RelationshipPublicationState::STAGED,
         published_document_revision: 0,
     };
-    let marker_bytes = encode_canonical_body(&marker)
+    let marker_bytes = super::codec::encode_row(&marker)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let packet_key = keys::publication_key(staging.local_account, staging.packet_id);
 
@@ -2095,12 +2095,12 @@ fn reject_existing_packet_rows(
     let stages = write.open_table(schema::RELATIONSHIP_STAGING)?;
     let existing_marker = markers
         .get(key)?
-        .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
+        .map(|value| super::codec::decode_row::<RelationshipPublication>(value.value()))
         .transpose()
         .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
     let existing_staging = stages
         .get(key)?
-        .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
+        .map(|value| super::codec::decode_row::<RelationshipStaging>(value.value()))
         .transpose()
         .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
     if existing_marker.is_none() && existing_staging.is_none() {
@@ -2403,7 +2403,7 @@ pub(super) fn audit_publications(
     for entry in staging_table.iter()? {
         let (key, value) = entry?;
         let decoded_key = keys::decode_publication_key(key.value())?;
-        let stage = decode_canonical_body::<RelationshipStaging>(value.value())
+        let stage = super::codec::decode_row::<RelationshipStaging>(value.value())
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
         if (stage.local_account, stage.packet_id) != decoded_key
             || stages
@@ -2440,7 +2440,7 @@ pub(super) fn audit_publications(
         let (key, value) = entry?;
         let (local_account, packet_id) = keys::decode_publication_key(key.value())?;
         let marker =
-            decode_canonical_body::<RelationshipPublication>(value.value()).map_err(|_| {
+            super::codec::decode_row::<RelationshipPublication>(value.value()).map_err(|_| {
                 RelationshipStoreError::Corrupt("relationship publication marker is invalid")
             })?;
         marker.validate_shape().map_err(|_| {
@@ -2552,7 +2552,7 @@ pub(crate) fn receipt_pin_for_publication_row(
         Ok(decode_event_publication(key, value, local, event)?.first_packet_id)
     } else {
         let (local, packet) = keys::decode_publication_key(key)?;
-        let marker = decode_canonical_body::<RelationshipPublication>(value)
+        let marker = super::codec::decode_row::<RelationshipPublication>(value)
             .map_err(|_| RelationshipStoreError::Corrupt("publication receipt pin marker"))?;
         marker
             .validate_shape()

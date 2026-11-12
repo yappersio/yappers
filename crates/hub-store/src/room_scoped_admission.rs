@@ -307,38 +307,81 @@ impl RoomScopedAdmissionOutcome {
 
 // Variant order fixes the postcard enum discriminant; this is a hub-store
 // internal row shape (not a hub-core canonical body), so it is encoded with
-// plain postcard and decoded with the module's own decode-reencode-compare
-// discipline, mirroring `room_scoped_durable::StoredDurableDocument`.
+// plain postcard under the checked row frame (`canonical_value`) and decoded
+// with the module's own decode-reencode-compare discipline, mirroring
+// `room_scoped_durable::StoredDurableDocument`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredChannelObject {
     commitment: ChannelObjectCommitment,
     ciphertext: BoundedBytes<MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES>,
 }
 
+/// The row frame version of a stored channel object.
+const OBJECT_ROW_VERSION: u16 = 1;
+/// A stored channel object's body bound: its bounded ciphertext plus a commitment, which is a
+/// few hundred bytes of fixed-size ids and descriptors, far under the slack.
+const MAX_OBJECT_ROW_BODY_BYTES: usize = MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES + 4 * 1024;
+/// The row frame version of one scope generation's head list.
+const HEADS_ROW_VERSION: u16 = 1;
+/// A head list's body bound: its postcard length prefix and at most
+/// [`MAX_ROOM_SCOPED_ADMISSION_HEADS`] operation ids.
+const MAX_HEADS_ROW_BODY_BYTES: usize =
+    10 + MAX_ROOM_SCOPED_ADMISSION_HEADS * RoomOperationId::BYTE_LEN;
+
+/// Frames `value`'s postcard body under `version`.
+fn encode_framed<T: Serialize>(
+    value: &T,
+    version: u16,
+    maximum: usize,
+) -> Result<Vec<u8>, StoreError> {
+    let body = postcard::to_allocvec(value).map_err(|_| corrupt())?;
+    crate::canonical_value::frame(version, &body, maximum).map_err(|_| corrupt())
+}
+
+/// Decodes one framed postcard row, refusing a tail or any non-canonical body.
+fn decode_framed<T: Serialize + serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    version: u16,
+    maximum: usize,
+) -> Result<T, StoreError> {
+    let body = crate::canonical_value::body(bytes, version, maximum).map_err(|_| corrupt())?;
+    let (value, rest): (T, _) = postcard::take_from_bytes(body).map_err(|_| corrupt())?;
+    if !rest.is_empty() || postcard::to_allocvec(&value).map_err(|_| corrupt())? != body {
+        return Err(corrupt());
+    }
+    Ok(value)
+}
+
 fn encode_object_row(row: &StoredChannelObject) -> Result<Vec<u8>, RoomScopedAdmissionError> {
-    Ok(postcard::to_allocvec(row).map_err(|_| corrupt())?)
+    Ok(encode_framed(
+        row,
+        OBJECT_ROW_VERSION,
+        MAX_OBJECT_ROW_BODY_BYTES,
+    )?)
 }
 
 fn decode_object_row(bytes: &[u8]) -> Result<StoredChannelObject, RoomScopedAdmissionError> {
-    let (row, rest): (StoredChannelObject, _) =
-        postcard::take_from_bytes(bytes).map_err(|_| corrupt())?;
-    if !rest.is_empty() || encode_object_row(&row)?.as_slice() != bytes {
-        return Err(corrupt().into());
-    }
-    Ok(row)
+    Ok(decode_framed(
+        bytes,
+        OBJECT_ROW_VERSION,
+        MAX_OBJECT_ROW_BODY_BYTES,
+    )?)
 }
 
 fn encode_heads_row(heads: &[RoomOperationId]) -> Result<Vec<u8>, RoomScopedAdmissionError> {
-    Ok(postcard::to_allocvec(heads).map_err(|_| corrupt())?)
+    Ok(encode_framed(
+        &heads,
+        HEADS_ROW_VERSION,
+        MAX_HEADS_ROW_BODY_BYTES,
+    )?)
 }
 
 fn decode_heads_row(bytes: &[u8]) -> Result<Vec<RoomOperationId>, RoomScopedAdmissionError> {
-    let (heads, rest): (Vec<RoomOperationId>, _) =
-        postcard::take_from_bytes(bytes).map_err(|_| corrupt())?;
-    if !rest.is_empty() || encode_heads_row(&heads)?.as_slice() != bytes {
-        return Err(corrupt().into());
-    }
-    Ok(heads)
+    Ok(decode_framed(
+        bytes,
+        HEADS_ROW_VERSION,
+        MAX_HEADS_ROW_BODY_BYTES,
+    )?)
 }
 
 /// One scope generation's heads in `chain_rows`, the open
@@ -2218,6 +2261,27 @@ store_error_from_redb!(RoomScopedAdmissionError);
 
 #[cfg(test)]
 mod tests {
+
+    /// A head-list row, byte for byte: the frame (version 1, body length), then the postcard
+    /// list (length, operation ids).
+    #[test]
+    fn heads_row_golden_vector() {
+        let heads = [
+            RoomOperationId::from_bytes([1; 32]),
+            RoomOperationId::from_bytes([2; 32]),
+        ];
+        let row = encode_heads_row(&heads).unwrap();
+        let hex: String = row.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            hex,
+            format!("00010000004102{}{}", "01".repeat(32), "02".repeat(32))
+        );
+        assert_eq!(decode_heads_row(&row).unwrap(), heads);
+        let mut newer = row.clone();
+        newer[1] = 2;
+        assert!(decode_heads_row(&newer).is_err());
+        assert!(decode_heads_row(&row[6..]).is_err());
+    }
     use super::*;
     use crate::room_scoped_index::content_key;
     use hub_core::{
