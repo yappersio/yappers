@@ -386,6 +386,25 @@ async fn a_restored_backup_lists_friends_by_name_before_their_cards() {
         Some("Robert"),
         "the card replaces the backup's name"
     );
+
+    // A removed friend's kept name goes with the friendship.
+    restored
+        .app
+        .friend_private_decisions()
+        .remove_friend(&restored.device, bob.account_id, 3_000)
+        .unwrap();
+    let _ = restored
+        .app
+        .project_account(restored.account_id, 9_000)
+        .unwrap();
+    assert!(
+        restored
+            .app
+            .store()
+            .contact_last_known_names(restored.account_id)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Plan slice S47a: a new profile revision is queued again and replaces the

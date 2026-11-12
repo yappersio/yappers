@@ -58,6 +58,26 @@ impl Store {
         Ok(names)
     }
 
+    /// Forgets the names of `peers`, friends no longer: one write, none when `peers` is empty.
+    pub fn forget_contact_last_known_names(
+        &self,
+        owner: AccountId,
+        peers: &[AccountId],
+    ) -> Result<(), StoreError> {
+        if peers.is_empty() {
+            return Ok(());
+        }
+        let write = crate::durable_write(&self.database())?;
+        {
+            let mut table = write.open_table(schema::CONTACT_LAST_KNOWN_NAMES)?;
+            for peer in peers {
+                table.remove(key(owner, *peer).as_slice())?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     /// Replaces the owner's whole set with `names` in one write. Names that are empty or
     /// past the display-name bound, and the owner itself, are left out.
     pub fn replace_contact_last_known_names(
@@ -130,5 +150,11 @@ mod tests {
             store.contact_last_known_names(other).unwrap(),
             BTreeMap::from([(account(3), "Kept".to_owned())])
         );
+
+        store
+            .forget_contact_last_known_names(owner, &[account(3)])
+            .unwrap();
+        assert!(store.contact_last_known_names(owner).unwrap().is_empty());
+        assert_eq!(store.contact_last_known_names(other).unwrap().len(), 1);
     }
 }

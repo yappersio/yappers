@@ -329,6 +329,7 @@ impl HubApp {
             .into_iter()
             .map(|(peer, display_name)| (peer, last_known_profile(display_name)))
             .collect::<std::collections::BTreeMap<_, _>>();
+        let named = last_known.keys().copied().collect::<Vec<_>>();
         let contacts = checkpoint
             .snapshot
             .id_body
@@ -343,8 +344,15 @@ impl HubApp {
                         // #181/#200: until the friend's signed card arrives, the name it sent
                         // in its request, else the one the restored backup carried.
                         None => request_profile(self, account_id, contact)
-                            .ok()
-                            .flatten()
+                            .unwrap_or_else(|error| {
+                                // A display fallback: the contact lists all the same, as with
+                                // an unreadable banner.
+                                tracing::debug!(
+                                    ?error,
+                                    "account projection: an accepted contact's request name is unavailable"
+                                );
+                                None
+                            })
                             .or_else(|| last_known.remove(&contact.peer_account)),
                     }
                 } else {
@@ -399,6 +407,25 @@ impl HubApp {
                     },
                 );
             }
+        }
+        // #181: a name kept for someone no longer a friend -- removed, blocked, declined --
+        // goes with the friendship.
+        let gone = named
+            .into_iter()
+            .filter(|peer| {
+                !contacts.get(peer).is_some_and(|contact| {
+                    matches!(
+                        contact.state,
+                        AccountContactState::Accepted
+                            | AccountContactState::Restoring
+                            | AccountContactState::Pending
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        if !gone.is_empty() {
+            self.store()
+                .forget_contact_last_known_names(account_id, &gone)?;
         }
         let contacts = contacts.into_values().collect();
 
