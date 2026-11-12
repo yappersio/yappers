@@ -139,7 +139,7 @@ export function probeQuality({ state, look }) {
     const fontSize = parseFloat(style.fontSize);
     text.push({ target: target(node), color, background: backed.color, backingAlpha: backed.alpha,
       requiresBacking, fontSize, minimumFont: /^(badge|code|mono|section-label)$/.test(type) ? 9 :
-        /^(caption|meta|nav-item|label)$/.test(type) ? 10 : 11,
+        /^(caption|meta|nav-item|label|micro)$/.test(type) ? 10 : 11,
       large: fontSize >= 24 || (fontSize >= 18.66 && Number(style.fontWeight) >= 700) });
   }
   const paint = [];
