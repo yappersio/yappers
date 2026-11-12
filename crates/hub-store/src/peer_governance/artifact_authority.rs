@@ -197,7 +197,9 @@ impl PeerGovernanceRepository<'_> {
         let delta =
             self.prepare_relationship_merge_validated(local_account, peer_account, current)?;
         let evaluation = evaluate(delta.expected_governance())?;
-        if delta.proposed_governance().operations() != current.operations() {
+        // The stored copy of a re-signed operation is kept (finding #5): the packet's current
+        // authority must hold the same operations, whatever their signatures.
+        if !delta.proposed_governance().same_operations(current) {
             return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
         }
         if artifact_governance.subject() != ArtifactSubject::packet(packet_id) {

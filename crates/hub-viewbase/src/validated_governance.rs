@@ -131,10 +131,10 @@ impl ValidatedGovernanceClosure {
                 },
             ));
         }
-        if operations.len() == self.operations().len() {
+        if operations.as_slice() == self.operations() {
             return Ok(self.clone());
         }
-        if operations.len() == other.operations().len() {
+        if operations.as_slice() == other.operations() {
             return Ok(other.clone());
         }
 
@@ -286,6 +286,26 @@ impl ValidatedGovernanceClosure {
     pub fn governance_cas_snapshot(&self) -> &GovernanceCasSnapshot {
         &self.0.governance_cas_snapshot
     }
+
+    /// Whether both closures hold the same operations, each copy the same signed body by the
+    /// same signer, whatever its signature (finding #5).
+    #[must_use]
+    pub fn same_operations(&self, other: &Self) -> bool {
+        self.operations().len() == other.operations().len()
+            && self
+                .operations()
+                .iter()
+                .zip(other.operations())
+                .all(|(left, right)| same_governance_operation(left, right))
+    }
+}
+
+/// Whether two copies of one governance operation id are the same operation: the same signed
+/// body by the same signer. Only the signature may differ (a re-signed copy, finding #5); a caller
+/// treats them as one only when both copies' signatures verified.
+#[must_use]
+pub fn same_governance_operation(left: &GovernanceEnvelope, right: &GovernanceEnvelope) -> bool {
+    left.unsigned == right.unsigned && left.signer == right.signer
 }
 
 /// The operations `governance` refused, when every one is an activation of `envelopes`: an
@@ -343,7 +363,12 @@ fn merge_operations(
                 let right_bytes = encode_canonical_body(right_operation).map_err(|_| {
                     ValidatedGovernanceClosureError::CanonicalEncoding { governance_op_id }
                 })?;
-                if left_bytes != right_bytes {
+                // Finding #5: the id does not cover the signature, so a re-signed copy of one
+                // operation (same body, same signer) is the same operation: the stored copy is
+                // kept. Both copies verified when their closures were validated.
+                if left_bytes != right_bytes
+                    && !same_governance_operation(left_operation, right_operation)
+                {
                     return Err(
                         ValidatedGovernanceClosureUnionError::GovernanceOperationIdCollision {
                             governance_op_id,
@@ -685,16 +710,51 @@ mod tests {
     }
 
     #[test]
-    fn union_merge_rejects_same_id_with_different_canonical_bytes() {
+    fn union_merge_keeps_the_stored_copy_of_a_re_signed_operation() {
+        // Finding #5: the id does not cover the signature. Closures are validated before a
+        // union, so both copies verified there; the merge keeps the left (stored) copy of the
+        // same body by the same signer, in either order.
         let fixture = Fixture::new();
         let operation = fixture.authorize(1, refs([]), 0);
-        let mut conflicting = operation.clone();
-        conflicting.signature = tamper(conflicting.signature);
+        let mut re_signed = operation.clone();
+        re_signed.signature = tamper(re_signed.signature);
 
-        assert!(matches!(
-            merge_operations(&[operation], &[conflicting]),
-            Err(ValidatedGovernanceClosureUnionError::GovernanceOperationIdCollision { .. })
-        ));
+        assert_eq!(
+            merge_operations(
+                std::slice::from_ref(&operation),
+                std::slice::from_ref(&re_signed)
+            )
+            .unwrap(),
+            vec![operation.clone()]
+        );
+        assert_eq!(
+            merge_operations(
+                std::slice::from_ref(&re_signed),
+                std::slice::from_ref(&operation)
+            )
+            .unwrap(),
+            vec![re_signed.clone()]
+        );
+        assert!(same_governance_operation(&operation, &re_signed));
+    }
+
+    #[test]
+    fn union_merge_rejects_another_body_or_signer_under_one_id() {
+        let fixture = Fixture::new();
+        let operation = fixture.authorize(1, refs([]), 0);
+        let mut other_body = operation.clone();
+        other_body.unsigned.id_body.logical_height += 1;
+        let mut other_signer = operation.clone();
+        other_signer.signer = hub_core::governance::GovernanceSigner::Device {
+            signing_public_key: hub_core::wire::Ed25519PublicKey::from_bytes([7; 32]),
+        };
+
+        // Neither copy is the same operation, so the merge refuses it: another body under one
+        // id, or a device signer on a root action, never encodes canonically.
+        for conflicting in [other_body, other_signer] {
+            assert!(!same_governance_operation(&operation, &conflicting));
+            assert!(merge_operations(std::slice::from_ref(&operation), &[conflicting]).is_err());
+        }
     }
 
     #[test]

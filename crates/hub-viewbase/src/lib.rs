@@ -137,7 +137,7 @@ pub use source::{
 pub use space_directory::{SpaceDirectoryReduction, reduce_space_directory};
 pub use validated_governance::{
     ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
-    ValidatedGovernanceClosureUnionError, refused_activations,
+    ValidatedGovernanceClosureUnionError, refused_activations, same_governance_operation,
 };
 
 #[cfg(test)]

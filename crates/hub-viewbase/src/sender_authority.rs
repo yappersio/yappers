@@ -542,6 +542,25 @@ fn prepare_governance_cas(
     if durable.account_id() != current.account_id() {
         return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
     }
+    if !holds_exactly(current, durable) {
+        // The durable closure holds an operation the current one lacks or holds another copy
+        // of: an activation the current evidence refuses (finding #4) or a re-signed copy
+        // (finding #5). Their union decides: it drops the refused activation and keeps the
+        // stored copy, and what is stored is that union.
+        let union = durable
+            .union(current)
+            .map_err(|_| ArtifactAuthorityEvaluationError::AuthorityFork)?;
+        if union.manifest().manifest_id == current.manifest().manifest_id {
+            return Ok(GovernanceCas::new(
+                expected,
+                union.governance_cas_snapshot().clone(),
+            ));
+        }
+        if union.manifest().manifest_id == durable.manifest().manifest_id {
+            return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
+        }
+        return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
+    }
     if durable.manifest().manifest_id == current.manifest().manifest_id {
         if expected != proposed {
             return Err(ArtifactAuthorityEvaluationError::AuthorityIdentifierCollision);
@@ -563,18 +582,22 @@ fn prepare_governance_cas(
     {
         return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
     }
-    // One side may hold an activation the other side's evidence refuses (a removal it lacked, or
-    // a duplicate): the union drops it. When the union is exactly one side's authority, that side
-    // is current and the other only lacked the refusal, not a fork.
-    if let Ok(union) = durable.union(current) {
-        if union.governance_cas_snapshot() == &proposed {
-            return Ok(GovernanceCas::new(expected, proposed));
-        }
-        if union.governance_cas_snapshot() == &expected {
-            return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
-        }
-    }
     Err(ArtifactAuthorityEvaluationError::AuthorityFork)
+}
+
+/// Whether `current` holds every operation of `durable` with the same bytes.
+fn holds_exactly(
+    current: &ValidatedGovernanceClosure,
+    durable: &ValidatedGovernanceClosure,
+) -> bool {
+    let current = current.operations();
+    durable.operations().iter().all(|operation| {
+        current
+            .binary_search_by_key(&operation.unsigned.governance_op_id, |held| {
+                held.unsigned.governance_op_id
+            })
+            .is_ok_and(|at| current.get(at) == Some(operation))
+    })
 }
 
 #[cfg(test)]
