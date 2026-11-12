@@ -56,6 +56,7 @@ mod attachment_holders;
 // read-only projection, even though it leans on the latter for its own
 // liveness check.
 mod attachment_permit;
+pub(crate) mod attachment_release;
 pub use attachment_permit::ScopedAttachmentServeStats;
 // The Space downloads that wait for a holder, and the task that fetches them
 // again.
