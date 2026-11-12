@@ -150,8 +150,10 @@ export function WorkspaceRoute(props: Props) {
     if (callKey === null) hideCanvasCallPanel();
     else showCanvasCallPanel();
   }, [callKey, ready, workspace.id]);
-  // A call or Canvas change starts the panel unraised; a window focus lowers it too.
-  useEffect(() => { setCallPanelRaised(false); }, [callKey, callPanel.hidden, workspace.id]);
+  // A shown panel or a new call starts raised; focusing another window lowers it again.
+  useEffect(() => {
+    setCallPanelRaised(callKey !== null && !callPanel.hidden);
+  }, [callKey, callPanel.hidden, workspace.id]);
   useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
