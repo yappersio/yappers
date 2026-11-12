@@ -1696,19 +1696,20 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether the valid denial `denial` ends `incarnation`: a kick or leave
-    /// naming it or concurrent with it (see [`Ctx::concurrent_join`]), or any
-    /// denial whose causal past holds it while no denial there ended it
-    /// (today's `held_incarnations`). A kick or leave so ends every live
-    /// incarnation of its subject it had seen, not only the one it names, as
-    /// a ban does (deep audit 2026-11-12, H1): no second incarnation outlives
-    /// it.
+    /// naming it, any denial concurrent with it (see
+    /// [`Ctx::concurrent_join`]), or any denial whose causal past holds it
+    /// while no denial there ended it (today's `held_incarnations`). A kick
+    /// or leave so ends every live incarnation of its subject it had seen,
+    /// not only the one it names, as a ban does (deep audit 2026-11-12, H1):
+    /// no second incarnation outlives it. A ban ends a concurrent join as a
+    /// kick does, so an unban, which restores no membership, never revives
+    /// it (ADR 0055 owner decision 28; deep audit 2026-11-12, L3).
     pub(super) fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
         let Action::Denial(action) = &self.record(denial).action else {
             return false;
         };
-        if let Some(membership) = action.grant_operation_id
-            && (membership == self.record(incarnation).id()
-                || self.concurrent_join(denial, action.subject_account_id, incarnation))
+        if action.grant_operation_id == Some(self.record(incarnation).id())
+            || self.concurrent_join(denial, action.subject_account_id, incarnation)
         {
             return true;
         }
@@ -1727,10 +1728,11 @@ impl<'a> Ctx<'a> {
 
     /// Whether `denial` of `account` and `incarnation` of it had seen neither
     /// the other: the denial's frontier does not hold the incarnation, nor
-    /// the incarnation's clock the denial. A kick or leave takes such an
-    /// incarnation from then on, as a ban does (security hunt 2026-11-12,
-    /// #2): a concurrent rejoin never outlives it, and the join itself keeps
-    /// its effect (see [`Ctx::join_standing`]).
+    /// the incarnation's clock the denial. Any denial ends such an
+    /// incarnation from then on (security hunt 2026-11-12, #2; deep audit
+    /// 2026-11-12, L3): a concurrent rejoin never outlives a kick, nor a
+    /// concurrent join an unbanned ban, and the join itself keeps its effect
+    /// (see [`Ctx::join_standing`]).
     fn concurrent_join(&self, denial: NodeId, account: AccountId, incarnation: NodeId) -> bool {
         !self.frontier_contains(denial, incarnation)
             && !self.dominates(incarnation, SubjectId::Member(account), denial)

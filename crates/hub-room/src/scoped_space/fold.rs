@@ -624,8 +624,9 @@ pub struct ScopedSpaceDenial {
     pub subject_account_id: AccountId,
     pub cutoffs: ScopedChainCutoffs,
     /// The founding operations of the incarnations this denial ends: the one
-    /// a kick or a leave names; for a ban, every incarnation of its subject
-    /// founded in the ban's causal past that no denial there already ended.
+    /// a kick or a leave names, every incarnation of its subject founded in
+    /// its causal past that no denial there already ended, and every one
+    /// concurrent with it (deep audit 2026-11-12, H1 and L3).
     pub ended: BTreeSet<RoomOperationId>,
     /// Where the denial stands in the Space scope, which tells whether a
     /// later revocation had seen it (ADR 0055 plan slice S34a), and whether
@@ -7303,11 +7304,11 @@ fn require_grant(
     verdict
 }
 
-/// Adds to the kick or leave `denial_id`'s ended incarnations each of
-/// `founded` concurrent with it -- neither had seen the other -- so it wins
-/// over a concurrent rejoin from then on, as the evaluator's `Ctx::ends`
-/// does, without voiding the join (security hunt 2026-11-12, #2). A ban
-/// takes such an incarnation as it holds the account instead. `founded`
+/// Adds to the denial `denial_id`'s ended incarnations each of `founded`
+/// concurrent with it -- neither had seen the other -- so it wins over a
+/// concurrent join from then on, as the evaluator's `Ctx::ends` does,
+/// without voiding the join (security hunt 2026-11-12, #2): a ban too, so an
+/// unban revives no such join (deep audit 2026-11-12, L3). `founded`
 /// are the founding operations themselves, since an acceptance being
 /// applied is not yet among the admitted ones.
 fn end_concurrent_incarnations(
@@ -7318,9 +7319,6 @@ fn end_concurrent_incarnations(
     let Some(denial) = state.denials.get(&denial_id) else {
         return;
     };
-    if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED {
-        return;
-    }
     let raced: Vec<RoomOperationId> = founded
         .iter()
         .filter(|founding| !denial.ended.contains(&founding.unsigned.operation_id))

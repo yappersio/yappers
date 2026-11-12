@@ -255,3 +255,61 @@ fn repeated_answers_to_an_invite_are_refused_at_linear_cost() {
         "causal tests grew from {tested_small} to {tested_large}"
     );
 }
+
+/// `author`'s unban of `subject`, naming `bans` (ADR 0055 owner decision 28).
+fn unban(
+    story: &mut Story<'_>,
+    author: usize,
+    subject: AccountId,
+    bans: Vec<RoomOperationId>,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = hub_core::room_scoped_control::RoomObservedUnbanAction {
+        version: WireVersion::new(),
+        subject_account_id: subject,
+        observed_ban_ids: BoundedVec::new(bans).unwrap(),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::observed_unban(&action).unwrap();
+    story.space_record(author, &control, parents)
+}
+
+/// Deep audit 2026-11-12, L3: MEMBER joins through an invite the owner
+/// issued before its other device bans MEMBER, neither the ban nor the join
+/// having seen the other, and the owner then unbans MEMBER. The unban
+/// restores no membership (ADR 0055 owner decision 28): the ban ended the
+/// concurrent join, so MEMBER is no member before or after it, and only a
+/// new invite after the unban brings it back. The fold agrees, in every
+/// order.
+#[test]
+fn an_unban_revives_no_join_concurrent_with_its_ban() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9701, member_bits());
+    let genesis = story.genesis;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    let ban = story.deny(
+        1,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        MEMBER,
+        None,
+        vec![genesis],
+    );
+    let join = story.accept(2, invite, vec![invite]);
+    let unban = unban(&mut story, 1, MEMBER, vec![ban], vec![ban]);
+    let evaluator = assert_order_independent(&story, 9701);
+    let state = fold(&story);
+    for effective in [ban, join, unban] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(MEMBER), None);
+    assert_eq!(state.membership(MEMBER), None);
+
+    let invite_again = story.invite(0, MEMBER, vec![unban, join]);
+    let rejoin = story.accept(3, invite_again, vec![invite_again]);
+    let evaluator = assert_order_independent(&story, 9702);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, rejoin, GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
+    assert_eq!(state.membership(MEMBER), Some(rejoin));
+}
