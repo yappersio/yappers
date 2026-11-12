@@ -91,6 +91,7 @@ export function PairDeviceModal({
   const [payload, setPayload] = useState("");
   const [manual, setManual] = useState(!mobile);
   const [busy, setBusy] = useState(false);
+  const [scanStarted, setScanStarted] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [invalidCode, setInvalidCode] = useState(false);
   const [approved, setApproved] = useState(false);
@@ -123,6 +124,9 @@ export function PairDeviceModal({
     }
     const operation = beginModalAsyncOperation(sessionId);
     if (operation === null) return;
+    // The scanner answers once; a failed approval returns to the form with its error and must
+    // not reopen the camera over it. A manual "Scan QR" press still works.
+    setScanStarted(true);
     setBusy(true);
     setErrorCode(null);
     setInvalidCode(false);
@@ -222,8 +226,8 @@ export function PairDeviceModal({
       <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}
         className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
       >
-        <MobileQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} onValue={(value) => { setPayload(value); setErrorCode(null); void approve(value); }} />
-        <IOSQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} onValue={(value) => { setPayload(value); setErrorCode(null); void approve(value); }} />
+        <MobileQrScanButton autoStart={!scanStarted} primary kind="pair" targetKey={`${accountId}:${sessionId}`} onValue={(value) => { setPayload(value); setErrorCode(null); void approve(value); }} />
+        <IOSQrScanButton autoStart={!scanStarted} primary kind="pair" targetKey={`${accountId}:${sessionId}`} onValue={(value) => { setPayload(value); setErrorCode(null); void approve(value); }} />
         <p>{messages.devices.pairingAuthorityExplanation}</p>
         {mobile ? <HubDisclosure open={manual} onOpenChange={open => {
           flushSync(() => setManual(open)); if (open) fieldRef.current?.focus({ preventScroll: true });

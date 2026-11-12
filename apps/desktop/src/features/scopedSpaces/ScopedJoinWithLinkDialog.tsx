@@ -31,6 +31,7 @@ import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
+import { mobileHaptic } from "../../mobile/mobileHaptic";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { formatShortCodeInput, isInlineCodeError, parseInviteInput } from "../shortCodes/shortCode";
 
@@ -304,8 +305,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
         if (!current() || !canSubmit) return;
         setJoinFailure(null);
         if (scopedJoinPreviewIsFull(query.getSnapshot())) {
-          setJoinFailure(text.spaceFull);
-          return;
+          return { ok: false, message: text.spaceFull };
         }
         if (answer?.status === "alreadyMember" && answer.spaceId !== null) {
           close();
@@ -320,8 +320,9 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
           } catch (error) {
             if (!current()) return;
             setJoining(false);
-            setJoinFailure(text.errorMessage(commandErrorCode(error)));
-            return;
+            const message = text.errorMessage(commandErrorCode(error));
+            setJoinFailure(message);
+            return { ok: false, message };
           }
           if (!current()) { setJoining(false); return; }
         }
@@ -333,6 +334,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
         switch (attempt.kind) {
           case "fieldError":
             setJoining(false);
+            mobileHaptic("error");
             dispatch({ kind: "linkError", message: attempt.message });
             return undefined;
           case "failed":
@@ -347,7 +349,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
             }
             setJoining(false);
             setJoinFailure(attempt.message);
-            return undefined;
+            return { ok: false, message: attempt.message };
           case "pending":
             // #35: the request waits in the Spaces list ("Waiting for approval"), not in this
             // dialog; the backend completes the join when it is approved.

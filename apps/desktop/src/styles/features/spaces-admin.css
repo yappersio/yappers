@@ -1401,7 +1401,6 @@
   align-items: center;
   gap: var(--hub-space-3);
   min-inline-size: 0;
-  margin-inline: calc(-1 * var(--hub-space-1-5));
   padding: var(--hub-space-1) var(--hub-space-1-5);
   border: 0;
   border-radius: var(--hub-radius-row);
