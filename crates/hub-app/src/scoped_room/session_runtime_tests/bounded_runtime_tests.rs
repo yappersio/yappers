@@ -1273,3 +1273,54 @@ async fn a_member_invite_ask_of_an_unreachable_member_ends_at_the_user_action_de
     );
     runtime.shutdown().await.unwrap();
 }
+
+/// Report B: once a session with the member is live, "Add friend" waits at
+/// most [`session_runtime::MEMBER_INVITE_ASK_DEADLINE`] for the member's
+/// device to answer, then hears `TimedOut` (`member_invite_timeout`). The
+/// member here completes the handshake and then never reads or answers.
+#[tokio::test(start_paused = true)]
+async fn a_member_invite_ask_of_a_live_but_silent_member_ends_at_the_ask_deadline() {
+    let owner = TestAccount::create("b-invite-ask-owner").await;
+    let member = TestAccount::create("b-invite-ask-member").await;
+    let (room, _) = join_space(&owner, &member, test_now_ms());
+    let network = MemoryNetwork::new();
+    let listener = network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN);
+    let (app, device) = (Arc::clone(&member.app), Arc::clone(&member.device));
+    let silent_member = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok(link) = listener.accept().await {
+            if let Ok(session) =
+                scoped_session_accept(&app, Arc::clone(&link), &device, test_now_ms()).await
+            {
+                held.push((link, session));
+            }
+        }
+    });
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    settle().await;
+    assert!(
+        runtime.ensure_session_with(room, member.account_id()).await,
+        "the session with the member is live before the ask"
+    );
+    let started = tokio::time::Instant::now();
+    let result = runtime
+        .request_member_invite(room, member.account_id())
+        .await;
+    assert!(matches!(
+        result,
+        Err(sync::ScopedMemberInviteError::TimedOut)
+    ));
+    assert_eq!(
+        started.elapsed(),
+        session_runtime::MEMBER_INVITE_ASK_DEADLINE
+    );
+    assert!(session_runtime::MEMBER_INVITE_ASK_DEADLINE <= Duration::from_secs(5));
+    runtime.shutdown().await.unwrap();
+    silent_member.abort();
+}

@@ -493,6 +493,11 @@ const SCOPED_SESSION_ESTABLISH_DEADLINE: Duration = Duration::from_secs(20);
 /// keeps running to [`SCOPED_SESSION_ESTABLISH_DEADLINE`], so a press after
 /// the member came back finds the session.
 pub(crate) const MEMBER_INVITE_DIAL_DEADLINE: Duration = Duration::from_secs(3);
+/// How long that same person waits, once the session is live, for the
+/// member's device to answer the ask for its friend invite: it answers from
+/// its own state alone, so a live peer takes well under a second. With
+/// [`MEMBER_INVITE_DIAL_DEADLINE`], the press is answered within 8 s.
+pub(crate) const MEMBER_INVITE_ASK_DEADLINE: Duration = Duration::from_secs(5);
 /// 6e E2: the most sessions one join-link redemption opens: the first, and
 /// one more for each `WorkRequired` answer, whose work it solves between.
 const JOIN_LINK_WORK_TRIES: usize = 3;
@@ -1688,9 +1693,9 @@ impl ScopedRoomSessionClient {
     /// [`sync::ScopedMemberInviteError::NoLiveSession`] once it passes. The
     /// session is held as a service demand across the dial and the ask, as an
     /// attachment fetch holds it ([`Self::acquire_service_demand`]); the wait
-    /// for the answer is bounded by
-    /// [`sync::SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`] and runs on the
-    /// loop's `permit_request_tasks`, as a permit request's does.
+    /// for the answer is bounded by [`MEMBER_INVITE_ASK_DEADLINE`]
+    /// ([`sync::ScopedMemberInviteError::TimedOut`] once it passes) and runs
+    /// on the loop's `permit_request_tasks`, as a permit request's does.
     pub(crate) async fn request_member_invite(
         &self,
         room_id: RoomId,
@@ -4075,7 +4080,8 @@ async fn run(
                                 let requester = entry.handle.member_invite_requester();
                                 permit_request_tasks.spawn(async move {
                                     let _lease = lease;
-                                    let _ = reply.send(requester.request().await);
+                                    let _ = reply
+                                        .send(requester.request(MEMBER_INVITE_ASK_DEADLINE).await);
                                 });
                             }
                             None => {
