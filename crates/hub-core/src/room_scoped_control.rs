@@ -769,8 +769,10 @@ pub enum ChannelKeyEpochContextError {
     BindingMismatch,
     #[error("channel key epoch names a previous epoch but none was supplied for comparison")]
     MissingPreviousEpoch,
-    #[error("channel key epoch is not strictly greater than its named previous epoch")]
-    NonIncreasingEpoch,
+    #[error(
+        "channel key epoch is not one above its named previous epoch, or an initial one is not 1"
+    )]
+    EpochNotNext,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),
     #[error(transparent)]
