@@ -596,7 +596,10 @@ async function applyReadyRequest(request: SwitchRequest, afterApply?: () => void
         afterApply?.();
       });
     } finally {
-      restoreTransitions();
+      // Keep the attribute through the style pass the swap triggers. Deleting it in the same
+      // task let the browser coalesce the attribute and the new tokens, so the suppression was
+      // a no-op and colour/shadow transitions could still start.
+      window.requestAnimationFrame(restoreTransitions);
     }
   }
 }
