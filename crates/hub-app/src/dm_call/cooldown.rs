@@ -2,7 +2,11 @@
 //! declined or missed ring.
 //!
 //! A decline holds the peer off for 60 s, doubling per consecutive decline
-//! up to 15 min; a missed ring adds 30 s, doubling up to 5 min. A connected
+//! up to 15 min; a ring left unanswered until its timeout adds 30 s, doubling
+//! up to 5 min. A ring its caller cancelled is an honest mistake until it is
+//! the third in a row within 5 min (ring-and-cancel spam): only from then on
+//! does each one count as a missed ring. The caller's own book never cools
+//! down after its own cancel. A connected
 //! call, or an hour without a ring, forgets the peer. The callee enforces it
 //! (a ring inside it is answered `DECLINE` before `RINGING`, before any
 //! notification); the caller keeps the same book for the peers it calls, so
@@ -21,6 +25,10 @@ const DECLINE_BASE: Duration = Duration::from_secs(60);
 const DECLINE_MAX: Duration = Duration::from_secs(15 * 60);
 const MISS_BASE: Duration = Duration::from_secs(30);
 const MISS_MAX: Duration = Duration::from_secs(5 * 60);
+/// The caller-cancelled ring in a row that starts counting as missed.
+const CANCEL_STREAK: u32 = 3;
+/// How close together those cancels must come.
+const CANCEL_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// A peer without a ring this long starts over.
 const FORGET_AFTER: Duration = Duration::from_secs(60 * 60);
 
@@ -29,6 +37,8 @@ const FORGET_AFTER: Duration = Duration::from_secs(60 * 60);
 pub(super) enum RingEnd {
     Declined,
     Missed,
+    /// The caller cancelled the ring before its timeout (the callee's side).
+    CallerCancelled,
     /// The callee was cooling down: hold off one decline's base, without
     /// another doubling (the caller's side only).
     TryLater,
@@ -43,6 +53,9 @@ struct PeerCooldown {
     until: Instant,
     declines: u32,
     misses: u32,
+    /// Caller-cancelled rings in a row, the first of them at `cancels_since`.
+    cancels: u32,
+    cancels_since: Instant,
     last_ring: Instant,
 }
 
@@ -63,17 +76,32 @@ impl RingCooldowns {
             until: now,
             declines: 0,
             misses: 0,
+            cancels: 0,
+            cancels_since: now,
             last_ring: now,
         });
         cooldown.last_ring = now;
+        if end != RingEnd::CallerCancelled {
+            cooldown.cancels = 0;
+        }
         let hold = match end {
             RingEnd::Declined => {
                 cooldown.declines = cooldown.declines.saturating_add(1);
                 doubled(DECLINE_BASE, cooldown.declines, DECLINE_MAX)
             }
-            RingEnd::Missed => {
-                cooldown.misses = cooldown.misses.saturating_add(1);
-                doubled(MISS_BASE, cooldown.misses, MISS_MAX)
+            RingEnd::Missed => cooldown.missed(),
+            RingEnd::CallerCancelled => {
+                if cooldown.cancels == 0
+                    || now.duration_since(cooldown.cancels_since) > CANCEL_WINDOW
+                {
+                    cooldown.cancels = 0;
+                    cooldown.cancels_since = now;
+                }
+                cooldown.cancels = cooldown.cancels.saturating_add(1);
+                if cooldown.cancels < CANCEL_STREAK {
+                    return;
+                }
+                cooldown.missed()
             }
             RingEnd::TryLater => DECLINE_BASE,
         };
@@ -88,6 +116,14 @@ impl RingCooldowns {
     fn forget_stale(&mut self, now: Instant) {
         self.peers
             .retain(|_, cooldown| now.duration_since(cooldown.last_ring) < FORGET_AFTER);
+    }
+}
+
+impl PeerCooldown {
+    /// One more missed ring: how long it holds the peer off.
+    fn missed(&mut self) -> Duration {
+        self.misses = self.misses.saturating_add(1);
+        doubled(MISS_BASE, self.misses, MISS_MAX)
     }
 }
 
@@ -115,6 +151,31 @@ mod tests {
             .map(|step| doubled(MISS_BASE, step, MISS_MAX).as_secs())
             .collect();
         assert_eq!(misses, [30, 60, 120, 240, 300, 300]);
+    }
+
+    #[test]
+    fn only_the_third_cancel_in_a_row_within_5_minutes_counts() {
+        let start = Instant::now();
+        let mut book = RingCooldowns::default();
+        book.ended(peer(), RingEnd::CallerCancelled, start);
+        book.ended(peer(), RingEnd::CallerCancelled, start);
+        assert!(
+            book.ring(peer(), start).is_none(),
+            "two cancels hold no one off"
+        );
+        let late = start + CANCEL_WINDOW + Duration::from_secs(1);
+        book.ended(peer(), RingEnd::CallerCancelled, late);
+        assert!(book.ring(peer(), late).is_none(), "the streak started over");
+        book.ended(peer(), RingEnd::Declined, late);
+        let after = late + DECLINE_BASE;
+        book.ended(peer(), RingEnd::CallerCancelled, after);
+        book.ended(peer(), RingEnd::CallerCancelled, after);
+        assert!(
+            book.ring(peer(), after).is_none(),
+            "a decline broke the streak"
+        );
+        book.ended(peer(), RingEnd::CallerCancelled, after);
+        assert_eq!(book.ring(peer(), after), Some(after + MISS_BASE));
     }
 
     #[test]

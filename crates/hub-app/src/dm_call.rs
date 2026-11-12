@@ -97,6 +97,10 @@ const DM_CALL_REDIALS: [Duration; 2] = [Duration::from_secs(10), Duration::from_
 /// vanished without a word.
 const CALLEE_RING_GRACE: Duration = Duration::from_secs(5);
 
+/// US-04: how much shorter than the ring timeout a ring that a caller's
+/// `CANCEL` ends may have rung here and still count as unanswered.
+const CALLER_TIMEOUT_TOLERANCE: Duration = Duration::from_secs(2);
+
 /// How long dialing one callee device may take.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -487,8 +491,10 @@ impl DmCallRuntime {
         }
     }
 
-    /// US-04: books how a ring with the call's peer ended (see `cooldown.rs`).
-    fn settle_cooldown(&self, view: DmCallView, outcome: DmCallOutcome) {
+    /// US-04: books how a ring with the call's peer ended (see `cooldown.rs`):
+    /// `incoming` is how an incoming ring ended; an outgoing one is read from
+    /// its outcome, and its own cancel books nothing.
+    fn settle_cooldown(&self, view: DmCallView, outcome: DmCallOutcome, incoming: Option<RingEnd>) {
         let mut state = self.state();
         let now = Instant::now();
         let peer = view.peer_account_id;
@@ -498,12 +504,10 @@ impl DmCallRuntime {
             return;
         }
         let (book, end) = match (view.direction, outcome) {
-            (DmCallDirection::Incoming, DmCallOutcome::Declined) => {
-                (&mut state.incoming_cooldowns, RingEnd::Declined)
-            }
-            (DmCallDirection::Incoming, DmCallOutcome::Missed) => {
-                (&mut state.incoming_cooldowns, RingEnd::Missed)
-            }
+            (DmCallDirection::Incoming, _) => match incoming {
+                Some(end) => (&mut state.incoming_cooldowns, end),
+                None => return,
+            },
             (DmCallDirection::Outgoing, DmCallOutcome::Declined) => {
                 (&mut state.outgoing_cooldowns, RingEnd::Declined)
             }
@@ -516,14 +520,6 @@ impl DmCallRuntime {
             _ => return,
         };
         book.ended(peer, end, now);
-    }
-
-    /// Tests of other rules than US-04's: forgets every ring cooldown.
-    #[cfg(test)]
-    fn forget_ring_cooldowns(&self) {
-        let mut state = self.state();
-        state.incoming_cooldowns = RingCooldowns::default();
-        state.outgoing_cooldowns = RingCooldowns::default();
     }
 
     /// Hands a call that never ran to the sink.
@@ -1060,6 +1056,11 @@ struct Call {
     /// is a callee device cooling down (US-04), which sets `cooling`.
     ringing_links: BTreeSet<LinkId>,
     cooling: bool,
+    /// Incoming (US-04): when this device started ringing, and how the ring
+    /// ended for the cooldown book; `None` for an end that is no ring's
+    /// (the network went away, the call connected).
+    ringing_since: Instant,
+    incoming_ring_end: Option<RingEnd>,
     authority: Option<(AccountId, Arc<DeviceKeyBundle>)>,
     invalidations: broadcast::Receiver<StateInvalidation>,
     invalidations_open: bool,
@@ -1098,6 +1099,8 @@ impl Call {
             peer_lacks_protocol: false,
             ringing_links: BTreeSet::new(),
             cooling: false,
+            ringing_since: Instant::now(),
+            incoming_ring_end: None,
             authority,
             invalidations,
             invalidations_open: true,
@@ -1493,6 +1496,7 @@ impl Call {
         }
         let link = self.add_link(session);
         self.send(link, LinkCommand::Signal(CallSignal::Ringing));
+        self.ringing_since = Instant::now();
         let deadline = Instant::now() + DM_CALL_RING_TIMEOUT + CALLEE_RING_GRACE;
         let outcome = loop {
             tokio::select! {
@@ -1524,6 +1528,7 @@ impl Call {
                     }
                     (Some(CallCommand::Decline | CallCommand::HangUp) | None, DmCallPhase::Ringing) => {
                         self.signal_all(CallSignal::Decline);
+                        self.incoming_ring_end = Some(RingEnd::Declined);
                         break DmCallOutcome::Declined;
                     }
                     (
@@ -1542,6 +1547,7 @@ impl Call {
                 }},
                 () = sleep_until(deadline), if self.winner.is_none() => {
                     break if matches!(self.view.phase, DmCallPhase::Ringing) {
+                        self.incoming_ring_end = Some(RingEnd::Missed);
                         DmCallOutcome::Missed
                     } else {
                         DmCallOutcome::Failed
@@ -1561,7 +1567,12 @@ impl Call {
             LinkEvent::Signal(CallSignal::Connect) if connecting && self.winner.is_none() => {
                 self.start_media(link, LinkCommand::Media).err()
             }
-            LinkEvent::Signal(CallSignal::Cancel) => Some(DmCallOutcome::Missed),
+            LinkEvent::Signal(CallSignal::Cancel) => {
+                if matches!(self.view.phase, DmCallPhase::Ringing) {
+                    self.incoming_ring_end = Some(self.caller_ended_ring());
+                }
+                Some(DmCallOutcome::Missed)
+            }
             LinkEvent::Signal(CallSignal::AnsweredElsewhere) => {
                 Some(DmCallOutcome::AnsweredElsewhere)
             }
@@ -1580,10 +1591,25 @@ impl Call {
             }
             // The caller vanished, or sent what a caller never sends.
             _ => Some(match self.view.phase {
-                DmCallPhase::Ringing => DmCallOutcome::Missed,
+                DmCallPhase::Ringing => {
+                    self.incoming_ring_end = Some(RingEnd::CallerCancelled);
+                    DmCallOutcome::Missed
+                }
                 DmCallPhase::Connecting => DmCallOutcome::Failed,
                 DmCallPhase::InCall => DmCallOutcome::Completed,
             }),
+        }
+    }
+
+    /// US-04: how a caller's `CANCEL` ended this ring: unanswered when it
+    /// came at the caller's ring timeout, else cancelled by the caller. The
+    /// two are told apart by how long this device rang, so a device dialed
+    /// late in the ring reads that timeout as a cancel (the lenient side).
+    fn caller_ended_ring(&self) -> RingEnd {
+        if self.ringing_since.elapsed() + CALLER_TIMEOUT_TOLERANCE >= DM_CALL_RING_TIMEOUT {
+            RingEnd::Missed
+        } else {
+            RingEnd::CallerCancelled
         }
     }
 
@@ -1613,7 +1639,9 @@ impl Call {
             }),
         };
         tracing::debug!(?outcome, "dm call: ended");
-        self.app.dm_calls.settle_cooldown(self.view, outcome);
+        self.app
+            .dm_calls
+            .settle_cooldown(self.view, outcome, self.incoming_ring_end);
         self.app.dm_calls.end(self.view.call_id, record);
     }
 }
