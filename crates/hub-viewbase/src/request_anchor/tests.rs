@@ -7,6 +7,22 @@ use crate::{
 };
 use hub_core::{codec::encode_canonical_body, wire::WireVersion};
 
+/// A root authorization of a filler device resting on `activation`: the root built on it, so it
+/// stands beside other activations of its device generation (finding #4).
+fn rooted(
+    root: &hub_crypto::RootSigningKey,
+    activation: &GovernanceEnvelope,
+    seed: u8,
+) -> GovernanceEnvelope {
+    authorize(
+        root,
+        &device(seed),
+        vec![activation.unsigned.governance_op_id],
+        activation.unsigned.id_body.logical_height + 1,
+        1,
+    )
+}
+
 fn certificate(
     root: &hub_crypto::RootSigningKey,
     device: &hub_crypto::DeviceKeyBundle,
@@ -148,6 +164,9 @@ fn only_the_four_lowest_accepted_activation_frontiers_share_one_budget() {
     proofs.sort_by_key(|proof| proof.unsigned.governance_op_id);
     let mut operations = vec![genesis, pending];
     operations.extend(proofs.clone());
+    for (index, proof) in proofs.iter().enumerate() {
+        operations.push(rooted(&root, proof, 100 + 5 * index as u8));
+    }
     let (derived, work) = anchors(&operations, &cert);
     let Ok(values) = derived else {
         panic!("accepted activation anchors");
@@ -262,9 +281,15 @@ fn later_candidate_budget_exhaustion_keeps_an_earlier_exact_anchor() {
     let cert = certificate(&root, &author, &pending, true);
     let mut proofs = [proof(&author, &pending, 11), proof(&author, &pending, 12)];
     proofs.sort_by_key(|proof| proof.unsigned.governance_op_id);
-    let mut operations = vec![genesis, pending, proofs[0].clone()];
+    let mut operations = vec![
+        genesis,
+        pending,
+        proofs[0].clone(),
+        rooted(&root, &proofs[0], 100),
+    ];
     let (first, cost) = anchors(&operations, &cert);
     operations.push(proofs[1].clone());
+    operations.push(rooted(&root, &proofs[1], 105));
     let current = validate_complete_governance(root.account_id(), &operations).unwrap();
     let expected = first.unwrap().remove(0);
     let mut search = RequestAnchorSearch::new(&operations, &current, &cert).unwrap();

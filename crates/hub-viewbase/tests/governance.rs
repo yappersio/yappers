@@ -1035,3 +1035,137 @@ fn activation_without_its_authorization_is_buffered_until_the_parent_arrives() {
             .is_empty()
     );
 }
+
+/// A second activation of the joiner's pending authorization, signed by the joiner's own key with
+/// another bootstrap hash, naming `parents`.
+fn second_activation(
+    fixture: &Fixture,
+    joiner: &DeviceKeyBundle,
+    activation: &GovernanceEnvelope,
+    parents: GovernanceRefs,
+    height: u64,
+) -> GovernanceEnvelope {
+    use hub_core::{
+        codec::decode_canonical_body, governance::DeviceActivatedPayload,
+        pairing_bootstrap::PairingBootstrapHash,
+    };
+    let mut payload: DeviceActivatedPayload =
+        decode_canonical_body(activation.unsigned.id_body.action_payload.as_slice()).unwrap();
+    assert_eq!(payload.account_id, fixture.account());
+    payload.bootstrap_hash = PairingBootstrapHash::from_bytes([92; 32]);
+    joiner
+        .signing_key()
+        .activate_device(payload, parents, height)
+        .unwrap()
+}
+
+/// Finding #4: a removed device that signs an activation below its removal changes neither the
+/// validated authority nor the manifest id.
+#[test]
+fn a_removed_devices_activation_below_its_removal_changes_nothing() {
+    let fixture = Fixture::new();
+    let (joiner, mut nodes) = pending_and_activation(&fixture);
+    let removal = fixture.revoke(joiner.device_id(), 1, refs([id(&nodes[2])]), 3);
+    nodes.push(removal.clone());
+    let late = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[1])]), 2);
+    let honest = reduce_governance(fixture.account(), &nodes).unwrap();
+    let mut flooded_input = nodes.clone();
+    flooded_input.push(late.clone());
+    let flooded = reduce_governance(fixture.account(), &flooded_input).unwrap();
+    assert_eq!(flooded.manifest, honest.manifest);
+    assert_eq!(flooded.accepted, honest.accepted);
+    assert_eq!(flooded.governance_heads, honest.governance_heads);
+    assert_eq!(
+        flooded
+            .rejected
+            .iter()
+            .map(|node| (node.governance_op_id, node.reason.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            id(&late),
+            GovernanceRejectionReason::ActivationAfterRemoval {
+                removal: id(&removal)
+            }
+        )]
+    );
+
+    // A friend that first held the late activation alone, then the honest authority, ends with
+    // the honest authority: the union drops the refused activation.
+    let early = ValidatedGovernanceClosure::validate(
+        fixture.account(),
+        [nodes[0].clone(), nodes[1].clone(), late.clone()],
+    )
+    .unwrap();
+    let full = ValidatedGovernanceClosure::validate(fixture.account(), nodes.clone()).unwrap();
+    for union in [early.union(&full).unwrap(), full.union(&early).unwrap()] {
+        assert_eq!(union.operations(), full.operations());
+        assert_eq!(union.manifest().manifest_id, full.manifest().manifest_id);
+        assert_eq!(
+            union.governance_cas_snapshot(),
+            full.governance_cas_snapshot()
+        );
+    }
+    assert!(ValidatedGovernanceClosure::validate(fixture.account(), flooded_input).is_err());
+}
+
+/// Finding #4: at most one activation stands per device generation and authorization.
+#[test]
+fn only_one_activation_stands_per_device_generation_and_authorization() {
+    let fixture = Fixture::new();
+    let (joiner, nodes) = pending_and_activation(&fixture);
+    let concurrent = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[1])]), 2);
+    let descendant = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[2])]), 3);
+    let winner = id(&nodes[2]).min(id(&concurrent));
+    let mut input = nodes.clone();
+    input.push(concurrent.clone());
+    let both = reduce_governance(fixture.account(), &input).unwrap();
+    let activations = [id(&nodes[2]), id(&concurrent)];
+    assert_eq!(
+        both.accepted
+            .iter()
+            .filter(|node| activations.contains(&node.governance_op_id))
+            .map(|node| node.governance_op_id)
+            .collect::<Vec<_>>(),
+        vec![winner]
+    );
+    assert!(
+        both.rejected
+            .iter()
+            .all(|node| node.reason == GovernanceRejectionReason::DuplicateActivation { winner })
+    );
+
+    let mut input = nodes.clone();
+    input.push(descendant.clone());
+    let chained = reduce_governance(fixture.account(), &input).unwrap();
+    let alone = reduce_governance(fixture.account(), &nodes).unwrap();
+    // A later activation that saw the first one never wins, whatever its id.
+    assert_eq!(chained.manifest, alone.manifest);
+    assert_eq!(chained.accepted, alone.accepted);
+    assert_eq!(
+        chained
+            .rejected
+            .iter()
+            .map(|node| node.governance_op_id)
+            .collect::<Vec<_>>(),
+        vec![id(&descendant)]
+    );
+
+    // An activation the root built on stands even when a concurrent one has a smaller id.
+    let later = fixture.authorize(&fixture.device(5, 1), refs([id(&nodes[2])]), 3, 12);
+    let mut input = nodes.clone();
+    input.push(later.clone());
+    input.push(concurrent);
+    let rooted = reduce_governance(fixture.account(), &input).unwrap();
+    assert!(
+        rooted
+            .accepted
+            .iter()
+            .any(|node| node.governance_op_id == id(&later))
+    );
+    assert!(
+        rooted
+            .accepted
+            .iter()
+            .any(|node| node.governance_op_id == id(&nodes[2]))
+    );
+}

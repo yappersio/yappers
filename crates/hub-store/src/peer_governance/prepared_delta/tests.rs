@@ -1249,10 +1249,11 @@ fn prepared_containment_comparisons_stay_linear_for_large_interleaved_closures()
     let proposed = fixture.long_chain(1024);
 
     super::reset_prepared_validation_activity();
-    let contained = super::contained_operation_ids(&durable, &proposed).unwrap();
+    let (contained, dropped) = super::contained_operation_ids(&durable, &proposed).unwrap();
     let activity = super::prepared_validation_activity();
 
     assert_eq!(contained.len(), durable.len());
+    assert!(dropped.is_empty());
     assert!(
         activity.containment_comparisons <= u64::try_from(durable.len() + proposed.len()).unwrap()
     );
@@ -1308,4 +1309,126 @@ fn injected_write_fault_aborts_evidence_frontier_manifest_and_usage() {
             .is_none()
     );
     assert_eq!(usage_bytes(&reopened, local), usage_before);
+}
+
+/// Finding #4: a friend that stored a removed device's late activation takes the honest
+/// authority, which refuses it: the refused activation's evidence row is deleted and the usage
+/// shrinks with it.
+#[test]
+fn honest_authority_replaces_a_stored_activation_it_refuses() {
+    use hub_core::{
+        codec::decode_canonical_body,
+        governance::{DeviceActivatedPayload, DeviceAuthorizedPayload},
+        pairing_bootstrap::PairingBootstrapHash,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([87; 32]);
+    let first = fixture.authorize_a.clone();
+    let first_id = first.unsigned.governance_op_id;
+    let joiner = device(41);
+    let legacy = authorize(&fixture.root, &joiner, 55, vec![first_id], 1);
+    let payload: DeviceAuthorizedPayload =
+        decode_canonical_body(legacy.unsigned.id_body.action_payload.as_slice()).unwrap();
+    let pending = fixture
+        .root
+        .authorize_pending_device_payload(payload, GovernanceRefs::new(vec![first_id]).unwrap(), 1)
+        .unwrap();
+    let pending_id = pending.unsigned.governance_op_id;
+    let activate = |marker: u8| {
+        joiner
+            .signing_key()
+            .activate_device(
+                DeviceActivatedPayload {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    account_id: fixture.peer_account(),
+                    device_id: joiner.device_id(),
+                    device_generation: joiner.generation(),
+                    authorization_op_id: pending_id,
+                    bootstrap_hash: PairingBootstrapHash::from_bytes([marker; 32]),
+                },
+                GovernanceRefs::new(vec![pending_id]).unwrap(),
+                2,
+            )
+            .unwrap()
+    };
+    let honest_activation = activate(91);
+    let late_activation = activate(92);
+    let removal = fixture
+        .root
+        .revoke_device(
+            joiner.device_id(),
+            1,
+            0,
+            None,
+            GovernanceRefs::new(vec![honest_activation.unsigned.governance_op_id]).unwrap(),
+            3,
+        )
+        .unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            local,
+            fixture.peer_account(),
+            &sorted(vec![
+                first.clone(),
+                pending.clone(),
+                late_activation.clone(),
+            ]),
+        )
+        .unwrap();
+    let usage_before = usage_bytes(&store, local);
+
+    let honest = sorted(vec![first, pending, honest_activation, removal]);
+    let prepared = prepare(&store, local, fixture.peer_account(), None, &honest).unwrap();
+    assert_eq!(prepared.operations().len(), 2);
+    assert_eq!(
+        store.peer_governance().apply_prepared(&prepared).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::Applied
+    );
+    assert_eq!(
+        store
+            .peer_governance()
+            .snapshot(local, fixture.peer_account())
+            .unwrap()
+            .unwrap()
+            .operations,
+        honest
+    );
+    assert_eq!(
+        evidence_bytes(
+            &store,
+            local,
+            fixture.peer_account(),
+            late_activation.unsigned.governance_op_id
+        ),
+        None
+    );
+    assert_ne!(usage_bytes(&store, local), usage_before);
+
+    // The honest authority is current: the late activation alone is now stale.
+    let stale = ValidatedGovernanceClosure::validate(
+        fixture.peer_account(),
+        sorted(vec![
+            fixture.authorize_a.clone(),
+            late_activation,
+            honest[..]
+                .iter()
+                .find(|op| op.unsigned.governance_op_id == pending_id)
+                .unwrap()
+                .clone(),
+        ]),
+    )
+    .unwrap();
+    let replay = store
+        .peer_governance()
+        .prepare_merge_validated(local, fixture.peer_account(), &stale)
+        .unwrap();
+    assert!(replay.operations().is_empty());
+    assert_eq!(
+        store.peer_governance().apply_prepared(&replay).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::AlreadyCurrent
+    );
 }

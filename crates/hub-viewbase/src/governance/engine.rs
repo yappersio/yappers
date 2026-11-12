@@ -97,7 +97,7 @@ pub(super) fn validate_device_activations<F: Family>(
     // once. Never scan unrelated root branches to validate an activation.
     let mut root_frontiers = BTreeMap::<GovernanceOpId, Arc<Vec<GovernanceOpId>>>::new();
     let mut selected_cache = BTreeMap::new();
-    for id in ordered {
+    for id in ordered.iter().copied() {
         if !matches!(statuses.get(&id), Some(DagStatus::Accepted)) {
             continue;
         }
@@ -215,6 +215,171 @@ pub(super) fn validate_device_activations<F: Family>(
             statuses.insert(
                 id,
                 DagStatus::Rejected(GovernanceRejectionReason::InvalidActivation),
+            );
+        }
+    }
+    settle_activations::<F>(nodes, statuses, &ordered, max_ancestry_steps, steps)
+}
+
+/// `id` and every operation in its causal past.
+fn causal_past<F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    id: GovernanceOpId,
+    max_ancestry_steps: usize,
+    steps: &mut usize,
+) -> Result<BTreeSet<GovernanceOpId>, GovernanceReduceError> {
+    let mut past = BTreeSet::new();
+    let mut pending = vec![id];
+    while let Some(current) = pending.pop() {
+        if !past.insert(current) {
+            continue;
+        }
+        consume_ancestry_step(steps, max_ancestry_steps)?;
+        pending.extend(
+            node(nodes, &current)?
+                .body()
+                .parents
+                .as_slice()
+                .iter()
+                .copied(),
+        );
+    }
+    Ok(past)
+}
+
+/// Judges activations against the whole validated set, not only their own causal past
+/// (security finding #4):
+/// - an activation of a device generation that a removal anywhere in the set did not see is
+///   refused, so a removed device cannot mint activations below its removal;
+/// - at most one activation stands per (device, generation, authorization): among the first ones
+///   (none of the others in their causal past), the smallest id the root built on, else the
+///   smallest id.
+///
+/// An activation that an accepted root operation rests on is never refused here, so no root
+/// operation is ever refused through this rule: a refusal reaches only activations.
+fn settle_activations<F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    statuses: &mut BTreeMap<GovernanceOpId, DagStatus>,
+    ordered: &[GovernanceOpId],
+    max_ancestry_steps: usize,
+    steps: &mut usize,
+) -> Result<(), GovernanceReduceError> {
+    let accepted = |statuses: &BTreeMap<GovernanceOpId, DagStatus>, id: &GovernanceOpId| {
+        matches!(statuses.get(id), Some(DagStatus::Accepted))
+    };
+    let mut activations = BTreeMap::<(DeviceId, u32, GovernanceOpId), Vec<GovernanceOpId>>::new();
+    let mut removals = BTreeMap::<(DeviceId, u32), Vec<GovernanceOpId>>::new();
+    for id in ordered {
+        if !accepted(statuses, id) {
+            continue;
+        }
+        match &node(nodes, id)?.action {
+            Action::Activate(payload) => activations
+                .entry((
+                    payload.device_id,
+                    payload.device_generation,
+                    payload.authorization_op_id,
+                ))
+                .or_default()
+                .push(*id),
+            Action::RevokeWithLanes(payload) => removals
+                .entry((payload.device_id, payload.device_generation))
+                .or_default()
+                .push(*id),
+            Action::Authorize(_) => {}
+        }
+    }
+    if activations.is_empty() {
+        return Ok(());
+    }
+    // Every strict ancestor of an accepted root operation, in one reverse topological pass.
+    let mut rooted = BTreeSet::new();
+    for id in ordered.iter().rev() {
+        if !accepted(statuses, id) {
+            continue;
+        }
+        let node = node(nodes, id)?;
+        if !matches!(node.action, Action::Activate(_)) || rooted.contains(id) {
+            rooted.extend(node.body().parents.as_slice().iter().copied());
+        }
+    }
+
+    let mut removal_pasts = BTreeMap::<GovernanceOpId, BTreeSet<GovernanceOpId>>::new();
+    let mut refused = BTreeMap::new();
+    let mut standing_by_key = Vec::new();
+    for ((device_id, generation, _), ids) in &activations {
+        let mut standing = Vec::new();
+        'activation: for id in ids {
+            if !rooted.contains(id) {
+                for removal in removals
+                    .get(&(*device_id, *generation))
+                    .into_iter()
+                    .flatten()
+                {
+                    if !removal_pasts.contains_key(removal) {
+                        let past = causal_past(nodes, *removal, max_ancestry_steps, steps)?;
+                        removal_pasts.insert(*removal, past);
+                    }
+                    if !removal_pasts[removal].contains(id) {
+                        refused.insert(
+                            *id,
+                            GovernanceRejectionReason::ActivationAfterRemoval { removal: *removal },
+                        );
+                        continue 'activation;
+                    }
+                }
+            }
+            standing.push(*id);
+        }
+        standing_by_key.push(standing);
+    }
+    let mut reachability = Reachability::<F>::new(nodes, max_ancestry_steps);
+    reachability.steps = *steps;
+    for standing in standing_by_key {
+        if standing.len() < 2 {
+            continue;
+        }
+        // The first activations of the key: a later one that saw another is never the winner.
+        let first = reachability.roots(&standing)?;
+        let winner = first
+            .iter()
+            .copied()
+            .filter(|id| rooted.contains(id))
+            .min()
+            .or_else(|| first.iter().copied().min())
+            .ok_or(GovernanceReduceError::InternalInvariant)?;
+        for id in standing {
+            if id != winner && !rooted.contains(&id) {
+                refused.insert(
+                    id,
+                    GovernanceRejectionReason::DuplicateActivation { winner },
+                );
+            }
+        }
+    }
+    *steps = reachability.steps;
+    if refused.is_empty() {
+        return Ok(());
+    }
+    for (id, reason) in refused {
+        statuses.insert(id, DagStatus::Rejected(reason));
+    }
+    // Only activations rest on a refused activation; refuse them with it.
+    for id in ordered {
+        if !accepted(statuses, id) {
+            continue;
+        }
+        if let Some(parent) = node(nodes, id)?
+            .body()
+            .parents
+            .as_slice()
+            .iter()
+            .filter(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
+            .min()
+        {
+            statuses.insert(
+                *id,
+                DagStatus::Rejected(GovernanceRejectionReason::InvalidParent { parent: *parent }),
             );
         }
     }

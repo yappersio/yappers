@@ -563,6 +563,17 @@ fn prepare_governance_cas(
     {
         return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
     }
+    // One side may hold an activation the other side's evidence refuses (a removal it lacked, or
+    // a duplicate): the union drops it. When the union is exactly one side's authority, that side
+    // is current and the other only lacked the refusal, not a fork.
+    if let Ok(union) = durable.union(current) {
+        if union.governance_cas_snapshot() == &proposed {
+            return Ok(GovernanceCas::new(expected, proposed));
+        }
+        if union.governance_cas_snapshot() == &expected {
+            return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
+        }
+    }
     Err(ArtifactAuthorityEvaluationError::AuthorityFork)
 }
 
@@ -979,6 +990,76 @@ mod tests {
         assert!(matches!(
             prepare_governance_cas(Some(&descendant), &sibling),
             Err(ArtifactAuthorityEvaluationError::AuthorityFork)
+        ));
+    }
+
+    /// Finding #4: a friend that first stored a removed device's late activation still takes the
+    /// honest authority, which the union shows to refuse it, instead of calling it a fork.
+    #[test]
+    fn governance_cas_takes_the_authority_that_refuses_a_late_activation() {
+        use hub_core::{
+            codec::decode_canonical_body,
+            governance::{DeviceActivatedPayload, DeviceAuthorizedPayload},
+            pairing_bootstrap::PairingBootstrapHash,
+        };
+        let fixture = Fixture::new(MNEMONIC);
+        let first = fixture.authorize(1, refs([]), 0);
+        let joiner = device(2);
+        let legacy = fixture.authorize(2, refs([first.unsigned.governance_op_id]), 1);
+        let payload: DeviceAuthorizedPayload =
+            decode_canonical_body(legacy.unsigned.id_body.action_payload.as_slice()).unwrap();
+        let pending = fixture
+            .root
+            .authorize_pending_device_payload(payload, refs([first.unsigned.governance_op_id]), 1)
+            .unwrap();
+        let activate = |marker: u8| {
+            joiner
+                .signing_key()
+                .activate_device(
+                    DeviceActivatedPayload {
+                        ext: Default::default(),
+                        version: WireVersion::new(),
+                        account_id: fixture.account(),
+                        device_id: joiner.device_id(),
+                        device_generation: joiner.generation(),
+                        authorization_op_id: pending.unsigned.governance_op_id,
+                        bootstrap_hash: PairingBootstrapHash::from_bytes([marker; 32]),
+                    },
+                    refs([pending.unsigned.governance_op_id]),
+                    2,
+                )
+                .unwrap()
+        };
+        let honest_activation = activate(91);
+        let late_activation = activate(92);
+        let removal = fixture
+            .root
+            .revoke_device(
+                joiner.device_id(),
+                1,
+                0,
+                None,
+                refs([honest_activation.unsigned.governance_op_id]),
+                3,
+            )
+            .unwrap();
+        let stored = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            vec![first.clone(), pending.clone(), late_activation],
+        )
+        .unwrap();
+        let honest = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            vec![first, pending, honest_activation, removal],
+        )
+        .unwrap();
+
+        let cas = prepare_governance_cas(Some(&stored), &honest).unwrap();
+        assert_eq!(cas.expected(), stored.governance_cas_snapshot());
+        assert_eq!(cas.proposed(), honest.governance_cas_snapshot());
+        assert!(matches!(
+            prepare_governance_cas(Some(&honest), &stored),
+            Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired)
         ));
     }
 

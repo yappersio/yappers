@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::GovernanceEnvelope,
+    governance::{GovernanceActionKind, GovernanceEnvelope},
     ids::{AccountId, GovernanceOpId},
     manifest::DeviceManifest,
     manifest_authority::{ManifestAuthorityCommitment, ManifestAuthorityShapeError},
@@ -138,16 +138,42 @@ impl ValidatedGovernanceClosure {
             return Ok(other.clone());
         }
 
+        let trusted = [self.complete_governance(), other.complete_governance()];
         let operation_refs = operations.iter().collect::<Vec<_>>();
-        let complete_governance = validate_complete_trusted_governance(
-            self.account_id(),
-            &operation_refs,
-            &[self.complete_governance(), other.complete_governance()],
-        )
-        .map_err(ValidatedGovernanceClosureError::from)?;
+        let complete_governance =
+            validate_complete_trusted_governance(self.account_id(), &operation_refs, &trusted)
+                .map_err(ValidatedGovernanceClosureError::from)?;
+        if complete_governance.reduction().rejected.is_empty() {
+            return Ok(Self::from_complete(
+                self.account_id(),
+                operations,
+                complete_governance,
+            )?);
+        }
+        // Each side was complete alone, so the union refuses only activations judged against the
+        // whole set (a removal or a duplicate one side lacked): they are dropped, never stored.
+        let refused = refused_activations(&complete_governance, &operations).ok_or_else(|| {
+            ValidatedGovernanceClosureError::RejectedGovernanceOperation {
+                governance_op_id: complete_governance.reduction().rejected[0].governance_op_id,
+            }
+        })?;
+        let kept = operations
+            .into_iter()
+            .filter(|operation| !refused.contains(&operation.unsigned.governance_op_id))
+            .collect::<Vec<_>>();
+        if kept.as_slice() == self.operations() {
+            return Ok(self.clone());
+        }
+        if kept.as_slice() == other.operations() {
+            return Ok(other.clone());
+        }
+        let kept_refs = kept.iter().collect::<Vec<_>>();
+        let complete_governance =
+            validate_complete_trusted_governance(self.account_id(), &kept_refs, &trusted)
+                .map_err(ValidatedGovernanceClosureError::from)?;
         Ok(Self::from_complete(
             self.account_id(),
-            operations,
+            kept,
             complete_governance,
         )?)
     }
@@ -260,6 +286,31 @@ impl ValidatedGovernanceClosure {
     pub fn governance_cas_snapshot(&self) -> &GovernanceCasSnapshot {
         &self.0.governance_cas_snapshot
     }
+}
+
+/// The operations `governance` refused, when every one is an activation of `envelopes`: an
+/// activation judged against the whole set, which a union of two complete closures may refuse
+/// (a removal or a duplicate one side lacked) and drops. `None` when it refused anything else.
+#[must_use]
+pub fn refused_activations(
+    governance: &CompleteGovernance,
+    envelopes: &[GovernanceEnvelope],
+) -> Option<BTreeSet<GovernanceOpId>> {
+    let refused = governance
+        .reduction()
+        .rejected
+        .iter()
+        .map(|rejected| rejected.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    let activations = envelopes
+        .iter()
+        .filter(|envelope| {
+            refused.contains(&envelope.unsigned.governance_op_id)
+                && envelope.unsigned.id_body.action_kind.code()
+                    == GovernanceActionKind::DEVICE_ACTIVATED.code()
+        })
+        .count();
+    (activations == refused.len()).then_some(refused)
 }
 
 fn merge_operations(

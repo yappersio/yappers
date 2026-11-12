@@ -1108,7 +1108,7 @@ fn verify_peer_device(
 /// The current manifest of the union of `stored` and `presented`, one
 /// account's governance closures: whichever closure contains the other
 /// already holds it, and only two diverging closures are merged and reduced
-/// again. A union that does not reduce cleanly is refused. `pub(super)` so
+/// again. A union that refuses anything but an activation is refused. `pub(super)` so
 /// `session_tests` can check it against a real revocation.
 pub(super) fn union_current_manifest<'a>(
     stored: Option<&'a AcceptedRoomAccountAuthority>,
@@ -1146,7 +1146,9 @@ pub(super) fn union_current_manifest<'a>(
     let governance =
         hub_viewbase::validate_complete_governance(presented.account_id(), &operations)
             .map_err(|_| ScopedSessionError::Unauthorized)?;
-    if !governance.reduction().rejected.is_empty() {
+    // Finding #4: only activations judged against the whole set (a removal or a duplicate one
+    // side lacked) may be refused; they have no effect on the union's manifest.
+    if hub_viewbase::refused_activations(&governance, &operations).is_none() {
         return Err(ScopedSessionError::Unauthorized);
     }
     let manifest = governance

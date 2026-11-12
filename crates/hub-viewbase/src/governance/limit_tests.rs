@@ -36,14 +36,13 @@ fn governance_ancestry_limit_accepts_boundary_and_rejects_plus_one() {
 }
 
 #[test]
-fn repeated_activation_chain_is_linear_and_preserves_the_effective_minimum() {
+fn repeated_activation_chain_is_linear_and_keeps_only_the_first_activation() {
     use super::test_support::*;
     let root = root();
     let device = device(42);
     let authorization = authorize(&root, &device, vec![], 0, 2);
     let template = activate(&root, &device, &authorization);
     let mut operations = vec![authorization];
-    let mut minimum = None;
     for height in 1..=6_000 {
         let mut unsigned = template.unsigned.clone();
         // Redundant ancestor parents must not multiply work along the chain.
@@ -59,8 +58,6 @@ fn repeated_activation_chain_is_linear_and_preserves_the_effective_minimum() {
         unsigned.governance_op_id =
             hub_core::governance::derive_governance_op_id(&unsigned.id_body).unwrap();
         let activation = device.sign_mailbox_activation(unsigned).unwrap();
-        let id = activation.unsigned.governance_op_id;
-        minimum = Some(minimum.map_or(id, |old: GovernanceOpId| old.min(id)));
         operations.push(activation);
     }
     let mut steps = 0;
@@ -72,11 +69,14 @@ fn repeated_activation_chain_is_linear_and_preserves_the_effective_minimum() {
     )
     .unwrap();
     assert!(steps < 20_000, "{steps} ancestry steps");
-    assert!(reduced.reduction().rejected.is_empty());
-    assert_eq!(reduced.reduction().accepted.len(), operations.len());
+    // Finding #4: one activation stands per device generation and authorization: the first,
+    // which every later one saw. The repeats are refused, the authority stays valid.
+    let first = operations[1].unsigned.governance_op_id;
+    assert_eq!(reduced.reduction().rejected.len(), operations.len() - 2);
+    assert_eq!(reduced.reduction().accepted.len(), 2);
     let generation = &reduced.reduction().devices[0].generations[0];
     assert!(generation.active);
-    assert_eq!(generation.activation_id, minimum);
+    assert_eq!(generation.activation_id, Some(first));
     operations.reverse();
     assert_eq!(
         validate_complete_governance(root.account_id(), &operations).unwrap(),
@@ -134,8 +134,9 @@ fn activation_work_does_not_scan_concurrent_root_authorizations() {
     .unwrap();
     assert!(steps < 1_000, "{steps} ancestry steps");
     assert!(reduced.authority_snapshot().is_ok());
-    assert!(reduced.reduction().rejected.is_empty());
-    assert_eq!(reduced.reduction().accepted.len(), operations.len());
+    // Finding #4: only the first of the chained activations stands.
+    assert_eq!(reduced.reduction().rejected.len(), 99);
+    assert_eq!(reduced.reduction().accepted.len(), operations.len() - 99);
     assert!(
         reduced
             .reduction()
