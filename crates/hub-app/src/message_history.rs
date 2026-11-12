@@ -5,7 +5,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
         DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
         DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
@@ -483,11 +483,6 @@ impl<'app> MessageHistoryUseCases<'app> {
             return Err(MessageHistoryError::EmptyEdit);
         }
         hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
-        if message.body() == ArchivedMessageBody::Attachments
-            && text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
-        {
-            DirectMessageAttachmentsText::new(text.to_owned())?;
-        }
         let edit = DirectMessageEdit {
             version: WireVersion::new(),
             target,

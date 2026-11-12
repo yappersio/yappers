@@ -129,10 +129,10 @@ pub const DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE: &str =
 /// ([`ROOM_ATTACHMENT_REFS`]), so one picker serves both.
 pub const DIRECT_MESSAGE_ATTACHMENTS: usize = ROOM_ATTACHMENT_REFS;
 
-/// The text bound of a DM that carries files: half a plain DM's, so the whole
-/// body -- text and every file's reference and key -- archives as one DM
-/// (`hub_crypto::MAX_LOCAL_MESSAGE_BYTES`, 16384 bytes).
-pub const DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES: usize = 8 * 1024;
+/// The text bound of a DM that carries files: a plain DM's, so 4,000
+/// characters of four bytes each fit a caption too, and any edit's text fits
+/// any DM it edits.
+pub const DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES: usize = DIRECT_MESSAGE_TEXT_BYTES;
 
 /// The length of a DM file's key.
 pub const DIRECT_MESSAGE_CONTENT_KEY_BYTES: usize = 32;
@@ -147,15 +147,28 @@ pub const DIRECT_MESSAGE_CONTENT_KEY_BYTES: usize = 32;
 const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530;
 
 /// One encoded [`DirectMessageAttachments`]'s exact worst case: `version`
-/// (1), `reply_to` (1 + 16), the text (2-byte varint at 8192, and 8192) and
-/// the files (1-byte count, and 8 * 530): 1 + 17 + 8194 + 4241 = 12453.
+/// (1), `reply_to` (1 + 16), the text (3-byte varint at 16384, and 16384)
+/// and the files (1-byte count, and 8 * 530): 1 + 17 + 16387 + 4241 = 20646.
 pub const DIRECT_MESSAGE_ATTACHMENTS_BYTES: usize = 1
     + 1
     + DeliveryId::BYTE_LEN
-    + 2
+    + 3
     + DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
     + 1
     + DIRECT_MESSAGE_ATTACHMENTS * DIRECT_MESSAGE_ATTACHMENT_BYTES;
+
+/// The largest plaintext any DM content type carries, its extension region
+/// included: a DM with files at its worst case. A device archives and copies
+/// to its siblings any DM body up to this bound
+/// (`hub_crypto::MAX_LOCAL_MESSAGE_BYTES`,
+/// `crate::dm_history::DM_HISTORY_MESSAGE_BODY_BYTES`).
+pub const DIRECT_MESSAGE_BODY_BYTES: usize =
+    DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES;
+const _: () = assert!(
+    DIRECT_MESSAGE_REPLY_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES
+        && DIRECT_MESSAGE_EDIT_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES,
+    "a DM with files is the largest DM body"
+);
 
 /// The text of a DM that carries files; empty when it only carries files.
 pub type DirectMessageAttachmentsText = BoundedString<DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES>;

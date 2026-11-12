@@ -3374,7 +3374,7 @@ impl ScopedRoomUseCases {
 
     /// Frames `text` as a [`ChannelMessagePayload`] (ADR 0055 plan slice
     /// S23, owner decision 21; see [`channel_message_payload`]) and encrypts
-    /// that framed body as one channel object (S2, at most 16 KiB), authors
+    /// that framed body as one channel object (S2, at most 32 KiB), authors
     /// the `MESSAGE` operation carrying its `MESSAGE_CREATED` publication in
     /// the author's writer lane, and commits it with no per-message key
     /// grant at all (ADR 0055 owner decision 20): the content key is

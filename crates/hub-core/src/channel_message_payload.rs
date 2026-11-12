@@ -47,7 +47,7 @@ use crate::{
         content_chunk_count,
     },
     ids::{CiphertextBlobHash, ContentId, RoomOperationId},
-    limits::CHANNEL_OBJECT_PLAINTEXT_BYTES,
+    limits::{CHANNEL_MESSAGE_EXTENSION_BYTES, CHANNEL_OBJECT_PLAINTEXT_BYTES},
     wire::{ContentType, WireVersion},
 };
 
@@ -74,40 +74,51 @@ pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize = 494;
 /// and the two bounds' lifecycles should not be coupled.
 pub const CHANNEL_MESSAGE_ATTACHMENT_REFS: usize = 8;
 
-/// [`ChannelMessagePayload`]'s own ceiling. Exactly
-/// [`CHANNEL_OBJECT_PLAINTEXT_BYTES`] (owner decision 10's "up to 16 KiB
-/// inline" budget) -- this body *is* "the plaintext
-/// `hub_crypto::channel_object::encrypt_channel_object` accepts" that
-/// constant's own doc comment describes, now structured instead of bare
-/// UTF-8 (owner decision 21). It is not a new ceiling stacked on top of the
-/// existing one; the identity prefix that precedes this body on the wire is
-/// accounted for separately, in `CHANNEL_OBJECT_IDENTITY_BYTES` and the
-/// object-ciphertext budgets built from it (see `hub_core::limits`).
-pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES;
+/// The largest a message's own text may be in UTF-8 bytes: 4,000 characters
+/// of four bytes each ([`crate::limits::MESSAGE_TEXT_CHARS`]) fit in full, so
+/// the character limit is the only one a user ever meets.
+pub const CHANNEL_MESSAGE_TEXT_BYTES: usize = 16_000;
+const _: () = assert!(
+    4 * crate::limits::MESSAGE_TEXT_CHARS <= CHANNEL_MESSAGE_TEXT_BYTES
+        && CHANNEL_MESSAGE_TEXT_BYTES < 1 << 14,
+    "the most characters fit, and the text's length is a two-byte varint"
+);
 
-/// The largest a message's own text may be, so that a maximum-size text
-/// together with [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] maximum-size references
-/// exactly fills [`CHANNEL_MESSAGE_PAYLOAD_BYTES`] with nothing left over
-/// and nothing cut short. Deliberately not a round number --
-/// `CHANNEL_MESSAGE_PAYLOAD_BYTES` (16384) minus:
-/// - 1: this body's own `version` field.
-/// - 1: the `text` field's Postcard `Option` tag.
-/// - 2: the `text` string's own Postcard length varint at the bound this
-///   constant resolves to (12427 falls in Postcard's 2-byte varint range,
-///   `[128, 16383]` -- self-consistent, and checked directly by the
-///   `payload.maximum` wire vector, which would simply be the wrong length
-///   if that stopped holding).
-/// - 1: the `attachments` list's own Postcard length varint (a count of at
-///   most [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] (8) fits one byte).
-/// - `CHANNEL_MESSAGE_ATTACHMENT_REFS *
-///   CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES` (8 * 494 = 3952): the
-///   attachment list at its own worst case.
-///
-/// 16384 - 1 - 1 - 2 - 1 - 3952 = 12427.
-pub const CHANNEL_MESSAGE_TEXT_BYTES: usize = 12_427;
+/// [`ChannelMessagePayload`]'s exact worst case without its extension region:
+/// `version` (1) + the `text` field's `Option` tag (1) + its two-byte length
+/// varint and [`CHANNEL_MESSAGE_TEXT_BYTES`] + the `attachments` count (1,
+/// at most 8) + [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] references at
+/// [`CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES`] each. 1 + 1 + 2 + 16000 +
+/// 1 + 3952 = 19957, checked by the `payload.maximum` wire vector.
+pub const CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES: usize = 1
+    + 1
+    + 2
+    + CHANNEL_MESSAGE_TEXT_BYTES
+    + 1
+    + CHANNEL_MESSAGE_ATTACHMENT_REFS * CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES;
+
+/// [`ChannelMessagePayload`]'s own ceiling: its core worst case plus its whole
+/// extension region ([`CHANNEL_MESSAGE_EXTENSION_BYTES`]), 24053.
+pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize =
+    CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES + CHANNEL_MESSAGE_EXTENSION_BYTES;
 
 /// A reply reference's core size with its empty region omitted: version and target.
 pub const CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES: usize = 33;
+
+/// A reply reference's extension region cap, its length prefix included.
+pub const CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+
+/// [`ChannelMessageBody`]'s ceiling: a payload and a reply reference, each at
+/// its own worst case with a full region, 24342. Any message every body
+/// bound admits therefore encodes; the channel object's plaintext
+/// ([`CHANNEL_OBJECT_PLAINTEXT_BYTES`], 32 KiB) holds it with room to spare.
+pub const CHANNEL_MESSAGE_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES
+    + CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES
+    + CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
+const _: () = assert!(
+    CHANNEL_MESSAGE_BODY_BYTES <= CHANNEL_OBJECT_PLAINTEXT_BYTES,
+    "a full message body fits one channel object"
+);
 
 /// [`ChannelMessageBody`]'s own name in a [`CanonicalWireError`].
 const CHANNEL_MESSAGE_BODY_NAME: &str = "channel-message-body-v1";
@@ -198,21 +209,18 @@ pub struct ChannelMessageBody {
 
 impl ChannelMessageBody {
     /// The payload's canonical bytes, followed by the reply reference's when
-    /// there is one. Refused when the two together exceed
-    /// [`CHANNEL_MESSAGE_PAYLOAD_BYTES`], the channel object's plaintext
-    /// ceiling: only a reply whose payload is within 33 bytes of that
-    /// ceiling -- maximum text and eight maximum attachment references --
-    /// has no room left for its reference.
+    /// there is one. Each part is held to its own bound, so the two together
+    /// never exceed [`CHANNEL_MESSAGE_BODY_BYTES`].
     pub fn encode(&self) -> Result<Vec<u8>, CanonicalWireError> {
         let mut encoded = encode_canonical_body(&self.payload)?;
         if let Some(reply_to) = &self.reply_to {
             encoded.extend_from_slice(&encode_canonical_body(reply_to)?);
         }
-        if encoded.len() > CHANNEL_MESSAGE_PAYLOAD_BYTES {
+        if encoded.len() > CHANNEL_MESSAGE_BODY_BYTES {
             return Err(CanonicalWireError::BodyTooLarge {
                 body_name: CHANNEL_MESSAGE_BODY_NAME,
                 actual: encoded.len(),
-                max: CHANNEL_MESSAGE_PAYLOAD_BYTES,
+                max: CHANNEL_MESSAGE_BODY_BYTES,
             });
         }
         Ok(encoded)
@@ -223,11 +231,11 @@ impl ChannelMessageBody {
     /// either part -- framing, shape, a non-canonical encoding, bytes after
     /// the reference -- refuses the whole body, as it would a bare payload.
     pub fn decode(bytes: &[u8]) -> Result<Self, CanonicalWireError> {
-        if bytes.len() > CHANNEL_MESSAGE_PAYLOAD_BYTES {
+        if bytes.len() > CHANNEL_MESSAGE_BODY_BYTES {
             return Err(CanonicalWireError::BodyTooLarge {
                 body_name: CHANNEL_MESSAGE_BODY_NAME,
                 actual: bytes.len(),
-                max: CHANNEL_MESSAGE_PAYLOAD_BYTES,
+                max: CHANNEL_MESSAGE_BODY_BYTES,
             });
         }
         // Find the core boundary first: a canonical empty region is absent.
@@ -334,7 +342,7 @@ impl ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessagePayload {}
 impl CanonicalBody for ChannelMessagePayload {
-    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
@@ -359,14 +367,14 @@ impl CanonicalBody for ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessageReplyReference {}
 impl CanonicalBody for ChannelMessageReplyReference {
-    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "channel-message-reply-reference-v1";
     const MAX_BODY_BYTES: usize =
-        CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES + crate::limits::SMALL_EXTENSION_BYTES;
+        CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES + CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid channel message reply reference"))

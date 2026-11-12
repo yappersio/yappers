@@ -106,8 +106,10 @@ fn attachments(
 }
 
 /// Test round 1, T29h: a DM with files round-trips, with or without a caption
-/// or a reply, and the largest one encodes to exactly its stated bound, which
-/// still archives as one DM.
+/// or a reply, and the largest one -- 4,000 four-byte characters, a reply
+/// and eight files at their worst case -- stays within its stated bound, which
+/// still archives as one DM. The text's byte bound sits above what 4,000
+/// characters can fill, so the bound itself is never reached.
 #[test]
 fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
     for value in [
@@ -131,14 +133,20 @@ fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
     };
     let maximum = attachments(
         Some(9),
-        &"\u{1f980}".repeat(DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES / 4),
+        &"\u{1f980}".repeat(hub_core::limits::MESSAGE_TEXT_CHARS),
         (1..=u8::try_from(DIRECT_MESSAGE_ATTACHMENTS).unwrap())
             .map(largest)
             .collect(),
     );
     let encoded = encode_canonical_body(&maximum).unwrap();
-    assert_eq!(encoded.len(), DIRECT_MESSAGE_ATTACHMENTS_BYTES);
-    assert!(encoded.len() <= DIRECT_MESSAGE_TEXT_BYTES);
+    assert_eq!(
+        encoded.len(),
+        DIRECT_MESSAGE_ATTACHMENTS_BYTES
+            - (DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES - 4 * hub_core::limits::MESSAGE_TEXT_CHARS)
+            - 1,
+        "16,000 bytes of text, whose length is a two-byte varint"
+    );
+    assert!(encoded.len() <= DIRECT_MESSAGE_BODY_BYTES);
     assert_eq!(
         decode_canonical_body::<DirectMessageAttachments>(&encoded).unwrap(),
         maximum

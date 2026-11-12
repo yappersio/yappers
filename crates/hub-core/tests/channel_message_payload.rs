@@ -148,7 +148,7 @@ fn payload_vectors_round_trip_and_maximum_hits_the_exact_plaintext_ceiling() {
     }
     assert_eq!(
         encode_canonical_body(&maximum).unwrap().len(),
-        CHANNEL_MESSAGE_PAYLOAD_BYTES
+        CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES
     );
 }
 
@@ -384,21 +384,67 @@ fn body_rejects_a_malformed_reply_reference_and_bytes_after_it() {
     assert!(decode_canonical_body::<ChannelMessagePayload>(&raw).is_err());
 }
 
+/// A region of exactly `encoded_len` bytes, its length prefix included,
+/// holding one ignorable field this build does not know.
+fn full_region<T: serde::de::DeserializeOwned>(encoded_len: usize) -> T {
+    let entries = encoded_len - 2;
+    let value = entries - 1 - 2;
+    assert!((128..1 << 14).contains(&entries) && (128..1 << 14).contains(&value));
+    let mut raw = Vec::new();
+    for length in [entries, value] {
+        raw.extend_from_slice(&[(length as u8) | 0x80, (length >> 7) as u8]);
+        if length == entries {
+            raw.push(100);
+        }
+    }
+    raw.resize(raw.len() + value, 0x5a);
+    postcard::from_bytes(&raw).unwrap()
+}
+
+/// Freeze bounds: the largest payload, with a full region, and a reply with
+/// a full region of its own, encode together at exactly the body ceiling,
+/// inside one channel object; one byte more in either region is refused.
 #[test]
-fn body_with_a_reply_cannot_exceed_the_plaintext_ceiling() {
-    let maximum = payload(
-        Some(&maximum_text()),
-        vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
-    );
-    let body = ChannelMessageBody {
-        payload: maximum,
+fn body_with_a_reply_and_full_regions_fits_one_channel_object() {
+    let mut body = ChannelMessageBody {
+        payload: payload(
+            Some(&maximum_text()),
+            vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
+        ),
         reply_to: Some(reply_value()),
     };
-    assert!(body.encode().is_err());
+    body.payload.ext = full_region(hub_core::limits::CHANNEL_MESSAGE_EXTENSION_BYTES);
+    body.reply_to.as_mut().unwrap().ext = full_region(CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES);
+    let encoded = body.encode().unwrap();
+    assert_eq!(encoded.len(), CHANNEL_MESSAGE_BODY_BYTES);
+    assert!(encoded.len() <= hub_core::limits::CHANNEL_OBJECT_PLAINTEXT_BYTES);
+    assert_eq!(ChannelMessageBody::decode(&encoded).unwrap(), body);
 
-    let mut raw = vector("payload.maximum");
-    raw.extend_from_slice(&vector("reply.value"));
-    assert!(ChannelMessageBody::decode(&raw).is_err());
+    let mut over = body.clone();
+    over.payload.ext = full_region(hub_core::limits::CHANNEL_MESSAGE_EXTENSION_BYTES + 1);
+    assert!(over.encode().is_err());
+    let mut over = body;
+    over.reply_to.as_mut().unwrap().ext = full_region(CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES + 1);
+    assert!(over.encode().is_err());
+}
+
+/// The 4,000-character limit is the only one a user meets: 4,000 emoji
+/// (four bytes each) or 4,000 CJK characters (three bytes each), with a reply
+/// and eight attachments, encode and read back.
+#[test]
+fn four_thousand_emoji_or_cjk_characters_with_a_reply_and_eight_files_encode() {
+    for character in ["\u{1f600}", "\u{754c}"] {
+        let text = character.repeat(hub_core::limits::MESSAGE_TEXT_CHARS);
+        let body = ChannelMessageBody {
+            payload: payload(
+                Some(&text),
+                vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
+            ),
+            reply_to: Some(reply_value()),
+        };
+        let encoded = body.encode().unwrap();
+        assert_eq!(ChannelMessageBody::decode(&encoded).unwrap(), body);
+    }
 }
 
 fn maximum_text() -> String {

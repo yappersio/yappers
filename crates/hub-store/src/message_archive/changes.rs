@@ -22,7 +22,6 @@ mod blocked;
 pub(super) use blocked::remove_blocked_pending_in_write;
 
 use hub_core::{
-    direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     limits::ALLOWED_CLOCK_SKEW_MS,
 };
@@ -44,7 +43,7 @@ use super::{
         record_key,
     },
     model::{
-        ArchivedEdit, ArchivedMessage, ArchivedMessageBody, EDIT_BINDING_SEQ,
+        ArchivedEdit, ArchivedMessage, EDIT_BINDING_SEQ,
         MessageArchiveRepository, MessageArchiveStoreError,
     },
     usage::{
@@ -210,14 +209,12 @@ pub(super) const fn author_of(message: &ArchivedMessage) -> AccountId {
     }
 }
 
-/// Whether `edit`, written by `author`, may change `message`: its author, in its conversation,
-/// and for a DM that carries files a caption within that DM's bound.
+/// Whether `edit`, written by `author`, may change `message`: its author, in its conversation.
+/// Any edit's text fits any DM's, a caption's bound being a plain DM's.
 pub(super) fn edit_fits(message: &ArchivedMessage, author: AccountId, edit: &ArchivedEdit) -> bool {
     message.peer_account_id == edit.peer_account_id
         && message.direction == edit.direction
         && author_of(message) == author
-        && (message.body != ArchivedMessageBody::Attachments
-            || edit.text_bytes() <= DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES)
 }
 
 /// Seals `change`'s text with this device's key for `account_id`. A peer's edit dated more than

@@ -34,10 +34,7 @@ use crate::{
         CanonicalWireError, OpaqueExtensions, UnknownPart, decode_canonical_body,
         encode_canonical_body, extensions,
     },
-    direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_BYTES, DIRECT_MESSAGE_REPLY_BYTES, DIRECT_MESSAGE_TEXT_BYTES,
-        DirectMessageText,
-    },
+    direct_message::{DIRECT_MESSAGE_BODY_BYTES, DIRECT_MESSAGE_TEXT_BYTES, DirectMessageText},
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
         DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
@@ -52,15 +49,9 @@ use crate::{
 pub const DM_HISTORY_LOG_ID_BYTES: usize = 16;
 
 /// The bound of one copied DM's body: the largest plaintext a DM content type
-/// carries, a reply's ([`DIRECT_MESSAGE_REPLY_BYTES`]) with its extension
-/// region, so every DM a device admitted from a packet fits one entry.
-pub const DM_HISTORY_MESSAGE_BODY_BYTES: usize = DIRECT_MESSAGE_REPLY_BYTES + FRAME_EXTENSION_BYTES;
-
-const _: () = assert!(
-    DIRECT_MESSAGE_TEXT_BYTES <= DM_HISTORY_MESSAGE_BODY_BYTES
-        && DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES
-            <= DM_HISTORY_MESSAGE_BODY_BYTES
-);
+/// carries ([`DIRECT_MESSAGE_BODY_BYTES`]), so every DM a device admitted
+/// from a packet fits one entry.
+pub const DM_HISTORY_MESSAGE_BODY_BYTES: usize = DIRECT_MESSAGE_BODY_BYTES;
 
 /// One encoded [`DmHistoryMessage`]'s bound: direction (1) + delivery id
 /// (16) + packet id (32) + creation time (a u64 varint, 10) + content type
@@ -135,7 +126,7 @@ pub const DM_SIBLING_COPY_CONTENT_TYPE: &str = "application/vnd.hub.dm-sibling-c
 const DM_SIBLING_COPY_FRAMING_BYTES: usize = 64;
 
 /// One encoded [`DmSiblingCopy`]'s bound: its largest entry's payload, the framing, then the
-/// extension region. About 18 KiB, far under the inline payload.
+/// extension region. About 23 KiB, far under the inline payload.
 pub const DM_SIBLING_COPY_BODY_BYTES: usize =
     DM_HISTORY_ENTRY_PAYLOAD_BYTES + DM_SIBLING_COPY_FRAMING_BYTES + SMALL_EXTENSION_BYTES;
 

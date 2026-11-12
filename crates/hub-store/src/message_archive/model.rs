@@ -223,13 +223,6 @@ impl ArchivedEdit {
             > (other.edited_at_ms, other.edit_delivery_id.as_bytes())
     }
 
-    /// The UTF-8 length of the sealed text.
-    pub(super) fn text_bytes(&self) -> usize {
-        self.sealed
-            .ciphertext_len()
-            .saturating_sub(hub_core::limits::PAYLOAD_AEAD_TAG_BYTES)
-    }
-
     /// The binding the text is sealed under; opened with `hub_crypto::open_local_message`.
     pub fn binding(
         &self,
