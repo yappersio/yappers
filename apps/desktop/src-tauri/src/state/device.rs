@@ -1,6 +1,6 @@
 use hub_app::{DeviceManagementError, LocalRootImportError, LocalRootUnlockError};
 use hub_core::ids::DeviceId;
-use hub_crypto::CryptoError;
+use hub_crypto::{CryptoError, RootVaultSession};
 use hub_store::{StoreError, VaultAccessError};
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -49,8 +49,58 @@ pub struct DeviceRemovalFollowUp {
     context: super::NetworkOperationContext,
     targets: Vec<(String, u32)>,
     parsed: Vec<(DeviceId, u32)>,
-    /// The friends to re-sync before the removal is signed; `None` once it is signed.
-    resync: Option<Vec<hub_core::ids::AccountId>>,
+    /// The friends to re-sync before the removal is signed, with the root the person unlocked
+    /// for it; `None` once it is signed.
+    resync: Option<(Vec<hub_core::ids::AccountId>, HeldRoot)>,
+}
+
+#[cfg(test)]
+impl DeviceRemovalFollowUp {
+    /// Whether this follow-up holds an unlocked root, and the flag its lock sets.
+    pub(super) fn held_root(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.resync
+            .as_ref()
+            .filter(|(_, root)| root.root.is_some())
+            .map(|(_, root)| std::sync::Arc::clone(&root.locked))
+    }
+}
+
+/// #180: the root the person unlocked when they removed devices, held for a background removal
+/// that must wait for friends' re-syncs first, so no keychain prompt appears later out of
+/// nowhere. It stays unlocked at most the re-sync wait ([`REMOVAL_FRIEND_RESYNC_WAIT`], 45 s)
+/// plus the signing, inside the root session's own revoke limit, and is locked on every exit:
+/// once it signs, and on a stale network generation, an error, a cancelled task or a follow-up
+/// dropped without running.
+pub(super) struct HeldRoot {
+    root: Option<RootVaultSession>,
+    #[cfg(test)]
+    locked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HeldRoot {
+    fn new(root: RootVaultSession) -> Self {
+        Self {
+            root: Some(root),
+            #[cfg(test)]
+            locked: std::sync::Arc::default(),
+        }
+    }
+
+    /// Hands the root to the signing, which locks it.
+    fn take(&mut self) -> Option<RootVaultSession> {
+        let root = self.root.take();
+        #[cfg(test)]
+        self.locked.store(true, Ordering::Release);
+        root
+    }
+}
+
+impl Drop for HeldRoot {
+    fn drop(&mut self) {
+        if let Some(root) = self.take() {
+            root.lock();
+        }
+    }
 }
 
 impl DevicesRemoveResponse {
@@ -249,11 +299,17 @@ impl DesktopState {
             }
         }
         let local = context.identity.account_id();
-        let resync =
-            hub_app::run_store_work(|| self.app.friends_to_resync_before_removal(local, &parsed));
+        let resync = self.removal_resync(local, &parsed);
+        // The root opens now, while the person acts, on either path: never later in the
+        // background, where a keychain prompt would come out of nowhere.
+        let root = self
+            .app
+            .unlock_local_root_platform_user()
+            .await
+            .map_err(map_root_unlock_error)?;
         if resync.is_empty() {
             let (removed, incomplete, revision) =
-                self.commit_device_removals(context, &parsed).await?;
+                self.commit_device_removals(context, root, &parsed).await?;
             self.device_book
                 .set_removal(&targets, Some(DeviceRemoval::Publishing));
             let _operation = self.operations.lock().await;
@@ -276,6 +332,7 @@ impl DesktopState {
                 },
             ));
         }
+        let root = HeldRoot::new(root);
         self.device_book
             .set_removal(&targets, Some(DeviceRemoval::Removing));
         let _operation = self.operations.lock().await;
@@ -295,9 +352,27 @@ impl DesktopState {
                 context,
                 targets,
                 parsed,
-                resync: Some(resync),
+                resync: Some((resync, root)),
             },
         ))
+    }
+
+    /// The friendships to re-sync before `targets` go; a test may name them.
+    fn removal_resync(
+        &self,
+        local: hub_core::ids::AccountId,
+        targets: &[(DeviceId, u32)],
+    ) -> Vec<hub_core::ids::AccountId> {
+        #[cfg(test)]
+        if let Some(resync) = self
+            .removal_resync_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return resync;
+        }
+        hub_app::run_store_work(|| self.app.friends_to_resync_before_removal(local, targets))
     }
 
     /// #180: the part of [`Self::remove_devices`] the person does not wait for: the friends'
@@ -311,7 +386,8 @@ impl DesktopState {
             parsed,
             resync,
         } = follow_up;
-        if let Some(resync) = resync {
+        if let Some((resync, mut root)) = resync {
+            // Bounded: the root waits here at most REMOVAL_FRIEND_RESYNC_WAIT (45 s).
             self.app
                 .resync_friends_before_removal(
                     context.identity.account_id(),
@@ -320,7 +396,11 @@ impl DesktopState {
                     REMOVAL_FRIEND_RESYNC_WAIT,
                 )
                 .await;
-            match self.commit_device_removals(context, &parsed).await {
+            let signed = match root.take() {
+                Some(root) => self.commit_device_removals(context, root, &parsed).await,
+                None => Err(DesktopStateError::DeviceAdminUnavailable),
+            };
+            match signed {
                 // A removal that stopped part way leaves the ones before it standing.
                 Ok((_, incomplete, _)) => self.device_book.set_removal(
                     &targets,
@@ -351,18 +431,14 @@ impl DesktopState {
         self.revision.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// Unlocks the root and signs the removal of each of `targets`: durable here when it
-    /// returns. The removed count, whether a removal stopped part way, and the revision.
+    /// Signs the removal of each of `targets` under `root`, which it locks: durable here when
+    /// it returns. The removed count, whether a removal stopped part way, and the revision.
     async fn commit_device_removals(
         &self,
         context: super::NetworkOperationContext,
+        root: RootVaultSession,
         targets: &[(DeviceId, u32)],
     ) -> Result<(usize, bool, u64), DesktopStateError> {
-        let root = self
-            .app
-            .unlock_local_root_platform_user()
-            .await
-            .map_err(map_root_unlock_error)?;
         let _operation = self.operations.lock().await;
         if !self.network_operation_is_current(context) {
             root.lock();

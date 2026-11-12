@@ -367,6 +367,9 @@ pub struct DesktopState {
     contact_mutation_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     device_revoke_gates: AsyncMutex<NetworkOperationTestGates>,
+    /// #180: the friendships a device removal re-syncs first, named by a test.
+    #[cfg(test)]
+    removal_resync_override: std::sync::Mutex<Option<Vec<AccountId>>>,
     #[cfg(test)]
     joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
@@ -1572,6 +1575,8 @@ impl DesktopState {
             contact_mutation_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             device_revoke_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            removal_resync_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             joiner_pairing_start_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
