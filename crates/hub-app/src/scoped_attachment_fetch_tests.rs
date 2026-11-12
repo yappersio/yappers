@@ -653,6 +653,9 @@ mod own_device_tests;
 #[path = "scoped_attachment_fetch_tests/mirror_tests.rs"]
 mod mirror_tests;
 
+#[path = "scoped_attachment_fetch_tests/transfer_bench.rs"]
+mod transfer_bench;
+
 /// `create_operation_id`'s current first attachment reference, as `app`'s
 /// own account currently resolves it -- `None` if the message itself is not
 /// yet known, not yet resolvable, or carries no attachments at all.

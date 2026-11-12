@@ -8,23 +8,36 @@
 //!   waited longest, which settles ([`WaitAdmission::Displaced`]). A person asking for a file that
 //!   waits automatically makes its wait theirs. Each waits at most [`RETRY_MAX_AGE`] from its
 //!   first failure, then gives up.
-//! - **Backoff.** It is fetched again 15 s, 1 min and 5 min after its first, second and third
-//!   failure, then every 15 min ([`retry_wait`]).
+//! - **Backoff.** A download no holder could be reached for is fetched again 15 s, 1 min and
+//!   5 min after its first, second and third failure, then every 15 min: a holder coming back
+//!   wakes it (below). One a holder was reached for but whose transfer broke, stalled or found
+//!   the holder busy ([`interrupted`]) is fetched again 5 s, 15 s and 30 s on, then every
+//!   minute: nothing may announce that holder's return, as its session and presence may never
+//!   have dropped (test 0.0.1 #212). See [`retry_wait`].
+//! - **Resume.** Every fetch plans only the ranges the store does not hold verified yet, so a
+//!   retry resumes where the last one stopped.
 //! - **Early wake.** A holder appearing makes a waiting download due at once: a session peer
-//!   announcing the file (`ObjectHave`, [`super::attachment_holders`]), and any device of the
+//!   announcing the file (`ObjectHave`, [`super::attachment_holders`]), a Space session with the
+//!   uploader or with a mirror of the Space starting ([`holder_linked`]), and any device of the
 //!   uploader, or of a mirror of its Space, coming online, even while another device of its
 //!   account is online (the presence book's `holders`, [`holders_came_online`]). One whose retry
-//!   runs then is due at once if that retry finds no holder, with no failure counted.
+//!   runs then is due at once if that retry finds no holder, with no failure counted. Each wake
+//!   reads only the waits of the Space it names, at most [`RETRY_BOUND`], never its members.
 //! - **No stale ends.** Each wait has a generation of its own: a retry of a cancelled wait that
 //!   ends late never touches a newer wait of the same file. A retry's fetch runs in a task of its
 //!   own; one that panics, or a retry whose task ends without its outcome, leaves the download
 //!   waiting for its next backoff ([`Attempt`]).
-//! - **Last in line.** One retry runs at a time, never while a fetch a person asked for runs
-//!   ([`ForegroundFetches`]); one starting drops the retry, whose verified ranges stay, and it
-//!   runs again once they are done, its schedule unchanged. Among due retries the ones a person
-//!   asked for go first.
+//! - **A person's wait is a person's fetch.** One retry runs at a time. A retry of a download a
+//!   person asked for runs as soon as it is due, beside any other fetch, and counts as a
+//!   foreground fetch while it runs ([`ForegroundFetches`]). An automatic one never starts while
+//!   a foreground fetch runs; one starting drops it, whose verified ranges stay, and it runs
+//!   again once they are done, its schedule unchanged. Among due retries the ones a person asked
+//!   for go first. A person may also try a wait again at once
+//!   ([`ScopedRoomUseCases::retry_attachment_wait`]).
 //! - **Honest state.** A waiting download reads [`super::ScopedAttachmentState::Waiting`] in the
-//!   projection. It settles -- fetched, given up, cancelled
+//!   projection, with the verified bytes held after its last try and whether a retry runs now
+//!   ([`super::ScopedAttachmentWait`]); a retry starting and ending wakes the projection. It
+//!   settles -- fetched (by a retry, a person's fetch or a mirror's), given up, cancelled
 //!   ([`ScopedRoomUseCases::cancel_attachment_wait`]) or refused for good -- with a projection
 //!   wake, so the file reads `Available` or `NotDownloaded` again.
 //! - **Memory only.** The book lives with the app (`super::registry::ScopedRoomRuntime`), so it
@@ -42,7 +55,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, ContentId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId},
     room_scoped_session::RoomScopedAttachmentPermitRefusal,
 };
 use tokio::{
@@ -67,21 +80,35 @@ use crate::{
 pub(crate) const RETRY_BOUND: usize = 64;
 /// How long a download waits for a holder, from its first failure, before it is given up.
 pub(crate) const RETRY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-/// The waits after a download's first, second and third failure.
+/// The waits after a download's first, second and third failure to reach a holder.
 const RETRY_WAITS: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(60),
     Duration::from_secs(5 * 60),
 ];
-/// The wait after every later failure.
+/// The wait after every later failure to reach a holder.
 const RETRY_STEADY: Duration = Duration::from_secs(15 * 60);
+/// The waits after a download's first, second and third [`interrupted`] transfer.
+const INTERRUPTED_WAITS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
+/// The wait after every later [`interrupted`] transfer.
+const INTERRUPTED_STEADY: Duration = Duration::from_secs(60);
 
-/// How long a download waits after its `failures`th failed fetch (see the module doc).
-pub(crate) fn retry_wait(failures: u32) -> Duration {
+/// How long a download waits after its `failures`th failed fetch, the last of them
+/// `interrupted` or not (see the module doc).
+pub(crate) fn retry_wait(failures: u32, interrupted: bool) -> Duration {
+    let (waits, steady) = if interrupted {
+        (INTERRUPTED_WAITS, INTERRUPTED_STEADY)
+    } else {
+        (RETRY_WAITS, RETRY_STEADY)
+    };
     usize::try_from(failures.saturating_sub(1))
         .ok()
-        .and_then(|index| RETRY_WAITS.get(index).copied())
-        .unwrap_or(RETRY_STEADY)
+        .and_then(|index| waits.get(index).copied())
+        .unwrap_or(steady)
 }
 
 /// Whether `error`, the end of a Space file fetch, is one a holder coming online may cure: no
@@ -105,13 +132,51 @@ pub(crate) fn waits_for_holder(error: &ScopedAttachmentFetchError) -> bool {
         E::EveryPeerRefused(_) => true,
         E::EveryTransferFailed(error) => matches!(
             error,
-            T::Blob(BlobStoreError::IncompleteDownload | BlobStoreError::SpaceBlobFetchIdleTimeout)
-                | T::Connect
+            T::Blob(
+                BlobStoreError::IncompleteDownload
+                    | BlobStoreError::SpaceBlobFetchIdleTimeout
+                    | BlobStoreError::SpaceBlobFetchInterrupted
+            ) | T::Connect
                 | T::Slow(_)
                 | T::Endpoint(_)
         ),
         _ => false,
     }
+}
+
+/// Whether `error`, one [`waits_for_holder`], came after a holder was reached: its permit timed
+/// out or found it busy, or its transfer broke, stalled or could not open. Its holder may come
+/// back without a session or presence change saying so, so it is tried again soon
+/// ([`retry_wait`]).
+pub(crate) fn interrupted(error: &ScopedAttachmentFetchError) -> bool {
+    use ScopedAttachmentFetchError as E;
+    use ScopedAttachmentTransferError as T;
+    match error {
+        E::Stalled(phase) => *phase == AttachmentFetchPhase::Transfer,
+        E::EveryPeerRefused(ScopedAttachmentPermitRequestError::Refused(reason)) => {
+            *reason == RoomScopedAttachmentPermitRefusal::BUSY
+        }
+        E::EveryPeerRefused(ScopedAttachmentPermitRequestError::TimedOut) => true,
+        E::EveryTransferFailed(error) => matches!(
+            error,
+            T::Blob(
+                BlobStoreError::IncompleteDownload
+                    | BlobStoreError::SpaceBlobFetchIdleTimeout
+                    | BlobStoreError::SpaceBlobFetchInterrupted
+            ) | T::Connect
+                | T::Slow(_)
+        ),
+        _ => false,
+    }
+}
+
+/// Where a waiting download stands after a fetch of it failed waiting for a holder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WaitProgress {
+    /// The failure was [`interrupted`]: the short schedule applies.
+    pub(crate) interrupted: bool,
+    /// The verified ciphertext bytes the store holds of it now.
+    pub(crate) received_bytes: u64,
 }
 
 /// One download waiting for a holder: what its fetch needs again.
@@ -122,6 +187,8 @@ pub(crate) struct RetryRequest {
     pub(crate) create_operation_id: RoomOperationId,
     pub(crate) origin_operation_id: RoomOperationId,
     pub(crate) content_id: ContentId,
+    /// Its ciphertext: what a failed retry reads its progress from.
+    pub(crate) ciphertext_blob_hash: CiphertextBlobHash,
     /// The account that uploaded it: its coming online wakes the wait.
     pub(crate) uploader_account_id: Option<AccountId>,
     /// The intent the first fetch ran under; every retry runs under it.
@@ -151,8 +218,9 @@ impl WaitAdmission {
 pub(crate) enum RetryOutcome {
     /// The file is held now.
     Fetched,
-    /// Its holders still could not serve it ([`waits_for_holder`]): it waits again.
-    HoldersOffline,
+    /// Its holders still could not serve it ([`waits_for_holder`]): it waits again, from where
+    /// this left it.
+    HoldersOffline(WaitProgress),
     /// Anything else -- no access, the message deleted, a local fault: it waits no more.
     Failed,
 }
@@ -163,8 +231,9 @@ pub(crate) type RetryFetchFuture<'a> = Pin<Box<dyn Future<Output = RetryOutcome>
 pub(crate) trait RetrySource: Send + Sync {
     /// Fetches `request`'s file again, as the account's fetch of it would.
     fn fetch(&self, request: RetryRequest) -> RetryFetchFuture<'_>;
-    /// `request` waits no more: its channel's projection is read again.
-    fn settled(&self, request: &RetryRequest);
+    /// How `request`'s wait reads changed -- a retry of it started or ended, or it waits no
+    /// more: its channel's projection is read again.
+    fn changed(&self, request: &RetryRequest);
 }
 
 /// What this device's waiting downloads did since the app started, for diagnostics and the bot
@@ -182,7 +251,7 @@ pub struct ScopedAttachmentRetryStats {
     pub displaced: u64,
     /// Retries started, a dropped one included.
     pub attempts: u64,
-    /// Waiting downloads a retry fetched.
+    /// Waiting downloads a retry fetched, or a person's or a mirror's fetch did.
     pub recovered: u64,
     /// Waiting downloads given up after [`RETRY_MAX_AGE`].
     pub gave_up: u64,
@@ -192,10 +261,16 @@ pub struct ScopedAttachmentRetryStats {
     pub cancelled: u64,
     /// Waits a holder appearing made due before their backoff ended.
     pub woken_early: u64,
+    /// Waits a person asked to try again at once.
+    pub retried_by_person: u64,
+    /// Retries that ended with a holder reached but the transfer broken ([`interrupted`]).
+    pub interrupted: u64,
 }
 
 struct Waiting {
     request: RetryRequest,
+    /// Where its last fetch left it.
+    progress: WaitProgress,
     failures: u32,
     /// When its first fetch failed.
     since: Instant,
@@ -221,6 +296,8 @@ struct RetryCounters {
     failed: AtomicU64,
     cancelled: AtomicU64,
     woken_early: AtomicU64,
+    retried_by_person: AtomicU64,
+    interrupted: AtomicU64,
 }
 
 fn bump(counter: &AtomicU64, by: u64) {
@@ -243,15 +320,22 @@ impl AttachmentRetryBook {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes `request`, whose fetch just failed waiting for a holder (see [`WaitAdmission`]).
-    /// One that waited already keeps its schedule; a person asking for it makes it theirs.
-    pub(crate) fn wait(&self, request: RetryRequest, now: Instant) -> WaitAdmission {
+    /// Takes `request`, whose fetch just failed waiting for a holder and left it at `progress`
+    /// (see [`WaitAdmission`]). One that waited already keeps its schedule; a person asking for
+    /// it makes it theirs.
+    pub(crate) fn wait(
+        &self,
+        request: RetryRequest,
+        progress: WaitProgress,
+        now: Instant,
+    ) -> WaitAdmission {
         let manual = request.intent.purpose == AttachmentFetchPurpose::Manual;
         let mut waiting = self.lock();
         if let Some(entry) = waiting.get_mut(&request.origin_operation_id) {
             if manual {
                 entry.request.intent = request.intent;
             }
+            entry.progress = progress;
             return WaitAdmission::Waits;
         }
         let mut displaced = None;
@@ -277,9 +361,10 @@ impl AttachmentRetryBook {
             request.origin_operation_id,
             Waiting {
                 request,
+                progress,
                 failures: 1,
                 since: now,
-                due: now + retry_wait(1),
+                due: now + retry_wait(1, progress.interrupted),
                 running: false,
                 woken: false,
                 generation: self.generations.fetch_add(1, Ordering::Relaxed),
@@ -300,8 +385,62 @@ impl AttachmentRetryBook {
     }
 
     /// Whether the attachment `origin_operation_id` waits for a holder.
+    #[cfg(test)]
     pub(crate) fn is_waiting(&self, origin_operation_id: RoomOperationId) -> bool {
         self.lock().contains_key(&origin_operation_id)
+    }
+
+    /// How the attachment `origin_operation_id`'s wait for a holder reads, when it waits.
+    pub(crate) fn wait_status(
+        &self,
+        origin_operation_id: RoomOperationId,
+    ) -> Option<super::ScopedAttachmentWait> {
+        self.lock()
+            .get(&origin_operation_id)
+            .map(|entry| super::ScopedAttachmentWait {
+                received_bytes: entry.progress.received_bytes,
+                retrying: entry.running,
+            })
+    }
+
+    /// A person asked to try the wait of `origin_operation_id` in `room_id`'s `channel_id`
+    /// again: it is theirs now and due at once, or, while its retry runs, due again at once if
+    /// that retry finds no holder. Whether it waited.
+    pub(crate) fn retry_now(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+        now: Instant,
+    ) -> bool {
+        let mut waiting = self.lock();
+        let Some(entry) = waiting
+            .get_mut(&origin_operation_id)
+            .filter(|entry| entry.request.room_id == room_id)
+            .filter(|entry| entry.request.channel_id == channel_id)
+        else {
+            return false;
+        };
+        entry.request.intent.purpose = AttachmentFetchPurpose::Manual;
+        if entry.running {
+            entry.woken = true;
+        } else {
+            entry.due = now;
+        }
+        drop(waiting);
+        bump(&self.counters.retried_by_person, 1);
+        self.wake.notify_one();
+        true
+    }
+
+    /// Another fetch -- a person's, or a mirror's -- holds the attachment `origin_operation_id`
+    /// now: its wait ends, and its retry in flight with it. The request it was, when it waited.
+    pub(crate) fn fetched(&self, origin_operation_id: RoomOperationId) -> Option<RetryRequest> {
+        let entry = self.lock().remove(&origin_operation_id)?;
+        entry.cancel.cancel();
+        bump(&self.counters.recovered, 1);
+        self.wake.notify_one();
+        Some(entry.request)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -371,12 +510,20 @@ impl AttachmentRetryBook {
     }
 
     /// The due download to retry next, marked running: one a person asked for first, then the
-    /// one due longest. Its wait's generation comes with it.
-    fn take_due(&self, now: Instant) -> Option<(RetryRequest, CancellationToken, u64)> {
+    /// one due longest; with `manual_only`, only one a person asked for. Its wait's generation
+    /// comes with it.
+    fn take_due(
+        &self,
+        now: Instant,
+        manual_only: bool,
+    ) -> Option<(RetryRequest, CancellationToken, u64)> {
         let mut waiting = self.lock();
         let entry = waiting
             .values_mut()
             .filter(|entry| !entry.running && entry.due <= now)
+            .filter(|entry| {
+                !manual_only || entry.request.intent.purpose == AttachmentFetchPurpose::Manual
+            })
             .min_by_key(|entry| {
                 (
                     entry.request.intent.purpose != AttachmentFetchPurpose::Manual,
@@ -420,7 +567,11 @@ impl AttachmentRetryBook {
             None => return false,
             Some(RetryOutcome::Fetched) => &self.counters.recovered,
             Some(RetryOutcome::Failed) => &self.counters.failed,
-            Some(RetryOutcome::HoldersOffline) => {
+            Some(RetryOutcome::HoldersOffline(progress)) => {
+                entry.progress = progress;
+                if progress.interrupted {
+                    bump(&self.counters.interrupted, 1);
+                }
                 if now.saturating_duration_since(entry.since) < RETRY_MAX_AGE {
                     if woken {
                         // A holder appeared while this retry ran: due at once, no failure.
@@ -429,7 +580,7 @@ impl AttachmentRetryBook {
                         bump(&self.counters.woken_early, 1);
                     } else {
                         entry.failures = entry.failures.saturating_add(1);
-                        entry.due = now + retry_wait(entry.failures);
+                        entry.due = now + retry_wait(entry.failures, progress.interrupted);
                     }
                     return false;
                 }
@@ -454,7 +605,7 @@ impl AttachmentRetryBook {
             entry.running = false;
             entry.woken = false;
             entry.failures = entry.failures.saturating_add(1);
-            entry.due = now + retry_wait(entry.failures);
+            entry.due = now + retry_wait(entry.failures, entry.progress.interrupted);
         }
         drop(waiting);
         self.wake.notify_one();
@@ -475,6 +626,8 @@ impl AttachmentRetryBook {
             failed: read(&counters.failed),
             cancelled: read(&counters.cancelled),
             woken_early: read(&counters.woken_early),
+            retried_by_person: read(&counters.retried_by_person),
+            interrupted: read(&counters.interrupted),
         }
     }
 }
@@ -586,14 +739,26 @@ async fn run_retries(
             }
             continue;
         }
-        // A person's fetch goes first.
-        tokio::select! {
-            () = stop.cancelled() => return,
-            () = foreground.until(false) => {}
-        }
-        let Some((request, cancel, generation)) = book.take_due(Instant::now()) else {
+        // A retry a person asked for goes at once; an automatic one after every person's fetch.
+        let taken = match book.take_due(Instant::now(), true) {
+            Some(taken) => Some(taken),
+            None => {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    // A wait a person asked for may come due meanwhile.
+                    () = &mut wake => continue,
+                    () = foreground.until(false) => {}
+                }
+                book.take_due(Instant::now(), false)
+            }
+        };
+        let Some((request, cancel, generation)) = taken else {
             continue;
         };
+        let manual = request.intent.purpose == AttachmentFetchPurpose::Manual;
+        // A person's retry is a person's fetch: background work goes after it.
+        let _person = manual.then(|| foreground.begin());
+        source.changed(&request);
         let attempt = Attempt {
             book: Arc::clone(&book),
             origin_operation_id: request.origin_operation_id,
@@ -609,8 +774,13 @@ async fn run_retries(
             biased;
             () = stop.cancelled() => Ran::Stopped,
             () = cancel.cancelled() => Ran::Cancelled,
-            // A person's fetch starting drops this one; the ranges already here stay.
-            () = foreground.until(true) => Ran::Ended(None),
+            // A person's fetch starting drops an automatic one; the ranges already here stay.
+            () = async {
+                if manual {
+                    std::future::pending::<()>().await;
+                }
+                foreground.until(true).await;
+            } => Ran::Ended(None),
             joined = &mut fetching.0 => match joined {
                 Ok(outcome) => Ran::Ended(Some(outcome)),
                 Err(error) => Ran::Panicked(error),
@@ -634,19 +804,19 @@ async fn run_retries(
                     "space file retry ended without an outcome"
                 );
                 drop(attempt);
+                source.changed(&request);
             }
             Ran::Ended(outcome) => {
                 if outcome.is_some_and(|outcome| outcome != RetryOutcome::Fetched) {
-                    tracing::debug!(
+                    tracing::info!(
                         room = ?request.room_id,
                         origin = ?request.origin_operation_id,
                         ?outcome,
                         "space file retry did not fetch it"
                     );
                 }
-                if attempt.finish(outcome, Instant::now()) {
-                    source.settled(&request);
-                }
+                attempt.finish(outcome, Instant::now());
+                source.changed(&request);
             }
         }
     }
@@ -683,21 +853,46 @@ pub(super) fn holders_came_online(app: &HubApp, accounts: &BTreeSet<AccountId>) 
 }
 
 /// A Space session with `peer` just started in `room_id`: every download waiting in that Space for
-/// a file `peer` uploaded is tried now rather than at its next backoff step, since its holder is
-/// linked this moment. The retry dials the uploader's device itself when the link is gone again.
+/// a file `peer` uploaded -- every one in the Space when `peer` mirrors it -- is tried now rather
+/// than at its next backoff step, since its holder is linked this moment. The retry dials the
+/// uploader's device itself when the link is gone again. A mirror on this device retries the
+/// Space's files it waits for too (test 0.0.1 #211). One presence lookup for `peer`, never a walk
+/// of the Space's members.
 pub(super) fn holder_linked(app: &HubApp, room_id: RoomId, peer: AccountId) {
+    app.scoped_room_runtime
+        .cached_mirrors()
+        .holder_back(room_id);
     let book = app.scoped_room_runtime.attachment_retries();
     if book.is_empty() {
         return;
     }
+    let mirror = presence_now_ms().is_some_and(|now_ms| {
+        !app.scoped_room_runtime
+            .space_presence()
+            .mirrored_among(room_id, &BTreeSet::from([peer]), now_ms)
+            .is_empty()
+    });
     let woken = book.wake_where(Instant::now(), |request| {
-        request.room_id == room_id && request.uploader_account_id == Some(peer)
+        request.room_id == room_id && (mirror || request.uploader_account_id == Some(peer))
     });
     if woken > 0 {
         tracing::info!(
             woken,
+            mirror,
             "scoped attachment fetch: a holder linked; waiting downloads try now"
         );
+    }
+}
+
+/// Another fetch -- a person's or a mirror's -- holds the attachment `origin_operation_id` now: a
+/// wait of it ends, and its card is read again.
+pub(crate) fn fetched_elsewhere(app: &Arc<HubApp>, origin_operation_id: RoomOperationId) {
+    if let Some(request) = app
+        .scoped_room_runtime
+        .attachment_retries()
+        .fetched(origin_operation_id)
+    {
+        crate::scoped_attachment_fetch::wake_projection(app, request.room_id, request.channel_id);
     }
 }
 
@@ -724,6 +919,24 @@ impl ScopedRoomUseCases {
             request.channel_id,
         );
         true
+    }
+
+    /// Tries the attachment `origin_operation_id` of `room_id`'s `channel_id`, which waits for
+    /// a holder, again at once as a download the person asked for (test 0.0.1 #212's Retry): it
+    /// resumes from the verified bytes already here and reads `retrying` while it runs. Whether
+    /// it waited.
+    pub fn retry_attachment_wait(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    ) -> bool {
+        self.app.scoped_room_runtime.attachment_retries().retry_now(
+            room_id,
+            channel_id,
+            origin_operation_id,
+            Instant::now(),
+        )
     }
 
     /// What this device's waiting downloads did since the app started.
@@ -761,6 +974,7 @@ mod tests {
             create_operation_id: RoomOperationId::from_bytes([3; 32]),
             origin_operation_id: origin,
             content_id: ContentId::from_bytes(*origin.as_bytes()),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes(*origin.as_bytes()),
             uploader_account_id: Some(AccountId::from_bytes([4; 32])),
             intent: match purpose {
                 AttachmentFetchPurpose::Manual => AttachmentFetchIntent::manual(metadata),
@@ -773,13 +987,165 @@ mod tests {
         request(origin, AttachmentFetchPurpose::Manual)
     }
 
+    /// The book as the tests drive it: a download whose holder could not be reached, and the
+    /// next due retry of any purpose.
+    trait TestBook {
+        fn wait_offline(&self, request: RetryRequest, now: Instant) -> WaitAdmission;
+        fn take_any(&self, now: Instant) -> Option<(RetryRequest, CancellationToken, u64)>;
+    }
+
+    impl TestBook for AttachmentRetryBook {
+        fn wait_offline(&self, request: RetryRequest, now: Instant) -> WaitAdmission {
+            self.wait(request, WaitProgress::default(), now)
+        }
+
+        fn take_any(&self, now: Instant) -> Option<(RetryRequest, CancellationToken, u64)> {
+            self.take_due(now, false)
+        }
+    }
+
     #[test]
     fn retries_back_off_to_every_fifteen_minutes() {
         let waits: Vec<u64> = (1..=6)
-            .map(|failures| retry_wait(failures).as_secs())
+            .map(|failures| retry_wait(failures, false).as_secs())
             .collect();
         assert_eq!(waits, [15, 60, 300, 900, 900, 900]);
-        assert_eq!(retry_wait(u32::MAX), RETRY_STEADY);
+        assert_eq!(retry_wait(u32::MAX, false), RETRY_STEADY);
+    }
+
+    /// #212: a transfer that broke after its holder was reached is tried again within seconds,
+    /// then every minute, since nothing may announce that holder's return.
+    #[test]
+    fn an_interrupted_transfer_is_tried_again_within_a_minute() {
+        let waits: Vec<u64> = (1..=6)
+            .map(|failures| retry_wait(failures, true).as_secs())
+            .collect();
+        assert_eq!(waits, [5, 15, 30, 60, 60, 60]);
+        assert_eq!(retry_wait(u32::MAX, true), INTERRUPTED_STEADY);
+    }
+
+    /// A holder reached whose transfer broke is told from no holder reached at all.
+    #[test]
+    fn a_broken_transfer_is_told_from_an_unreachable_holder() {
+        use AttachmentFetchPhase as Phase;
+        use ScopedAttachmentFetchError as E;
+        use ScopedAttachmentTransferError as T;
+        let refused =
+            |reason| E::EveryPeerRefused(ScopedAttachmentPermitRequestError::Refused(reason));
+        let transfer = E::EveryTransferFailed;
+        for broken in [
+            E::Stalled(Phase::Transfer),
+            refused(RoomScopedAttachmentPermitRefusal::BUSY),
+            E::EveryPeerRefused(ScopedAttachmentPermitRequestError::TimedOut),
+            transfer(T::Connect),
+            transfer(T::Slow(Duration::from_secs(10))),
+            transfer(T::Blob(BlobStoreError::IncompleteDownload)),
+            transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),
+            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted)),
+        ] {
+            assert!(
+                waits_for_holder(&broken) && interrupted(&broken),
+                "{broken:?}"
+            );
+        }
+        for unreachable in [
+            E::NoConnectedPeer,
+            E::Stalled(Phase::Connect),
+            refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
+            refused(RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT),
+            transfer(T::Endpoint(hub_net::EndpointHintError::InvalidRelayUrl)),
+        ] {
+            assert!(
+                waits_for_holder(&unreachable) && !interrupted(&unreachable),
+                "{unreachable:?}"
+            );
+        }
+        assert!(!interrupted(&E::MessageDeleted));
+    }
+
+    /// A wait reads how far its download got and whether a retry runs; the short schedule
+    /// follows a broken transfer, and a person's Retry makes it theirs and due at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_reads_its_progress_and_a_person_may_retry_it_at_once() {
+        let book = AttachmentRetryBook::default();
+        let now = Instant::now();
+        let broken = WaitProgress {
+            interrupted: true,
+            received_bytes: 4_096,
+        };
+        assert!(
+            book.wait(
+                request(id(1), AttachmentFetchPurpose::Automatic),
+                broken,
+                now
+            )
+            .waits()
+        );
+        assert_eq!(
+            book.wait_status(id(1)),
+            Some(crate::ScopedAttachmentWait {
+                received_bytes: 4_096,
+                retrying: false
+            })
+        );
+        assert!(book.take_any(now + Duration::from_secs(4)).is_none());
+        let (_, _, generation) = book
+            .take_any(now + retry_wait(1, true))
+            .expect("due after the short wait");
+        assert!(book.wait_status(id(1)).unwrap().retrying);
+        let ended = now + Duration::from_secs(6);
+        let further = WaitProgress {
+            interrupted: false,
+            received_bytes: 8_192,
+        };
+        assert!(!book.finish(
+            id(1),
+            generation,
+            Some(RetryOutcome::HoldersOffline(further)),
+            ended
+        ));
+        assert_eq!(
+            book.wait_status(id(1)),
+            Some(crate::ScopedAttachmentWait {
+                received_bytes: 8_192,
+                retrying: false
+            })
+        );
+        assert!(
+            book.take_any(ended + retry_wait(2, false) - Duration::from_millis(1))
+                .is_none()
+        );
+
+        let (room, channel) = (
+            RoomId::from_bytes([1; 32]),
+            RoomChannelId::from_bytes([2; 32]),
+        );
+        assert!(!book.retry_now(room, RoomChannelId::from_bytes([9; 32]), id(1), ended));
+        assert!(!book.retry_now(room, channel, id(2), ended), "not waiting");
+        assert!(book.retry_now(room, channel, id(1), ended));
+        assert_eq!(purpose(&book, id(1)), AttachmentFetchPurpose::Manual);
+        assert!(
+            book.take_due(ended, true).is_some(),
+            "due at once, as a person's"
+        );
+        assert_eq!(book.stats().retried_by_person, 1);
+    }
+
+    /// A person's or a mirror's fetch that got the file ends its wait and its retry in flight.
+    #[tokio::test(start_paused = true)]
+    async fn a_file_fetched_elsewhere_waits_no_more() {
+        let book = AttachmentRetryBook::default();
+        let now = Instant::now();
+        book.wait_offline(manual(id(1)), now);
+        let (_, cancel, _) = book.take_any(now + retry_wait(1, false)).unwrap();
+        assert_eq!(
+            book.fetched(id(1))
+                .map(|request| request.origin_operation_id),
+            Some(id(1))
+        );
+        assert!(cancel.is_cancelled() && !book.is_waiting(id(1)));
+        assert!(book.fetched(id(1)).is_none());
+        assert_eq!(book.stats().recovered, 1);
     }
 
     /// Book full and not held are told apart from no access and a deleted message, and a
@@ -810,6 +1176,8 @@ mod tests {
             transfer(T::Endpoint(hub_net::EndpointHintError::InvalidRelayUrl)),
             transfer(T::Blob(BlobStoreError::IncompleteDownload)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),
+            // The holder's connection broke mid-transfer (#212).
+            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted)),
         ] {
             assert!(waits_for_holder(&waits), "{waits:?} waits for a holder");
         }
@@ -846,14 +1214,14 @@ mod tests {
         let book = AttachmentRetryBook::default();
         let now = Instant::now();
         for index in 0..RETRY_BOUND {
-            assert!(book.wait(manual(numbered(index)), now).waits());
+            assert!(book.wait_offline(manual(numbered(index)), now).waits());
         }
         assert!(
-            book.wait(manual(numbered(0)), now).waits(),
+            book.wait_offline(manual(numbered(0)), now).waits(),
             "a waiting download still waits"
         );
         assert!(
-            !book.wait(manual(id(0xee)), now).waits(),
+            !book.wait_offline(manual(id(0xee)), now).waits(),
             "a full book of downloads people asked for takes no new download"
         );
         let stats = book.stats();
@@ -867,26 +1235,36 @@ mod tests {
         );
         assert!(book.cancel(room, channel, numbered(3)).is_some());
         assert!(
-            book.wait(manual(id(0xee)), now).waits(),
+            book.wait_offline(manual(id(0xee)), now).waits(),
             "a freed place takes a new download"
         );
 
         // Each failure pushes the next retry out by its backoff, until the age ends the wait.
         let book = AttachmentRetryBook::default();
         let origin = id(1);
-        assert!(book.wait(manual(origin), now).waits());
+        assert!(book.wait_offline(manual(origin), now).waits());
         let mut at = now;
         for failures in 1..=4 {
-            let due = at + retry_wait(failures);
-            assert!(book.take_due(due - Duration::from_millis(1)).is_none());
-            let (_, _, generation) = book.take_due(due).expect("due once its backoff ended");
-            assert!(!book.finish(origin, generation, Some(RetryOutcome::HoldersOffline), due));
+            let due = at + retry_wait(failures, false);
+            assert!(book.take_any(due - Duration::from_millis(1)).is_none());
+            let (_, _, generation) = book.take_any(due).expect("due once its backoff ended");
+            assert!(!book.finish(
+                origin,
+                generation,
+                Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
+                due
+            ));
             at = due;
         }
         let late = now + RETRY_MAX_AGE;
         book.lock().get_mut(&origin).unwrap().due = late;
-        let (_, _, generation) = book.take_due(late).expect("due");
-        assert!(book.finish(origin, generation, Some(RetryOutcome::HoldersOffline), late));
+        let (_, _, generation) = book.take_any(late).expect("due");
+        assert!(book.finish(
+            origin,
+            generation,
+            Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
+            late
+        ));
         assert!(!book.is_waiting(origin));
         assert_eq!(book.stats().gave_up, 1);
     }
@@ -909,17 +1287,17 @@ mod tests {
         let now = Instant::now();
         for index in 0..RETRY_BOUND {
             let at = now + Duration::from_millis(u64::try_from(index).unwrap());
-            assert!(book.wait(automatic(numbered(index)), at).waits());
+            assert!(book.wait_offline(automatic(numbered(index)), at).waits());
         }
         // The oldest runs: it is not the one displaced.
-        let (running, _, _) = book.take_due(now + retry_wait(1)).unwrap();
+        let (running, _, _) = book.take_any(now + retry_wait(1, false)).unwrap();
         assert_eq!(running.origin_operation_id, numbered(0));
 
         assert!(matches!(
-            book.wait(automatic(id(0xee)), now),
+            book.wait_offline(automatic(id(0xee)), now),
             WaitAdmission::Refused
         ));
-        let WaitAdmission::Displaced(displaced) = book.wait(manual(id(0xef)), now) else {
+        let WaitAdmission::Displaced(displaced) = book.wait_offline(manual(id(0xef)), now) else {
             panic!("a person's download takes an automatic wait's place");
         };
         assert_eq!(displaced.origin_operation_id, numbered(1));
@@ -931,12 +1309,12 @@ mod tests {
             AttachmentFetchPurpose::Automatic
         );
         assert!(matches!(
-            book.wait(manual(numbered(2)), now),
+            book.wait_offline(manual(numbered(2)), now),
             WaitAdmission::Waits
         ));
         assert_eq!(purpose(&book, numbered(2)), AttachmentFetchPurpose::Manual);
         assert!(matches!(
-            book.wait(automatic(numbered(2)), now),
+            book.wait_offline(automatic(numbered(2)), now),
             WaitAdmission::Waits
         ));
         assert_eq!(
@@ -957,21 +1335,31 @@ mod tests {
     async fn a_holder_appearing_during_a_retry_makes_it_due_once_it_finds_none() {
         let book = AttachmentRetryBook::default();
         let now = Instant::now();
-        book.wait(manual(id(3)), now);
-        let due = now + retry_wait(1);
-        let (_, _, generation) = book.take_due(due).unwrap();
+        book.wait_offline(manual(id(3)), now);
+        let due = now + retry_wait(1, false);
+        let (_, _, generation) = book.take_any(due).unwrap();
         assert_eq!(book.wake_where(due, |_| true), 0, "it runs");
         let ended = due + Duration::from_secs(1);
-        assert!(!book.finish(id(3), generation, Some(RetryOutcome::HoldersOffline), ended));
+        assert!(!book.finish(
+            id(3),
+            generation,
+            Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
+            ended
+        ));
         assert_eq!(book.lock()[&id(3)].failures, 1, "no failure counted");
-        let (_, _, generation) = book.take_due(ended).expect("due at once");
+        let (_, _, generation) = book.take_any(ended).expect("due at once");
         assert_eq!(book.stats().woken_early, 1);
 
         // The wake held for that retry only.
-        assert!(!book.finish(id(3), generation, Some(RetryOutcome::HoldersOffline), ended));
+        assert!(!book.finish(
+            id(3),
+            generation,
+            Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
+            ended
+        ));
         assert_eq!(book.lock()[&id(3)].failures, 2);
-        assert!(book.take_due(ended).is_none());
-        assert!(book.take_due(ended + retry_wait(2)).is_some());
+        assert!(book.take_any(ended).is_none());
+        assert!(book.take_any(ended + retry_wait(2, false)).is_some());
     }
 
     /// A retry of a cancelled wait that ends late leaves a newer wait of the same file as it is.
@@ -983,14 +1371,14 @@ mod tests {
             RoomId::from_bytes([1; 32]),
             RoomChannelId::from_bytes([2; 32]),
         );
-        book.wait(manual(id(4)), now);
-        let due = now + retry_wait(1);
-        let (_, _, cancelled) = book.take_due(due).unwrap();
+        book.wait_offline(manual(id(4)), now);
+        let due = now + retry_wait(1, false);
+        let (_, _, cancelled) = book.take_any(due).unwrap();
         assert!(book.cancel(room, channel, id(4)).is_some());
-        book.wait(manual(id(4)), due);
+        book.wait_offline(manual(id(4)), due);
         for outcome in [
             None,
-            Some(RetryOutcome::HoldersOffline),
+            Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
             Some(RetryOutcome::Fetched),
             Some(RetryOutcome::Failed),
         ] {
@@ -1000,7 +1388,7 @@ mod tests {
         {
             let waiting = book.lock();
             let entry = &waiting[&id(4)];
-            assert_eq!((entry.failures, entry.due), (1, due + retry_wait(1)));
+            assert_eq!((entry.failures, entry.due), (1, due + retry_wait(1, false)));
         }
         let stats = book.stats();
         assert_eq!((stats.recovered, stats.failed, stats.waiting), (0, 0, 1));
@@ -1012,10 +1400,10 @@ mod tests {
     async fn an_attempt_dropped_without_its_outcome_waits_for_its_next_backoff() {
         let book = Arc::new(AttachmentRetryBook::default());
         let now = Instant::now();
-        book.wait(manual(id(5)), now);
-        let due = now + retry_wait(1);
-        let (_, _, generation) = book.take_due(due).unwrap();
-        tokio::time::advance(retry_wait(1)).await;
+        book.wait_offline(manual(id(5)), now);
+        let due = now + retry_wait(1, false);
+        let (_, _, generation) = book.take_any(due).unwrap();
+        tokio::time::advance(retry_wait(1, false)).await;
         drop(Attempt {
             book: Arc::clone(&book),
             origin_operation_id: id(5),
@@ -1025,17 +1413,17 @@ mod tests {
         let waiting = book.lock();
         let entry = &waiting[&id(5)];
         assert!(!entry.running);
-        assert_eq!((entry.failures, entry.due), (2, due + retry_wait(2)));
+        assert_eq!((entry.failures, entry.due), (2, due + retry_wait(2, false)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_holder_announcing_the_file_wakes_its_wait_early() {
         let book = AttachmentRetryBook::default();
         let now = Instant::now();
-        book.wait(manual(id(7)), now);
-        book.wait(manual(id(8)), now);
+        book.wait_offline(manual(id(7)), now);
+        book.wait_offline(manual(id(8)), now);
         assert!(
-            book.take_due(now).is_none(),
+            book.take_any(now).is_none(),
             "nothing is due before its backoff"
         );
         let announced = ContentId::from_bytes([7; 32]);
@@ -1044,10 +1432,10 @@ mod tests {
             1
         );
         let (taken, _, _) = book
-            .take_due(now)
+            .take_any(now)
             .expect("the announced file is due at once");
         assert_eq!(taken.origin_operation_id, id(7));
-        assert!(book.take_due(now).is_none(), "the other one still waits");
+        assert!(book.take_any(now).is_none(), "the other one still waits");
         assert_eq!(book.stats().woken_early, 1);
     }
 
@@ -1055,11 +1443,11 @@ mod tests {
     async fn a_download_a_person_asked_for_is_retried_before_an_automatic_one() {
         let book = AttachmentRetryBook::default();
         let now = Instant::now();
-        book.wait(request(id(1), AttachmentFetchPurpose::Automatic), now);
-        book.wait(manual(id(2)), now + Duration::from_secs(1));
+        book.wait_offline(request(id(1), AttachmentFetchPurpose::Automatic), now);
+        book.wait_offline(manual(id(2)), now + Duration::from_secs(1));
         let due = now + Duration::from_secs(60);
-        assert_eq!(book.take_due(due).unwrap().0.origin_operation_id, id(2));
-        assert_eq!(book.take_due(due).unwrap().0.origin_operation_id, id(1));
+        assert_eq!(book.take_any(due).unwrap().0.origin_operation_id, id(2));
+        assert_eq!(book.take_any(due).unwrap().0.origin_operation_id, id(1));
     }
 
     /// The stand-in holder: serves the file once it is online.
@@ -1073,7 +1461,7 @@ mod tests {
         started: AtomicUsize,
         fetched: AtomicUsize,
         abandoned: AtomicUsize,
-        settled: Mutex<Vec<RoomOperationId>>,
+        changed: Mutex<Vec<RoomOperationId>>,
     }
 
     impl Holder {
@@ -1108,15 +1496,15 @@ mod tests {
                 }
                 unfinished.1 = true;
                 if !self.online.load(Ordering::Acquire) {
-                    return RetryOutcome::HoldersOffline;
+                    return RetryOutcome::HoldersOffline(WaitProgress::default());
                 }
                 self.fetched.fetch_add(1, Ordering::AcqRel);
                 RetryOutcome::Fetched
             })
         }
 
-        fn settled(&self, request: &RetryRequest) {
-            self.settled
+        fn changed(&self, request: &RetryRequest) {
+            self.changed
                 .lock()
                 .unwrap()
                 .push(request.origin_operation_id);
@@ -1165,7 +1553,7 @@ mod tests {
     async fn a_download_whose_holder_was_offline_is_fetched_once_it_is_back() {
         let fixture = fixture();
         let started = Instant::now();
-        assert!(fixture.book.wait(manual(id(9)), started).waits());
+        assert!(fixture.book.wait_offline(manual(id(9)), started).waits());
         assert!(fixture.book.is_waiting(id(9)));
         wait_until(|| Holder::count(&fixture.holder.started) == 1).await;
         assert!(started.elapsed() >= Duration::from_secs(15));
@@ -1177,7 +1565,8 @@ mod tests {
             "the second retry runs a minute after the first: {elapsed:?}"
         );
         wait_until(|| !fixture.book.is_waiting(id(9))).await;
-        assert_eq!(*fixture.holder.settled.lock().unwrap(), [id(9)]);
+        // Each retry's start and end is read again: two retries.
+        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(9); 4]);
         let stats = fixture.book.stats();
         assert_eq!((stats.attempts, stats.recovered, stats.waiting), (2, 1, 0));
         fixture.runtime.shutdown().await.unwrap();
@@ -1191,7 +1580,7 @@ mod tests {
         fixture.holder.panics.store(true, Ordering::Release);
         fixture.holder.online.store(true, Ordering::Release);
         let started = Instant::now();
-        assert!(fixture.book.wait(manual(id(12)), started).waits());
+        assert!(fixture.book.wait_offline(manual(id(12)), started).waits());
         wait_until(|| Holder::count(&fixture.holder.fetched) == 1).await;
         let elapsed = started.elapsed();
         assert!(
@@ -1199,7 +1588,8 @@ mod tests {
             "the retry after the panic runs a minute after it: {elapsed:?}"
         );
         wait_until(|| !fixture.book.is_waiting(id(12))).await;
-        assert_eq!(*fixture.holder.settled.lock().unwrap(), [id(12)]);
+        // The panicked retry's start and end, then the second retry's.
+        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(12); 4]);
         let stats = fixture.book.stats();
         assert_eq!((stats.attempts, stats.recovered), (2, 1));
         fixture.runtime.shutdown().await.unwrap();
@@ -1210,7 +1600,7 @@ mod tests {
     async fn a_holder_coming_online_wakes_the_retry_before_its_backoff() {
         let fixture = fixture();
         let started = Instant::now();
-        fixture.book.wait(manual(id(5)), started);
+        fixture.book.wait_offline(manual(id(5)), started);
         fixture.holder.online.store(true, Ordering::Release);
         let uploader = AccountId::from_bytes([4; 32]);
         fixture.book.wake_where(Instant::now(), |request| {
@@ -1221,16 +1611,16 @@ mod tests {
         fixture.runtime.shutdown().await.unwrap();
     }
 
-    /// No retry starts while a fetch a person asked for runs, and one starting drops the retry
-    /// in flight, which runs again as soon as the person's fetch is done, with no failure
-    /// counted.
+    /// No automatic retry starts while a fetch a person asked for runs, and one starting drops
+    /// the automatic retry in flight, which runs again as soon as the person's fetch is done,
+    /// with no failure counted.
     #[tokio::test(start_paused = true)]
-    async fn a_persons_fetch_outranks_a_retry() {
+    async fn a_persons_fetch_outranks_an_automatic_retry() {
         let fixture = fixture();
         fixture.holder.online.store(true, Ordering::Release);
         let person = fixture.foreground.begin();
         let started = Instant::now();
-        fixture.book.wait(manual(id(6)), started);
+        fixture.book.wait_offline(automatic(id(6)), started);
         tokio::time::sleep(Duration::from_secs(120)).await;
         assert_eq!(
             Holder::count(&fixture.holder.started),
@@ -1243,7 +1633,7 @@ mod tests {
         let gate = Arc::new(Notify::new());
         *fixture.holder.gate.lock().unwrap() = Some(Arc::clone(&gate));
         let resumed = Instant::now();
-        fixture.book.wait(manual(id(10)), resumed);
+        fixture.book.wait_offline(automatic(id(10)), resumed);
         wait_until(|| Holder::count(&fixture.holder.started) == 2).await;
         let person = fixture.foreground.begin();
         wait_until(|| Holder::count(&fixture.holder.abandoned) == 1).await;
@@ -1260,6 +1650,45 @@ mod tests {
         fixture.runtime.shutdown().await.unwrap();
     }
 
+    /// #212: a retry of a download a person asked for is that person's fetch: it runs while
+    /// other foreground fetches (an avatar, an automatic image) run, no fetch starting drops it,
+    /// and it counts as foreground itself, so background work waits for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_persons_retry_runs_beside_other_fetches_and_holds_back_background_work() {
+        let fixture = fixture();
+        fixture.holder.online.store(true, Ordering::Release);
+        let other = fixture.foreground.begin();
+        let gate = Arc::new(Notify::new());
+        *fixture.holder.gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let started = Instant::now();
+        fixture.book.wait_offline(manual(id(13)), started);
+        wait_until(|| Holder::count(&fixture.holder.started) == 1).await;
+        assert!(
+            started.elapsed() < retry_wait(1, false) + Duration::from_secs(1),
+            "it ran when due, although another fetch runs"
+        );
+        assert!(fixture.book.wait_status(id(13)).unwrap().retrying);
+        drop(other);
+        assert!(
+            fixture.foreground.busy(),
+            "the person's retry is a foreground fetch itself"
+        );
+        let more = fixture.foreground.begin();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(
+            Holder::count(&fixture.holder.abandoned),
+            0,
+            "a fetch starting never drops a person's retry"
+        );
+        *fixture.holder.gate.lock().unwrap() = None;
+        gate.notify_one();
+        wait_until(|| Holder::count(&fixture.holder.fetched) == 1).await;
+        wait_until(|| !fixture.book.is_waiting(id(13))).await;
+        drop(more);
+        assert!(!fixture.foreground.busy());
+        fixture.runtime.shutdown().await.unwrap();
+    }
+
     /// Cancelling a waiting download ends its retry in flight; nothing settles it twice.
     #[tokio::test(start_paused = true)]
     async fn a_cancelled_wait_ends_its_retry_in_flight() {
@@ -1268,7 +1697,7 @@ mod tests {
         *fixture.holder.gate.lock().unwrap() = Some(gate);
         let room = RoomId::from_bytes([1; 32]);
         let channel = RoomChannelId::from_bytes([2; 32]);
-        fixture.book.wait(manual(id(11)), Instant::now());
+        fixture.book.wait_offline(manual(id(11)), Instant::now());
         wait_until(|| Holder::count(&fixture.holder.started) == 1).await;
         assert!(
             fixture
@@ -1279,7 +1708,8 @@ mod tests {
         );
         assert!(fixture.book.cancel(room, channel, id(11)).is_some());
         wait_until(|| Holder::count(&fixture.holder.abandoned) == 1).await;
-        assert!(fixture.holder.settled.lock().unwrap().is_empty());
+        // Only the retry's start was read; the cancel itself reads the card, not the runtime.
+        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(11)]);
         assert_eq!(fixture.book.stats().cancelled, 1);
         fixture.runtime.shutdown().await.unwrap();
     }

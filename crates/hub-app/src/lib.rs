@@ -189,7 +189,10 @@ pub use archive_scan::{
     ARCHIVE_SCAN_TAIL_BYTES, archive_bytes_have_risky_entries, archive_tail_has_risky_entries,
     is_zip_family,
 };
-pub use attachment_downloads::{AttachmentDownloadFile, RunningAttachmentDownload};
+pub use attachment_downloads::{
+    AttachmentDownloadFile, AttachmentTransferStats, AttachmentTransferTransport,
+    RunningAttachmentDownload,
+};
 pub use attachment_fetch_deadline::AttachmentFetchPhase;
 pub use attachment_fetch_intent::{
     AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
@@ -527,7 +530,7 @@ pub use scoped_room::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentExportOutcome,
     ScopedAttachmentInspection, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedCategorySummary,
+    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedAttachmentWait, ScopedCategorySummary,
     ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
     ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
     ScopedEndpointHint, ScopedEndpointHintError, ScopedGroupApprovalRequest, ScopedGroupCall,

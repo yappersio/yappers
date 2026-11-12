@@ -674,6 +674,9 @@ struct Effects {
     /// was online already (gate 72): a Space file waiting for one of them
     /// as its uploader, or as a mirror of its Space, is fetched now.
     holders: BTreeSet<AccountId>,
+    /// The Spaces where one of `holders` came online: a mirror of one on this device fetches
+    /// the files it waits for now (test 0.0.1 #211).
+    holder_rooms: BTreeSet<RoomId>,
 }
 
 impl Effects {
@@ -759,8 +762,13 @@ impl Effects {
         for peer in self.came_online.iter().filter(|peer| **peer != account_id) {
             app.signal_delivery_retry(account_id, *peer);
         }
-        // A Space file waiting for its uploader, or a mirror of its Space, is fetched now.
+        // A Space file waiting for its uploader, or a mirror of its Space, is fetched now; so is
+        // one a mirror on this device waits for.
         super::attachment_retries::holders_came_online(app, &self.holders);
+        let mirrors = app.scoped_room_runtime.cached_mirrors();
+        for room_id in &self.holder_rooms {
+            mirrors.holder_back(*room_id);
+        }
         let scopes: Vec<StateInvalidationScope> = self
             .publish
             .iter()
@@ -776,6 +784,9 @@ impl Effects {
         self.persist.extend(change.persist);
         for account_id in change.erase {
             self.erase.push((room_id, account_id));
+        }
+        if !change.came_online.is_empty() || !change.device_came_online.is_empty() {
+            self.holder_rooms.insert(room_id);
         }
         self.holders.extend(change.came_online.iter().copied());
         self.holders.extend(change.device_came_online);

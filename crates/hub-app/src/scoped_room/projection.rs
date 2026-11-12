@@ -818,6 +818,17 @@ pub struct ScopedMessageAttachmentReference {
 /// fact, never a reason to fail the whole page -- the same "pending
 /// content, not errors" discipline this module's own top-level doc section
 /// already applies to [`ScopedMessageContent`].
+/// How a download waiting for a holder stands (test 0.0.1 #212): what a card
+/// shows as "Paused, X of Y" or "Retrying".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedAttachmentWait {
+    /// The verified ciphertext bytes this device held of it after its last
+    /// try, of the reference's `ciphertext_bytes`.
+    pub received_bytes: u64,
+    /// A retry of it runs now.
+    pub retrying: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedAttachmentState {
     /// The reference names an admitted `ATTACHMENT` origin in this same
@@ -835,9 +846,10 @@ pub enum ScopedAttachmentState {
     NotDownloaded,
     /// [`Self::NotDownloaded`], and a fetch of it ended because no holder
     /// could serve it: it waits for one and is fetched again without anyone
-    /// asking (`super::attachment_retries`). A person may still fetch it, or
-    /// cancel the wait.
-    Waiting,
+    /// asking (`super::attachment_retries`), from where it stopped. A person
+    /// may still fetch it, try it again at once, or cancel the wait. It is not
+    /// playable: only part of it, if any, is here.
+    Waiting(ScopedAttachmentWait),
     /// `origin_operation_id` does not resolve to *any* admitted operation
     /// this device knows about yet -- it may simply not have synced. Unlike
     /// [`Self::Invalid`], more evidence arriving later can turn this into
@@ -2605,13 +2617,13 @@ impl ScopedRoomUseCases {
                             channel_id,
                         );
                         ScopedAttachmentState::Available
-                    } else if self
+                    } else if let Some(wait) = self
                         .app
                         .scoped_room_runtime
                         .attachment_retries()
-                        .is_waiting(reference.origin_operation_id)
+                        .wait_status(reference.origin_operation_id)
                     {
-                        ScopedAttachmentState::Waiting
+                        ScopedAttachmentState::Waiting(wait)
                     } else {
                         ScopedAttachmentState::NotDownloaded
                     };

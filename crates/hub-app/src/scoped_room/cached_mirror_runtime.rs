@@ -53,6 +53,9 @@ const COOLDOWN: Duration = Duration::from_secs(2);
 const PROVEN_BOUND: usize = 16_384;
 /// How many whole proofs one candidate gets while only plain admissions race them.
 const CANDIDATE_ATTEMPTS: usize = 3;
+/// The least time between two holder wakes of one mirrored Space: a busy Space's members
+/// coming and going never make its waiting files fetch more often than this.
+const HOLDER_WAKE_INTERVAL: Duration = Duration::from_secs(30);
 pub(super) struct MirrorJobControl {
     pub(super) cancelled: Arc<AtomicBool>,
     /// Cancelled with `cancelled`, for the job's awaits: a mirror fetch in flight.
@@ -133,6 +136,12 @@ struct Book {
     /// The Spaces whose mirror the user freed: turning off removes their mirror custody
     /// rather than keeping it under normal eviction, until none is left.
     release: BTreeSet<RoomId>,
+    /// Mirrored Spaces where a holder came back since the fetcher last looked: their files
+    /// waiting for a retry are due at once (test 0.0.1 #211).
+    holders_back: BTreeSet<RoomId>,
+    /// When each mirrored Space's holder wake last counted, at most one per
+    /// [`HOLDER_WAKE_INTERVAL`].
+    holder_wakes: BTreeMap<RoomId, Instant>,
     #[cfg(test)]
     pause: Option<Arc<MirrorRuntimePause>>,
 }
@@ -375,6 +384,37 @@ impl CachedMirrorBook {
         } else {
             book.at_limit.remove(&room)
         }
+    }
+    /// A holder came back in `room` -- a Space session with a member started, a member came
+    /// online or announced a file: when this device mirrors it, the files its mirror waits to
+    /// fetch are due at once and the Space is passed again, at most once per
+    /// [`HOLDER_WAKE_INTERVAL`]. A few set reads, never a walk of the Space.
+    pub(super) fn holder_back(&self, room: RoomId) {
+        let now = Instant::now();
+        {
+            let mut book = self.state();
+            if !book.configured.contains(&room)
+                || book
+                    .holder_wakes
+                    .get(&room)
+                    .is_some_and(|at| now.saturating_duration_since(*at) < HOLDER_WAKE_INTERVAL)
+            {
+                return;
+            }
+            let Book {
+                configured,
+                holder_wakes,
+                ..
+            } = &mut *book;
+            holder_wakes.retain(|held, _| configured.contains(held));
+            holder_wakes.insert(room, now);
+            book.holders_back.insert(room);
+        }
+        self.changed(Some(room));
+    }
+    /// The mirrored Spaces where a holder came back since the last call.
+    pub(super) fn take_holders_back(&self) -> BTreeSet<RoomId> {
+        std::mem::take(&mut self.state().holders_back)
     }
     /// Notes that turning `room`'s mirror off frees what it holds (see [`Book::release`]).
     pub(super) fn release(&self, room: RoomId) {
