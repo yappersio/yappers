@@ -1461,10 +1461,12 @@ async fn a_member_hands_its_friend_invite_only_while_spaces_may_send() {
     );
     let now_ms = system_now_ms();
     assert!(
-        owner
-            .app
-            .scoped_rooms()
-            .shares_space_with(owner_id, joiner_id, now_ms),
+        owner.app.scoped_rooms().shares_space_with_room(
+            owner_id,
+            joiner_id,
+            &BTreeSet::new(),
+            now_ms
+        ),
         "the joiner is a co-member"
     );
     assert_eq!(code_only.verdict(true, 0), SourceVerdict::Refuse);
