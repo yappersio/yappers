@@ -89,6 +89,7 @@ pub mod relationship_store;
 pub mod reporting;
 pub mod request_work;
 pub mod restore_locator;
+pub mod ring_holds;
 pub mod room;
 pub mod room_category;
 pub mod room_channel;

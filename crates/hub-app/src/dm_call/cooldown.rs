@@ -22,7 +22,8 @@ use hub_core::ids::AccountId;
 use tokio::time::Instant;
 
 const DECLINE_BASE: Duration = Duration::from_secs(60);
-const DECLINE_MAX: Duration = Duration::from_secs(15 * 60);
+/// Also the longest a sibling device's hold is taken for (F4).
+pub(super) const DECLINE_MAX: Duration = Duration::from_secs(15 * 60);
 const MISS_BASE: Duration = Duration::from_secs(30);
 const MISS_MAX: Duration = Duration::from_secs(5 * 60);
 /// The caller-cancelled ring in a row that starts counting as missed.
@@ -106,6 +107,30 @@ impl RingCooldowns {
             RingEnd::TryLater => DECLINE_BASE,
         };
         cooldown.until = cooldown.until.max(now + hold);
+    }
+
+    /// F4: a sibling device of this account refuses `peer` until `until`: this device holds
+    /// it off as long, without counting another decline or miss.
+    pub(super) fn hold_until(&mut self, peer: AccountId, until: Instant, now: Instant) {
+        self.forget_stale(now);
+        let cooldown = self.peers.entry(peer).or_insert(PeerCooldown {
+            until: now,
+            declines: 0,
+            misses: 0,
+            cancels: 0,
+            cancels_since: now,
+            last_ring: now,
+        });
+        cooldown.last_ring = now;
+        cooldown.until = cooldown.until.max(until);
+    }
+
+    /// F4: every peer still held off after `now`, with when its hold ends.
+    pub(super) fn holds(&self, now: Instant) -> impl Iterator<Item = (AccountId, Instant)> + '_ {
+        self.peers
+            .iter()
+            .filter(move |(_, cooldown)| cooldown.until > now)
+            .map(|(peer, cooldown)| (*peer, cooldown.until))
     }
 
     /// A connected call, or this device calling `peer` itself: forgets it.
