@@ -269,6 +269,8 @@ export function HubComposer({
    * taller. Every non-empty input therefore schedules one rAF after the write to compare the
    * real `scrollHeight` with the field and grow it when needed, capped at the maximum. The
    * remembered corrected height keeps the next keystroke from writing the short estimate again.
+   * At the cap the field is already border-box high: compare border-box against border-box so a
+   * capped, scrolling field is not rewritten every frame.
    */
   const verifyHeight = useCallback(() => {
     const element = input.current, metrics = mobileMetrics.current;
@@ -277,7 +279,8 @@ export function HubComposer({
     if (scrollHeight <= clientHeight) return;
     const maximum = Number.parseFloat(element.style.maxBlockSize) || clientHeight;
     const real = Math.min(maximum, scrollHeight + metrics.border);
-    if (real <= clientHeight) return;
+    const current = clientHeight + metrics.border;
+    if (real <= current) return;
     element.style.blockSize = `${real}px`;
     element.style.overflowY = "auto";
     lastMobileHeight.current = real;
