@@ -1654,11 +1654,14 @@ fn removed_slots_are_dropped_once_they_outnumber_half_the_records() {
 /// family, the subject model's verdict of every governance record the fold
 /// judges alike -- admitted with effect, without, or not at all -- equals
 /// the fold's, but for the records [`Difference`] leaves out. Some records
-/// of every family, with and without effect, are compared. The owners
-/// family is left out whole (difference 9 of the `governance` module): the
-/// fold has no ownership chain like the subject model's, and every record
-/// of a history with transfers may rest on one; design tests 1, 16 and 23
-/// still run the evaluator over transfers.
+/// of every family are compared, and records without effect from the random
+/// histories and from hand-built ones whose verdicts are known (security
+/// hunt 2026-11-12: which records a random seed leaves without effect
+/// shifts with every rule change). The owners family is left out whole
+/// (difference 9 of the `governance` module): the fold has no ownership
+/// chain like the subject model's, and every record of a history with
+/// transfers may rest on one; design tests 1, 16 and 23 still run the
+/// evaluator over transfers.
 #[test]
 fn subject_model_matches_fold() {
     let cast = cast();
@@ -1674,53 +1677,31 @@ fn subject_model_matches_fold() {
             println!("{family} seed {seed}");
             let (room, history) =
                 random_mixed_history(&cast, seed, denials, roles, devices, transfers);
-            let state = reduce_scoped_space(room, &history).unwrap();
-            let derivation = derive(&history, &state);
-            let evaluator = evaluate(&derivation.inputs);
-            let records = Records::of(&history);
-            let mut differences = derivation.differences.clone();
-            for input in &derivation.inputs {
-                let operation_id = input.operation.unsigned.operation_id;
-                if evaluator.cut_component_size(operation_id) > 1 {
-                    differences
-                        .entry(operation_id)
-                        .or_insert(Difference::Ranked);
-                }
-            }
-            mark_unsettled(&records, &derivation, &state, &mut differences);
-            taint(&records, &derivation, &state, &evaluator, &mut differences);
-            for (operation, _) in &records.list {
-                let operation_id = operation.unsigned.operation_id;
-                if differences.contains_key(&operation_id) {
-                    continue;
-                }
-                let fold = fold_class(&state, operation_id);
-                let model = model_class(evaluator.verdict(operation_id));
-                compared += 1;
-                if fold == Class::NoEffect {
-                    compared_ineffective += 1;
-                }
-                if fold != model {
-                    mismatches.push(format!(
-                        "{family} seed {seed}: {}: fold {fold:?} ({:?}), model {:?}\n{}",
-                        describe(&records, operation_id),
-                        state
-                            .ineffective_reason(operation_id)
-                            .or(state.rejection_reason(operation_id)),
-                        evaluator.verdict(operation_id),
-                        mismatch_context(
-                            &records,
-                            &derivation,
-                            &state,
-                            &evaluator,
-                            &differences,
-                            operation_id
-                        )
-                    ));
-                }
-            }
+            let (all, ineffective) = compare_with_fold(
+                &format!("{family} seed {seed}"),
+                room,
+                &history,
+                &mut mismatches,
+            );
+            compared += all;
+            compared_ineffective += ineffective;
         }
         assert!(compared > 0, "{family}: no record compared");
+    }
+    let cast_four = cast_with_fourth();
+    let stories = [
+        ("moderator and Admin", moderation_of_an_admin(&cast).0),
+        ("lagging ban", lagging_ban(&cast_four).0),
+        ("concurrent ban", concurrent_ban(&cast).0),
+    ];
+    for (label, story) in &stories {
+        let (_, ineffective) =
+            compare_with_fold(label, story.room(), story.history(), &mut mismatches);
+        assert!(
+            ineffective > 0,
+            "{label}: no record without effect compared"
+        );
+        compared_ineffective += ineffective;
     }
     assert!(
         compared_ineffective > 0,
@@ -1732,6 +1713,65 @@ fn subject_model_matches_fold() {
         mismatches.len(),
         mismatches.join("\n")
     );
+}
+
+/// Compares the subject model with the fold over `history` (see
+/// [`subject_model_matches_fold`]), adding each mismatch to `mismatches`;
+/// returns how many records it compared, and how many of them the fold left
+/// without effect.
+fn compare_with_fold(
+    label: &str,
+    room: RoomId,
+    history: &[SignedRoomScopedOperation],
+    mismatches: &mut Vec<String>,
+) -> (usize, usize) {
+    let state = reduce_scoped_space(room, history).unwrap();
+    let derivation = derive(history, &state);
+    let evaluator = evaluate(&derivation.inputs);
+    let records = Records::of(history);
+    let mut differences = derivation.differences.clone();
+    for input in &derivation.inputs {
+        let operation_id = input.operation.unsigned.operation_id;
+        if evaluator.cut_component_size(operation_id) > 1 {
+            differences
+                .entry(operation_id)
+                .or_insert(Difference::Ranked);
+        }
+    }
+    mark_unsettled(&records, &derivation, &state, &mut differences);
+    taint(&records, &derivation, &state, &evaluator, &mut differences);
+    let (mut compared, mut compared_ineffective) = (0, 0);
+    for (operation, _) in &records.list {
+        let operation_id = operation.unsigned.operation_id;
+        if differences.contains_key(&operation_id) {
+            continue;
+        }
+        let fold = fold_class(&state, operation_id);
+        let model = model_class(evaluator.verdict(operation_id));
+        compared += 1;
+        if fold == Class::NoEffect {
+            compared_ineffective += 1;
+        }
+        if fold != model {
+            mismatches.push(format!(
+                "{label}: {}: fold {fold:?} ({:?}), model {:?}\n{}",
+                describe(&records, operation_id),
+                state
+                    .ineffective_reason(operation_id)
+                    .or(state.rejection_reason(operation_id)),
+                evaluator.verdict(operation_id),
+                mismatch_context(
+                    &records,
+                    &derivation,
+                    &state,
+                    &evaluator,
+                    &differences,
+                    operation_id
+                )
+            ));
+        }
+    }
+    (compared, compared_ineffective)
 }
 
 /// Marks [`Difference::Unsettled`] every record the fold `state` judged
@@ -3810,6 +3850,90 @@ fn role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
     }
 }
 
+/// MEMBER, holding only `kick`, `ban` and `delete_others_messages` through a
+/// role, kicks, bans and purges THIRD, an appointed Admin. Returns the story,
+/// the role's assignment, THIRD's join and the three attacks.
+fn moderation_of_an_admin(
+    cast: &[Author],
+) -> (
+    Story<'_>,
+    RoomOperationId,
+    RoomOperationId,
+    [RoomOperationId; 3],
+) {
+    let bits = member_bits().difference(RoomPermissions::KICK);
+    let mut story = Story::new(cast, 9101, bits);
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, THIRD, third, vec![member, third]);
+    let moderator = RoomPermissions::KICK
+        .union(RoomPermissions::BAN)
+        .union(RoomPermissions::DELETE_OTHERS_MESSAGES);
+    let role = story.define_role(0, moderator, vec![appointment]);
+    let assignment = story.assign(0, role, MEMBER, member, vec![role]);
+    let kick = story.deny(
+        2,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![assignment],
+    );
+    let ban = story.deny(
+        2,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        THIRD,
+        None,
+        vec![assignment],
+    );
+    let purge = purge_record(&mut story, 2, THIRD, vec![assignment]);
+    (story, assignment, third, [kick, ban, purge])
+}
+
+/// Security hunt 2026-11-12, #1: a moderator holding only `kick`, `ban` and
+/// `delete_others_messages` cannot kick, ban or purge an Admin, even from a
+/// modified client that leaves the optional `ADMIN` read out of the header.
+/// The Admin class is judged as for a role assignment: from what the record's
+/// clock, frontier or causal past had seen. The fold agrees.
+#[test]
+fn a_moderator_cannot_deny_or_purge_an_admin_by_omitting_the_admin_read() {
+    let cast = cast();
+    let (story, assignment, third, attacks) = moderation_of_an_admin(&cast);
+    let evaluator = assert_order_independent(&story, 9101);
+    let state = fold(&story);
+    assert_eq!(
+        verdict(&evaluator, assignment),
+        GovernanceVerdict::Effective
+    );
+    for attack in attacks {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            attack,
+            no_effect(ScopedRejectReason::PrivilegedSubject),
+        );
+    }
+    let mut inputs = story.inputs();
+    for attack in attacks {
+        let input = inputs
+            .iter_mut()
+            .find(|input| input.operation.unsigned.operation_id == attack)
+            .unwrap();
+        input.header.reads = BoundedVec::new(Vec::new()).unwrap();
+    }
+    for reversed in [false, true] {
+        if reversed {
+            inputs.reverse();
+        }
+        let evaluator = evaluate(&inputs);
+        for attack in attacks {
+            assert_eq!(
+                verdict(&evaluator, attack),
+                no_effect(ScopedRejectReason::PrivilegedSubject)
+            );
+        }
+        assert_eq!(evaluator.membership(THIRD), Some(third));
+    }
+}
+
 #[test]
 fn self_assignment_and_held_role_update_use_only_current_held_bits() {
     let cast = cast();
@@ -4324,29 +4448,222 @@ fn assert_late_arrivals_settle_alike(story: &Story<'_>, late: &[RoomOperationId]
     }
 }
 
-/// Plan slice S38 (0.0.1 convergence fix): a kick that had not seen the
-/// incarnation a transfer hands the Space over under does not meet the new
-/// owner: it races that incarnation as it races any join, leaving the
-/// rejoin after it stale, and the transfer resting on the rejoin has no
-/// effect. Judging the kick by the transfer instead let the transfer keep
-/// alive the rejoin it rests on -- two settlements, one per arrival order.
+/// ADR 0055 owner decision 91 (security hunt 2026-11-12, #2): a kick that
+/// had not seen the transfer meets its new owner, so it has no effect, even
+/// when it had not seen the rejoin the transfer hands the Space over under
+/// either. No denial races a handover any more: by causal facts a lagging
+/// or backdated kick is one concurrent with it. The transfer keeps the
+/// rejoin it rests on from the kick, in every order. (Before, such a kick
+/// left the rejoin stale and voided the transfer; this is the intended new
+/// outcome, not a weaker test.)
 #[test]
-fn a_kick_racing_a_rejoin_voids_the_transfer_under_it_in_every_order() {
+fn a_kick_racing_a_rejoin_meets_the_new_owner_in_every_order() {
     let cast = cast();
     let mut story = Story::new(&cast, 47, member_bits());
     let (kick, rejoin, transfer) = kick_racing_a_transfer_under_a_rejoin(&mut story, 4);
     let evaluator = assert_order_independent(&story, 47);
     assert_late_arrivals_settle_alike(&story, &[kick, transfer]);
-    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
     assert_eq!(
-        verdict(&evaluator, rejoin),
-        no_effect(ScopedRejectReason::StaleInviteAfterDenial)
+        verdict(&evaluator, kick),
+        no_effect(ScopedRejectReason::OwnerCannotBeDenied)
     );
+    assert_eq!(verdict(&evaluator, rejoin), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
+    let state = fold(&story);
     assert_eq!(
-        verdict(&evaluator, transfer),
-        no_effect(ScopedRejectReason::IneffectiveReference)
+        state.ineffective_reason(kick),
+        Some(&ScopedRejectReason::OwnerCannotBeDenied)
     );
-    assert_eq!(evaluator.owner(), Some(OWNER));
+    assert!(state.is_effective(transfer));
+    assert_eq!(state.owner_account_id(), Some(MEMBER));
+}
+
+/// Security hunt 2026-11-12, #2: FOURTH, holding `kick` from before MEMBER
+/// joined, kicks MEMBER from a chain that never saw MEMBER's incarnation,
+/// signed with a time before it, after the owner handed MEMBER the Space.
+/// The kick cannot undo the settled transfer: it meets the new owner and
+/// has no effect, in every order, and the fold agrees.
+#[test]
+fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 9301, member_bits());
+    let genesis = story.genesis;
+    let invite_fourth = story.invite(0, FOURTH, vec![genesis]);
+    let fourth = story.accept(5, invite_fourth, vec![invite_fourth]);
+    let (member, third) = join_both(&mut story);
+    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    story.builder.step = 0;
+    let kick = story.deny(
+        5,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![fourth],
+    );
+    let member_signed_at = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == member)
+        .unwrap()
+        .unsigned
+        .id_body
+        .created_at_ms;
+    let kick_signed_at = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == kick)
+        .unwrap()
+        .unsigned
+        .id_body
+        .created_at_ms;
+    assert!(kick_signed_at < member_signed_at, "the kick is backdated");
+    let evaluator = assert_order_independent(&story, 9301);
+    assert_late_arrivals_settle_alike(&story, &[kick, transfer]);
+    assert_eq!(
+        verdict(&evaluator, kick),
+        no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+    );
+    assert_eq!(verdict(&evaluator, member), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    let state = fold(&story);
+    assert_eq!(
+        state.ineffective_reason(kick),
+        Some(&ScopedRejectReason::OwnerCannotBeDenied)
+    );
+    assert!(state.is_effective(transfer));
+    assert_eq!(state.owner_account_id(), Some(MEMBER));
+}
+
+/// Security hunt 2026-11-12, #2: FOURTH, holding `ban` through a role from
+/// before MEMBER joined, bans MEMBER from a chain that lags behind MEMBER's
+/// join. The ban removes MEMBER from then on, and MEMBER's join keeps its
+/// effect: no join is voided after the fact. What MEMBER did after the
+/// ban's frontier -- its invite of THIRD, so THIRD's join and the role THIRD
+/// got -- still loses effect, as ADR 0055 owner decisions 28 and 92 rule (a
+/// revocation beats a concurrent grant; a join through an invite issued
+/// after its issuer's cutoff has no effect): the accepted residual risk of
+/// a lagging frontier under decision 28's trust model (ADR 0062,
+/// "Consequences"). The fold agrees, in every order.
+#[test]
+fn a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join() {
+    let cast = cast_with_fourth();
+    let (story, [moderator, member, invite_third, third, third_role, ban]) = lagging_ban(&cast);
+    let evaluator = assert_order_independent(&story, 9201);
+    let state = fold(&story);
+    for effective in [moderator, member, ban] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(MEMBER), None);
+    assert!(!state.is_member(MEMBER));
+    // The residual risk, as it behaves now.
+    assert_eq!(
+        verdict(&evaluator, invite_third),
+        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    for resting in [third, third_role] {
+        assert_eq!(
+            verdict(&evaluator, resting),
+            no_effect(ScopedRejectReason::IneffectiveReference)
+        );
+    }
+    for lost in [invite_third, third, third_role] {
+        assert!(!state.is_effective(lost));
+    }
+    assert_eq!(evaluator.membership(THIRD), None);
+}
+
+/// The story of [`a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join`]:
+/// returns FOURTH's role assignment, MEMBER's join, its invite of THIRD,
+/// THIRD's join and role assignment, and the ban.
+fn lagging_ban(cast: &[Author]) -> (Story<'_>, [RoomOperationId; 6]) {
+    let mut story = Story::new(cast, 9201, member_bits());
+    let genesis = story.genesis;
+    let invite_fourth = story.invite(0, FOURTH, vec![genesis]);
+    let fourth = story.accept(5, invite_fourth, vec![invite_fourth]);
+    let banning = story.define_role(0, RoomPermissions::BAN, vec![fourth]);
+    let moderator = story.assign(0, banning, FOURTH, fourth, vec![banning]);
+    let invite_member = story.invite(0, MEMBER, vec![moderator]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let invite_third = story.invite(2, THIRD, vec![member]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+    let role = story.define_role(0, RoomPermissions::MANAGE_CHANNELS, vec![third]);
+    let third_role = story.assign(0, role, THIRD, third, vec![role]);
+    let ban = story.deny(
+        5,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        MEMBER,
+        None,
+        vec![moderator],
+    );
+    (
+        story,
+        [moderator, member, invite_third, third, third_role, ban],
+    )
+}
+
+/// The owner's other device bans MEMBER while MEMBER accepts the owner's
+/// invite, neither having seen the other, and MEMBER then invites THIRD.
+/// Returns the ban, the join and the invite.
+fn concurrent_ban(cast: &[Author]) -> (Story<'_>, [RoomOperationId; 3]) {
+    let mut story = Story::new(cast, 9401, member_bits());
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let ban = story.deny(
+        1,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        MEMBER,
+        None,
+        vec![genesis],
+    );
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let after_join = story.invite(2, THIRD, vec![member]);
+    (story, [ban, member, after_join])
+}
+
+/// Security hunt 2026-11-12, #2: a ban and a join neither had seen -- the
+/// owner's other device bans MEMBER while MEMBER accepts the owner's invite
+/// -- and a kick of MEMBER's first incarnation concurrent with its rejoin.
+/// Each denial still wins from then on: MEMBER is no member, and a record
+/// it signs after its join has no effect. Neither join is voided after the
+/// fact. The fold agrees, in every order.
+#[test]
+fn a_concurrent_denial_still_takes_a_join_going_forward() {
+    let cast = cast();
+    let (story, [ban, member, after_join]) = concurrent_ban(&cast);
+    let evaluator = assert_order_independent(&story, 9401);
+    let state = fold(&story);
+    for effective in [ban, member] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(MEMBER), None);
+    assert!(!state.is_member(MEMBER));
+    assert!(!verdict(&evaluator, after_join).is_effective());
+    assert!(!state.is_effective(after_join));
+
+    let mut story = Story::new(&cast, 9402, member_bits());
+    let (member, third) = join_both(&mut story);
+    let invite = story.invite(0, MEMBER, vec![third]);
+    let kick = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let rejoin = story.accept(3, invite, vec![invite]);
+    let after_rejoin = story.invite(3, FOURTH, vec![rejoin]);
+    let evaluator = assert_order_independent(&story, 9402);
+    let state = fold(&story);
+    for effective in [kick, rejoin] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(MEMBER), None);
+    assert!(!state.is_member(MEMBER));
+    assert!(!verdict(&evaluator, after_rejoin).is_effective());
+    assert!(!state.is_effective(after_rejoin));
 }
 
 /// The same race with the kick signed by the owner's other device while

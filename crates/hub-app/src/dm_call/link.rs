@@ -84,13 +84,16 @@ pub(super) fn spawn(
     commands
 }
 
-/// Answers a ring `BUSY` and ends it, without a call.
-pub(super) fn answer_busy(session: RingSession) {
+/// Answers a ring with the final `signal` and ends it, without a call:
+/// `BUSY`, or `DECLINE` before any `RINGING` for a caller still cooling down
+/// (US-04).
+pub(super) fn answer(session: RingSession, signal: CallSignal) {
+    debug_assert!(signal.is_final());
     match session {
         RingSession::Live(mut session) => {
             tokio::spawn(async move {
                 if let Some(control) = session.control_mut()
-                    && write_call_signal(control, CallSignal::Busy).await.is_ok()
+                    && write_call_signal(control, signal).await.is_ok()
                 {
                     finish_ring(&mut session).await;
                 }
@@ -98,7 +101,7 @@ pub(super) fn answer_busy(session: RingSession) {
             });
         }
         #[cfg(test)]
-        RingSession::Memory(ring) => ring.answer(CallSignal::Busy),
+        RingSession::Memory(ring) => ring.answer(signal),
     }
 }
 

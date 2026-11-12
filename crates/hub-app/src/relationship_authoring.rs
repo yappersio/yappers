@@ -23,7 +23,6 @@ use hub_core::{
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::RelationshipDocumentRecord,
-    request_work::RequestWork,
     wire::{
         ContactState, ContentType, FriendDecisionKind, PacketKind, PayloadClass,
         RelationshipEventKind, WireVersion,

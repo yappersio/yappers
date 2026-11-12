@@ -429,7 +429,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            Ok(to_json(&bot.state.remove_devices(targets).await?)?)
+            // The bot waits for the background part too, so a probe reads the finished removal.
+            let (response, follow_up) = bot.state.remove_devices(targets).await?;
+            bot.state.finish_device_removal(follow_up).await;
+            Ok(to_json(&response)?)
         }
         "backdated" => swarm_hooks::backdated_record(
             &bot.state,

@@ -40,6 +40,7 @@ mod accepted_contact_route;
 mod account_backup;
 mod account_backup_adoption;
 mod account_backup_friends;
+mod contact_last_known_names;
 pub use account_backup_friends::PendingBackupFriend;
 mod canonical_value;
 pub mod reporting;
@@ -138,7 +139,8 @@ pub use room_scoped_index::{
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinDenial,
-    RoomScopedJoinRequest, RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
+    RoomScopedJoinRefusals, RoomScopedJoinRequest, RoomScopedJoinRequestError,
+    RoomScopedJoinRequestPut,
 };
 mod room_scoped_key_bundle;
 pub use room_scoped_key_bundle::{
@@ -161,8 +163,8 @@ pub use room_scoped_outgoing_join::{
 };
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
-    MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadHintEvidence, RoomScopedReadMarkerError,
-    RoomScopedReadMarkerPosition,
+    MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedChannelRead, RoomScopedReadHintEvidence,
+    RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
 };
 mod parked_history;
 mod parked_unknown;

@@ -3,6 +3,7 @@
 //! Endpoint construction and ALPN handlers live behind typed Hub protocol
 //! registration. Product authorization and state remain outside this crate.
 
+mod address_policy;
 mod authenticated_peer;
 mod blob_gc;
 mod blob_protocol;
@@ -57,6 +58,7 @@ pub type HubRouter = iroh::protocol::Router;
 pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
+pub use address_policy::{is_public_address, may_dial_unasked, without_private_addresses};
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use blob_protocol::BlobProtocol;
 pub use blobs::providers::{
@@ -84,10 +86,11 @@ pub use endpoint::{
     endpoint_addr_from_id, wait_until_reachable, wait_until_reachable_or_last_resort,
 };
 pub use frame_io::{
-    AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame, read_frame,
-    read_frame_generic, read_frame_or_eof, read_frame_with_authority_exchange_admission,
-    read_frame_with_authority_exchange_budget, read_frame_with_byte_budget, read_wire_body,
-    write_frame, write_frame_generic, write_frame_until, write_wire_body,
+    AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame,
+    PEER_UNSUPPORTED_CODE, read_frame, read_frame_generic, read_frame_or_eof,
+    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
+    read_frame_with_byte_budget, read_wire_body, write_frame, write_frame_generic,
+    write_frame_until, write_wire_body,
 };
 pub use mailbox_probe::{
     ProbeError as MailboxProbeError, ProbeOutcome, ProbeRequest, probe_mailbox,
@@ -130,9 +133,10 @@ pub use relays::{
     AttemptRelayTrust, BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, LastResortTask,
     LastResortTimings, MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask, RelayFallbackTimings,
     RelayProbeError, RelayRouteStatus, RelayStatusPublisher, RelayStatusUpdate,
-    avoid_dead_custom_relays, avoid_dead_relays, default_relay_map, last_resort_allowed,
-    last_resort_relay_map, names_only_untrusted_relays, probe_relay, spawn_last_resort,
-    spawn_relay_fallback, trust_own_device_relays, trust_relay_choice, trust_relays_for_attempt,
+    avoid_dead_custom_relays, avoid_dead_relays, default_relay_map, is_chosen_relay,
+    last_resort_allowed, last_resort_relay_map, names_only_untrusted_relays, probe_relay,
+    spawn_last_resort, spawn_relay_fallback, trust_own_device_relays, trust_relay_choice,
+    trust_relays_for_attempt,
 };
 pub use request_work::solve_request_work;
 pub use resources::{

@@ -249,7 +249,7 @@ fn select_current_public_card(
     device: &hub_crypto::DeviceKeyBundle,
 ) -> Result<hub_core::hub_card::HubCard, ManifestRefreshNetworkError> {
     // A published route is not authority by itself: the caller has already derived the COMPLETE current root closure.
-    hub_crypto::verify_hub_card(published, manifest)
+    hub_crypto::check_hub_card(published, manifest)
         .map_err(|_| ManifestRefreshNetworkError::Unauthorized)?;
     let card = &published.unsigned;
     if card.account_id != manifest.id_body.account_id

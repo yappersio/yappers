@@ -18,6 +18,23 @@ impl HubApp {
         only: Option<&BTreeSet<AccountId>>,
     ) -> Result<(usize, usize, usize), AccountBackupImportError> {
         let owner = identity.account_id();
+        // #181: the friends' last known names, shown until their cards arrive. A merge adds
+        // the copy's names to those this device holds: display data only, they never outrank
+        // a card or a request's own name, so a friend the merge leaves alone takes one too.
+        let mut names = match only {
+            Some(_) => self.store().contact_last_known_names(owner)?,
+            None => BTreeMap::new(),
+        };
+        for name in snapshot
+            .ext
+            .contact_names
+            .as_ref()
+            .map_or(&[][..], |names| names.as_slice())
+        {
+            names.insert(name.account_id, name.display_name.as_str().to_owned());
+        }
+        self.store()
+            .replace_contact_last_known_names(owner, &names)?;
         let mut counts = (0, 0, 0);
         for contact in snapshot.contacts.as_slice() {
             // A merge touches only the friends it brings back: a friend this device holds a

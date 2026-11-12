@@ -5,7 +5,6 @@ use hub_core::{
     friend_code::FriendCode,
     friend_invite::{FriendInvite, FriendInviteError},
     ids::FriendRequestId,
-    request_work::RequestWork,
 };
 use hub_crypto::DeviceKeyBundle;
 
@@ -103,7 +102,7 @@ impl AccountNetworkSupervisor {
         &mut self,
         invite: FriendInvite,
         display_name: FriendDisplayName,
-        work: Option<RequestWork>,
+        work: Option<crate::FriendRequestWork>,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let (app, identity, endpoint, device) = self.friend_operation_parts()?;

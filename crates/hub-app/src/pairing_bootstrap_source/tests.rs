@@ -205,7 +205,7 @@ fn current_card(
             ),
         })
         .unwrap();
-    let verified = verify_hub_card(&card, manifest).unwrap();
+    let verified = verify_hub_card(&card, &hub_crypto::TestValidatedManifest(manifest)).unwrap();
     (validated, verified)
 }
 

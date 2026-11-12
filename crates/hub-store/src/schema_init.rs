@@ -9,7 +9,8 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
-pub const CURRENT_SCHEMA_VERSION: u64 = 135;
+/// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
+pub const CURRENT_SCHEMA_VERSION: u64 = 136;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
@@ -63,6 +64,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::REPLAY_ORDER)?;
     write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
     write.open_table(schema::ACCOUNT_BACKUP_FRIENDS)?;
+    write.open_table(schema::CONTACT_LAST_KNOWN_NAMES)?;
     write.open_table(schema::BACKUP_TRUST_RECORDS)?;
     write.open_table(schema::BACKUP_HELD_COPIES)?;
     write.open_table(schema::BACKUP_HELD_META)?;
@@ -183,6 +185,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
+    write.open_table(schema::ROOM_SCOPED_JOIN_REFUSALS)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;

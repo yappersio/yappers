@@ -6548,6 +6548,81 @@ async fn laps_run_out_on_a_partial_peer_and_a_full_peer_later_fills_the_floor() 
     );
 }
 
+/// #9: a peer holding less than the window -- the last 7 days, asked for the last 30 --
+/// serves one page per chain from its own floor, above the window's start, with no
+/// continuation. The window's pass does not end there: the chain stays held from that
+/// floor, the peer is asked nothing more, and the owner's session, connecting later, gets
+/// a round from the window's start that fills the chain down to its first operation.
+#[tokio::test(start_paused = true)]
+async fn a_peer_ending_chains_above_the_window_leaves_the_pass_to_another_peer() {
+    let owner = TestAccount::create("window-floor-owner").await;
+    let member = TestAccount::create("window-floor-member").await;
+    let partial = TestAccount::create("window-floor-partial").await;
+    let (room_id, channel_id) = space_written_over_days_after(
+        &owner,
+        &[&member, &partial],
+        &[(1100, LONG_GAP)],
+        &OVER_DAYS,
+    );
+    let chain = seven_day_holder(&owner, &partial, room_id, channel_id);
+    let partial_floor = lane_floor(&partial, &chain).expect("held from day two's anchor");
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last30Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, partial.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let mut pages = 0;
+    while let Some((pull, page)) = next_page(
+        &partial,
+        &member,
+        room_id,
+        &mut reader,
+        &queue,
+        &mut requests,
+    )
+    .await
+    {
+        assert_eq!(pull.since_ms, 0, "thirty days before day 10");
+        assert!(page.next.is_none(), "one page per chain");
+        pages += 1;
+        assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    }
+    assert_eq!(pages, 1, "the peer that ended the chains is asked once");
+    assert_eq!(
+        lane_floor(&member, &chain),
+        Some(partial_floor),
+        "held from above the window"
+    );
+    drop(reader);
+
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let pages = land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    assert!(pages >= 1, "the owner's round served {pages} pages");
+    holds_whole_chain(&member, &chain);
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        Some(hub_store::RoomScopedBackfillCursor {
+            before: None,
+            done: true,
+            full: false,
+        })
+    );
+}
+
 /// Slice D (review finding 4): an interrupted widening leaves a lower
 /// segment starting at the 30-day seed; the mirror's pass then fills from
 /// it up to the floor, merging there, and finishes with the chain held from

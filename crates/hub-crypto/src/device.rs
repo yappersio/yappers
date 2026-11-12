@@ -773,7 +773,7 @@ impl DeviceKeyBundle {
         if let Some(proof_bytes) = &card.unsigned.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| CryptoError::InvalidProtocolBody)?;
-            crate::hub_card::verify_hub_card(
+            crate::hub_card::check_hub_card(
                 &card,
                 &proof
                     .manifest

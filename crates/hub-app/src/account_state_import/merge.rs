@@ -160,6 +160,13 @@ impl HubApp {
                             .iter()
                             .find(|nickname| nickname.account_id == *peer)
                             .map(|nickname| nickname.nickname.as_str().to_owned())
+                    })
+                    .or_else(|| {
+                        let names = snapshot.ext.contact_names.as_ref()?.as_slice();
+                        names
+                            .binary_search_by_key(peer, |name| name.account_id)
+                            .ok()
+                            .map(|index| names[index].display_name.as_str().to_owned())
                     }),
             })
             .collect();

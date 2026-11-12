@@ -1,9 +1,30 @@
 //! Outgoing requests and accepted-contact refresh prepare root-free reply grants.
 //! Existing policies/extensions remain exact; only absent grants use spec defaults.
 use super::*;
-use hub_core::mailbox::grants::{Grant, GrantKind, GrantState};
+use hub_core::mailbox::{
+    grants::{Grant, GrantKind, GrantState},
+    provisioning::Plan,
+};
 use hub_crypto::mailbox::MailboxSecret;
 use hub_store::mailbox::control::{OwnGrantChange, OwnGrantPolicy};
+
+/// US-02: how many contact grants it takes to fill a store's allocation: a new contact grant
+/// gets at most this share of the plan's items and bytes.
+pub(crate) const CONTACT_GRANT_SHARE: u64 = 8;
+/// The most items and bytes a new contact grant ever gets, whatever the plan.
+const CONTACT_GRANT_MAX_ITEMS: u64 = 2_500;
+const CONTACT_GRANT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// US-02: the items and bytes a new contact grant gets in a store under `plan`: an eighth of the
+/// allocation (1,250 items and 2 MiB of the default 10,000 and 16 MiB), so filling it while every
+/// device of the account is offline takes eight or more contacts. A sender past its grant's share
+/// keeps the mail in its outbox until a device fetches; none is lost. `None` when the share does
+/// not fit a grant's fields.
+pub(crate) fn contact_grant_share(plan: &Plan) -> Option<(u16, u32)> {
+    let items = (u64::from(plan.max_items) / CONTACT_GRANT_SHARE).min(CONTACT_GRANT_MAX_ITEMS);
+    let bytes = (plan.max_bytes / CONTACT_GRANT_SHARE).min(CONTACT_GRANT_MAX_BYTES);
+    Some((u16::try_from(items).ok()?, u32::try_from(bytes).ok()?))
+}
 
 /// Prepares durable reply authorization for the current own request stores.
 /// Only an explicit request action may reactivate a revoked grant.
@@ -80,12 +101,11 @@ pub fn prepare_reply_grants(
                 call_wakes_per_hour: grant.call_wakes_per_hour,
             }
         } else {
-            let plan = roster.plan.decode()?;
+            let (max_items, max_bytes) =
+                contact_grant_share(&roster.plan.decode()?).ok_or(TicketIssueError::Bound)?;
             OwnGrantPolicy {
-                max_items: u16::try_from(plan.max_items.min(2500))
-                    .map_err(|_| TicketIssueError::Bound)?,
-                max_bytes: u32::try_from(plan.max_bytes.min(4 * 1024 * 1024))
-                    .map_err(|_| TicketIssueError::Bound)?,
+                max_items,
+                max_bytes,
                 message_wakes_per_hour: 20,
                 call_wakes_per_hour: 4,
             }

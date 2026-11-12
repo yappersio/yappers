@@ -361,7 +361,8 @@ fn every_open_error_maps_to_a_startup_failure() {
 }
 
 #[test]
-fn startup_failure_codes_are_stable_and_only_refused_stores_offer_a_fresh_start() {
+fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_offer_a_fresh_start()
+ {
     let failures = [
         (
             DesktopStartupFailure::SchemaResetRequired,
@@ -378,7 +379,7 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_offer_a_fresh_start(
         (
             DesktopStartupFailure::PairingJournal,
             "pairing_journal_failed",
-            false,
+            true,
         ),
         (DesktopStartupFailure::StoreOpen, "store_open_failed", true),
     ];
@@ -4504,6 +4505,7 @@ fn recovery_snapshot_serializes_frontend_contract() {
             phase: "pending",
             reason: Some("mailbox_unavailable"),
             retrying: false,
+            start_empty: true,
             binding: AccountRestoreBindingSnapshot {
                 account_id: "1".repeat(64),
                 local_device_id: "2".repeat(64),
@@ -4536,6 +4538,7 @@ fn recovery_snapshot_serializes_frontend_contract() {
     assert_eq!(value["restoreStatus"]["phase"], "pending");
     assert_eq!(value["restoreStatus"]["reason"], "mailbox_unavailable");
     assert_eq!(value["restoreStatus"]["retrying"], false);
+    assert_eq!(value["restoreStatus"]["startEmpty"], true);
     assert_eq!(
         value["restoreStatus"]["binding"]["accountId"],
         "1".repeat(64)

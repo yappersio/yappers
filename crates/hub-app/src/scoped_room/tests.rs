@@ -2434,6 +2434,224 @@ async fn stale_author_is_asked_again_on_every_anti_entropy_round() {
     assert_eq!(relay.attempts.get(&owner_account), Some(&1));
 }
 
+/// #6: `operation` claimed for `count` invented authors, as anyone may: each
+/// recomputes its id, so it passes the integrity check, and waits on an
+/// authority no peer will ever bring.
+fn junk_authored(
+    signer: &TestAccount,
+    operation: &SignedRoomScopedOperation,
+    count: usize,
+) -> Vec<SignedRoomScopedOperation> {
+    (0..count)
+        .map(|index| {
+            let mut id_body = operation.unsigned.id_body.clone();
+            let mut author = [0xA0; 32];
+            author[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            id_body.author_account_id = AccountId::from_bytes(author);
+            signer
+                .device()
+                .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                    version: WireVersion::new(),
+                    operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+                    id_body,
+                })
+                .unwrap()
+        })
+        .collect()
+}
+
+/// #6: a member pushing a full buffer of operations under invented authors
+/// takes at most its share of the room's pending buffer, never pushes out an
+/// operation another peer brought, and never pauses the room's topic pulls,
+/// which only verified entries hold back.
+#[test]
+fn junk_authors_from_one_peer_neither_evict_another_peers_operation_nor_pause_pulls() {
+    let owner = TestAccount::create("b6-junk-owner");
+    let importer = TestAccount::create("b6-junk-importer");
+    let honest_peer = AccountId::from_bytes([0x11; 32]);
+    let junk_peer = AccountId::from_bytes([0x22; 32]);
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room_id, "Renamed", 2_000)
+        .unwrap();
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let (genesis, rename): (Vec<_>, Vec<_>) =
+        space_ops(&owner.app, room_id)
+            .into_iter()
+            .partition(|operation| {
+                matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::SpaceCreated(_))
+                )
+            });
+    let rooms = importer.app.scoped_rooms();
+    // A real operation, verified, waiting on the genesis the honest peer has not sent yet.
+    let report = rooms
+        .admit_batch_from_peer(room_id, rename.clone(), Vec::new(), honest_peer)
+        .unwrap();
+    assert_eq!(report.pending.len(), 1, "{report:?}");
+    let real = rename[0].unsigned.operation_id;
+
+    let junk = junk_authored(&owner, &genesis[0], registry::MAX_PENDING_IMPORT_OPERATIONS);
+    let report = rooms
+        .admit_batch_from_peer(room_id, junk, Vec::new(), junk_peer)
+        .unwrap();
+    let full = report
+        .rejected
+        .iter()
+        .filter(|rejection| {
+            rejection.reason == admission::ScopedAdmissionRejectReason::PendingBufferFull
+        })
+        .count();
+    assert_eq!(
+        full,
+        registry::MAX_PENDING_IMPORT_OPERATIONS - registry::MAX_PENDING_PER_ORIGIN,
+        "the junk peer keeps only its share"
+    );
+    let (held_real, held_junk) =
+        importer
+            .app
+            .scoped_room_runtime
+            .update_pending(room_id, |entries| {
+                (
+                    entries
+                        .iter()
+                        .any(|entry| entry.operation.unsigned.operation_id == real),
+                    entries
+                        .iter()
+                        .filter(|entry| entry.origin == Some(junk_peer))
+                        .count(),
+                )
+            });
+    assert!(held_real, "the honest peer's operation is never pushed out");
+    assert_eq!(held_junk, registry::MAX_PENDING_PER_ORIGIN);
+    assert_eq!(
+        sync::pending_room(&importer.app, room_id),
+        registry::MAX_PENDING_IMPORT_OPERATIONS - 1,
+        "only the verified operation holds the pulls back"
+    );
+
+    // The genesis arrives: the real operation admits.
+    let report = rooms
+        .admit_batch_from_peer(room_id, genesis, Vec::new(), honest_peer)
+        .unwrap();
+    assert!(report.admitted.contains(&real), "{report:?}");
+}
+
+/// #6: an operation under an author whose authority never arrives waits as
+/// one under a stale manifest does, and is dropped once both bounds passed;
+/// offered again while the authority is still unknown, it is dropped at once.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_author_operation_expires_like_a_stale_one() {
+    let owner = TestAccount::create("b6-unknown-owner");
+    let importer = TestAccount::create("b6-unknown-importer");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let genesis = space_ops(&owner.app, room_id)
+        .into_iter()
+        .next()
+        .expect("space genesis operation exists");
+    let junk = junk_authored(&owner, &genesis, 1).remove(0);
+    let author = junk.unsigned.id_body.author_account_id;
+    let rooms = importer.app.scoped_rooms();
+    let report = rooms
+        .admit_batch(room_id, vec![junk.clone()], Vec::new())
+        .unwrap();
+    assert!(
+        matches!(
+            report.pending.as_slice(),
+            [admission::ScopedAdmissionPending {
+                reason: admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority { .. },
+                ..
+            }]
+        ),
+        "{report:?}"
+    );
+    for _ in 1..admission::SCOPED_STALE_AUTHORITY_ATTEMPTS {
+        assert_eq!(
+            rooms.stale_authority_round(room_id).unwrap(),
+            BTreeSet::from([author]),
+            "kept, and its author asked for, before the wait passed"
+        );
+    }
+    tokio::time::advance(admission::SCOPED_STALE_AUTHORITY_WAIT).await;
+    let report = rooms.admit_batch(room_id, Vec::new(), Vec::new()).unwrap();
+    let expired = vec![admission::ScopedAdmissionRejection {
+        operation_id: junk.unsigned.operation_id,
+        reason: admission::ScopedAdmissionRejectReason::StaleAuthorityExpired {
+            account_id: author,
+        },
+    }];
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.rejected, expired);
+    assert!(rooms.stale_authority_round(room_id).unwrap().is_empty());
+
+    let report = rooms.admit_batch(room_id, vec![junk], Vec::new()).unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.rejected, expired);
+}
+
+/// #6: the authors the pending buffer waits on take this session's few
+/// request slots in turns, a member of the room first: ids no member holds
+/// never keep it waiting, and each of them is asked in its turn.
+#[test]
+fn a_member_author_is_never_starved_by_invented_ones() {
+    let owner = TestAccount::create("b6-turns-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let slots = hub_core::limits::ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION;
+    let member = owner.account_id();
+    let invented: Vec<AccountId> = (0..2 * (slots - 1))
+        .map(|index| AccountId::from_bytes([u8::try_from(index + 1).unwrap(); 32]))
+        .filter(|account| *account != member)
+        .collect();
+    assert_eq!(invented.len(), 2 * (slots - 1));
+    let mut accounts = invented.clone();
+    accounts.push(member);
+    let (queue, _frames) = sync::WriterQueue::new_for_test();
+    let mut relay = sync::AuthorityRelayState::default();
+    sync::request_authorities(&owner.app, room_id, &queue, accounts.clone(), &mut relay).unwrap();
+    assert!(
+        relay.requests.contains_key(&member),
+        "the member goes first"
+    );
+    assert_eq!(relay.requests.len(), slots);
+    let first: BTreeSet<AccountId> = relay.requests.keys().copied().collect();
+
+    // The next round, once the slots freed, asks the ones not asked yet.
+    relay.requests.clear();
+    sync::request_authorities(&owner.app, room_id, &queue, accounts, &mut relay).unwrap();
+    assert!(relay.requests.contains_key(&member));
+    let second: BTreeSet<AccountId> = relay.requests.keys().copied().collect();
+    let asked: BTreeSet<AccountId> = first
+        .union(&second)
+        .copied()
+        .filter(|account| *account != member)
+        .collect();
+    assert_eq!(asked.len(), invented.len(), "the invented ones take turns");
+}
+
 #[test]
 fn missing_previous_is_pending_then_admitted() {
     let owner = TestAccount::create("s10-owner-4");

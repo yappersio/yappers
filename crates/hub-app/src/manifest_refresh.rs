@@ -133,7 +133,7 @@ impl HubApp {
         for page in pages {
             hub_crypto::verify_manifest_refresh_page_signature(responder.signing_public_key, page)?;
         }
-        let verified_card = hub_crypto::verify_hub_card(&assembled.route_card, target.manifest())?;
+        let verified_card = hub_crypto::verify_hub_card(&assembled.route_card, &target)?;
         let mut catalog = ManifestCatalog::new();
         catalog.validate_and_insert(target.manifest(), &assembled.envelopes)?;
         let validated_manifest = catalog
@@ -291,7 +291,7 @@ impl HubApp {
         for page in pages {
             hub_crypto::verify_manifest_refresh_page_signature(responder.signing_public_key, page)?;
         }
-        hub_crypto::verify_hub_card(&assembled.route_card, target.manifest())?;
+        hub_crypto::check_hub_card(&assembled.route_card, target.manifest())?;
         let route_card = &assembled.route_card.unsigned;
         let advertised_route = route_card
             .route

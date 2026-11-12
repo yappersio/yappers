@@ -30,7 +30,7 @@ use hub_core::{
 
 use super::{
     FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait, checkpoint,
-    cuts::{Cuts, Precedence, named_precedence, ownership_of, races_handover},
+    cuts::{Cuts, Precedence, named_precedence, ownership_of},
     graph::{Derived, Graph, Node, NodeId, Presence, Watch},
     member_count::{
         EndedIncarnations, Incarnation, MemberBranch, MemberFrontierView, MemberSummary,
@@ -1578,19 +1578,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether `node`, a denial, faces `account` as the Space's owner (plan
-    /// slice S38), judged against the ownership chain: `account` owns the
-    /// latest link the denial had seen, or a later one whose frontier does
-    /// not hold the denial and whose handover the denial does not race (see
-    /// [`races_handover`]) -- a denial from a chain that never saw a
-    /// transfer to its subject meets the new owner all the same, while one a
-    /// later transfer had seen was judged by that transfer. A denial racing
-    /// the handover races the incarnation it rests on as it races any join
-    /// (see [`Ctx::join_standing`]) and cuts the transfer instead; judging it
-    /// by that transfer would let the transfer keep alive the very
-    /// incarnation it rests on, a cycle two devices may settle apart. Any
-    /// other denial is kept from that incarnation instead (see
-    /// [`Ctx::handover_shields`]), so neither a later-signed denial nor one
-    /// by the transfer's own author, the ex-owner, voids a handover.
+    /// slice S38, ADR 0055 owner decision 91), judged against the ownership
+    /// chain: `account` owns the latest link the denial had seen, or a later
+    /// one whose frontier does not hold the denial -- a denial from a chain
+    /// that never saw a transfer to its subject meets the new owner all the
+    /// same, while one a later transfer had seen was judged by that
+    /// transfer. No denial races a handover: by causal facts a lagging or
+    /// backdated denial is one concurrent with it, so none voids a transfer
+    /// it had not seen (security hunt 2026-11-12, #2), and the transfer keeps
+    /// the incarnation it rests on from it (see [`Ctx::handover_shields`]).
     fn owner_facing(&self, node: NodeId, account: AccountId) -> bool {
         let chain = self.ownership_chain();
         let seen = chain
@@ -1605,15 +1601,8 @@ impl<'a> Ctx<'a> {
             .enumerate()
             .skip(seen)
             .take_while(|(index, link)| *index == seen || !self.frontier_contains(**link, node))
-            .any(|(index, link)| {
-                ownership_of(self.graph, *link).is_some_and(|(owner, membership)| {
-                    // The incarnation's arrival changes whether the
-                    // denial races the handover.
-                    owner == account
-                        && (index == seen
-                            || (self.lookup(membership).is_some()
-                                && !races_handover(self.graph, node, *link)))
-                })
+            .any(|(_, link)| {
+                ownership_of(self.graph, *link).is_some_and(|(owner, _)| owner == account)
             })
     }
 
@@ -1723,14 +1712,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether the valid denial `denial` ends `incarnation`: a kick or leave
-    /// naming it, or a ban whose causal past holds it while no denial there
-    /// ended it (today's `ban_ended_incarnations`).
+    /// naming it or concurrent with it (see [`Ctx::concurrent_join`]), or a
+    /// ban whose causal past holds it while no denial there ended it (today's
+    /// `ban_ended_incarnations`).
     fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
         let Action::Denial(action) = &self.record(denial).action else {
             return false;
         };
         if let Some(membership) = action.grant_operation_id {
-            return membership == self.record(incarnation).id();
+            return membership == self.record(incarnation).id()
+                || self.concurrent_join(denial, action.subject_account_id, incarnation);
         }
         if !self.frontier_contains(denial, incarnation) {
             return false;
@@ -1743,6 +1734,17 @@ impl<'a> Ctx<'a> {
                     && self.frontier_contains(denial, other)
                     && self.ends(other, incarnation)
             })
+    }
+
+    /// Whether `denial` of `account` and `incarnation` of it had seen neither
+    /// the other: the denial's frontier does not hold the incarnation, nor
+    /// the incarnation's clock the denial. A kick or leave takes such an
+    /// incarnation from then on, as a ban does (security hunt 2026-11-12,
+    /// #2): a concurrent rejoin never outlives it, and the join itself keeps
+    /// its effect (see [`Ctx::join_standing`]).
+    fn concurrent_join(&self, denial: NodeId, account: AccountId, incarnation: NodeId) -> bool {
+        !self.frontier_contains(denial, incarnation)
+            && !self.dominates(incarnation, SubjectId::Member(account), denial)
     }
 
     /// Whether a valid unban lifts the ban `ban` of `account`.
@@ -1772,9 +1774,10 @@ impl<'a> Ctx<'a> {
     }
 
     /// Every valid denial taking `incarnation` of `account`, as judgments
-    /// read it: a kick or leave naming it, and a ban the incarnation was not
-    /// founded after (today's `membership_at`: a join after a ban stands only
-    /// as a later incarnation, which that ban then does not take).
+    /// read it: a kick or leave naming it or concurrent with it (see
+    /// [`Ctx::concurrent_join`]), and a ban the incarnation was not founded
+    /// after (today's `membership_at`: a join after a ban stands only as a
+    /// later incarnation, which that ban then does not take).
     ///
     /// This depends on no denial's verdict but each taker's own. Taking a
     /// ban only while no kick ended the incarnation, or only while no unban
@@ -1788,7 +1791,10 @@ impl<'a> Ctx<'a> {
             .into_iter()
             .filter(|denial| match &self.record(*denial).action {
                 Action::Denial(action) => match action.grant_operation_id {
-                    Some(membership) => membership == incarnation_id,
+                    Some(membership) => {
+                        membership == incarnation_id
+                            || self.concurrent_join(*denial, account, incarnation)
+                    }
                     None => !self.dominates(incarnation, member, *denial),
                 },
                 _ => false,
@@ -3135,7 +3141,21 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::MANAGE_SPACE,
                 Reason::SpaceHistoryPolicyPermissionDenied,
             ),
-            Action::SpaceUpdated(_) => self.require_info(node, Reason::SpaceUpdatePermissionDenied),
+            Action::SpaceUpdated(update) => {
+                // Shape lets an empty name through: it unnames a group. A Space keeps one.
+                let genesis = self.genesis().ok_or_else(unresolved)?;
+                let group = matches!(&self.record(genesis).action,
+                    Action::SpaceCreated(created) if created.genesis.space_kind == hub_core::room_scoped_control::SpaceKind::GROUP);
+                if !group
+                    && update
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| name.as_str().is_empty())
+                {
+                    return Ok(reject(Reason::InvalidPayload));
+                }
+                self.require_info(node, Reason::SpaceUpdatePermissionDenied)
+            }
             Action::SpaceArchived(_) => {
                 if !self.standing(node)?.owner {
                     return Ok(self.not_owner(node, Reason::SpaceArchiveNotOwner));
@@ -3604,9 +3624,13 @@ impl<'a> Ctx<'a> {
 
     /// Whether a join stands against the denials of its account (today's
     /// `join_standing`): one a denial's frontier holds stands and the denial
-    /// ends it; any other stands only through an invite whose read of the
-    /// account's membership had seen each denial, and for a ban an unban of
-    /// it.
+    /// ends it. One that had seen a denial stands only through an invite
+    /// whose read of the account's membership had seen it too, and for a ban
+    /// an unban of it, so no invite from before a kick, ban or leave revives.
+    /// One concurrent with a denial -- neither had seen the other -- stands,
+    /// and the denial takes it from then on (see [`Ctx::takers`]): a denial
+    /// never voids a join after the fact, nor what rests on it (security
+    /// hunt 2026-11-12, #2).
     fn join_standing(&self, node: NodeId, account: AccountId, invite: NodeId) -> Judged<()> {
         let subject = SubjectId::Member(account);
         let (mut stale, mut banned) = (false, false);
@@ -3616,7 +3640,7 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             if !self.dominates(invite, subject, denial) {
-                stale = true;
+                stale |= self.dominates(node, subject, denial);
                 continue;
             }
             if self.is_ban(denial) {
@@ -3644,11 +3668,10 @@ impl<'a> Ctx<'a> {
 
     /// Whether a transfer to `account` under `node`, its acceptance, keeps
     /// `denial` from judging `node` (plan slice S38): a transfer claiming
-    /// the ownership that had not seen the denial, which the denial does not
-    /// race (see [`races_handover`]). Such a denial meets the transfer's new
-    /// owner instead (see [`Ctx::owner_facing`]), so it never voids the
-    /// incarnation the handover rests on -- the two judged apart would let
-    /// either keep the other alive. It reads no verdict.
+    /// the ownership that had not seen the denial. Such a denial meets the
+    /// transfer's new owner instead (see [`Ctx::owner_facing`]), so it never
+    /// voids the incarnation the handover rests on -- the two judged apart
+    /// would let either keep the other alive. It reads no verdict.
     fn handover_shields(&self, node: NodeId, account: AccountId, denial: NodeId) -> bool {
         let node_id = self.record(node).id();
         self.subject(OWNER).iter().any(|transfer| {
@@ -3659,7 +3682,6 @@ impl<'a> Ctx<'a> {
                         && handover.new_owner_membership_operation_id == node_id
             ) && self.claims_ownership(*transfer)
                 && !self.frontier_contains(*transfer, denial)
-                && !races_handover(self.graph, denial, *transfer)
         })
     }
 
@@ -4510,7 +4532,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || standing.owner {
             return Ok(verdict);
         }
-        if self.admin_seen(node, subject) {
+        if self.subject_is_admin(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
@@ -4561,36 +4583,13 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// Whether `account` is an Admin to a record reading its incarnation's
-    /// `ADMIN` subject (today's `admin_seen_at`): the record had seen an
-    /// appointment of it, no removal ending it, and -- for a loss, whose
-    /// frontier tells -- no denial ending that incarnation.
-    fn admin_seen(&self, node: NodeId, account: AccountId) -> bool {
-        let record = self.record(node);
-        record.header.reads.as_slice().iter().any(|read| {
-            let SubjectId::Admin(membership) = SubjectId::of(&read.subject) else {
-                return false;
-            };
-            let subject = SubjectId::Admin(membership);
-            self.effective_of(subject).any(|appointment| {
-                let appointed = matches!(
-                    &self.record(appointment).action,
-                    Action::AdminAppointed(action) if action.subject_account_id == account
-                );
-                if !appointed || !self.dominates(node, subject, appointment) {
-                    return false;
-                }
-                let removed_seen = self
-                    .removals(appointment)
-                    .into_iter()
-                    .any(|removal| self.dominates(node, subject, removal));
-                let ended_seen = self.lookup(membership).is_some_and(|incarnation| {
-                    self.ended_by(account, incarnation)
-                        .into_iter()
-                        .any(|denial| self.frontier_contains(node, denial))
-                });
-                !removed_seen && !ended_seen
-            })
+    /// Whether `account` is an Admin to `node`, a denial or purge acting on
+    /// it: one of its incarnations is, by [`Ctx::role_subject_is_admin`] --
+    /// what the record's clock, frontier or causal past had seen, never an
+    /// optional `ADMIN` read its author may leave out.
+    fn subject_is_admin(&self, node: NodeId, account: AccountId) -> bool {
+        self.incarnations(account).into_iter().any(|incarnation| {
+            self.role_subject_is_admin(node, account, self.record(incarnation).id())
         })
     }
 
@@ -4676,7 +4675,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
-        if self.admin_seen(node, subject) {
+        if self.subject_is_admin(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)

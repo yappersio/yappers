@@ -6,12 +6,12 @@ use crate::{
     mailbox::mailbox_body,
 };
 
-/// Metadata body format replacing the retired fixed mailbox-bearing layout.
-pub const OUTBOX_METADATA_VERSION: u16 = 2;
+/// Metadata body format; 3 adds the queue sequence the pending index orders a route by.
+pub const OUTBOX_METADATA_VERSION: u16 = 3;
 mailbox_body! {
     /// Current house outbox metadata; custody belongs only to ClientSendRow.
     HouseOutboxMetadata, max=256, ext=64, {
-        /// Exact local body discriminator, currently 2; no retired-layout reader.
+        /// Exact local body discriminator, currently 3; no retired-layout reader.
         version: u16,
         /// Open local state: 1 pending, 2 delivered, 3 canceled, 4 expired, 5 dead letter.
         state: u16,
@@ -27,6 +27,9 @@ mailbox_body! {
         active_revision: u32,
         /// Original composition timestamp, in corrected milliseconds.
         created_at_ms: u64,
+        /// The sender allocator's sequence when the delivery was queued; later revisions keep it,
+        /// so a route's pending deliveries leave in the order they were queued.
+        queue_seq: u64,
         /// Number of retained house retry observations.
         attempt_count: u32,
         /// Earliest house retry time, in corrected milliseconds.

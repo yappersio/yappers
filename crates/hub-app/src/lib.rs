@@ -88,6 +88,7 @@ mod dm_typing;
 pub mod downloads;
 #[cfg(test)]
 mod limits_test_support;
+mod live_dm_rate;
 mod lock_settings;
 mod own_devices;
 mod runtime_actor;
@@ -330,7 +331,7 @@ pub use content_resource_policy::{
 pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
-    DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start,
+    DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
@@ -389,8 +390,8 @@ pub use friend_private_decision::{
     FriendUnblockOutcome,
 };
 pub use friend_request_outbound::{
-    FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
-    send_friend_request, solve_friend_request_work,
+    FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, FriendRequestWork,
+    send_friend_accept, send_friend_request, solve_friend_request_work,
 };
 pub use friend_request_policy::{
     FriendRequestSources, FriendRequestSourcesError,
@@ -573,7 +574,7 @@ pub use scoped_room::{
 pub use scoped_room::{ScopedDeviceMessage, ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
-    ScopedJoinPreviewStatus, ScopedJoinPreviewer,
+    ScopedJoinPreviewStatus, ScopedJoinPreviewer, ScopedPreviewDial,
 };
 pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
 pub use scoped_room::{SpaceRelayTrust, canonical_space_relays};
@@ -701,6 +702,8 @@ pub struct HubApp {
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
+    /// Report A: the peer devices a dial just failed to reach, which wait for their mailbox copy.
+    unreachable_devices: delivery_retry::unreachable_devices::UnreachableDevices,
     network_route_changes: network_route_changes::NetworkRouteChanges,
     action_slots: Arc<action_limits::ActionSlots>,
     account_restore: account_restore::AccountRestoreState,
@@ -718,6 +721,9 @@ pub struct HubApp {
     /// Test round 0.0.1 #58: the queue of the worker that asks friends for missing profile
     /// cards ([`profile_card_asks`]).
     profile_card_asks: profile_card_asks::ProfileCardAsks,
+    /// #181: friends' devices this device does not hold yet, for the manifest refresh runtime
+    /// to pull their accounts' authority from ([`manifest_refresh_runtime::ContactDeviceHints`]).
+    contact_device_hints: Arc<manifest_refresh_runtime::ContactDeviceHints>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
@@ -755,6 +761,8 @@ pub struct HubApp {
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
+    /// US-03: per-contact pacing of live DM ingress.
+    live_dm_rate: live_dm_rate::LiveDmRate,
     dm_history_sessions: dm_history::SessionAdmission,
     /// P-SIBLING-MAILBOX-CARRIER: per sibling, how far it holds this device's DM history log, as
     /// live sessions prove; the carrier slots a mailbox copy only to the siblings that lack a row.
@@ -913,6 +921,7 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
+            unreachable_devices: Default::default(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),
             account_restore: account_restore::AccountRestoreState::default(),
@@ -923,6 +932,7 @@ impl HubApp {
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             direct_contacts: Default::default(),
             profile_card_asks: Default::default(),
+            contact_device_hints: Default::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),
@@ -947,6 +957,7 @@ impl HubApp {
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
+            live_dm_rate: live_dm_rate::LiveDmRate::default(),
             dm_history_sessions: dm_history::SessionAdmission::default(),
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),

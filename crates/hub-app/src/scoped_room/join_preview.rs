@@ -40,6 +40,19 @@
 //! The preview carries no icon: the Space avatar is members-only (ADR 0055
 //! owner decision 22), and a preview is answered to a non-member.
 //!
+//! ## Privacy (M-06)
+//!
+//! A link's addresses are its author's to choose, and a card in a message
+//! previews with nobody asking ([`ScopedPreviewDial::Unasked`]). Such a preview
+//! dials only when every direct address the link names is public and every
+//! relay is one the user chose (`hub_net::ScopedDialer::may_dial_unasked`);
+//! otherwise it dials nothing and reads
+//! [`ScopedJoinPreviewStatus::NeedsClick`], so a stranger's message never
+//! makes this device probe its own network or a relay the stranger runs. A
+//! preview the user asked for ([`ScopedPreviewDial::UserAsked`]) dials the
+//! link's public addresses and its relays, never an address that is not
+//! public (`hub_net::without_private_addresses`).
+//!
 //! ## Cost
 //!
 //! The answering side answers one request per connection, within
@@ -175,6 +188,22 @@ pub enum ScopedJoinPreviewStatus {
     /// preview protocol in the handshake (D7, `PeerLacksProtocol`) and needs
     /// to update.
     NeedsUpdate,
+    /// M-06: the link names an address that is not public, or a relay the
+    /// user did not choose, so a preview nobody asked for dialed nothing; the
+    /// user may ask for one ([`ScopedPreviewDial::UserAsked`]).
+    NeedsClick,
+}
+
+/// M-06: whether a preview may dial the device its link names on its own
+/// (see the module doc's "Privacy").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedPreviewDial {
+    /// A card showing a link in a message: dials only a link whose direct
+    /// addresses are all public and whose relays the user chose.
+    Unasked,
+    /// The user asked for the preview: dials the link's public addresses and
+    /// its relays.
+    UserAsked,
 }
 
 /// What a link joins.
@@ -231,23 +260,31 @@ impl ScopedJoinPreviewer {
 
     /// Previews `input` -- an invite link, a join link or a Space code -- as
     /// of `now_ms`: what it joins, as the link's device answers, or why it
-    /// cannot.
-    pub async fn preview(&self, input: &str, now_ms: u64) -> ScopedJoinPreview {
+    /// cannot. `dial` says whether the user asked (M-06).
+    pub async fn preview(
+        &self,
+        input: &str,
+        now_ms: u64,
+        dial: ScopedPreviewDial,
+    ) -> ScopedJoinPreview {
         let network = PreviewNetwork {
             dialer: self.dialer.as_ref(),
             registry: self.registry.as_deref(),
             cache: &self.cache,
+            dial,
         };
         preview_join(&self.app, Some(network), input, now_ms).await
     }
 }
 
 /// What a network preview reaches with: the dialer, the short-code registry
-/// when one is available, and the asking side's cache.
+/// when one is available, the asking side's cache, and whether the user
+/// asked (M-06).
 struct PreviewNetwork<'a> {
     dialer: &'a dyn ScopedDialer,
     registry: Option<&'a dyn ShortCodeRegistry>,
     cache: &'a ScopedJoinPreviewCache,
+    dial: ScopedPreviewDial,
 }
 
 /// A parsed invite or join link.
@@ -408,7 +445,10 @@ fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
     }
 }
 
-/// What the device `link` names answers for it, kept for a while.
+/// What the device `link` names answers for it, kept for a while. M-06: a
+/// preview nobody asked for dials nothing unless the link's addresses allow
+/// it ([`ScopedJoinPreviewStatus::NeedsClick`], kept by nobody), and no
+/// preview dials an address that is not public.
 async fn remote_preview(
     network: &PreviewNetwork<'_>,
     link: &PreviewedLink,
@@ -424,19 +464,32 @@ async fn remote_preview(
         invite_operation_id: link.invite_operation_id(),
     };
     let asked = match link.endpoint_hint().endpoint_addr() {
-        Ok(remote) => {
-            let exchange = request_preview(network.dialer, remote, &request);
-            match tokio::time::timeout(PREVIEW_EXCHANGE_DEADLINE, exchange).await {
-                Ok(Err(PreviewExchangeError::Link(ScopedLinkError::PeerLacksProtocol(
-                    refusal,
-                )))) => {
-                    tracing::debug!(%refusal, "scoped join preview: the link's device needs to update");
-                    Ok(None)
-                }
-                Ok(result) => result.map(Some).map_err(|error| error.to_string()),
-                Err(_elapsed) => Err("timed out".to_owned()),
-            }
+        Ok(remote)
+            if network.dial == ScopedPreviewDial::Unasked
+                && !network.dialer.may_dial_unasked(&remote) =>
+        {
+            return ScopedJoinPreviewStatus::NeedsClick;
         }
+        Ok(remote) => match hub_net::without_private_addresses(remote) {
+            remote if remote.is_empty() => Err("the link names no public address".to_owned()),
+            remote => {
+                let exchange = request_preview(network.dialer, remote, &request);
+                match tokio::time::timeout(PREVIEW_EXCHANGE_DEADLINE, exchange).await {
+                    Ok(Err(PreviewExchangeError::Link(ScopedLinkError::PeerLacksProtocol(
+                        refusal,
+                    )))) => {
+                        tracing::debug!(%refusal, "scoped join preview: the link's device needs to update");
+                        Ok(None)
+                    }
+                    Ok(Err(PreviewExchangeError::Canonical(CanonicalWireError::Unknown(part)))) => {
+                        tracing::debug!(?part, "scoped join preview: newer answer");
+                        Ok(None)
+                    }
+                    Ok(result) => result.map(Some).map_err(|error| error.to_string()),
+                    Err(_elapsed) => Err("timed out".to_owned()),
+                }
+            }
+        },
         Err(error) => Err(error.to_string()),
     };
     let status = match asked {

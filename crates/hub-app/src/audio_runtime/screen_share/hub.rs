@@ -952,6 +952,8 @@ impl ShareHub {
             StreamControl::Progress(progress) => {
                 self.for_viewers(from, |hub| hub.viewer_progress(from, progress));
             }
+            // The link reader never decodes one; nothing to do.
+            StreamControl::Unknown { .. } => {}
         }
     }
 

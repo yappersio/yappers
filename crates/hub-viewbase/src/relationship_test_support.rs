@@ -58,6 +58,16 @@ fn provenance(
     }
 }
 pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestEvent {
+    requested_at(author, peer, marker, u64::from(marker))
+}
+
+/// [`requested`], signed as made at `created_at_ms`.
+pub(crate) fn requested_at(
+    author: AccountId,
+    peer: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+) -> TestEvent {
     let id = RelationshipEventId::from_bytes([marker; 32]);
     TestEvent::Request(AcceptedPairRelationshipEvent {
         event_id: id,
@@ -74,6 +84,7 @@ pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestE
             author,
             ManifestId::from_bytes([marker.wrapping_add(10); 32]),
         ),
+        created_at_ms,
     })
 }
 
@@ -129,12 +140,23 @@ pub(crate) fn removed(
     acceptance: &TestEvent,
     marker: u8,
 ) -> TestEvent {
+    removal_of(author, peer, acceptance, request_id(acceptance), marker)
+}
+
+/// A removal selecting `target` as the acceptance of `request`, whatever `target` is.
+pub(crate) fn removal_of(
+    author: AccountId,
+    peer: AccountId,
+    target: &TestEvent,
+    request: FriendRequestId,
+    marker: u8,
+) -> TestEvent {
     let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
-        request_id: request_id(acceptance),
+        request_id: request,
         peer_account: peer,
-        accepted_event_id: event_id(acceptance),
+        accepted_event_id: event_id(target),
     };
     event(
         author,
@@ -142,7 +164,24 @@ pub(crate) fn removed(
         marker,
         RelationshipEventKind::CONTACT_REMOVED,
         encode_canonical_body(&selected).unwrap(),
-        vec![event_id(acceptance)],
+        vec![event_id(target)],
+    )
+}
+
+/// An event of a kind this build does not know, with an opaque body, citing `parent`.
+pub(crate) fn unknown_kind(
+    author: AccountId,
+    peer: AccountId,
+    parent: &TestEvent,
+    marker: u8,
+) -> TestEvent {
+    event(
+        author,
+        peer,
+        marker,
+        RelationshipEventKind::from_code(9).unwrap(),
+        vec![0xa5; 4],
+        vec![event_id(parent)],
     )
 }
 

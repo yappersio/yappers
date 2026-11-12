@@ -67,7 +67,7 @@ pub(crate) fn prepare_conflicted_removal_in_read(
     {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    hub_crypto::verify_hub_card(card, target_manifest)?;
+    hub_crypto::check_hub_card(card, target_manifest)?;
     let authority = persisted_route_authority(read, target_manifest, governance)?;
     let account_id = card.unsigned.account_id;
     let current = {

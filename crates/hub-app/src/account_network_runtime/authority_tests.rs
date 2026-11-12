@@ -446,7 +446,11 @@ fn cache_card_without_peer_governance(target: &TestAccount, source: &TestAccount
     catalog
         .validate_and_insert(authority.manifest(), &governance.operations)
         .unwrap();
-    let verified = verify_hub_card(card.card(), authority.manifest()).unwrap();
+    let verified = verify_hub_card(
+        card.card(),
+        &hub_crypto::TestValidatedManifest(authority.manifest()),
+    )
+    .unwrap();
     target
         .app
         .store()
@@ -937,7 +941,11 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
     catalog
         .validate_and_insert(current.manifest(), &governance.operations)
         .unwrap();
-    let verified = verify_hub_card(newer.card(), current.manifest()).unwrap();
+    let verified = verify_hub_card(
+        newer.card(),
+        &hub_crypto::TestValidatedManifest(current.manifest()),
+    )
+    .unwrap();
     // Reproduce stores written by the old card-only importer while the observer was offline.
     observer
         .app

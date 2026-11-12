@@ -1265,14 +1265,14 @@ fn prepare_all_friend_grants(
             {
                 continue;
             }
+            let (max_items, max_bytes) =
+                super::tickets::contact_grant_share(&plan).ok_or(InitialSetupError::Binding)?;
             let mut grant = prior.unwrap_or(Grant {
                 id,
                 write_key: [0; 32],
                 revision: 0,
-                max_items: u16::try_from(plan.max_items.min(2500))
-                    .map_err(|_| InitialSetupError::Binding)?,
-                max_bytes: u32::try_from(plan.max_bytes.min(4 * 1024 * 1024))
-                    .map_err(|_| InitialSetupError::Binding)?,
+                max_items,
+                max_bytes,
                 message_wakes_per_hour: 20,
                 call_wakes_per_hour: 4,
                 state: GrantState::REVOKED,

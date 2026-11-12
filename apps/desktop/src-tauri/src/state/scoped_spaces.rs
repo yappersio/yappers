@@ -57,6 +57,9 @@ pub(crate) enum ScopedErrorKind {
     SpaceFull,
     SpaceLimitReached,
     JoinLinksFull,
+    /// US-08: the Space's join-request list on the device the link reached is
+    /// full; the request was not taken, and asking again later may succeed.
+    JoinRequestsFull,
     ActionChanged,
     NetworkUnavailable,
     StorageUnavailable,
@@ -136,6 +139,7 @@ impl ScopedErrorKind {
             Self::SpaceFull => "scoped_space_full",
             Self::SpaceLimitReached => "scoped_space_limit_reached",
             Self::JoinLinksFull => "scoped_join_links_full",
+            Self::JoinRequestsFull => "scoped_join_requests_full",
             Self::ActionChanged => "scoped_action_changed",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
@@ -297,6 +301,14 @@ pub struct ScopedDeleteMessageResponse {
 pub struct ScopedMarkChannelReadResponse {
     space_id: String,
     channel_id: String,
+}
+
+/// #217: the channels a Space-wide mark-read marked; each reads zero unread now.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMarkSpaceReadResponse {
+    space_id: String,
+    channel_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1782,6 +1794,29 @@ impl DesktopState {
         Ok(ScopedMarkChannelReadResponse {
             space_id: encode_id(room_id.as_bytes()),
             channel_id: encode_id(channel_id.as_bytes()),
+        })
+    }
+
+    /// #217: "Mark all as read" for a Space: every accessible channel through its newest
+    /// held message, in one local write. Local and unsigned, like a channel read.
+    pub async fn scoped_mark_space_read(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedMarkSpaceReadResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let reads = self
+            .app
+            .scoped_rooms()
+            .mark_space_read(room_id)
+            .map_err(map_scoped_read_marker_error)?;
+        Ok(ScopedMarkSpaceReadResponse {
+            space_id: encode_id(room_id.as_bytes()),
+            channel_ids: reads
+                .into_iter()
+                .map(|(channel_id, _)| encode_id(channel_id.as_bytes()))
+                .collect(),
         })
     }
 

@@ -90,7 +90,7 @@ pub(crate) fn build(
             ..unsigned
         })?,
     };
-    hub_crypto::verify_hub_card(&card, manifest)?;
+    hub_crypto::check_hub_card(&card, manifest)?;
     Ok(card)
 }
 /// Existing inline proof budget: larger closures use bounded public governance pages.

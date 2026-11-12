@@ -8,7 +8,10 @@ use hub_core::{
     bounded::BoundedVec,
     codec::encode_canonical_body,
     mailbox::{
-        frame_decode::PayloadStatus, ids::StoreId, inbox::Pending, ops::FrameKind,
+        frame_decode::PayloadStatus,
+        ids::StoreId,
+        inbox::{Pending, PendingEntry},
+        ops::FrameKind,
         replies::PendingReply,
     },
 };
@@ -47,6 +50,16 @@ impl Turn {
         let issue = FetchIssue { store, kind };
         if !self.report.issues.contains(&issue) {
             self.report.issues.push(issue);
+        }
+    }
+    /// Keeps the earliest transient retry hint seen during this turn.
+    pub(super) fn retry_after(&mut self, error: &FetchError) {
+        if let Some(delay) = error.network_retry_after_ms() {
+            self.report.network_retry_after_ms = Some(
+                self.report
+                    .network_retry_after_ms
+                    .map_or(delay, |old| old.min(delay)),
+            );
         }
     }
 }
@@ -123,13 +136,7 @@ pub(super) async fn run<T: FetchTransport, R: FetchReceiver>(
                     return Ok(());
                 }
                 Err(error) => {
-                    if let Some(delay) = error.network_retry_after_ms() {
-                        turn.report.network_retry_after_ms = Some(
-                            turn.report
-                                .network_retry_after_ms
-                                .map_or(delay, |old| old.min(delay)),
-                        );
-                    }
+                    turn.retry_after(&error);
                     turn.issue(
                         store,
                         if matches!(error, FetchError::Client(_) | FetchError::Deadline) {
@@ -201,20 +208,43 @@ async fn visit<T: FetchTransport, R: FetchReceiver>(
         return Err(FetchError::Protocol);
     }
     let mut ids = Vec::with_capacity(page.items.len());
+    let mut unknown = Vec::new();
     for item in page.items.as_slice() {
-        let item = item.decode()?;
-        if item.seq <= after_seq || item.seq > page.next_after {
+        let (seq, id, part) = PendingEntry::inspect(item)?;
+        if seq <= after_seq || seq > page.next_after {
             return Err(FetchError::Protocol);
         }
-        let id = item.header.decode()?.copy_id;
         if !turn.budget.see(store, id) {
             return Err(FetchError::Protocol);
         }
-        ids.push(id);
+        if part.is_some() {
+            unknown.push(id);
+        } else {
+            ids.push(id);
+        }
     }
     ids.sort_unstable();
     ids.dedup();
+    let evidence = if unknown.is_empty() {
+        Vec::new()
+    } else {
+        encode_canonical_body(&raw.frame)?
+    };
     drop(response);
+    // A newer store's entry is parked against its own copy; the page continues.
+    // Parking is idempotent per copy and bounded by the fetch-evidence pool.
+    for id in unknown {
+        match receiver
+            .retain_unknown(store, Some(id), evidence.clone(), lease.clone())
+            .await
+        {
+            Ok(()) => turn.issue(store, FetchIssueKind::Unsupported),
+            Err(hub_store::mailbox::MailboxError::Capacity(_)) => {
+                turn.issue(store, FetchIssueKind::Capacity);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     let mut plan = receiver.plan(store, ids.clone(), lease.clone()).await?;
     plan.missing.sort_unstable();
     if plan.missing.len() > ids.len()

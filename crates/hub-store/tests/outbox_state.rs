@@ -358,13 +358,16 @@ fn peer_due_query_applies_limit_after_peer_filter() {
         store.outbox().pending_due(u64::MAX, 1).unwrap(),
         vec![first]
     );
+    // Schema 136: the index orders by route, then queue order, so the target route's delivery
+    // comes before the other sender's; the first delivery (before both) is filtered out first.
     assert_eq!(
         store
             .outbox()
             .pending_due_for_peer(u64::MAX, target_peer, 1)
             .unwrap(),
-        vec![other]
+        vec![target.clone()]
     );
+    assert_ne!(other, target);
     assert_eq!(
         store
             .outbox()
@@ -372,6 +375,79 @@ fn peer_due_query_applies_limit_after_peer_filter() {
             .unwrap(),
         vec![target]
     );
+}
+
+/// Report A (2026-11-12): a burst queued with random delivery ids leaves in the order it was
+/// queued, through retries and a restart, page by page.
+#[test]
+fn route_due_deliveries_come_back_in_queue_order_whatever_their_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    // Each delivery id sorts before the one queued before it.
+    let queued = [0xf0_u8, 0x10, 0xc0, 0x05, 0x80]
+        .into_iter()
+        .map(|id_byte| {
+            store
+                .outbox()
+                .enqueue_new(
+                    sender(),
+                    recipient(),
+                    &mut TwoFillEntropy::new(id_byte, 7),
+                    build_envelope,
+                )
+                .unwrap()
+                .envelope
+                .delivery_id
+        })
+        .collect::<Vec<_>>();
+    let route_order = |store: &Store| {
+        store
+            .outbox()
+            .pending_due_for_route(u64::MAX, sender().account_id, recipient(), 100)
+            .unwrap()
+            .into_iter()
+            .map(|delivery| delivery.envelope.delivery_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(route_order(&store), queued);
+    // A retry rewrites the delivery's index row but not its place in the queue.
+    store
+        .outbox()
+        .record_attempt(queued[0], 2_000, 2_001)
+        .unwrap();
+    assert_eq!(route_order(&store), queued);
+    assert_eq!(
+        store
+            .outbox()
+            .pending_due_for_route(2_000, sender().account_id, recipient(), 2)
+            .unwrap()
+            .into_iter()
+            .map(|delivery| delivery.envelope.delivery_id)
+            .collect::<Vec<_>>(),
+        queued[1..3],
+        "a delivery waiting out its backoff is skipped, the rest keep their order"
+    );
+    store.outbox().audit(sender()).unwrap();
+    drop(store);
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(route_order(&store), queued);
+    let mut paged = Vec::new();
+    let mut after = None;
+    loop {
+        let (page, next) = store
+            .outbox()
+            .pending_route_page(sender().account_id, recipient(), after, 2)
+            .unwrap();
+        paged.extend(
+            page.into_iter()
+                .map(|delivery| delivery.envelope.delivery_id),
+        );
+        if next.is_none() {
+            break;
+        }
+        after = next;
+    }
+    assert_eq!(paged, queued);
 }
 
 #[test]

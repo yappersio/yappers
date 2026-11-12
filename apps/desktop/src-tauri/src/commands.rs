@@ -182,6 +182,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::CodeTargetChanged => "code_target_changed",
             DesktopStateError::SpaceCodesFull => "space_codes_full",
             DesktopStateError::MemberFriendCodeUnavailable => "member_friend_code_unavailable",
+            DesktopStateError::MemberUnreachable => "member_unreachable",
+            DesktopStateError::MemberInviteTimedOut => "member_invite_timeout",
+            DesktopStateError::MemberRefusesFriendRequests => "member_friend_requests_refused",
+            DesktopStateError::MemberInviteBusy => "member_invite_busy",
             DesktopStateError::FriendRequestOnProbation => "friend_request_on_probation",
             DesktopStateError::FriendRequestSettingUnavailable => {
                 "friend_request_setting_unavailable"
@@ -894,6 +898,18 @@ pub fn abandon_account_restore(
         crate::spawn_network_start(app);
         Ok(snapshot)
     })
+}
+
+/// #179 "Start empty": enter the restored account as soon as its device is authorized on a
+/// verified history, with empty local data; a device or a trusted friend's copy syncs in later.
+#[tauri::command]
+pub fn start_account_restore_empty(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let snapshot = state.start_account_restore_empty()?;
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -1693,7 +1709,9 @@ pub struct DeviceTargetInput {
     device_generation: u32,
 }
 
-/// #34: "Remove selected" in the restore step: one root unlock for all of them.
+/// #34: "Remove selected" in the restore step: one root unlock for all of them. #180: returns
+/// once the signed removals are durable here (or, when friends must re-sync first, at once with
+/// them pending); the network part runs in the background and the device list shows it.
 #[tauri::command]
 pub async fn remove_devices(
     devices: Vec<DeviceTargetInput>,
@@ -1706,8 +1724,14 @@ pub async fn remove_devices(
         .collect();
     let result = state.remove_devices(targets).await;
     match result {
-        Ok(response) => {
+        Ok((response, follow_up)) => {
             emit_revision(&app, response.revision());
+            let background = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = background.state::<DesktopState>();
+                let revision = state.finish_device_removal(follow_up).await;
+                emit_revision(&background, revision);
+            });
             Ok(response)
         }
         Err(error) => {
@@ -2333,6 +2357,7 @@ mod tests {
             ScopedErrorKind::SendPaced.code(),
             ScopedErrorKind::NewcomerProbation.code(),
             ScopedErrorKind::MirrorNotPermitted.code(),
+            ScopedErrorKind::JoinRequestsFull.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

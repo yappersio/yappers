@@ -471,6 +471,102 @@ async fn a_begun_wipe_destroys_the_keys_at_once_and_the_next_start_finishes_it()
     );
 }
 
+#[test]
+fn only_our_own_moved_aside_names_are_recognized() {
+    let name = std::ffi::OsStr::new("yappers");
+    for accepted in [
+        "yappers.moved-20261006-141320",
+        "yappers.moved-20261006-141320-2",
+        "yappers.moved-1791234567",
+        "yappers.moved-1791234567-3",
+    ] {
+        assert!(is_moved_aside_name(name, accepted.as_ref()), "{accepted}");
+    }
+    for refused in [
+        "yappers",
+        "yappers.moved-",
+        "yappers.moved-x",
+        "yappers.moved-2026-",
+        "yappers.moved-1-2-3-4",
+        "yappers.moved-1/../x",
+        "yappers2.moved-20261006-141320",
+        "other.moved-20261006-141320",
+        "yappers.moved-20261006-141320.bak",
+        "Yappers.moved-1",
+    ] {
+        assert!(!is_moved_aside_name(name, refused.as_ref()), "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn the_wipe_destroys_moved_aside_folders_and_nothing_else_beside_the_data_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("yappers");
+    // A Start fresh moved an account aside; its root vault still holds the recovery words.
+    let moved = root.path().join("yappers.moved-20261006-141320-2");
+    drop(password_account(&moved, "old password"));
+    assert!(moved.join("vault").exists());
+    let mobile_moved = root.path().join("yappers.moved-1791234567");
+    fs::create_dir_all(&mobile_moved).unwrap();
+    fs::write(mobile_moved.join("history"), b"plain").unwrap();
+    // Not ours: a look-alike name, a file with our pattern, and another app's folder.
+    let other = root.path().join("yappers.moved-backup");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(root.path().join("yappers.moved-5"), b"a file").unwrap();
+    let unrelated = root.path().join("notes.moved-20261006-141320");
+    fs::create_dir_all(&unrelated).unwrap();
+
+    let app = password_account(&data_dir, "app password");
+    app.unlock_app_password(password("app password"), T0)
+        .await
+        .unwrap();
+    app.begin_deadhand_wipe().await.unwrap();
+    // The keys go first, the moved-aside ones too.
+    assert!(!moved.join("vault").exists());
+    drop(app);
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(entries(&data_dir).is_empty());
+    assert_eq!(
+        entries(root.path()),
+        [
+            "notes.moved-20261006-141320",
+            "yappers",
+            "yappers.moved-5",
+            "yappers.moved-backup",
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn the_wipe_never_follows_a_junction_with_a_moved_aside_name() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("yappers");
+    fs::create_dir_all(&data_dir).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), b"keep").unwrap();
+    let junction = root.path().join("yappers.moved-1791234567");
+    let created = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(outside.path())
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    write_wipe_marker(&data_dir).unwrap();
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(outside.path().join("keep").exists());
+    fs::remove_dir(&junction).unwrap();
+}
+
 #[tokio::test]
 async fn a_wipe_cut_short_right_after_its_marker_is_finished_at_the_next_start() {
     let directory = tempfile::tempdir().unwrap();

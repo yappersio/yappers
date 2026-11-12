@@ -777,7 +777,11 @@ export function spaceHandlers(context) {
     },
     scoped_pending_join_requests(args) {
       const space = context.memberSpace(args.spaceId);
-      return { requests: space.joinRequests.map((request) => ({ ...request })) };
+      return {
+        requests: space.joinRequests.map((request) => ({ ...request })),
+        refusedCount: 0,
+        lastRefusedAtMs: null,
+      };
     },
     scoped_approve_join_request(args) {
       const space = context.memberSpace(args.spaceId);

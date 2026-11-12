@@ -247,6 +247,8 @@ impl AccountOperationPayload {
             decode_canonical_body::<crate::sibling_wake::SiblingWakeState>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::DEVICE_FEATURES {
             decode_canonical_body::<DeviceFeatures>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::RING_HOLDS {
+            decode_canonical_body::<crate::ring_holds::RingHolds>(bytes).map(|_| ())
         } else {
             return Err(CanonicalShapeError::unknown(self.operation_kind.code()));
         };

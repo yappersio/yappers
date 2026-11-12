@@ -21,7 +21,8 @@ use hub_net::short_code_registry::ShortCodeRegistry;
 use crate::{
     AccountFriendControlError, AccountNetworkSupervisor, AccountNetworkSupervisorError, HubApp,
     ResolvedShortCode, ScopedRoomError, ShortCodeUseError, SpaceShortCode,
-    scoped_room::ScopedRoomSessionClient, short_codes::FriendCodeForm,
+    scoped_room::{ScopedMemberInviteError, ScopedRoomSessionClient},
+    short_codes::FriendCodeForm,
 };
 
 impl AccountNetworkSupervisor {
@@ -299,9 +300,15 @@ impl AccountShortCodeClient {
     /// (R-FRIEND-1; `crate::scoped_room`'s member profiles, "The friend
     /// invite"), dialing the member once when no session is live, for a
     /// friend request the receiver counts as one from a Space it shares.
-    /// Refused [`AccountShortCodeError::MemberHasNoFriendCode`] when no
-    /// session reaches the member, its device refuses or does not answer in
-    /// time, or what it answers is no friend invite naming that account, and
+    /// Each way it can fail is its own error, so the person hears the real
+    /// cause: [`AccountShortCodeError::MemberUnreachable`] when no session
+    /// reaches the member in time or it ends before answering,
+    /// [`AccountShortCodeError::MemberInviteTimedOut`] when the member's
+    /// device does not answer in time,
+    /// [`AccountShortCodeError::MemberRefusesRequests`] when it hands out no
+    /// invite, [`AccountShortCodeError::MemberInviteBusy`] while another ask
+    /// of the member is pending, [`AccountShortCodeError::MemberHasNoFriendCode`]
+    /// when what it answers is no friend invite naming that account, and
     /// [`AccountShortCodeError::NewcomerProbation`] while the local account
     /// is a newcomer on probation in the Space and the member no friend
     /// (backlog item 7h).
@@ -329,7 +336,7 @@ impl AccountShortCodeClient {
             .await
             .map_err(|error| {
                 tracing::debug!(?error, "the Space member handed out no friend invite");
-                AccountShortCodeError::MemberHasNoFriendCode
+                member_invite_error(error)
             })?;
         let invite = decode_canonical_body::<FriendDiscovery>(card.as_slice())
             .ok()
@@ -356,14 +363,75 @@ pub enum AccountShortCodeError {
     Friend(Box<AccountFriendControlError>),
     #[error(transparent)]
     Scoped(#[from] ScopedRoomError),
-    #[error("the Space member's device handed out no friend invite")]
+    /// No session reached the Space member within the user-action deadline,
+    /// or it ended before the member answered.
+    #[error("the Space member could not be reached")]
+    MemberUnreachable,
+    /// The Space member's device did not answer the ask in time.
+    #[error("the Space member's device did not answer in time")]
+    MemberInviteTimedOut,
+    /// The Space member's device handed out no friend invite: it takes no
+    /// friend requests from members of the Spaces it shares, or not from
+    /// this account yet. Its answer never tells which.
+    #[error("the Space member takes no friend requests from Space members")]
+    MemberRefusesRequests,
+    /// An ask of the same member is still pending on its session.
+    #[error("a friend invite ask of the Space member is already pending")]
+    MemberInviteBusy,
+    /// What the member's device handed out is no friend invite naming it.
+    #[error("the Space member's device handed out no usable friend invite")]
     MemberHasNoFriendCode,
     #[error("a newcomer on probation sends no friend request to a member who is no friend")]
     NewcomerProbation,
 }
 
+/// Each way a member invite ask ends without an invite, as its own
+/// [`AccountShortCodeError`].
+const fn member_invite_error(error: ScopedMemberInviteError) -> AccountShortCodeError {
+    match error {
+        ScopedMemberInviteError::NoLiveSession | ScopedMemberInviteError::SessionEnded => {
+            AccountShortCodeError::MemberUnreachable
+        }
+        ScopedMemberInviteError::TimedOut => AccountShortCodeError::MemberInviteTimedOut,
+        ScopedMemberInviteError::Refused => AccountShortCodeError::MemberRefusesRequests,
+        ScopedMemberInviteError::TooManyOutstanding => AccountShortCodeError::MemberInviteBusy,
+    }
+}
+
 impl From<AccountFriendControlError> for AccountShortCodeError {
     fn from(error: AccountFriendControlError) -> Self {
         Self::Friend(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Report B: every way a member invite ask fails keeps its own error,
+    /// so the person hears the real cause, never one catch-all.
+    #[test]
+    fn each_member_invite_failure_maps_to_its_own_error() {
+        let mapped = |error| format!("{:?}", member_invite_error(error));
+        assert_eq!(
+            mapped(ScopedMemberInviteError::NoLiveSession),
+            "MemberUnreachable"
+        );
+        assert_eq!(
+            mapped(ScopedMemberInviteError::SessionEnded),
+            "MemberUnreachable"
+        );
+        assert_eq!(
+            mapped(ScopedMemberInviteError::TimedOut),
+            "MemberInviteTimedOut"
+        );
+        assert_eq!(
+            mapped(ScopedMemberInviteError::Refused),
+            "MemberRefusesRequests"
+        );
+        assert_eq!(
+            mapped(ScopedMemberInviteError::TooManyOutstanding),
+            "MemberInviteBusy"
+        );
     }
 }

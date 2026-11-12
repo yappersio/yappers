@@ -4,7 +4,7 @@ use hub_app::{
 use hub_store::LocalIdentity;
 use serde::Serialize;
 
-use crate::state::{DesktopStateError, DeviceBook, DeviceDetails, encode_id};
+use crate::state::{DesktopStateError, DeviceBook, DeviceDetails, DeviceRemoval, encode_id};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +104,9 @@ struct DeviceSnapshot {
     unused: bool,
     /// #34: not seen for 30 days: no longer dialed until it is seen again.
     inactive: bool,
+    /// #180: a removal this machine runs in the background: removing (friends re-sync before it
+    /// is signed), publishing (signed here, going out) or failed; `null` otherwise.
+    removal: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -271,6 +274,7 @@ fn map_projection(
                     last_active_at_ms: details.last_active_at_ms,
                     unused: details.unused,
                     inactive: details.inactive,
+                    removal: details.removal.map(DeviceRemoval::as_str),
                 })
                 .collect(),
         },
@@ -315,6 +319,7 @@ mod tests {
             last_active_at_ms: details.last_active_at_ms,
             unused: details.unused,
             inactive: details.inactive,
+            removal: details.removal.map(DeviceRemoval::as_str),
         }
     }
 
@@ -336,10 +341,27 @@ mod tests {
         assert!(value.get("last_active_at_ms").is_none());
     }
 
+    /// #180: a background removal's state reads in the device list.
+    #[test]
+    fn a_background_removal_serializes_where_it_stands() {
+        for (removal, expected) in [
+            (DeviceRemoval::Removing, "removing"),
+            (DeviceRemoval::Publishing, "publishing"),
+            (DeviceRemoval::Failed, "failed"),
+        ] {
+            let value = serde_json::to_value(device(DeviceDetails {
+                removal: Some(removal),
+                ..DeviceDetails::default()
+            }))
+            .unwrap();
+            assert_eq!(value["removal"], expected);
+        }
+    }
+
     #[test]
     fn a_device_with_nothing_known_carries_nulls_not_missing_keys() {
         let value = serde_json::to_value(device(DeviceDetails::default())).unwrap();
-        for key in ["name", "platform", "addedAtMs", "lastActiveAtMs"] {
+        for key in ["name", "platform", "addedAtMs", "lastActiveAtMs", "removal"] {
             assert!(
                 value.get(key).is_some_and(serde_json::Value::is_null),
                 "{key}"

@@ -74,6 +74,13 @@ pub enum ValidatedGovernanceClosureUnionError {
     Closure(#[from] ValidatedGovernanceClosureError),
 }
 
+/// M-07: the manifest of a complete closure validated once.
+impl hub_crypto::GovernanceValidatedManifest for ValidatedGovernanceClosure {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        self.manifest()
+    }
+}
+
 impl ValidatedGovernanceClosure {
     /// Validates one complete account closure once and retains every reusable authority artifact.
     pub fn validate(

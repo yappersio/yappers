@@ -97,7 +97,10 @@
 //!    operation a peer brought lying more than `super::repair`'s live window
 //!    past its chain's tip, its signature verified, is left out of the
 //!    pending buffer by admission, its chain's range bringing it in order
-//!    (`super::repair::Repairs::far_ahead`).
+//!    (`super::repair::Repairs::far_ahead`). P-FORWARD-COMPAT: an operation
+//!    this build does not know never reaches admission: the frame's read
+//!    leaves it out ([`read_next_frame`]), its repairs close, and the session
+//!    asks its peer for it no more ([`PeerKnowledge::note_not_understood`]).
 //! 5. **Anti-entropy by digest (ADR 0055 plan slice M11e, owner decisions
 //!    37 and 39):** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
 //!    [`tokio::time::interval`], so a paused-clock test can drive it), send
@@ -453,7 +456,7 @@
 //! over their session: [`MemberInviteRequester::request`] sends a
 //! `MemberInviteRequest` through the same command channel as a permit
 //! request and awaits the `MemberInviteResponse` of its nonce, bounded by
-//! [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`], with at most one pending
+//! the timeout its caller names, with at most one pending
 //! per session ([`ScopedMemberInviteError::TooManyOutstanding`]).
 //! [`serve_member_invite_request`] answers an inbound request with
 //! what `member_profiles`'s `member_invite_for` decides: the invite only
@@ -596,12 +599,12 @@ use hub_core::{
         RoomScopedAttachmentPermitResult, RoomScopedAuthorityEnvelopes,
         RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage,
         RoomScopedCheckpointAttestations, RoomScopedCloseCode, RoomScopedFrame,
-        RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedHeadsList,
-        RoomScopedKeyBundlePartBytes, RoomScopedMemberInviteCard, RoomScopedNotHeld,
-        RoomScopedNotHeldChains, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
-        RoomScopedSessionRole, RoomScopedTopicPull, RoomScopedTopicPullPart,
+        RoomScopedFrameKind, RoomScopedFrameRead, RoomScopedGossipPushEntry, RoomScopedHeadsDigest,
+        RoomScopedHeadsList, RoomScopedKeyBundlePartBytes, RoomScopedMemberInviteCard,
+        RoomScopedNotHeld, RoomScopedNotHeldChains, RoomScopedObjectBatch, RoomScopedObjectPush,
+        RoomScopedOpsList, RoomScopedSessionRole, RoomScopedTopicPull, RoomScopedTopicPullPart,
         RoomScopedTopicPullTip, RoomScopedTopicPullTips, RoomScopedWantOpsList,
-        derive_room_scoped_gossip_topic, derive_room_scoped_heads_digest,
+        decode_room_scoped_frame, derive_room_scoped_gossip_topic, derive_room_scoped_heads_digest,
     },
     space_blob_get::SpaceBlobChunkRanges,
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
@@ -708,10 +711,6 @@ const SCOPED_SYNC_LOOP_STEP_TIMEOUT: Duration = Duration::from_secs(90);
 /// still has room to answer before this side's own read loop would time out
 /// for an unrelated reason.
 pub(super) const SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// R-FRIEND-1: bound on one [`MemberInviteRequester::request`] awaiting its
-/// `MemberInviteResponse`. The peer answers from its own state alone, so
-/// this is shorter than a permit's bound.
-pub(super) const SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// SW-18: how long one attachment permit this device granted keeps its
 /// session in use for the transfer it admits ([`ServingWindow`]): the
 /// permit's own lifetime, for the requester's GET to start in
@@ -815,6 +814,10 @@ pub(super) const SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS: u32 = 3;
 /// showing it holds ([`PeerKnowledge`]) -- about a hundred seconds of a busy
 /// channel.
 const SCOPED_SYNC_PEER_HELD_CAPACITY: usize = 1_024;
+/// P-FORWARD-COMPAT: how many operation ids one session remembers its peer
+/// sending that this build does not know ([`PeerKnowledge::note_not_understood`]),
+/// so it asks the peer for none of them again.
+const SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY: usize = 1_024;
 /// ADR 0055 plan slice S37d: how many operation ids one session remembers
 /// sending its peer in `WantOps` answers ([`PeerKnowledge::note_sent`]), so a
 /// peer pulling a long history is sent each part once: a Space's scope folds
@@ -1060,7 +1063,7 @@ pub(crate) enum ScopedMemberInviteError {
     /// The member's device handed out no invite, or knows no such request.
     #[error("the member's device handed out no friend invite")]
     Refused,
-    /// [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`] elapsed with no answer.
+    /// The caller's timeout elapsed with no answer.
     #[error("the member invite request timed out")]
     TimedOut,
     /// A member invite request was already pending on this session.
@@ -1162,12 +1165,15 @@ pub(super) struct MemberInviteRequester {
 
 impl MemberInviteRequester {
     /// Sends one `MemberInviteRequest` and awaits its answer, bounded by
-    /// [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`]: the canonical bytes of
-    /// the peer account's HubCard as its friend invite carries it, unchecked.
+    /// `timeout` ([`ScopedMemberInviteError::TimedOut`] once it passes): the
+    /// canonical bytes of the peer account's HubCard as its friend invite
+    /// carries it, unchecked. The peer answers from its own state alone, so
+    /// a caller names a bound well below a permit's.
     pub(super) async fn request(
         &self,
+        timeout: Duration,
     ) -> Result<RoomScopedMemberInviteCard, ScopedMemberInviteError> {
-        let deadline = tokio::time::Instant::now() + SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut nonce = [0_u8; 16];
         OsEntropy
             .fill(&mut nonce)
@@ -1845,7 +1851,7 @@ fn spawn_frame_reader(
     recv: ScopedRecvStream,
     #[cfg(feature = "swarm-hooks")] trace_context: Option<super::sync_trace::Context>,
 ) -> (
-    mpsc::Receiver<Result<RoomScopedFrame, ScopedSyncError>>,
+    mpsc::Receiver<Result<RoomScopedFrameRead, ScopedSyncError>>,
     AbortOnDrop,
 ) {
     let (frame_tx, frame_rx) = mpsc::channel(1);
@@ -1856,8 +1862,10 @@ fn spawn_frame_reader(
             #[cfg(feature = "swarm-hooks")]
             if let Some(context) = trace_context {
                 match &outcome {
-                    Ok(frame) => {
-                        if let Some(metadata) = super::sync_trace::metadata(frame) {
+                    Ok(read) => {
+                        if let Some(metadata) =
+                            read.frame.as_ref().and_then(super::sync_trace::metadata)
+                        {
                             super::sync_trace::frame(context, "read_decoded", &metadata, &());
                         }
                     }
@@ -1896,7 +1904,7 @@ enum LoopStep {
     HistoryWake,
     HistoryCapacity,
     ReportChanged,
-    Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
+    Frame(Option<Result<RoomScopedFrameRead, ScopedSyncError>>),
     /// ADR 0055 plan slice S23c2a: one command from this session's own
     /// `permit_commands` channel; `None` once every sender (every
     /// [`ScopedSyncHandle`]/[`AttachmentPermitRequester`] this session's
@@ -2438,9 +2446,20 @@ async fn run_scoped_sync_loop_body(
                 viewing.tell(queue);
             }
             LoopStep::Frame(next) => {
-                let frame = next.ok_or(ScopedSyncError::Protocol(
+                let RoomScopedFrameRead {
+                    frame,
+                    not_understood,
+                } = next.ok_or(ScopedSyncError::Protocol(
                     "scoped sync frame reader ended without a final error",
                 ))??;
+                // P-FORWARD-COMPAT: what the frame carried that this build
+                // does not know arrived all the same: no repair waits for it,
+                // and this session asks its peer for none of it again.
+                repair.arrived(&not_understood);
+                peer.note_not_understood(&not_understood);
+                let Some(frame) = frame else {
+                    continue;
+                };
                 #[cfg(feature = "swarm-hooks")]
                 if let Some(context) = queue.trace_context()
                     && let Some(metadata) = super::sync_trace::metadata(&frame)
@@ -2457,6 +2476,7 @@ async fn run_scoped_sync_loop_body(
                     peer_endpoint_id,
                     queue,
                     frame,
+                    &not_understood,
                     &mut chase_budget,
                     device,
                     &mut pending_permit_requests,
@@ -2616,6 +2636,7 @@ async fn handle_inbound_frame(
     peer_endpoint_id: IrohEndpointId,
     queue: &WriterQueue,
     frame: RoomScopedFrame,
+    not_understood: &[RoomOperationId],
     chase_budget: &mut ChaseBudget,
     device: &Arc<DeviceKeyBundle>,
     pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
@@ -2962,9 +2983,10 @@ async fn handle_inbound_frame(
             topic,
             announcements,
         } => {
-            let announced = announcements.as_slice();
+            let mut announced = announcements.into_inner();
             peer.note_held(announced.iter().map(|announcement| announcement.operation_id));
-            gossip.announced(topic, announced).await;
+            announced.retain(|announcement| peer.may_ask(&announcement.operation_id));
+            gossip.announced(topic, &announced).await;
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::GossipGraft {
@@ -3169,6 +3191,7 @@ async fn handle_inbound_frame(
                     room_id,
                     session.id,
                     page,
+                    not_understood.to_vec(),
                     tokio::time::Instant::now(),
                 )?;
             }
@@ -3607,6 +3630,45 @@ pub(super) fn request_authority_if_needed(
     Ok(())
 }
 
+/// #6: asks this session's peer for each of `accounts`' authority
+/// ([`request_authority_if_needed`]), the room's members first: an author
+/// the room's governance knows never waits behind the ids anyone may put on
+/// operations, which take this session's few request slots in turns, each
+/// call going on after the last one it asked
+/// ([`AuthorityRelayState::turn_after`]).
+pub(super) fn request_authorities(
+    app: &HubApp,
+    room_id: RoomId,
+    queue: &WriterQueue,
+    accounts: impl IntoIterator<Item = AccountId>,
+    authority_relay: &mut AuthorityRelayState,
+) -> Result<(), ScopedSyncError> {
+    let state = governance::state(app, room_id).ok();
+    let mut accounts: Vec<AccountId> = accounts.into_iter().collect();
+    accounts.sort_unstable();
+    accounts.dedup();
+    let (members, others): (Vec<_>, Vec<_>) = accounts.into_iter().partition(|account| {
+        state
+            .as_ref()
+            .is_some_and(|state| state.is_member(*account))
+    });
+    for account_id in members {
+        request_authority_if_needed(queue, account_id, authority_relay)?;
+    }
+    let turn = authority_relay.turn_after;
+    let (later, earlier): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|account| turn.is_none_or(|turn| *account > turn));
+    for account_id in later.into_iter().chain(earlier) {
+        let asked = authority_relay.requests.contains_key(&account_id);
+        request_authority_if_needed(queue, account_id, authority_relay)?;
+        if !asked && authority_relay.requests.contains_key(&account_id) {
+            authority_relay.turn_after = Some(account_id);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn fresh_authority_request_nonce()
 -> Result<RoomScopedAuthorityRequestNonce, ScopedSyncError> {
     let mut bytes = [0_u8; 32];
@@ -3633,9 +3695,8 @@ pub(super) fn retry_stale_authority_requests(
     authority_relay: &mut AuthorityRelayState,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S37d: the authors operations of this room still
-    // wait on a newer authority of -- whose older one resolves, so the
-    // resolve below alone would forget them -- after one more authority
-    // round, which drops every such operation past its bound.
+    // wait on an authority of -- a newer one, or (#6) any -- after one more
+    // authority round, which drops every such operation past its bound.
     let stale = app.scoped_rooms().stale_authority_round(room_id)?;
     // ADR 0062 R6: tell the peer which accounts removed a device, by their
     // current manifest, so a peer holding an older authority fetches it.
@@ -3650,28 +3711,24 @@ pub(super) fn retry_stale_authority_requests(
         })?;
     }
     // Every account this session ever asked about is in `attempts`, the
-    // outstanding ones included, and every stale author joins them. Each
-    // tick gives every one still unresolved locally, or still waited on as
-    // stale, a fresh round of attempts, so an authority this peer only
-    // learns later (it met the author meanwhile) still arrives, and forgets
-    // the ones learned meanwhile from anywhere.
+    // outstanding ones included, and every author the pending buffer waits
+    // on joins them. Each tick gives every one the buffer still waits on a
+    // fresh round of attempts, so an authority this peer only learns later
+    // (it met the author meanwhile) still arrives, and forgets the rest: the
+    // ones learned meanwhile from anywhere, and (#6) the ones whose
+    // operations left the buffer, so the list is never longer than what the
+    // bounded buffer waits on.
     let mut asked: BTreeSet<AccountId> = authority_relay.attempts.keys().copied().collect();
     asked.extend(stale.iter().copied());
-    for account_id in asked {
-        authority_relay.requests.remove(&account_id);
-        let unresolved = match app.scoped_rooms().resolve_authority(room_id, account_id) {
-            Ok(_) => stale.contains(&account_id),
-            Err(ScopedRoomError::AuthorityUnavailable { .. }) => true,
-            Err(other) => return Err(ScopedSyncError::App(other)),
-        };
-        if unresolved {
-            authority_relay.attempts.insert(account_id, 0);
-            request_authority_if_needed(queue, account_id, authority_relay)?;
+    for account_id in &asked {
+        authority_relay.requests.remove(account_id);
+        if stale.contains(account_id) {
+            authority_relay.attempts.insert(*account_id, 0);
         } else {
-            authority_relay.attempts.remove(&account_id);
+            authority_relay.attempts.remove(account_id);
         }
     }
-    Ok(())
+    request_authorities(app, room_id, queue, stale, authority_relay)
 }
 
 /// ADR 0055 plan slice S27a: the peer refused (module doc "Account
@@ -3871,10 +3928,14 @@ async fn readmit_after_authority(
     gossip.settle(&[], Some(&outcome.report));
     send_ops_admitted(queue, delivery, &outcome.report)?;
     request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
-    want_missing(app, gossip, repair, &outcome)?;
-    for account_id in outcome.unknown_author_authorities {
-        request_authority_if_needed(queue, account_id, authority_relay)?;
-    }
+    want_missing(app, gossip, repair, peer, &outcome)?;
+    request_authorities(
+        app,
+        room_id,
+        queue,
+        outcome.unknown_author_authorities,
+        authority_relay,
+    )?;
     Ok(())
 }
 
@@ -4606,7 +4667,7 @@ fn handle_heads(
                     held.push(operation);
                 }
             }
-            None if !gossip.is_arriving(head) => unknown.push(*head),
+            None if !gossip.is_arriving(head) && peer.may_ask(head) => unknown.push(*head),
             None => {}
         }
     }
@@ -4709,7 +4770,7 @@ fn release_parked_heads(
                 .room_scoped_durable_operation(scope_id, head)
                 .map_err(ScopedRoomError::from)?
                 .is_some();
-            if !held && !gossip.is_arriving(&head) {
+            if !held && !gossip.is_arriving(&head) && peer.may_ask(&head) {
                 unknown.push(head);
             }
         }
@@ -4785,11 +4846,15 @@ pub(super) fn send_want_ops_with_held_tips(
 
 /// ADR 0055 plan slice S46g: how many more operations the room's pending
 /// buffer takes, which bounds what a pull asks for (design section 6.1).
-fn pending_room(app: &HubApp, room_id: RoomId) -> usize {
-    let pending = app
-        .scoped_room_runtime
-        .update_pending(room_id, |entries| entries.len());
-    registry::MAX_PENDING_IMPORT_OPERATIONS.saturating_sub(pending)
+/// #6: only entries whose signature verified count: one that waits on its
+/// author's authority proves nothing yet, and anyone may make many, so they
+/// never pause the room's pulls. They are bounded by the buffer's per-peer
+/// share and expire ([`registry::MAX_PENDING_PER_ORIGIN`]).
+pub(super) fn pending_room(app: &HubApp, room_id: RoomId) -> usize {
+    let verified = app.scoped_room_runtime.update_pending(room_id, |entries| {
+        entries.iter().filter(|entry| entry.token.is_some()).count()
+    });
+    registry::MAX_PENDING_IMPORT_OPERATIONS.saturating_sub(verified)
 }
 
 /// ADR 0055 plan slice S46g: the window a pull asks for with `room`
@@ -7520,15 +7585,19 @@ async fn handle_ops_push(
             gossip.note_nudge_pulls(&asked);
         }
     }
-    want_missing(app, gossip, repair, &outcome)?;
+    want_missing(app, gossip, repair, peer, &outcome)?;
     repair.arrived(&received);
     // ADR 0055 plan slice S27a: this session's own peer is exactly who
     // delivered the operations that just landed on `unknown_author_authorities`
     // -- see the module doc's "Account authority relay" for why that makes
     // it the right (and only) peer this round asks.
-    for account_id in outcome.unknown_author_authorities {
-        request_authority_if_needed(queue, account_id, authority_relay)?;
-    }
+    request_authorities(
+        app,
+        room_id,
+        queue,
+        outcome.unknown_author_authorities,
+        authority_relay,
+    )?;
     Ok(())
 }
 
@@ -7637,12 +7706,16 @@ async fn handle_gossip_push(
         let outcome = result?;
         send_ops_admitted(queue, delivery, &outcome.report)?;
         request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
-        want_missing(app, gossip, repair, &outcome)?;
+        want_missing(app, gossip, repair, peer, &outcome)?;
         // As in `handle_ops_push`: the peer that pushed them is the one to
         // ask.
-        for account_id in outcome.unknown_author_authorities {
-            request_authority_if_needed(queue, account_id, authority_relay)?;
-        }
+        request_authorities(
+            app,
+            room_id,
+            queue,
+            outcome.unknown_author_authorities,
+            authority_relay,
+        )?;
         repair.arrived(&in_flight);
     }
     gossip.report_duplicates(topic, triage).await;
@@ -7655,11 +7728,13 @@ async fn handle_gossip_push(
 /// whatever this session's chase budget allows, one gossip is bringing only
 /// once its grace passed; and every other reference the chase asks for, a
 /// governance scope's before content, by id. This session's peer is asked
-/// first for what the chase would have asked it.
+/// first for what the chase would have asked it. P-FORWARD-COMPAT: what the
+/// peer sent that this build does not know is never asked for again.
 fn want_missing(
     app: &Arc<HubApp>,
     gossip: &gossip::SessionGossip,
     repair: &RepairSession,
+    peer: &PeerKnowledge,
     outcome: &InboundOpsPushOutcome,
 ) -> Result<(), ScopedSyncError> {
     // The chase's own, and every parked reference its bounds left out: a
@@ -7668,6 +7743,7 @@ fn want_missing(
         .missing
         .iter()
         .chain(&outcome.parked_references)
+        .filter(|operation_id| peer.may_ask(operation_id))
         .copied()
         .collect();
     // SR-A1 (m3): every chain gap goes to repair, whether or not this
@@ -7683,7 +7759,7 @@ fn want_missing(
         .report
         .lane_gaps
         .iter()
-        .filter(|gap| !waiting.contains(&gap.operation_id))
+        .filter(|gap| !waiting.contains(&gap.operation_id) && peer.may_ask(&gap.operation_id))
         .collect();
     // RH: a chain held nothing of in a channel still backfilling waits for
     // its seed, neither asked from its start nor chased by id.
@@ -7902,6 +7978,9 @@ pub(super) struct AuthorityRelayState {
     /// refusal/timeout cycles for the same account, per
     /// [`SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS`].
     pub(super) attempts: BTreeMap<AccountId, u32>,
+    /// #6: the last account outside the room's members [`request_authorities`] asked for;
+    /// its next call goes on after it, so those take turns.
+    pub(super) turn_after: Option<AccountId>,
 }
 
 /// Plan slice P1: what one session learned of its peer -- the operations the
@@ -7940,6 +8019,12 @@ struct PeerKnowledge {
     held: HashSet<RoomOperationId>,
     /// `held` by when each was first noted, oldest first.
     held_order: VecDeque<RoomOperationId>,
+    /// P-FORWARD-COMPAT: operations the peer sent that this build does not
+    /// know, at most [`SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY`], the oldest
+    /// leaving first. This session asks the peer for none of them again.
+    not_understood: HashSet<RoomOperationId>,
+    /// `not_understood` by when each was first noted, oldest first.
+    not_understood_order: VecDeque<RoomOperationId>,
     /// At most `SCOPED_SYNC_MAX_TRACKED_HEADS` scopes the peer sent heads for,
     /// with whether the latest round was unprompted and when it began. Untracked scopes
     /// at capacity are nudges unless answering a recent digest; earlier rounds stay tracked.
@@ -8118,6 +8203,27 @@ impl ChainPositions {
 }
 
 impl PeerKnowledge {
+    /// P-FORWARD-COMPAT: notes that the peer sent `operations`, which this
+    /// build does not know.
+    fn note_not_understood(&mut self, operations: &[RoomOperationId]) {
+        for operation in operations {
+            if self.not_understood.insert(*operation) {
+                self.not_understood_order.push_back(*operation);
+            }
+        }
+        while self.not_understood.len() > SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY
+            && let Some(oldest) = self.not_understood_order.pop_front()
+        {
+            self.not_understood.remove(&oldest);
+        }
+    }
+
+    /// P-FORWARD-COMPAT: whether this session may ask its peer for
+    /// `operation`: not one the peer sent that this build does not know.
+    fn may_ask(&self, operation: &RoomOperationId) -> bool {
+        !self.not_understood.contains(operation)
+    }
+
     /// Notes that the peer holds `operations`.
     fn note_held(&mut self, operations: impl IntoIterator<Item = RoomOperationId>) {
         for operation in operations {
@@ -9224,24 +9330,29 @@ fn name_not_held(
     Ok(())
 }
 
-/// Reads one frame within `deadline`. A frame whose kind or critical field
+/// Reads one frame within `deadline`, without the operations it carries that
+/// this build does not know, which the read names
+/// ([`decode_room_scoped_frame`]). A frame whose kind or own critical field
 /// this build does not know (P-FORWARD-COMPAT D6) reads as
 /// [`RoomScopedFrameKind::Unknown`] with its tag, which the loop answers;
 /// anything else that does not decode is malformed.
 async fn read_next_frame(
     recv: &mut ScopedRecvStream,
     deadline: Duration,
-) -> Result<RoomScopedFrame, ScopedSyncError> {
+) -> Result<RoomScopedFrameRead, ScopedSyncError> {
     let frame = hub_net::read_frame_generic(recv, &[MessageType::RoomScoped], deadline).await?;
-    match decode_canonical_body(frame.body()) {
-        Ok(decoded) => Ok(decoded),
+    match decode_room_scoped_frame(frame.body()) {
+        Ok(read) => Ok(read),
         Err(CanonicalWireError::Unknown(_)) => {
             // The frame's version, then its kind's tag, each a varint.
             let ((_, tag), _) = postcard::take_from_bytes::<(u16, u16)>(frame.body())
                 .map_err(|_| ScopedSyncError::Protocol("an unknown frame's tag does not read"))?;
-            Ok(RoomScopedFrame {
-                version: WireVersion::new(),
-                kind: RoomScopedFrameKind::Unknown { tag },
+            Ok(RoomScopedFrameRead {
+                frame: Some(RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::Unknown { tag },
+                }),
+                not_understood: Vec::new(),
             })
         }
         Err(error) => Err(error.into()),
@@ -10163,10 +10274,16 @@ fn drive_ranged_history_store(
     book.source_event(app, room)?;
     #[cfg(feature = "swarm-hooks")]
     book.trace_state(app, room, None, "history_drive");
-    if let Some((request, page)) = book.take_ready(room, id, now) {
+    if let Some((request, held)) = book.take_ready(room, id, now) {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::HistoryReceive);
-        let admissible = match super::history_backfill::validate_page(app, room, &request, &page) {
+        let admissible = match super::history_backfill::validate_page(
+            app,
+            room,
+            &request,
+            &held.page,
+            &held.not_understood,
+        ) {
             Ok(admissible) => admissible,
             Err(_error @ ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
                 #[cfg(feature = "swarm-hooks")]
@@ -10193,7 +10310,7 @@ fn drive_ranged_history_store(
                     // Reuse entitled objects-only transport. A missing object
                     // is availability, not an empty-page completion.
                     peer.want_pull(request.topic, RoomScopedTopicPullPart::OBJECTS);
-                    book.park(app, room, &request, page, now)?;
+                    book.park(app, room, &request, held, now)?;
                 }
                 return Ok(());
             }
@@ -10205,7 +10322,8 @@ fn drive_ranged_history_store(
             book.unsupported(room, id);
             return Ok(());
         }
-        let objects = page
+        let objects = held
+            .page
             .objects
             .as_slice()
             .iter()
@@ -10232,7 +10350,7 @@ fn drive_ranged_history_store(
                     .is_none_or(|cursor| cursor.done);
                 book.settled(room, id, request.nonce, done);
                 if done {
-                    book.finished_pass(app, room, request.channel, id)?;
+                    book.finished_pass(app, room, request.channel, id, request.since)?;
                 }
                 #[cfg(feature = "swarm-hooks")]
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");
@@ -10248,7 +10366,7 @@ fn drive_ranged_history_store(
                     "history_admit_pending",
                     &(request.session, request.nonce, &_error),
                 );
-                book.park(app, room, &request, page, now)?;
+                book.park(app, room, &request, held, now)?;
                 return Ok(());
             }
             Err(error) => return Err(error.into()),
@@ -10299,6 +10417,7 @@ impl HistoryReadProbe {
             room,
             id,
             page,
+            Vec::new(),
             tokio::time::Instant::now(),
         )?;
         drive_ranged_history(app, room, queue, &mut self.0)?;
@@ -10429,5 +10548,40 @@ mod heads_round_tests {
         assert!(peer.unprompted_heads(scope, Some(topic), 0));
         assert_eq!(peer.heads_rounds.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
         assert!(!peer.heads_rounds.contains_key(&scope));
+    }
+
+    /// P-FORWARD-COMPAT: an operation the peer sent that this build does not
+    /// know is never asked of the peer again -- by a heads round, a chase or
+    /// an announcement -- so a window holding one is not pulled over and
+    /// over; the record is bounded, the oldest leaving first.
+    #[test]
+    fn operations_not_understood_are_asked_for_no_more_within_a_bound() {
+        let mut peer = PeerKnowledge::default();
+        let id = |index: usize| {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            RoomOperationId::from_bytes(bytes)
+        };
+        assert!(peer.may_ask(&id(1)));
+        peer.note_not_understood(&[id(1), id(2), id(1)]);
+        assert!(!peer.may_ask(&id(1)));
+        assert!(!peer.may_ask(&id(2)));
+        assert!(peer.may_ask(&id(3)));
+        assert_eq!(peer.not_understood_order.len(), 2);
+        let more: Vec<_> = (3..=SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY + 1)
+            .map(id)
+            .collect();
+        peer.note_not_understood(&more);
+        assert_eq!(
+            peer.not_understood.len(),
+            SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY
+        );
+        assert_eq!(
+            peer.not_understood_order.len(),
+            SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY
+        );
+        assert!(peer.may_ask(&id(1)), "the oldest left first");
+        assert!(!peer.may_ask(&id(2)));
+        assert!(!peer.may_ask(&id(SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY + 1)));
     }
 }

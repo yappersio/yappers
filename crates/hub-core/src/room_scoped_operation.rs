@@ -4,12 +4,15 @@
 //! validate a payload. Admission must replay exact scoped signed closure.
 
 use crate::codec::canonical_body;
-use crate::wire::closed_u16_registry;
+use crate::wire::open_u16_registry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalWireError, encode_canonical_body},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, UnknownPart, encode_canonical_body,
+        encode_canonical_body_preserving_unknown, validate_nested_body,
+    },
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, ManifestId, RoomOperationId},
     limits::{
@@ -17,7 +20,10 @@ use crate::{
         ROOM_SCOPED_AUTHORITY_BYTES, SIGNED_ROOM_OPERATION_BYTES,
     },
     room_operation::{RoomOperationBody, RoomOperationCausalParents, RoomOperationKind},
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{
+        RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopeShapeError,
+        derive_room_scope_id,
+    },
     wire::{Ed25519Signature, WireVersion},
 };
 
@@ -28,13 +34,14 @@ pub struct RoomScopeProofReference {
     pub generation: RoomScopeGenerationIdBody,
 }
 
-closed_u16_registry!(
+open_u16_registry!(
+    /// What authorizes a scoped operation. Open (P-FORWARD-COMPAT D3): a grant of a kind this
+    /// build does not know is unknown, never malformed, and authorizes nothing.
     RoomScopedGrantKind {
         PUBLIC_GENESIS = 1,
         PUBLIC_OPERATION = 2,
         CHANNEL_OPERATION = 3,
     }
-    error: RoomScopedOperationShapeError = |_| RoomScopedOperationShapeError::InvalidGrant
 );
 
 /// The operation must belong to the selected proof's scope and retained closure.
@@ -118,11 +125,18 @@ pub struct SignedRoomScopedOperation {
     pub device_signature: Ed25519Signature,
 }
 
+/// A scope's shape error as an operation reports it: a kind this build does not know stays
+/// unknown.
+fn scope_error(error: RoomScopeShapeError) -> RoomScopedOperationShapeError {
+    match error {
+        RoomScopeShapeError::UnknownKind(code) => RoomScopedOperationShapeError::UnknownKind(code),
+        _ => RoomScopedOperationShapeError::InvalidScope,
+    }
+}
+
 impl RoomScopeProofReference {
     pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
-        self.scope
-            .validate_shape()
-            .map_err(|_| RoomScopedOperationShapeError::InvalidScope)?;
+        self.scope.validate_shape().map_err(scope_error)?;
         if !matches!(
             self.scope.kind,
             RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
@@ -144,6 +158,9 @@ impl RoomScopeProofReference {
 
 impl RoomScopedGrantReference {
     pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
+        if !self.kind.is_known() {
+            return Err(RoomScopedOperationShapeError::UnknownKind(self.kind.code()));
+        }
         match (self.kind, self.operation_id) {
             (RoomScopedGrantKind::PUBLIC_GENESIS, None) => Ok(()),
             (
@@ -178,9 +195,7 @@ impl RoomScopedOperationAuthority {
 
 impl RoomScopedOperationIdBody {
     pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
-        self.scope
-            .validate_shape()
-            .map_err(|_| RoomScopedOperationShapeError::InvalidScope)?;
+        self.scope.validate_shape().map_err(scope_error)?;
         self.authority.validate_shape()?;
         if self.authority.space_proof.scope.room_id != self.scope.room_id {
             return Err(RoomScopedOperationShapeError::InvalidScope);
@@ -266,15 +281,47 @@ impl SignedRoomScopedOperation {
     pub fn validate_integrity(&self) -> Result<(), RoomScopedOperationShapeError> {
         self.unsigned.validate_integrity()
     }
+
+    /// P-FORWARD-COMPAT: the part of this operation this build does not know -- a scope or
+    /// grant kind, or a critical extension field -- or `None` when it knows the whole operation,
+    /// whose integrity then holds. An unknown operation still carries its own id, the identifier
+    /// of its id body's canonical bytes, so a reader can name what it left out; it is never
+    /// admitted and confers nothing. A malformed operation, or an unknown one whose id does not
+    /// match, is an error.
+    pub fn unknown_part(&self) -> Result<Option<UnknownPart>, CanonicalWireError> {
+        let malformed = || CanonicalWireError::InvalidShape {
+            body_name: <Self as CanonicalBody>::BODY_NAME,
+            error: CanonicalShapeError::new("invalid signed-room-scoped-operation-v1"),
+        };
+        let part = match validate_nested_body(self) {
+            Ok(()) => match self.validate_integrity() {
+                Ok(()) => return Ok(None),
+                Err(RoomScopedOperationShapeError::UnknownKind(code)) => UnknownPart::Kind(code),
+                Err(_) => return Err(malformed()),
+            },
+            Err(CanonicalWireError::Unknown(part)) => part,
+            Err(error) => return Err(error),
+        };
+        let id_body = encode_canonical_body_preserving_unknown(&self.unsigned.id_body)?;
+        if operation_id(&id_body) != self.unsigned.operation_id {
+            return Err(malformed());
+        }
+        Ok(Some(part))
+    }
+}
+
+/// The identifier of an operation whose id body encodes canonically as `id_body`.
+fn operation_id(id_body: &[u8]) -> RoomOperationId {
+    RoomOperationId::from_bytes(blake3::derive_key(
+        IdentifierDomain::RoomScopedOperation.as_str(),
+        id_body,
+    ))
 }
 
 pub fn derive_room_scoped_operation_id(
     body: &RoomScopedOperationIdBody,
 ) -> Result<RoomOperationId, CanonicalWireError> {
-    Ok(RoomOperationId::from_bytes(blake3::derive_key(
-        IdentifierDomain::RoomScopedOperation.as_str(),
-        &encode_canonical_body(body)?,
-    )))
+    Ok(operation_id(&encode_canonical_body(body)?))
 }
 
 /// The 16-byte digest of one (topic, account) pair's content-judging
@@ -298,42 +345,62 @@ canonical_body!(
     ROOM_SCOPED_ANCHOR_BYTES,
     RoomScopedAnchor::validate_shape
 );
+/// An operation body's canonical shape error: unknown for a kind this build does not know, else
+/// `reason`.
+fn operation_shape_error(
+    error: RoomScopedOperationShapeError,
+    reason: &'static str,
+) -> CanonicalShapeError {
+    match error {
+        RoomScopedOperationShapeError::UnknownKind(code) => CanonicalShapeError::unknown(code),
+        _ => CanonicalShapeError::new(reason),
+    }
+}
+
 canonical_body!(
     RoomScopeProofReference,
     "room-scope-proof-reference-v1",
     ROOM_SCOPE_PROOF_REF_BYTES,
     RoomScopeProofReference::validate_shape
+        => |error| operation_shape_error(error, "invalid room-scope-proof-reference-v1")
 );
 canonical_body!(
     RoomScopedOperationAuthority,
     "room-scoped-operation-authority-v1",
     ROOM_SCOPED_AUTHORITY_BYTES,
     RoomScopedOperationAuthority::validate_shape
+        => |error| operation_shape_error(error, "invalid room-scoped-operation-authority-v1")
 );
 canonical_body!(
     RoomScopedOperationIdBody,
     "room-scoped-operation-id-body-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    RoomScopedOperationIdBody::validate_shape;
+    RoomScopedOperationIdBody::validate_shape
+        => |error| operation_shape_error(error, "invalid room-scoped-operation-id-body-v1");
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RoomScopedOperationUnsigned,
     "room-scoped-operation-unsigned-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    RoomScopedOperationUnsigned::validate_integrity;
+    RoomScopedOperationUnsigned::validate_integrity
+        => |error| operation_shape_error(error, "invalid room-scoped-operation-unsigned-v1");
     forward_ext = id_body, crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedRoomScopedOperation,
     "signed-room-scoped-operation-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    SignedRoomScopedOperation::validate_integrity;
-    nested = |value: &SignedRoomScopedOperation| crate::codec::validate_nested_body(&value.unsigned)
+    SignedRoomScopedOperation::validate_integrity
+        => |error| operation_shape_error(error, "invalid signed-room-scoped-operation-v1");
+    nested = |value: &SignedRoomScopedOperation| validate_nested_body(&value.unsigned)
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RoomScopedOperationShapeError {
+    /// A scope or grant kind this build does not know (P-FORWARD-COMPAT D3).
+    #[error("scope or grant kind {0} is unknown to this build")]
+    UnknownKind(u16),
     #[error("invalid or mismatched authority scope")]
     InvalidScope,
     #[error("invalid scoped grant reference")]

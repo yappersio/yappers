@@ -101,6 +101,33 @@ pub(crate) struct AccountRestoreState {
     service: Mutex<Option<AccountRestoreServiceOwner>>,
     /// #32: the trusted-friend backup search after Ready.
     pub(crate) search: backup_search::SearchState,
+    /// #179: the person chose "Start empty".
+    pub(crate) start_empty: StartEmpty,
+}
+
+/// #179: "Start empty" -- the person enters as soon as the account's verified authority is
+/// installed, instead of waiting for friends' histories, backup copies and the mailbox inbox.
+/// It never replaces the verified frontier: with no complete history from any source the
+/// restore keeps waiting, and nothing is signed or published.
+pub(crate) struct StartEmpty(tokio::sync::watch::Sender<bool>);
+
+impl Default for StartEmpty {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(false))
+    }
+}
+
+impl StartEmpty {
+    pub(crate) fn requested(&self) -> bool {
+        *self.0.borrow()
+    }
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0.subscribe()
+    }
+    fn set(&self, requested: bool) {
+        self.0
+            .send_if_modified(|current| std::mem::replace(current, requested) != requested);
+    }
 }
 
 impl AccountRestoreState {
@@ -198,10 +225,35 @@ impl crate::HubApp {
             self.store().abandon_account_restore()?
         };
         self.account_restore.clear_credentials();
+        self.account_restore.start_empty.set(false);
         for record in [dropped.root_vault(), dropped.device_vault()] {
             let _ = record.discard_platform_credential().await;
         }
         Ok(())
+    }
+
+    /// #179 "Start empty": enter this account as soon as its verified authority is installed,
+    /// with empty local data. A pending restore stops waiting for friends' histories and
+    /// backup copies once a complete verified history is in hand, retries at once, and its
+    /// embedder hands off locally once the device is authorized
+    /// ([`Self::account_restore_start_empty_requested`]); the mailbox inbox, a device holding
+    /// data and a trusted friend's copy then sync in through the normal paths. After Ready the
+    /// backup search stops holding the person, but keeps looking and installing, and keeps this
+    /// device's backups back: a found copy installs as before, and no empty backup ever
+    /// replaces a richer copy a friend holds (it is never marked a fresh start).
+    pub fn start_account_restore_empty(&self) {
+        self.account_restore.start_empty.set(true);
+        self.background_restore_backup_search();
+    }
+
+    /// Whether the person chose "Start empty" for the current restore.
+    pub fn account_restore_start_empty_requested(&self) -> bool {
+        self.account_restore.start_empty.requested()
+    }
+
+    /// Changes to [`Self::account_restore_start_empty_requested`].
+    pub fn subscribe_account_restore_start_empty(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.account_restore.start_empty.subscribe()
     }
 
     pub(crate) fn restore_password_is_open(&self, nonce: [u8; 32]) -> bool {

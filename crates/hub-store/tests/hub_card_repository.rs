@@ -172,7 +172,11 @@ impl Fixture {
                 ),
             })
             .unwrap();
-        let verified = verify_hub_card(&card, &proof.manifest.decode().unwrap()).unwrap();
+        let verified = verify_hub_card(
+            &card,
+            &hub_crypto::TestValidatedManifest(&proof.manifest.decode().unwrap()),
+        )
+        .unwrap();
         let mut catalog = ManifestCatalog::new();
         catalog
             .validate_and_insert(
@@ -198,7 +202,11 @@ impl Fixture {
         let mut unsigned = inline.card().unsigned.clone();
         unsigned.inline_manifest_proof = None;
         let card = signer.sign_hub_card(unsigned).unwrap();
-        let verified = verify_hub_card(&card, manifest.manifest()).unwrap();
+        let verified = verify_hub_card(
+            &card,
+            &hub_crypto::TestValidatedManifest(manifest.manifest()),
+        )
+        .unwrap();
         (manifest, verified)
     }
 }

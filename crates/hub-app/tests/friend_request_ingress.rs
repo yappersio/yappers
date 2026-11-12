@@ -2425,7 +2425,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
         .unwrap();
     let verified_refresh_card = verify_hub_card(
         &receiver_refresh_card,
-        &receiver.proof.manifest.decode().unwrap(),
+        &hub_crypto::TestValidatedManifest(&receiver.proof.manifest.decode().unwrap()),
     )
     .unwrap();
     let baseline = sender_app

@@ -1394,13 +1394,12 @@ fn channel_access_controls_reject_zero_selectors_and_noncanonical_payloads() {
             Err(RoomScopedControlShapeError::ZeroIdentifier)
         );
     }
-    // The version, the grantee's tag, the history entitlement and the mode
-    // are all closed: 0 and the next unassigned code fail to decode.
+    // The version, the history entitlement and the mode are all closed: 0 and
+    // the next unassigned code fail to decode. The grantee's tag is open (see
+    // `a_grant_naming_a_newer_grantee_is_unknown_and_malformed_stays_malformed`).
     for (index, value) in [
         (0, 0),
         (0, 2),
-        (1, 0),
-        (1, 4),
         (66, 0),
         (66, 3),
         (67, 0),
@@ -1435,6 +1434,43 @@ fn channel_access_controls_reject_zero_selectors_and_noncanonical_payloads() {
         ext: Default::default(),
     };
     assert!(encode_canonical_body(&wrapper).is_err());
+}
+
+#[test]
+fn a_grant_naming_a_newer_grantee_is_unknown_and_malformed_stays_malformed() {
+    let member = vector("access_member.payload");
+    assert_eq!(
+        RoomChannelAccessGrantedAction::decode(&member).unwrap(),
+        decode_canonical_body::<RoomChannelAccessGrantedAction>(&member).unwrap()
+    );
+    let unknown = |bytes: &[u8]| match RoomChannelAccessGrantedAction::decode(bytes) {
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(tag))) => Some(tag),
+        _ => None,
+    };
+    for tag in [0_u8, 4, 127] {
+        let mut newer = member.clone();
+        newer[1] = tag;
+        assert_eq!(unknown(&newer), Some(u16::from(tag)));
+        // What follows a newer tag is that grantee's own, whatever its length.
+        assert_eq!(unknown(&newer[..2]), Some(u16::from(tag)));
+    }
+    // A wrong version, an overlong tag and an oversized body stay malformed.
+    let mut version = member.clone();
+    version[0] = 2;
+    version[1] = 4;
+    let mut overlong = member.clone();
+    overlong[1] = 0x84;
+    overlong.insert(2, 0);
+    let mut oversized = vec![
+        0;
+        <RoomChannelAccessGrantedAction as hub_core::codec::CanonicalBody>::MAX_BODY_BYTES
+            + 1
+    ];
+    oversized[..2].copy_from_slice(&[1, 4]);
+    for malformed in [version, overlong, oversized] {
+        assert!(RoomChannelAccessGrantedAction::decode(&malformed).is_err());
+        assert_eq!(unknown(&malformed), None);
+    }
 }
 
 /// Moves `operation`, a channel-scope operation, into `channel`: its scope,
@@ -2938,6 +2974,10 @@ fn channel_and_space_settings_reject_empty_updates_malformed_names_topics_and_ze
             Err(RoomScopedControlShapeError::InvalidDisplayName),
             "{name:?}"
         );
+        // The shared action cannot tell a group from a Space; an empty name unnames a group (b802d1f66).
+        if name.is_empty() {
+            continue;
+        }
         assert_eq!(
             space_updated(name).validate_shape(),
             Err(RoomScopedControlShapeError::InvalidDisplayName),

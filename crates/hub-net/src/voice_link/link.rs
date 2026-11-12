@@ -180,6 +180,12 @@ pub enum VoiceLinkError {
     /// [`VoiceLink::recv_control`] answers it `Unsupported` and reads on.
     #[error("voice link peer sent a control frame of unknown tag {tag}")]
     UnknownControl { tag: u16 },
+    /// The peer sent a control frame of a tag this build knows holding a
+    /// part it does not -- a critical field, a nested kind such as a newer
+    /// screen-share control; [`VoiceLink::recv_control`] skips it and reads
+    /// on.
+    #[error("voice link peer sent a control frame holding {part:?}, unknown to this build")]
+    UnsupportedControl { part: UnknownPart },
 }
 
 fn refused(reason: VoiceLinkCloseReason, detail: &'static str) -> VoiceLinkError {
@@ -493,9 +499,12 @@ async fn read_message<T: WireBody>(
             reason,
             retry_after_ms,
         }),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(tag))) => {
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(tag)))
+            if frame_tag(body) == Some(tag) =>
+        {
             Err(VoiceLinkError::UnknownControl { tag })
         }
+        Err(CanonicalWireError::Unknown(part)) => Err(VoiceLinkError::UnsupportedControl { part }),
         _ if leading_version_differs(body) => Err(refused(
             VoiceLinkCloseReason::VERSION,
             "the peer speaks another wire version",
@@ -505,6 +514,14 @@ async fn read_message<T: WireBody>(
             "the peer sent an unexpected voice link message",
         )),
     }
+}
+
+/// The tag of the voice link frame `body` holds, read past its version: an
+/// unknown kind of that tag is the frame's own, any other a part inside it.
+fn frame_tag(body: &[u8]) -> Option<u16> {
+    postcard::take_from_bytes::<(u16, u16)>(body)
+        .ok()
+        .map(|((_, tag), _)| tag)
 }
 
 fn leading_version_differs(body: &[u8]) -> bool {
@@ -816,7 +833,8 @@ impl VoiceLink {
     /// malformed frame, a grant for another direction or link, or a heartbeat
     /// or report sequence that does not increase closes it `PROTOCOL`. A frame
     /// of a tag this build does not know is answered `Unsupported` and skipped
-    /// (P-FORWARD-COMPAT D6).
+    /// (P-FORWARD-COMPAT D6); one of a known tag holding a part this build
+    /// does not know is skipped.
     pub async fn recv_control(&self) -> Result<VoiceLinkControl, VoiceLinkError> {
         loop {
             let accepted = {
@@ -842,6 +860,7 @@ impl VoiceLink {
                         return Err(self.fail(error).await);
                     }
                 }
+                Err(VoiceLinkError::UnsupportedControl { .. }) => {}
                 Err(error) => return Err(self.fail(error).await),
             }
         }

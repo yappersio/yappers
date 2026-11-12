@@ -69,7 +69,11 @@ fn local_live_card_discovery_epoch_survives_restart_and_rejects_rollback() {
         .unwrap()
         .unwrap();
     assert_eq!(card, *third.card());
-    verify_hub_card(&card, manifest.manifest()).unwrap();
+    verify_hub_card(
+        &card,
+        &hub_crypto::TestValidatedManifest(manifest.manifest()),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -124,7 +128,11 @@ fn current_inline_and_detached_live_cards_survive_restart() {
         .unwrap();
     assert_eq!(card, *detached.card());
     assert!(card.unsigned.inline_manifest_proof.is_none());
-    verify_hub_card(&card, manifest.manifest()).unwrap();
+    verify_hub_card(
+        &card,
+        &hub_crypto::TestValidatedManifest(manifest.manifest()),
+    )
+    .unwrap();
 }
 
 #[test]

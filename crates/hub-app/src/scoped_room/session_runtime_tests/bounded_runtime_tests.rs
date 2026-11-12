@@ -1212,3 +1212,115 @@ async fn a_maintenance_visit_under_steady_traffic_completes_before_its_cutoff() 
         acceptor.abort();
     }
 }
+
+/// Every dial hangs, as one to an offline member's stale address does.
+struct StallingDialer {
+    dials: Arc<AtomicUsize>,
+}
+impl ScopedDialer for StallingDialer {
+    fn dial<'a>(
+        &'a self,
+        _remote: IrohEndpointAddr,
+        _alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Report B: "Add friend" on an unreachable member's profile hears
+/// `NoLiveSession` after the user-action deadline, not the 20 s an
+/// establish attempt may take -- whether it dials now or joins the
+/// background attempt already in flight -- and a second press does too.
+#[tokio::test(start_paused = true)]
+async fn a_member_invite_ask_of_an_unreachable_member_ends_at_the_user_action_deadline() {
+    let owner = TestAccount::create("b-invite-dial-owner").await;
+    let member = TestAccount::create("b-invite-dial-member").await;
+    let (room, _) = join_space(&owner, &member, test_now_ms());
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        Arc::new(StallingDialer {
+            dials: Arc::clone(&dials),
+        }) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    settle().await;
+    for _ in 0..2 {
+        let started = tokio::time::Instant::now();
+        let result = runtime
+            .request_member_invite(room, member.account_id())
+            .await;
+        assert!(matches!(
+            result,
+            Err(sync::ScopedMemberInviteError::NoLiveSession)
+        ));
+        assert_eq!(
+            started.elapsed(),
+            session_runtime::MEMBER_INVITE_DIAL_DEADLINE
+        );
+        assert!(
+            session_runtime::MEMBER_INVITE_DIAL_DEADLINE <= Duration::from_secs(3),
+            "a person waits on this dial"
+        );
+    }
+    assert!(
+        dials.load(Ordering::SeqCst) >= 1,
+        "the member was dialed, so the deadline, not a missing address, ended the wait"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+/// Report B: once a session with the member is live, "Add friend" waits at
+/// most [`session_runtime::MEMBER_INVITE_ASK_DEADLINE`] for the member's
+/// device to answer, then hears `TimedOut` (`member_invite_timeout`). The
+/// member here completes the handshake and then never reads or answers.
+#[tokio::test(start_paused = true)]
+async fn a_member_invite_ask_of_a_live_but_silent_member_ends_at_the_ask_deadline() {
+    let owner = TestAccount::create("b-invite-ask-owner").await;
+    let member = TestAccount::create("b-invite-ask-member").await;
+    let (room, _) = join_space(&owner, &member, test_now_ms());
+    let network = MemoryNetwork::new();
+    let listener = network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN);
+    let (app, device) = (Arc::clone(&member.app), Arc::clone(&member.device));
+    let silent_member = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok(link) = listener.accept().await {
+            if let Ok(session) =
+                scoped_session_accept(&app, Arc::clone(&link), &device, test_now_ms()).await
+            {
+                held.push((link, session));
+            }
+        }
+    });
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    settle().await;
+    assert!(
+        runtime.ensure_session_with(room, member.account_id()).await,
+        "the session with the member is live before the ask"
+    );
+    let started = tokio::time::Instant::now();
+    let result = runtime
+        .request_member_invite(room, member.account_id())
+        .await;
+    assert!(matches!(
+        result,
+        Err(sync::ScopedMemberInviteError::TimedOut)
+    ));
+    assert_eq!(
+        started.elapsed(),
+        session_runtime::MEMBER_INVITE_ASK_DEADLINE
+    );
+    assert!(session_runtime::MEMBER_INVITE_ASK_DEADLINE <= Duration::from_secs(5));
+    runtime.shutdown().await.unwrap();
+    silent_member.abort();
+}

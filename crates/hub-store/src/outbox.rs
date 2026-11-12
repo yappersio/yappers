@@ -151,6 +151,8 @@ struct DeliveryMeta {
     to_account: AccountId,
     active_revision: u32,
     created_at_ms: u64,
+    /// The sender allocator's sequence at enqueue: the route's FIFO position.
+    queue_seq: u64,
     attempt_count: u32,
     next_retry_at_ms: u64,
     envelope_bytes: u64,
@@ -645,6 +647,7 @@ mod tests {
             to_account,
             active_revision: 0,
             created_at_ms: terminal_at_ms,
+            queue_seq: 1,
             attempt_count: 0,
             next_retry_at_ms: 0,
             envelope_bytes: 0,

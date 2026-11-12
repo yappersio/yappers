@@ -1725,6 +1725,29 @@ async fn a_friend_request_waits_for_another_publication_in_flight() {
     );
 }
 
+/// #181: Carol's acceptance is still being published on Alice's device when a delivery to Bob,
+/// an older friend, checks that Bob is still one. The check waits for that publication and
+/// reads the view again, instead of failing the delivery with `PublicationInFlight` (three
+/// retries of a restored device once failed at once on it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_s_contact_check_waits_for_a_publication_in_flight() {
+    let Friends { alice, bob } = friends().await;
+    let carol = local_account(CAROL_WORDS, "settle-delivery-carol", 85).await;
+    let packet = hold_peer_acceptance(&alice, &carol);
+    let finisher = finish_while_waiting(&alice, packet);
+
+    assert!(
+        crate::delivery_retry::contact_is_accepted(&alice.app, alice.account_id, bob.account_id)
+            .expect("the check waits for the publication instead of failing")
+    );
+
+    assert_waited(&finisher);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
 /// Carol's request waits on Alice's device while Bob's acceptance of Alice's own request is
 /// still being published there; returns Carol's request and who finishes that publication.
 fn pending_request_while_an_acceptance_is_in_flight(
@@ -2459,4 +2482,40 @@ async fn acceptance_reloads_after_an_unrelated_private_write_changes_its_cas() {
             .len()
             == 1
     );
+}
+
+/// US-03 (`live_dm_rate.rs`): a contact's live DM burst past 30 is refused without a receipt --
+/// deferred, not dropped -- and the refused DM is taken once the bucket refilled, as the
+/// sender's outbox retries it. Its mailbox copy is not metered.
+#[tokio::test]
+async fn a_live_dm_burst_over_the_bucket_is_deferred_then_delivered() {
+    const AT: u64 = 2_000_000;
+    let Friends { alice, bob } = friends().await;
+    // The bucket runs on the monotonic clock (F5): the test moves it by hand.
+    tokio::time::pause();
+    let burst: Vec<_> = (0..=u64::from(crate::live_dm_rate::BURST))
+        .map(|index| queue_dm(&bob, &alice, &format!("burst {index}"), AT + index))
+        .collect();
+    let now = AT + 1_000;
+    for delivery in &burst[..burst.len() - 1] {
+        deliver_dm(&bob, &alice, delivery, Path::Direct { now_ms: now }).unwrap();
+    }
+    let last = burst.last().unwrap();
+    assert!(matches!(
+        deliver_dm(&bob, &alice, last, Path::Direct { now_ms: now }),
+        Err(crate::FriendPacketIngressError::LiveDmRateLimited)
+    ));
+    let shown = shown_dms(&alice, bob.account_id);
+    assert_eq!(shown.len(), burst.len() - 1, "the 31st is not taken yet");
+    assert!(!shown.contains(&"burst 30".to_owned()));
+
+    tokio::time::advance(std::time::Duration::from_millis(500)).await;
+    deliver_dm(&bob, &alice, last, Path::Direct { now_ms: now + 500 })
+        .expect("the retry after the refill is taken");
+    assert_eq!(
+        shown_dms(&alice, bob.account_id).last().map(String::as_str),
+        Some("burst 30")
+    );
+    let mailed = queue_dm(&bob, &alice, "by mailbox", AT + 100);
+    deliver_dm(&bob, &alice, &mailed, Path::Mailbox).expect("the mailbox path is not metered");
 }

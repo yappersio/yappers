@@ -76,6 +76,68 @@ fn account_state_roundtrip_preserves_photo_private_settings_and_unknown_fields()
     ));
 }
 #[test]
+fn a_newer_notification_level_is_unknown_and_unsorted_spaces_stay_malformed() {
+    let space = |marker: u8, notification: u8| ExportSpacePreference {
+        room_id: RoomId::from_bytes([marker; 32]),
+        notification,
+        mirror: false,
+    };
+    let canonical = |snapshot: &AccountStateExport| {
+        let mut bytes = postcard::to_allocvec(snapshot).unwrap();
+        // The empty region is absent from the canonical encoding.
+        assert_eq!(bytes.pop(), Some(0));
+        bytes
+    };
+    let mut snapshot = empty();
+    snapshot.preferences.spaces = BoundedVec::new(vec![space(2, 3), space(3, 4)]).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<AccountStateExport>(&canonical(&snapshot)),
+        Err(CanonicalWireError::Unknown(
+            crate::codec::UnknownPart::Kind(4)
+        ))
+    ));
+    snapshot.preferences.spaces = BoundedVec::new(vec![space(3, 1), space(2, 1)]).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<AccountStateExport>(&canonical(&snapshot)),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+}
+
+/// #181: friends' last known names round-trip in the extension region, sorted by account,
+/// at about 45 bytes a friend with a typical name; an unsorted list or one naming the owner
+/// is refused.
+#[test]
+fn friends_last_known_names_round_trip_and_are_bounded() {
+    let name = |byte: u8, text: &str| ExportContactName {
+        account_id: AccountId::from_bytes([byte; 32]),
+        display_name: BoundedString::new(text.to_owned()).unwrap(),
+    };
+    let mut snapshot = empty();
+    snapshot.ext.contact_names =
+        Some(BoundedVec::new(vec![name(2, "Julia Fernandez"), name(3, "Sam")]).unwrap());
+    let bytes = encode_canonical_body(&snapshot).unwrap();
+    assert_eq!(
+        decode_canonical_body::<AccountStateExport>(&bytes).unwrap(),
+        snapshot
+    );
+    let without = encode_canonical_body(&empty()).unwrap().len();
+    assert!(
+        bytes.len() - without <= 2 * 50,
+        "two typical names cost {} bytes",
+        bytes.len() - without
+    );
+
+    for names in [
+        vec![name(3, "Sam"), name(2, "Julia")],
+        vec![name(1, "Owner")],
+    ] {
+        let mut snapshot = empty();
+        snapshot.ext.contact_names = Some(BoundedVec::new(names).unwrap());
+        assert!(encode_canonical_body(&snapshot).is_err());
+    }
+}
+
+#[test]
 fn bare_checkpoint_id_is_not_signed_carry() {
     let mut snapshot = empty();
     snapshot.applied_checkpoint = Some(OperationId::from_bytes([7; 32]));

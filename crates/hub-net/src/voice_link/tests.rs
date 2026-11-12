@@ -12,8 +12,8 @@ use hub_core::{
     limits::{MEDIA_KEY_GRANT_LIFETIME_MS, STREAM_MAX_UNI_STREAMS, VOICE_LINK_FRAME_BYTES},
     message::MessageType,
     video_media::{
-        EncryptedVideoFrame, StreamControl, StreamWatch, VideoDecoders, VideoFrameError,
-        VideoFrameFlags, VideoFrameHeader,
+        EncryptedVideoFrame, StreamControl, StreamInfo, StreamInfoExtensions, StreamWatch,
+        VideoDecoders, VideoFrameError, VideoFrameFlags, VideoFrameHeader,
     },
     voice_link::{
         ForwardControl, ForwardDetachReason, ForwardRefusal, SignedVoiceLinkProof,
@@ -597,6 +597,60 @@ async fn an_unknown_control_tag_is_answered_unsupported_and_the_link_goes_on() {
         bob.recv_control().await.unwrap(),
         VoiceLinkControl::Heartbeat
     );
+    let answer = read_body(&mut initiator.recv).await;
+    assert_eq!(
+        decode_canonical_body::<VoiceLinkFrame>(&answer)
+            .unwrap()
+            .kind,
+        VoiceLinkFrameKind::Unsupported { tag: 11 }
+    );
+    initiator.transport.close(0, b"");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on() {
+    let fixture = Fixture::new();
+    let (mut initiator, bob) = tokio::join!(
+        RawInitiator::start(&fixture, VOICE_LINK_EXPORTER_LABEL),
+        fixture.accept()
+    );
+    initiator.finish().await;
+    let bob = bob.unwrap();
+    let stream = |control: StreamControl| {
+        encode_canonical_body(&VoiceLinkFrame {
+            version: WireVersion::new(),
+            kind: VoiceLinkFrameKind::Stream(control),
+        })
+        .unwrap()
+    };
+    // A screen-share control of tag 15 with a body this build cannot read:
+    // the stop's tag replaced, its unit slot being zero bytes.
+    let mut nested = stream(StreamControl::Stop);
+    assert_eq!(nested.pop(), Some(2));
+    nested.extend_from_slice(&[15, 0x2a]);
+    write_body(&mut initiator.send, &nested).await;
+    // A stream info holding critical field 5.
+    let mut critical = stream(StreamControl::Info(StreamInfo {
+        generation: 1,
+        codec: AudioCodecProfile::VP8,
+        width: 640,
+        height: 360,
+        fps: 15,
+        audio: false,
+        ext: StreamInfoExtensions::default(),
+    }));
+    critical.extend_from_slice(&[3, 5, 1, 0]);
+    write_body(&mut initiator.send, &critical).await;
+    // A frame tag 11 this build does not know, then a heartbeat.
+    write_body(&mut initiator.send, &[0x01, 0x0b]).await;
+    initiator
+        .write_frame(VoiceLinkFrameKind::Heartbeat { sequence: 1 })
+        .await;
+    assert_eq!(
+        bob.recv_control().await.unwrap(),
+        VoiceLinkControl::Heartbeat
+    );
+    // Only the unknown tag was answered.
     let answer = read_body(&mut initiator.recv).await;
     assert_eq!(
         decode_canonical_body::<VoiceLinkFrame>(&answer)

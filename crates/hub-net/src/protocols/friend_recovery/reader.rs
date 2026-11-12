@@ -132,7 +132,7 @@ impl RecoveryClosureReader {
         if commitment != self.snapshot.commitment {
             return Err(RecoveryReadError::InvalidHistory);
         }
-        hub_crypto::verify_hub_card(&self.snapshot.card, &self.snapshot.manifest)
+        hub_crypto::check_hub_card(&self.snapshot.card, &self.snapshot.manifest)
             .map_err(|_| RecoveryReadError::InvalidHistory)?;
         for route in self.snapshot.routes.as_slice() {
             let signer = self

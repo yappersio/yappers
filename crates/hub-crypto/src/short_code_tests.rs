@@ -516,7 +516,6 @@ fn a_lookup_code_with_a_bad_prefix_or_length_is_refused() {
         String::new(),
         body.to_owned(),
         format!("yapcode1:{body}"),
-        format!("YAPPERS2:{body}"),
         format!("{PERMANENT_CODE_PREFIX}{}", &body[1..]),
         format!("{PERMANENT_CODE_PREFIX}{body}A"),
         format!("https://yappers.io/c/{body}"),
@@ -527,6 +526,12 @@ fn a_lookup_code_with_a_bad_prefix_or_length_is_refused() {
             "{bad}"
         );
     }
+    // A prefix naming a later version is a newer app's code, which this build cannot read but
+    // must not call broken.
+    assert_eq!(
+        PermanentCode::parse(&format!("YAPPERS2:{body}")),
+        Err(ShortCodeError::Unsupported)
+    );
 }
 
 /// Rotating a lookup code is a new secret: a new fingerprint, so new record
@@ -627,4 +632,71 @@ fn ticket_debug_exposes_only_kind_size_and_expiry() {
         assert!(!debug.contains("private display name"));
         assert!(!debug.contains(&format!("{bytes:?}")));
     }
+}
+
+/// A ticket a newer app sealed under the code (a later body version, an unknown ticket kind, an
+/// unknown critical extension field) is unsupported, never unreadable; an older version stays
+/// unreadable.
+#[test]
+fn a_ticket_from_a_newer_app_is_unsupported() {
+    let expires = NOW_MS + 24 * HOUR_MS;
+    let (publisher, secret, code) = bound(41, expires);
+    let chunks = seal_short_ticket(
+        &code,
+        &secret,
+        &publisher,
+        &ticket(ShortTicketKind::FriendInvite, b"invite", Some(expires)),
+        &mut Fixed(3),
+    )
+    .unwrap();
+    assert_eq!(chunks.len(), 1);
+    let resealed = |edit: &dyn Fn(&mut Vec<u8>)| {
+        let chunk = &chunks[0];
+        let total = chunk[0];
+        let sealed = &chunk[1..];
+        let mut nonce = [0_u8; NONCE_BYTES];
+        nonce.copy_from_slice(&sealed[..NONCE_BYTES]);
+        let aad = aad(CodeForm::Short, total);
+        let mut plaintext =
+            open_payload(&code.seal_key(), &nonce, &sealed[NONCE_BYTES..], &aad).unwrap();
+        edit(&mut plaintext);
+        let ciphertext = seal_payload(&code.seal_key(), &nonce, &plaintext, &aad).unwrap();
+        let mut chunk = vec![total];
+        chunk.extend_from_slice(&nonce);
+        chunk.extend_from_slice(&ciphertext);
+        vec![chunk]
+    };
+    assert!(open_short_ticket(&code, &resealed(&|_| {}), NOW_MS).is_ok());
+    let newer_version = resealed(&|plaintext| plaintext[0] = BODY_VERSION + 1);
+    assert_eq!(
+        open_short_ticket(&code, &newer_version, NOW_MS),
+        Err(ShortCodeError::Unsupported)
+    );
+    let older_version = resealed(&|plaintext| plaintext[0] = BODY_VERSION - 1);
+    assert_eq!(
+        open_short_ticket(&code, &older_version, NOW_MS),
+        Err(ShortCodeError::Unreadable)
+    );
+    let newer_kind = resealed(&|plaintext| plaintext[1] = 0x7f);
+    assert_eq!(
+        open_short_ticket(&code, &newer_kind, NOW_MS),
+        Err(ShortCodeError::Unsupported)
+    );
+    // No label, so the empty region's single zero byte follows the header: a region holding the
+    // critical field 3 instead.
+    let critical = resealed(&|plaintext| {
+        assert_eq!(plaintext[HEADER_BYTES], 0);
+        plaintext.splice(HEADER_BYTES..=HEADER_BYTES, [3, 3, 1, 9]);
+    });
+    assert_eq!(
+        open_short_ticket(&code, &critical, NOW_MS),
+        Err(ShortCodeError::Unsupported)
+    );
+    let broken = resealed(&|plaintext| {
+        plaintext.splice(HEADER_BYTES..=HEADER_BYTES, [3, 3, 5, 9]);
+    });
+    assert_eq!(
+        open_short_ticket(&code, &broken, NOW_MS),
+        Err(ShortCodeError::Unreadable)
+    );
 }

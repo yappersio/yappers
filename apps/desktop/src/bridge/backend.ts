@@ -75,6 +75,8 @@ export interface AccountRestoreStatus {
   reason: (typeof ACCOUNT_RESTORE_REASONS)[number] | null;
   /** True only while the native retry owner for this exact attempt is alive. */
   retrying: boolean;
+  /** #179: "Start empty" was chosen; the app opens once this device is authorized. */
+  startEmpty?: boolean;
   binding: {
     accountId: string;
     localDeviceId: string;
@@ -179,6 +181,11 @@ export interface DeviceSnapshot {
   unused: boolean;
   /** #34: another device not seen for 30 days: this device stops dialing it until it returns. */
   inactive: boolean;
+  /**
+   * #180: a removal this device runs in the background: `removing` (friends re-sync before it is
+   * signed), `publishing` (signed here, going out to the network) or `failed`; null otherwise.
+   */
+  removal?: "removing" | "publishing" | "failed" | null;
 }
 
 export interface AppSnapshot {
@@ -582,6 +589,16 @@ export function importAccount(words: string, password?: string): Promise<AppSnap
   ).then(parseAppSnapshot);
 }
 
+/**
+ * #179 "Start empty": the restored account opens as soon as this device is authorized on the
+ * account's verified history, with empty local data; another device's data or a trusted friend's
+ * copy syncs in later. After the restore it stops the backup search holding the restore step (the
+ * search keeps looking). Without any verified history yet the restore keeps waiting.
+ */
+export function startAccountRestoreEmpty(): Promise<AppSnapshot> {
+  return invoke<unknown>("start_account_restore_empty").then(parseAppSnapshot);
+}
+
 /** Drops a staged restore that installed nothing; the device returns to onboarding. */
 export function abandonAccountRestore(): Promise<AppSnapshot> {
   return invoke<unknown>("abandon_account_restore").then(parseAppSnapshot);
@@ -670,7 +687,10 @@ export interface OwnDeviceReview {
 export interface DevicesRemoveResponse {
   revision: number;
   snapshot: AppSnapshot | null;
+  /** Removals signed and durable when the call returned. */
   removed: number;
+  /** #180: removals still running in the background; each device's `removal` says how far. */
+  pending: number;
   incomplete: boolean;
 }
 

@@ -53,7 +53,8 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
   if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null)
     return snapshot;
   const status = record(snapshot.account.restoreStatus, "Account restore status");
-  exactKeys(status, ["phase", "reason", "retrying", "binding"], "Account restore status");
+  exactKeys(status, withOptional(status, ["phase", "reason", "retrying", "binding"], "startEmpty"),
+    "Account restore status");
   assertClosedValue(
     status.phase,
     ["pending", "fetching_history", "authorizing_device", "activating", "incomplete"] as const,
@@ -66,6 +67,7 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
       "Restore reason",
     );
   assertBoolean(status.retrying, "Restore retry ownership");
+  if (Object.hasOwn(status, "startEmpty")) assertBoolean(status.startEmpty, "Restore start empty");
   const binding = record(status.binding, "Restore binding");
   exactKeys(
     binding,
@@ -176,7 +178,7 @@ function parseDevices(value: unknown): void {
   assertScopedId(devices.manifestId, "Device manifest");
   for (const value of array(devices.items, "Device items")) {
     const device = record(value, "Device");
-    exactKeys(device, DEVICE_KEYS, "Device");
+    exactKeys(device, withOptional(device, DEVICE_KEYS, "removal"), "Device");
     assertScopedId(device.deviceId, "Device id");
     assertGeneration(device.deviceGeneration, "Device generation");
     assertClosedValue(device.status,
@@ -190,6 +192,8 @@ function parseDevices(value: unknown): void {
     for (const key of ["unused", "inactive"]) {
       assertBoolean(device[key], key);
     }
+    if (device.removal != null)
+      assertClosedValue(device.removal, ["removing", "publishing", "failed"], "Device removal");
   }
 }
 
@@ -251,10 +255,11 @@ export function parseDeviceRevoke(value: unknown): DeviceRevokeResponse {
 
 export function parseDevicesRemove(value: unknown): DevicesRemoveResponse {
   const row = record(value, "Removed devices");
-  exactKeys(row, ["revision", "snapshot", "removed", "incomplete"], "Removed devices");
+  exactKeys(row, ["revision", "snapshot", "removed", "pending", "incomplete"], "Removed devices");
   const snapshot = row.snapshot === null ? null : parseAppSnapshot(row.snapshot);
   assertSafeCount(row.revision, "Removal revision");
   assertSafeCount(row.removed, "Removed devices");
+  assertSafeCount(row.pending, "Pending device removals");
   assertBoolean(row.incomplete, "Incomplete removal");
   return { ...row, snapshot } as unknown as DevicesRemoveResponse;
 }

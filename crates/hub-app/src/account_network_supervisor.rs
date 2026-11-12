@@ -989,7 +989,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let authority = app.current_manifest_authority(account).unwrap();
-            hub_crypto::verify_hub_card(prepared.card(), authority.manifest()).unwrap();
+            hub_crypto::verify_hub_card(prepared.card(), &authority).unwrap();
             let bytes = hub_core::codec::encode_canonical_body(prepared.card()).unwrap();
             for candidate in &endpoints {
                 assert!(

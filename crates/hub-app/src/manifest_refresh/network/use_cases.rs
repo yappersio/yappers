@@ -243,7 +243,7 @@ impl ManifestRefreshUseCases {
                 {
                     return Err(ManifestRefreshNetworkError::Unavailable);
                 }
-                hub_crypto::verify_hub_card(card, &manifest)?;
+                hub_crypto::check_hub_card(card, &manifest)?;
                 (manifest, proof.governance_operations.as_slice().to_vec())
             } else {
                 (
@@ -264,6 +264,39 @@ impl ManifestRefreshUseCases {
         })
         .await
         .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
+        // #181: a preferred device the held manifest does not list -- one that just reached
+        // this device: a device the contact added, or the one a restore made -- is asked
+        // first, as it may be the only one that answers. Its answer is verified from the
+        // contact's account root as every refresh is.
+        if let Some((device_id, generation, destination)) = preferred.as_ref()
+            && active_device(&baseline, *device_id, *generation).is_err()
+        {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                self.refresh_accepted_contact_from(
+                    endpoint,
+                    destination.clone(),
+                    local,
+                    device,
+                    peer,
+                    (*device_id, *generation),
+                    baseline.clone(),
+                    Responder::Unlisted,
+                    entropy,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(report)) => return Ok(report),
+                Ok(Err(error)) => tracing::debug!(
+                    ?error,
+                    "manifest refresh: the contact's unlisted device did not answer"
+                ),
+                Err(_) => tracing::debug!(
+                    "manifest refresh: the contact's unlisted device did not answer in time"
+                ),
+            }
+        }
         let candidates = match crate::delivery_retry::recipient_devices::refresh_candidates(
             &self.app,
             local,
@@ -347,6 +380,37 @@ impl ManifestRefreshUseCases {
         peer_manifest: DeviceManifest,
         entropy: &mut E,
     ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
+        self.refresh_accepted_contact_from(
+            endpoint,
+            destination,
+            local_account,
+            local_device,
+            peer_account,
+            (responder_device_id, responder_device_generation),
+            peer_manifest,
+            Responder::Listed,
+            entropy,
+        )
+        .await
+    }
+
+    /// The refresh itself. A [`Responder::Listed`] responder must be active in `peer_manifest`,
+    /// the trusted baseline, at `destination`; an unlisted one is only dialed there, and its
+    /// answer counts when the target authority it proves lists it at that endpoint
+    /// (`adopt_accepted_contact_manifest_refresh`).
+    #[allow(clippy::too_many_arguments)]
+    async fn refresh_accepted_contact_from<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_account: AccountId,
+        local_device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        (responder_device_id, responder_device_generation): (DeviceId, u32),
+        peer_manifest: DeviceManifest,
+        responder: Responder,
+        entropy: &mut E,
+    ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
         if local_account == peer_account {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
@@ -378,15 +442,20 @@ impl ManifestRefreshUseCases {
             if trusted_peer_manifest != peer_manifest {
                 return Err(ManifestRefreshNetworkError::Unauthorized);
             }
-            let responder = active_device(
-                &peer_manifest,
-                responder_device_id,
-                responder_device_generation,
-            )?;
+            if responder == Responder::Listed
+                && active_device(
+                    &peer_manifest,
+                    responder_device_id,
+                    responder_device_generation,
+                )?
+                .iroh_endpoint_id
+                    != destination_id
+            {
+                return Err(ManifestRefreshNetworkError::Unauthorized);
+            }
             if requester.signing_public_key != requester_signing_key
                 || requester.encryption_public_key != requester_encryption_key
                 || requester.iroh_endpoint_id != local_endpoint_id
-                || responder.iroh_endpoint_id != destination_id
             {
                 return Err(ManifestRefreshNetworkError::Unauthorized);
             }
@@ -447,6 +516,13 @@ impl ManifestRefreshUseCases {
         .await
         .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
     }
+}
+
+/// Whether a contact refresh's responder is listed in the trusted baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Responder {
+    Listed,
+    Unlisted,
 }
 
 fn require_accepted_contact(

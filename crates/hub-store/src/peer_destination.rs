@@ -6,7 +6,7 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId},
     manifest::{DeviceManifest, DeviceRouteEnvelope},
 };
-use hub_crypto::{CryptoError, verify_hub_card};
+use hub_crypto::{CryptoError, check_hub_card};
 use hub_viewbase::{GovernanceAuthoritySnapshot, validate_complete_governance};
 use redb::{ReadableDatabase, WriteTransaction};
 
@@ -122,7 +122,7 @@ impl PreparedPeerDestinationAuthority {
         {
             return Err(PeerDestinationStoreError::InvalidPreparedAuthority);
         }
-        verify_hub_card(&self.card, self.authority.manifest())?;
+        check_hub_card(&self.card, self.authority.manifest())?;
         Ok(())
     }
 }
@@ -425,7 +425,7 @@ fn prepare_current_in_read(
             .cloned()
             .ok_or(PeerDestinationStoreError::CurrentCardUnavailable)?,
     };
-    verify_hub_card(&card, authority.manifest())?;
+    check_hub_card(&card, authority.manifest())?;
     let selector = selected_device.unwrap_or(DeviceRouteSelector {
         account_id: peer_account,
         device_id: card.unsigned.signer_device_id,
@@ -668,7 +668,11 @@ mod tests {
                     inline_manifest_proof: None,
                 })
                 .unwrap();
-            verify_hub_card(&card, self.manifest.manifest()).unwrap()
+            verify_hub_card(
+                &card,
+                &hub_crypto::TestValidatedManifest(self.manifest.manifest()),
+            )
+            .unwrap()
         }
 
         fn install(&self, store: &Store, card: &CryptographicallyVerifiedHubCard) {

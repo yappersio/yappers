@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 241] = [
+const EXPECTED_TABLES: [&str; 242] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -92,6 +92,7 @@ const EXPECTED_TABLES: [&str; 241] = [
     "room_scoped_delivery_watermarks",
     "room_scoped_join_requests",
     "room_scoped_join_denials",
+    "room_scoped_join_refusals",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
@@ -309,7 +310,7 @@ const EXPECTED_TABLES: [&str; 241] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 135);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 136);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

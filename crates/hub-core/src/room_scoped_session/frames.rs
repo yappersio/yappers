@@ -649,6 +649,16 @@ impl RoomScopedFrameKind {
             }
             Self::HistoryPage(page) => {
                 validate_gossip_topic(&page.topic)?;
+                // Apply the ordinary payload checks by reference, an operation of a kind this
+                // build does not know before its scope is judged. A history page can carry the
+                // whole frame budget; cloning it solely to validate would duplicate every
+                // operation body/ciphertext.
+                for operation in page.operations.as_slice() {
+                    validate_operation_entry(
+                        operation,
+                        RoomScopedSessionShapeError::InvalidOperation,
+                    )?;
+                }
                 if page.ext.request_nonce.is_none_or(|nonce| nonce == [0; 16])
                     || page.next.is_some_and(|(_, id)| all_zero(id.as_bytes()))
                     || page.operations.as_slice().iter().any(|operation| {
@@ -668,14 +678,6 @@ impl RoomScopedFrameKind {
                     })
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
-                }
-                // Apply the ordinary payload checks by reference. A history
-                // page can carry the whole frame budget; cloning it solely to
-                // validate would duplicate every operation body/ciphertext.
-                for operation in page.operations.as_slice() {
-                    operation
-                        .validate_integrity()
-                        .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
                 }
                 for object in page.objects.as_slice() {
                     object.validate_shape()?;
@@ -724,8 +726,7 @@ impl RoomScopedFrameKind {
                     }
                 }
                 for op in ops.as_slice() {
-                    op.validate_integrity()
-                        .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+                    validate_operation_entry(op, RoomScopedSessionShapeError::InvalidOperation)?;
                 }
                 for object in objects.as_slice() {
                     object.validate_shape()?;
@@ -792,9 +793,10 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
-            Self::JoinAccepted(operation) => operation
-                .validate_integrity()
-                .map_err(|_| RoomScopedSessionShapeError::InvalidJoinAcceptance),
+            Self::JoinAccepted(operation) => validate_operation_entry(
+                operation,
+                RoomScopedSessionShapeError::InvalidJoinAcceptance,
+            ),
             Self::Close {
                 code,
                 retry_after_ms,

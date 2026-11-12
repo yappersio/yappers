@@ -141,6 +141,10 @@ struct FanOutFixture {
     peer_endpoints: Vec<[u8; 32]>,
     /// One receipt per peer device, keyed by its endpoint id.
     receipts: BTreeMap<[u8; 32], hub_net::FriendReceipt>,
+    /// The peer's app and every device of it by endpoint id, which sign receipts for later
+    /// deliveries.
+    peer_app: Arc<HubApp>,
+    peer_devices: BTreeMap<[u8; 32], Arc<DeviceKeyBundle>>,
     queued: hub_store::OutboxDelivery,
 }
 
@@ -236,10 +240,12 @@ impl FanOutFixture {
             peer_endpoints[0],
             receipt_from(&peer_app, &peer.device, &queued.envelope),
         );
-        for (device, marker) in siblings.iter().zip(SIBLING_MARKERS) {
+        let mut peer_devices = BTreeMap::from([(peer_endpoints[0], Arc::clone(&peer.device))]);
+        for (device, marker) in siblings.into_iter().zip(SIBLING_MARKERS) {
             let endpoint = *sibling_endpoint(marker).public().as_bytes();
             peer_endpoints.push(endpoint);
-            receipts.insert(endpoint, receipt_from(&peer_app, device, &queued.envelope));
+            receipts.insert(endpoint, receipt_from(&peer_app, &device, &queued.envelope));
+            peer_devices.insert(endpoint, Arc::new(device));
         }
         Self {
             app,
@@ -248,6 +254,8 @@ impl FanOutFixture {
             peer,
             peer_endpoints,
             receipts,
+            peer_app,
+            peer_devices,
             queued,
         }
     }
@@ -404,16 +412,17 @@ async fn fan_out_reaches_every_online_device() {
     let barrier = Arc::new(Barrier::new(3));
     let receipts = fixture.receipts.clone();
     let observed = Arc::clone(&dialed);
-    let hook: DirectSendHook = Arc::new(move |destination: IrohEndpointAddr| {
-        let id = *destination.id.as_bytes();
-        observed.lock().unwrap().push(id);
-        let receipt = receipts.get(&id).cloned();
-        let barrier = Arc::clone(&barrier);
-        Box::pin(async move {
-            barrier.wait().await;
-            Ok(receipt)
-        })
-    });
+    let hook: DirectSendHook =
+        Arc::new(move |destination: IrohEndpointAddr, _: &PacketEnvelope| {
+            let id = *destination.id.as_bytes();
+            observed.lock().unwrap().push(id);
+            let receipt = receipts.get(&id).cloned();
+            let barrier = Arc::clone(&barrier);
+            Box::pin(async move {
+                barrier.wait().await;
+                Ok(receipt)
+            })
+        });
     let submits = Arc::new(AtomicUsize::new(0));
     let endpoint = fixture.endpoint().await;
     let started = tokio::time::Instant::now();
@@ -460,19 +469,20 @@ async fn offline_device_gets_mailbox_copy_after_direct_delivery() {
     let (parked_tx, parked_rx) = oneshot::channel::<()>();
     let parked = Arc::new(Mutex::new(Some(parked_tx)));
     let receipts = fixture.receipts.clone();
-    let hook: DirectSendHook = Arc::new(move |destination: IrohEndpointAddr| {
-        let id = *destination.id.as_bytes();
-        if id == offline {
-            // An unreachable device never answers; its dial ends with the grace.
-            let parked = parked.lock().unwrap().take();
-            return Box::pin(async move {
-                let _parked = parked;
-                std::future::pending().await
-            });
-        }
-        let receipt = receipts.get(&id).cloned();
-        Box::pin(async move { Ok(receipt) })
-    });
+    let hook: DirectSendHook =
+        Arc::new(move |destination: IrohEndpointAddr, _: &PacketEnvelope| {
+            let id = *destination.id.as_bytes();
+            if id == offline {
+                // An unreachable device never answers; its dial ends with the grace.
+                let parked = parked.lock().unwrap().take();
+                return Box::pin(async move {
+                    let _parked = parked;
+                    std::future::pending().await
+                });
+            }
+            let receipt = receipts.get(&id).cloned();
+            Box::pin(async move { Ok(receipt) })
+        });
     let submits = Arc::new(AtomicUsize::new(0));
     let endpoint = fixture.endpoint().await;
     let started = tokio::time::Instant::now();
@@ -497,7 +507,7 @@ async fn offline_device_gets_mailbox_copy_after_direct_delivery() {
     let report = fixture
         .flush(
             &endpoint,
-            Arc::new(move |_: IrohEndpointAddr| {
+            Arc::new(move |_: IrohEndpointAddr, _: &PacketEnvelope| {
                 counted.fetch_add(1, Ordering::AcqRel);
                 Box::pin(async { Ok(None) })
             }),
@@ -521,7 +531,7 @@ async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_r
     let more = fixture.enqueue_more(4);
     let dials = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&dials);
-    let unreachable: DirectSendHook = Arc::new(move |_: IrohEndpointAddr| {
+    let unreachable: DirectSendHook = Arc::new(move |_: IrohEndpointAddr, _: &PacketEnvelope| {
         counted.fetch_add(1, Ordering::AcqRel);
         Box::pin(async { Err(DirectSendFailure::Deadline) })
     });
@@ -607,7 +617,7 @@ async fn a_refused_mailbox_copy_ends_the_batch_for_an_unreachable_peer() {
     let report = fixture
         .app
         .delivery_retry()
-        .with_direct_send_hook(Arc::new(|_: IrohEndpointAddr| {
+        .with_direct_send_hook(Arc::new(|_: IrohEndpointAddr, _: &PacketEnvelope| {
             Box::pin(async { panic!("an unreachable peer is not dialed") })
         }))
         .with_mailbox_submit_hook(Arc::new(move || {
@@ -656,7 +666,7 @@ async fn a_mailbox_transport_timeout_does_not_stop_later_queued_messages() {
     let report = fixture
         .app
         .delivery_retry()
-        .with_direct_send_hook(Arc::new(|_: IrohEndpointAddr| {
+        .with_direct_send_hook(Arc::new(|_: IrohEndpointAddr, _: &PacketEnvelope| {
             Box::pin(async { panic!("an unreachable peer is not dialed") })
         }))
         .with_mailbox_submit_hook(Arc::new(move || {
@@ -695,7 +705,7 @@ const SLACK: Duration = Duration::from_millis(50);
 
 /// Every device is offline: each dial fails with the connect timeout.
 fn offline_dials() -> DirectSendHook {
-    Arc::new(|_: IrohEndpointAddr| {
+    Arc::new(|_: IrohEndpointAddr, _: &PacketEnvelope| {
         Box::pin(async {
             tokio::time::sleep(OFFLINE_DIAL).await;
             Err(DirectSendFailure::FriendPacket(Box::new(
@@ -711,7 +721,7 @@ fn answering(
     receipts: BTreeMap<[u8; 32], hub_net::FriendReceipt>,
     answer_after: impl Fn(&[u8; 32]) -> Option<Duration> + Send + Sync + 'static,
 ) -> DirectSendHook {
-    Arc::new(move |destination: IrohEndpointAddr| {
+    Arc::new(move |destination: IrohEndpointAddr, _: &PacketEnvelope| {
         let id = *destination.id.as_bytes();
         let receipt = receipts.get(&id).cloned();
         let answer_after = answer_after(&id);
@@ -1049,15 +1059,16 @@ async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mail
         }
     };
     let send = dial.clone();
-    let hook: DirectSendHook = Arc::new(move |destination: IrohEndpointAddr| {
-        let dialed = send(destination);
-        Box::pin(async move {
-            match dialed.await {
-                Ok(_) => panic!("the peer is reached only through its own relay"),
-                Err(error) => Err(DirectSendFailure::FriendPacket(Box::new(error.into()))),
-            }
-        })
-    });
+    let hook: DirectSendHook =
+        Arc::new(move |destination: IrohEndpointAddr, _: &PacketEnvelope| {
+            let dialed = send(destination);
+            Box::pin(async move {
+                match dialed.await {
+                    Ok(_) => panic!("the peer is reached only through its own relay"),
+                    Err(error) => Err(DirectSendFailure::FriendPacket(Box::new(error.into()))),
+                }
+            })
+        });
     let submits = Arc::new(Mutex::new(Vec::new()));
     let started = Instant::now();
 
@@ -1107,3 +1118,4 @@ async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mail
 }
 
 mod custody;
+mod offline_sibling;

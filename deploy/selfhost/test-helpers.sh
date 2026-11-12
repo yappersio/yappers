@@ -19,8 +19,8 @@ assert_relay_limits() {
         printf 'Unimplemented relay connection limits returned\n' >&2; exit 1
     fi
     contains "$config" '[limits.client.rx]'
-    contains "$config" 'bytes_per_second = 1048576'
-    contains "$config" 'max_burst_bytes = 4194304'
+    contains "$config" 'bytes_per_second = 2097152'
+    contains "$config" 'max_burst_bytes = 8388608'
     contains "$config" 'per client connection'
 }
 assert_relay_limits "$(relay_config relay.example.org acme owner@example.org)"

@@ -77,7 +77,8 @@
 //! second fetch attempt for the identical reference -- on this same member,
 //! which already holds the bytes -- is refused with
 //! [`crate::ScopedAttachmentFetchError::MessageDeleted`], never treated as
-//! "already available".
+//! "already available". That the deleted file then leaves the member's disk
+//! (P6-S4) is `deleted_release_tests`'.
 //!
 //! Does not prove: `AccountAttachmentFetcher::fetch_scoped_attachment` itself
 //! (a five-line forwarder resolving `self.content_blobs()`/`self.signing_device()`
@@ -85,9 +86,7 @@
 //! see this module's own "Two different transports" section for why); more
 //! than one connected peer, or a peer that refuses a permit (S23c2a's own
 //! sync-loop tests already cover the permit exchange's own refusal/timeout
-//! paths in memory); or GC actually reclaiming a deleted attachment's now-
-//! unreferenced blob (a known, separately-tracked gap, same as the
-//! authoring side's own equivalent leak).
+//! paths in memory).
 //!
 //! ## What the Space-avatar test proves, and what it does not (ADR 0055
 //! plan slice S24b, owner decision 22)
@@ -655,6 +654,9 @@ mod mirror_tests;
 
 #[path = "scoped_attachment_fetch_tests/transfer_bench.rs"]
 mod transfer_bench;
+
+#[path = "scoped_attachment_fetch_tests/deleted_release_tests.rs"]
+mod deleted_release_tests;
 
 /// `create_operation_id`'s current first attachment reference, as `app`'s
 /// own account currently resolves it -- `None` if the message itself is not

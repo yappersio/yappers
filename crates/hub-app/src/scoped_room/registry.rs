@@ -58,6 +58,12 @@ use crate::HubApp;
 /// fails the whole call (ADR 0055 plan slice S37d).
 pub(super) const MAX_PENDING_IMPORT_OPERATIONS: usize = 256;
 
+/// #6: the share of a room's pending buffer the operations one peer's sessions brought may
+/// hold ([`PendingScopedOperation::origin`]): past it that peer's oldest go first, so a peer
+/// pushing operations that can never be admitted takes at most half the buffer, and never
+/// pushes out what another peer brought.
+pub(super) const MAX_PENDING_PER_ORIGIN: usize = MAX_PENDING_IMPORT_OPERATIONS / 2;
+
 /// R-SYNC-6: how many not-yet-admitted peers' authorities this app holds in memory at once
 /// ([`ScopedRoomRuntime::hold_unadmitted`]): a requester's authority waits there through its
 /// one join session, so this bounds the requesters this device serves at a time.
@@ -111,9 +117,10 @@ pub(super) struct PendingScopedOperation {
     pub(super) token: Option<VerifiedRoomScopedOperation>,
     pub(super) objects: Vec<RoomScopedAdmissionObject>,
     /// ADR 0055 plan slice S37d: how long and how often the operation has
-    /// waited on a newer authority of its author, while it names a manifest
-    /// no authority this device holds for that account shows (see
-    /// [`PendingWait`]); `None` while it waits on anything else.
+    /// waited on its author's authority -- a newer one, while it names a
+    /// manifest no authority this device holds for that account shows, or
+    /// any, while this device holds none (see [`PendingWait`]); `None` while
+    /// it waits on anything else.
     pub(super) stale: Option<PendingWait>,
     /// ADR 0055 plan slice S46m: the peer whose session it arrived over, if
     /// any, whose budget of rejected governance records its rejection spends
@@ -270,6 +277,39 @@ pub(super) struct PendingWait {
     /// The admissions that judged it again since, and the authority rounds
     /// its author was asked in (`super::sync`'s anti-entropy tick).
     pub(super) attempts: u32,
+}
+
+/// #6: of the pending operations `entries`, each with the peer it came from and oldest
+/// first, those the buffer's bounds drop: past [`MAX_PENDING_PER_ORIGIN`], each peer's
+/// oldest; then, while the buffer holds more than [`MAX_PENDING_IMPORT_OPERATIONS`], the
+/// oldest of whichever source holds the most (operations with no peer count as one source),
+/// so a peer within its fair part loses nothing while another holds more.
+pub(super) fn over_bounds(
+    entries: impl IntoIterator<Item = (RoomOperationId, Option<AccountId>)>,
+) -> BTreeSet<RoomOperationId> {
+    let mut sources: BTreeMap<Option<AccountId>, VecDeque<RoomOperationId>> = BTreeMap::new();
+    let mut held = 0_usize;
+    for (operation_id, origin) in entries {
+        sources.entry(origin).or_default().push_back(operation_id);
+        held += 1;
+    }
+    let mut over = BTreeSet::new();
+    for (origin, held) in &mut sources {
+        while origin.is_some() && held.len() > MAX_PENDING_PER_ORIGIN {
+            over.extend(held.pop_front());
+        }
+    }
+    let mut excess = held
+        .saturating_sub(over.len())
+        .saturating_sub(MAX_PENDING_IMPORT_OPERATIONS);
+    while excess > 0 {
+        let Some(held) = sources.values_mut().max_by_key(|held| held.len()) else {
+            break;
+        };
+        over.extend(held.pop_front());
+        excess -= 1;
+    }
+    over
 }
 
 fn pending_object_bytes(entries: &[PendingScopedOperation]) -> usize {
@@ -623,6 +663,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-ATTACHMENT-SWARM: the attachments session peers announced they
     /// hold; see [`Self::attachment_holders`].
     attachment_holders: super::attachment_holders::ScopedAttachmentHolders,
+    /// P6-S4: the rooms whose dropped attachment references wait to be
+    /// released; see `super::attachment_release`.
+    pub(super) attachment_releases: super::attachment_release::Releases,
     /// How this device answered the attachment permit requests it served;
     /// see [`Self::attachment_permit_answers`].
     attachment_permit_answers: super::attachment_permit::PermitAnswers,
@@ -1370,19 +1413,22 @@ impl ScopedRoomRuntime {
             room.entries
                 .retain(|entry| !gone.contains(&entry.operation.unsigned.operation_id));
             applied.dependency_dropped = dependents;
-            // The buffer's own bound: the oldest go, with what waits on them,
-            // and each whose signature verified is repaired (SR-A1).
-            let excess = room
-                .entries
-                .len()
-                .saturating_sub(MAX_PENDING_IMPORT_OPERATIONS);
-            if excess > 0 {
+            // The buffer's own bounds (#6: each peer's share first, then the
+            // whole buffer's, taken from the peers holding the most): the
+            // oldest go, with what waits on them, and each whose signature
+            // verified is repaired (SR-A1).
+            let over = over_bounds(
+                room.entries
+                    .iter()
+                    .map(|entry| (entry.operation.unsigned.operation_id, entry.origin)),
+            );
+            if !over.is_empty() {
                 room.reindex();
                 applied.trimmed = room
                     .entries
                     .iter()
-                    .take(excess)
                     .map(|entry| entry.operation.unsigned.operation_id)
+                    .filter(|operation_id| over.contains(operation_id))
                     .collect();
                 let trimmed_dependents = room.dependents_of(applied.trimmed.iter().copied());
                 let mut overflow: BTreeSet<RoomOperationId> =

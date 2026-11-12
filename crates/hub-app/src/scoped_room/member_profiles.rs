@@ -204,6 +204,39 @@ pub(crate) fn newcomer_until(
 /// doc's "Cards for the rows on screen").
 const CARD_REQUEST_PEERS: usize = 3;
 
+/// US-01: the most requests waiting here (of the 128-slot pending window) that the members of
+/// one shared Space may hold before that Space no longer lets a request in without work.
+pub(crate) const SPACE_REQUEST_SHARE: usize = 32;
+
+/// F3: the most waiting requests the members of all shared Spaces together may hold before
+/// no Space lets a request in without work.
+pub(crate) const SPACE_REQUEST_TOTAL: usize = 64;
+
+/// F3: the no-work Space path closes once this many requests wait in all, whoever made them,
+/// so the last 32 slots of the 128-slot window only ever take a request with work: a full
+/// window can never be filled without work and refuse a request that brings it.
+pub(crate) const SPACE_REQUEST_WINDOW: usize = 96;
+
+/// F3: whether the no-work Space path still has room with `waiting` requests waiting, of which
+/// `space_waiting` were made by members of Spaces shared with this account.
+fn space_path_has_room(waiting: usize, space_waiting: usize) -> bool {
+    space_waiting < SPACE_REQUEST_TOTAL && waiting < SPACE_REQUEST_WINDOW
+}
+
+/// US-01: whether the accounts `waiting` here of which `is_member` holds -- one Space's
+/// members -- hold fewer than [`SPACE_REQUEST_SHARE`] of the waiting requests.
+fn space_has_request_room(
+    waiting: &BTreeSet<AccountId>,
+    is_member: impl Fn(AccountId) -> bool,
+) -> bool {
+    waiting
+        .iter()
+        .filter(|account| is_member(**account))
+        .take(SPACE_REQUEST_SHARE)
+        .count()
+        < SPACE_REQUEST_SHARE
+}
+
 /// How long an account asked for is not asked for again, and its card,
 /// arriving meanwhile, counts as an answer that is not forwarded.
 const CARD_REQUEST_INTERVAL: Duration = Duration::from_secs(60);
@@ -819,20 +852,47 @@ impl ScopedRoomUseCases {
     /// Backlog item 7h: whether `peer` is a current member of a Space the
     /// local account `local` is a member of, and not on newcomer probation
     /// there ([`on_newcomer_probation`]): what makes a friend request from
-    /// it one from a Space we share. A Space whose governance cannot be read
-    /// counts as not shared. It reads each known Space's governance, so a
-    /// caller asks only when the answer can change its verdict.
-    pub(crate) fn shares_space_with(&self, local: AccountId, peer: AccountId, now_ms: u64) -> bool {
+    /// it one from a Space we share. US-01: only a Space whose members hold
+    /// fewer than [`SPACE_REQUEST_SHARE`] of the requests `waiting` here
+    /// counts, so the members of one Space can never fill the pending
+    /// window without work; and none does once the members of all shared
+    /// Spaces hold [`SPACE_REQUEST_TOTAL`], or [`SPACE_REQUEST_WINDOW`]
+    /// requests wait in all (F3). A Space whose governance cannot be read counts
+    /// as not shared. It reads each known Space's governance, so a caller
+    /// asks only when the answer can change its verdict.
+    pub(crate) fn shares_space_with_room(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        waiting: &BTreeSet<AccountId>,
+        now_ms: u64,
+    ) -> bool {
+        if !space_path_has_room(waiting.len(), 0) {
+            return false;
+        }
         let Ok(room_ids) = self.app.store().room_scoped_known_rooms() else {
             return false;
         };
-        room_ids.into_iter().any(|room_id| {
-            governance::state(&self.app, room_id).is_ok_and(|state| {
-                state.is_member(local)
-                    && state.is_member(peer)
-                    && !on_newcomer_probation(&state, peer, now_ms)
-            })
-        })
+        let mut space_waiting = BTreeSet::new();
+        let mut admits = false;
+        for room_id in room_ids {
+            let Ok(state) = governance::state(&self.app, room_id) else {
+                continue;
+            };
+            if !state.is_member(local) {
+                continue;
+            }
+            space_waiting.extend(
+                waiting
+                    .iter()
+                    .copied()
+                    .filter(|account| state.is_member(*account)),
+            );
+            admits |= state.is_member(peer)
+                && !on_newcomer_probation(&state, peer, now_ms)
+                && space_has_request_room(waiting, |account| state.is_member(account));
+        }
+        admits && space_path_has_room(waiting.len(), space_waiting.len())
     }
 
     /// Backlog item 7h: whether the local account may send a friend request
@@ -1864,6 +1924,48 @@ mod tests {
         assert!(
             !holds(&app, photo(2), own_photo(photo(2))),
             "a removed photo goes"
+        );
+    }
+
+    /// US-01: the members of one shared Space stop getting in without work once they hold 32
+    /// of the requests waiting here (accounts outside it do not count), while a stranger's
+    /// request -- what one from that Space then is -- is still let in by its work.
+    #[test]
+    fn space_membership_requests_stop_at_32_while_a_pow_request_is_still_admitted() {
+        use crate::friend_request_policy::{FriendRequestSources, SourceVerdict};
+        let members: BTreeSet<AccountId> = (0..40_u8)
+            .map(|marker| AccountId::from_bytes([marker; 32]))
+            .collect();
+        let is_member = |account: AccountId| account.as_bytes()[0] < 40;
+        let outsiders = (100..200_u8).map(|marker| AccountId::from_bytes([marker; 32]));
+        let mut waiting: BTreeSet<AccountId> = outsiders.collect();
+        for member in members.iter().take(SPACE_REQUEST_SHARE - 1) {
+            waiting.insert(*member);
+        }
+        assert!(
+            space_has_request_room(&waiting, is_member),
+            "31 of the Space wait"
+        );
+        waiting.insert(*members.iter().nth(SPACE_REQUEST_SHARE).unwrap());
+        assert!(
+            !space_has_request_room(&waiting, is_member),
+            "with 32 of the Space waiting, the next member does not come in through it"
+        );
+        assert!(space_path_has_room(63, 63));
+        assert!(
+            !space_path_has_room(64, SPACE_REQUEST_TOTAL),
+            "64 from shared Spaces close the no-work path"
+        );
+        assert!(
+            !space_path_has_room(SPACE_REQUEST_WINDOW, 0),
+            "the last 32 slots of the window are only for work"
+        );
+        let sources = FriendRequestSources::default();
+        assert_eq!(sources.verdict(true, 9), SourceVerdict::Admit);
+        assert_eq!(
+            sources.verdict(false, 9),
+            SourceVerdict::NeedsWork(9),
+            "past its Space's share, work still lets the request in"
         );
     }
 }

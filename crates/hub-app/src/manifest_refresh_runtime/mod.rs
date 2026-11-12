@@ -10,7 +10,10 @@ use crate::{
     runtime_actor::{ActorError, ActorHandle, RouteIndexError},
 };
 
+mod device_hints;
 mod scheduler;
+
+pub(crate) use device_hints::{ContactDeviceHint, ContactDeviceHints};
 
 pub const MAX_MANIFEST_REFRESH_RETRY_ROUTES: usize =
     hub_core::limits::MAX_RELATIONSHIP_PEERS + hub_core::limits::ACTIVE_DEVICES;

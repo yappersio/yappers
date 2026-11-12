@@ -581,6 +581,7 @@ impl<'store> OutboxRepository<'store> {
                 to_account,
                 active_revision: 0,
                 created_at_ms: envelope.created_at_ms,
+                queue_seq: allocation.packet_seq,
                 attempt_count: 0,
                 next_retry_at_ms: first_retry_at_ms(envelope.created_at_ms),
                 envelope_bytes,
@@ -1416,9 +1417,9 @@ impl<'store> OutboxRepository<'store> {
         self.pending_due_inner(now_ms, limit, Some(local_account), Some(peer_account))
     }
 
-    /// Due deliveries in delivery-id order. A route's sweep ranges over that route's rows of the
-    /// pending index; the other queries read the pending index, which the pending quota bounds,
-    /// and never the terminal history.
+    /// Due deliveries in pending-index order: by route, then in the order they were queued. A
+    /// route's sweep ranges over that route's rows of the pending index; the other queries read
+    /// the pending index, which the pending quota bounds, and never the terminal history.
     fn pending_due_inner(
         &self,
         now_ms: u64,
@@ -1455,10 +1456,11 @@ impl<'store> OutboxRepository<'store> {
                     && peer_account.is_none_or(|peer_account| to_account == peer_account)
                 {
                     due_ids.push(delivery_id);
+                    if due_ids.len() == limit {
+                        break;
+                    }
                 }
             }
-            due_ids.sort_unstable();
-            due_ids.truncate(limit);
         }
         let outbox = read.open_table(schema::OUTBOX)?;
         let revisions = read.open_table(schema::OUTBOX_REVISIONS)?;
