@@ -1128,6 +1128,34 @@ impl Store {
         }
     }
 
+    /// [`Self::commit_room_scoped_admission`] for a join acceptance this device admits as the
+    /// join's issuer (M17): the same write records that it owes `joiner` the join's key seals,
+    /// so a crash before they commit leaves the debt for the next start to pay
+    /// ([`Self::room_scoped_owed_join_seals`]).
+    pub fn commit_room_scoped_join_acceptance(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        work_limit: u64,
+        joiner: AccountId,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        let prepared = prepare_admission_batch(batch)?;
+        let mut write = self.database().begin_write()?;
+        configure_durable_write(&mut write)?;
+        let outcome = commit_batch_in_transaction(&write, &prepared, AdmissionFault::None)?;
+        crate::room_scoped_owed_join_seals::owe_in_write(&write, batch.room_id, joiner)?;
+        commit_durable_write(self, write)?;
+        if outcome
+            .operations
+            .iter()
+            .any(|item| *item == RoomScopedAdmissionItem::Inserted)
+            || !batch.index.is_empty()
+        {
+            self.note_mirror_source_change(Some(batch.room_id));
+        }
+        Ok(outcome)
+    }
+
     /// Local attachment-origin admission and its exact own custody commit in
     /// one writer. The caller retains a verified filesystem TempTag throughout.
     pub fn commit_room_scoped_attachment_origin(

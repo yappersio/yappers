@@ -1284,6 +1284,9 @@ pub(crate) struct ScopedRoomSessionRuntime {
     /// OR-3: the task showing content dated ahead once it is due
     /// (`super::due_content`).
     due_content: JoinHandle<()>,
+    /// M17 and L4: owed join seals and purged content, at start and on a timer
+    /// (`super::maintenance`).
+    maintenance: JoinHandle<()>,
     /// #35: the task asking again about the join requests this device
     /// waits on (`super::outgoing_join`).
     outgoing_joins: JoinHandle<()>,
@@ -1399,6 +1402,8 @@ impl ScopedRoomSessionRuntime {
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let relayed_flush = super::relayed_flush::spawn(Arc::clone(&app), cancel.clone());
         let due_content = super::due_content::spawn(Arc::clone(&app), cancel.clone());
+        let maintenance =
+            super::maintenance::spawn(Arc::clone(&app), Arc::clone(&device), cancel.clone());
         let client_app = Arc::downgrade(&app);
         let client = ScopedRoomSessionClient {
             commands: commands_tx,
@@ -1424,6 +1429,7 @@ impl ScopedRoomSessionRuntime {
             client,
             relayed_flush,
             due_content,
+            maintenance,
             outgoing_joins,
         }
     }
@@ -1436,10 +1442,12 @@ impl ScopedRoomSessionRuntime {
         let sessions = self.join.await;
         let flush = self.relayed_flush.await;
         let due = self.due_content.await;
+        let maintenance = self.maintenance.await;
         let outgoing = self.outgoing_joins.await;
         sessions
             .and(flush)
             .and(due)
+            .and(maintenance)
             .and(outgoing)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }

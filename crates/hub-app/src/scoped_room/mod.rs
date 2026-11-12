@@ -130,6 +130,8 @@ pub use device_cleanup::ScopedDeviceMessage;
 mod due_content;
 #[cfg(test)]
 mod end_to_end_tests;
+// M17: pays owed join seals at start and on a timer, beside each scoped session runtime.
+mod maintenance;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
 // invite ticket and a scoped join link carry.
 mod endpoint_hint;
@@ -571,6 +573,8 @@ use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 const GOVERNANCE_PAGE_SIZE: usize = 512;
+/// M17: the owed join seals one drain pays at most.
+const OWED_JOIN_SEALS_PAGE: usize = 16;
 
 /// P-RANGED-HISTORY: how old a writer lane's last anchor may grow while it
 /// writes before [`ScopedRoomUseCases::anchor_lane`] anchors it again: one
@@ -2139,6 +2143,72 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         Ok(operation_id)
+    }
+
+    /// The issuer's seals for a join it accepted ([`Self::seal_open_channels`]), then the debt
+    /// the acceptance's commit recorded is cleared (M17). A failure to clear it only leaves a
+    /// row the next drain finds paid: sealing again gives a key the joiner holds nothing.
+    pub(super) fn seal_join(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        joiner: AccountId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        self.seal_open_channels(device, room_id, joiner, now_ms)?;
+        if let Err(error) = self
+            .app
+            .store()
+            .clear_room_scoped_owed_join_seals(room_id, joiner)
+        {
+            tracing::warn!(room = ?room_id, ?error, "scoped join: the paid seal debt stays");
+        }
+        Ok(())
+    }
+
+    /// M17: pays the join seals this device owes as an issuer whose acceptance committed and
+    /// whose seals did not -- a crash between the two commits. A joiner that is no member, or a
+    /// room this device no longer holds, owes nothing any more. Bounded: at most
+    /// [`OWED_JOIN_SEALS_PAGE`] rows per call; a failure is logged and tried again next time.
+    pub(super) fn pay_owed_join_seals(&self, device: &DeviceKeyBundle, now_ms: u64) {
+        let store = self.app.store();
+        let owed = match store.room_scoped_owed_join_seals(OWED_JOIN_SEALS_PAGE) {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(?error, "scoped join: reading owed join seals failed");
+                return;
+            }
+        };
+        if owed.is_empty() {
+            return;
+        }
+        let known = match store.room_scoped_known_rooms() {
+            Ok(known) => known,
+            Err(error) => {
+                tracing::warn!(?error, "scoped join: reading the known rooms failed");
+                return;
+            }
+        };
+        for (room_id, joiner) in owed {
+            let paid = if !known.contains(&room_id) {
+                store
+                    .clear_room_scoped_owed_join_seals(room_id, joiner)
+                    .map_err(ScopedRoomError::from)
+            } else {
+                match governance::state(&self.app, room_id) {
+                    Ok(state) if state.is_member(joiner) => {
+                        self.seal_join(device, room_id, joiner, now_ms)
+                    }
+                    Ok(_) => store
+                        .clear_room_scoped_owed_join_seals(room_id, joiner)
+                        .map_err(ScopedRoomError::from),
+                    Err(error) => Err(error),
+                }
+            };
+            if let Err(error) = paid {
+                tracing::warn!(room = ?room_id, ?error, "scoped join: paying owed join seals failed");
+            }
+        }
     }
 
     /// The join issuer's part of a join (ADR 0055 plan slices S34d and S35;

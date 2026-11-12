@@ -1126,7 +1126,7 @@ async fn finish_ticket_join_inner(
 
     // ADR 0055 plan slice S34d: see the module doc's "Issuer-side sealing
     // rule".
-    use_cases.seal_open_channels(device, room_id, peer_account_id, now_ms)?;
+    use_cases.seal_join(device, room_id, peer_account_id, now_ms)?;
 
     // This is the join exchange's very last frame: `finish_ticket_join` does
     // not return until this write completes, and the caller

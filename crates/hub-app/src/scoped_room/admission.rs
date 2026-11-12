@@ -2253,13 +2253,15 @@ impl ScopedRoomUseCases {
             // store, which the room's lock drops (`governance::RoomLock`).
             // PB-A: only a join acceptance, admitted alone, waits for the
             // disk; a group is relayed operations.
-            let immediate = arrivals
-                .iter()
-                .any(|arrival| matches!(arrival, ScopedArrival::JoinAcceptance { .. }));
+            let joiner = arrivals.iter().find_map(|arrival| match arrival {
+                ScopedArrival::JoinAcceptance { origin } => Some(*origin),
+                _ => None,
+            });
+            let immediate = joiner.is_some();
             let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
             let committed = self.commit_admitted(
                 room_id,
-                immediate,
+                joiner,
                 verified,
                 objects_to_commit,
                 index_rows,
@@ -2747,9 +2749,9 @@ impl ScopedRoomUseCases {
     /// Step 5's commit of `operations`, the proofs of what this call newly
     /// admitted, `objects`, the channel objects they may store, and `index`,
     /// the content index's rows beside them, in one atomic admission commit
-    /// -- relayed, not waiting for the disk, unless `immediate`, for a join
-    /// acceptance (see the module doc) -- returning the room revision it
-    /// reached.
+    /// -- relayed, not waiting for the disk, unless it is `joiner`'s join
+    /// acceptance (see the module doc), which commits durably with the debt of
+    /// the join's key seals (M17) -- returning the room revision it reached.
     #[expect(
         clippy::too_many_arguments,
         reason = "The atomic writer commits verified operations, objects and index work under the captured history admission."
@@ -2757,7 +2759,7 @@ impl ScopedRoomUseCases {
     fn commit_admitted(
         &self,
         room_id: RoomId,
-        immediate: bool,
+        joiner: Option<AccountId>,
         operations: Vec<VerifiedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         index: RoomScopedIndexDelta,
@@ -2814,11 +2816,11 @@ impl ScopedRoomUseCases {
                 }
                 Err(error) => return Err(error.into()),
             }
-        } else if immediate {
+        } else if let Some(joiner) = joiner {
             #[cfg(any(test, feature = "swarm-hooks"))]
             let _timer =
                 super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDurable);
-            store.commit_room_scoped_admission(&batch, limit)?
+            store.commit_room_scoped_join_acceptance(&batch, limit, joiner)?
         } else {
             #[cfg(any(test, feature = "swarm-hooks"))]
             let _timer =

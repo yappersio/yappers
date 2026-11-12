@@ -913,3 +913,100 @@ async fn a_ticket_issued_before_full_is_refused_before_acceptance_import() {
     assert_eq!(state.member_count(), 1);
     assert!(!state.is_member(member.account_id()));
 }
+
+/// The key-seal groups `owner`'s writer lane in `channel_id` holds for `target`.
+fn seals_for(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    target: AccountId,
+) -> usize {
+    let membership = governance::state(&owner.app, room_id)
+        .expect("read the owner's governance")
+        .channel_lane_basis(channel_id, owner.account_id())
+        .expect("the owner holds channel access");
+    let lane = authoring::writer_scope(room_id, channel_id, owner.account_id(), membership);
+    authoring::fetch_scope_operations(owner.app.store(), lane)
+        .expect("read the owner's writer lane")
+        .iter()
+        .filter_map(|op| {
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+        })
+        .flat_map(|sealed| sealed.groups.into_inner())
+        .filter(|group| group.target_account_id == target)
+        .count()
+}
+
+/// M17: the issuer commits a join acceptance and stops before the join's key seals commit --
+/// a crash between the two commits. The acceptance's own write left the seals owed, and the
+/// maintenance pass the next start runs pays them and clears the debt.
+#[tokio::test(start_paused = true)]
+async fn a_crash_between_the_join_commits_leaves_the_seals_owed_until_the_next_start() {
+    let owner = TestAccount::create("m17-owner").await;
+    let joiner = TestAccount::create("m17-joiner").await;
+    let joiner_account = joiner.account_id();
+    let (room_id, channel_id, ticket) =
+        owner_creates_space_with_history_and_invites(&owner, joiner_account, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let joiner_rooms = joiner.app.scoped_rooms();
+    joiner_rooms.register_account_authority(
+        owner_rooms
+            .local_account_authority(room_id)
+            .expect("owner local authority"),
+    );
+    owner_rooms.register_account_authority(
+        joiner_rooms
+            .local_account_authority(room_id)
+            .expect("joiner local authority"),
+    );
+    import_scope(&owner, &joiner, room_id, authoring::space_scope(room_id));
+    let request = joiner_rooms
+        .request_join(joiner.device(), &ticket, 1_050)
+        .expect("build the join request");
+    let acceptance = joiner_rooms
+        .accept_join(joiner.device(), &ticket, request, 1_060)
+        .expect("the joiner accepts its invite");
+    let acceptance_id = acceptance.unsigned.operation_id;
+    // The issuer's first commit, as `join::finish_ticket_join_inner` makes it; the crash comes
+    // before `seal_join`.
+    let report = owner_rooms
+        .admit_batch_with_arrival(
+            room_id,
+            vec![acceptance],
+            Vec::new(),
+            super::admission::ScopedArrival::JoinAcceptance {
+                origin: joiner_account,
+            },
+        )
+        .expect("the issuer admits the acceptance");
+    assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+    assert!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .is_member(joiner_account)
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_owes_join_seals(room_id, joiner_account)
+            .unwrap(),
+        "the acceptance's write records the debt"
+    );
+    assert_eq!(seals_for(&owner, room_id, channel_id, joiner_account), 0);
+
+    super::maintenance::pass(&owner.app, owner.device());
+
+    assert!(
+        !owner
+            .app
+            .store()
+            .room_scoped_owes_join_seals(room_id, joiner_account)
+            .unwrap()
+    );
+    assert!(seals_for(&owner, room_id, channel_id, joiner_account) > 0);
+    // Paid once: another pass seals nothing more.
+    let paid = seals_for(&owner, room_id, channel_id, joiner_account);
+    super::maintenance::pass(&owner.app, owner.device());
+    assert_eq!(seals_for(&owner, room_id, channel_id, joiner_account), paid);
+}

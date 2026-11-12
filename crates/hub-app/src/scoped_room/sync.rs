@@ -3222,11 +3222,13 @@ async fn handle_inbound_frame(
         // after the answer, since it drops what came before it. A ticket
         // holder's acceptance follows its request unasked, and is dropped.
         RoomScopedFrameKind::JoinRequest(..) => {
-            answer_join_from_member(app, room_id, peer_account_id, queue, true, peer).await?;
+            answer_join_from_member(app, room_id, peer_account_id, device, queue, true, peer)
+                .await?;
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::JoinLinkRequest { .. } => {
-            answer_join_from_member(app, room_id, peer_account_id, queue, false, peer).await?;
+            answer_join_from_member(app, room_id, peer_account_id, device, queue, false, peer)
+                .await?;
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::JoinAccepted(_) if peer.join_acceptance_expected => {
@@ -3294,10 +3296,13 @@ async fn handle_inbound_frame(
 /// protocol violation, as any join frame here was before, and so is a second
 /// join frame in one session: a joiner sends one, and answering more would
 /// let a member turn a small frame into a whole heads round again and again.
+/// A joiner whose acceptance this device committed without the join's key
+/// seals -- a crash between the two commits -- gets them first (M17).
 async fn answer_join_from_member(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
     queue: &WriterQueue,
     acceptance_follows: bool,
     peer: &mut PeerKnowledge,
@@ -3313,6 +3318,14 @@ async fn answer_join_from_member(
         return Err(ScopedSyncError::Protocol(
             "a peer that is no member asked to join inside the sync loop",
         ));
+    }
+    if app
+        .store()
+        .room_scoped_owes_join_seals(room_id, peer_account_id)
+        .map_err(ScopedRoomError::from)?
+    {
+        app.scoped_rooms()
+            .seal_join(device, room_id, peer_account_id, system_now_ms()?)?;
     }
     let answer = RoomScopedFrame {
         version: WireVersion::new(),

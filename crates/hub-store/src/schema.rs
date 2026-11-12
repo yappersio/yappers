@@ -559,6 +559,11 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
+// M17: the joins this device accepted as issuer whose key seals it still owes, room || joiner
+// account -> empty (`room_scoped_owed_join_seals`).
+pub(crate) const ROOM_SCOPED_OWED_JOIN_SEALS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_owed_join_seals");
+
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
