@@ -66,7 +66,11 @@ async fn a_blocked_friend_can_be_accepted_again_and_exchange_dms() {
         card.route = Some(d1.keys().sign_device_route(route).unwrap());
         let renewed = d1.keys().sign_hub_card(card).unwrap();
         let authority = d1.app.current_manifest_authority(account).unwrap();
-        let verified = hub_crypto::verify_hub_card(&renewed, authority.manifest()).unwrap();
+        let verified = hub_crypto::verify_hub_card(
+            &renewed,
+            &hub_crypto::TestValidatedManifest(authority.manifest()),
+        )
+        .unwrap();
         friend
             .app
             .store()

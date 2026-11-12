@@ -13,7 +13,7 @@ use hub_core::{
     manifest_authority::ManifestAuthorityCommitment,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
 };
-use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
+use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, check_hub_card};
 use hub_viewbase::{
     GovernanceAuthoritySnapshot, GovernanceCasSnapshot, ManifestCatalog,
     ValidatedGovernanceClosure, ValidatedManifest, validate_complete_governance,
@@ -116,6 +116,14 @@ pub struct HubCardSnapshot {
     rotation_epoch: u32,
     cards: Vec<HubCard>,
     device_routes: Vec<DeviceRouteEnvelope>,
+}
+
+/// M-07: the store keeps a card, and its manifest, only after the governance validation its
+/// put requires (a validated manifest or closure), so a held snapshot's manifest is one.
+impl hub_crypto::GovernanceValidatedManifest for HubCardSnapshot {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
 }
 
 impl HubCardSnapshot {
@@ -642,7 +650,7 @@ impl<'store> HubCardRepository<'store> {
                 "detached card root binding mismatches",
             ));
         }
-        verify_hub_card(&stored, closure.manifest())
+        check_hub_card(&stored, closure.manifest())
             .map_err(|_| HubCardStoreError::Corrupt("detached card signature is invalid"))?;
         let source =
             crate::peer_governance::pair_snapshot_in_read(&read, local_account, peer_account)?
@@ -1891,7 +1899,7 @@ fn decode_entry(key: &[u8], encoded: &[u8]) -> Result<(HubCard, CardAuthority), 
     let authority = match (card_authority(&card), detached) {
         (Some(authority), None) => authority,
         (None, Some(authority)) => {
-            verify_hub_card(&card, &authority.manifest)
+            check_hub_card(&card, &authority.manifest)
                 .map_err(|_| HubCardStoreError::Corrupt("stored HubCard crypto is invalid"))?;
             authority
         }
@@ -2007,7 +2015,7 @@ pub(crate) fn prepare_pairing_contact_in_read(
     {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    verify_hub_card(card, validated_manifest.manifest())?;
+    check_hub_card(card, validated_manifest.manifest())?;
     let synced = detached_authority(local_account, validated_manifest.manifest(), governance)?;
     let canonical = encode_canonical_body(card)?;
     let (authority, encoded) = if card.unsigned.inline_manifest_proof.is_some() {
@@ -2134,7 +2142,7 @@ pub(crate) fn prepare_pairing_contacts_batch_in_read(
         {
             return Err(HubCardStoreError::AuthorityMismatch);
         }
-        verify_hub_card(card, contact.validated_manifest.manifest())?;
+        check_hub_card(card, contact.validated_manifest.manifest())?;
         let synced = detached_authority(
             local_account,
             contact.validated_manifest.manifest(),
@@ -2183,7 +2191,7 @@ pub(crate) fn prepare_accepted_contacts_batch_in_read(
         {
             return Err(HubCardStoreError::AuthorityMismatch);
         }
-        verify_hub_card(card, contact.validated_manifest.manifest())?;
+        check_hub_card(card, contact.validated_manifest.manifest())?;
         let detached = detached_authority(
             local_account,
             contact.validated_manifest.manifest(),
@@ -2916,6 +2924,7 @@ impl HubCardStoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_crypto::verify_hub_card;
     use hub_core::{
         governance::GovernanceRefs,
         hub_card::HubCardUnsigned,
@@ -3051,7 +3060,11 @@ mod tests {
                     inline_manifest_proof: None,
                 })
                 .expect("card");
-            verify_hub_card(&card, self.manifest.manifest()).expect("verified card")
+            verify_hub_card(
+                &card,
+                &hub_crypto::TestValidatedManifest(self.manifest.manifest()),
+            )
+            .expect("verified card")
         }
 
         fn revoke_device_a(&self) -> GovernanceEnvelope {
@@ -3465,7 +3478,11 @@ mod tests {
                 ),
             })
             .expect("inline card");
-        let card = verify_hub_card(&card, closure.manifest()).expect("verified inline card");
+        let card = verify_hub_card(
+            &card,
+            &hub_crypto::TestValidatedManifest(closure.manifest()),
+        )
+        .expect("verified inline card");
         let store = Store::open(Some(temp.path())).expect("store");
 
         assert_eq!(
@@ -3559,7 +3576,11 @@ mod tests {
                 ),
             })
             .expect("inline checkpoint card");
-        let card = verify_hub_card(&card, closure.manifest()).expect("verified card");
+        let card = verify_hub_card(
+            &card,
+            &hub_crypto::TestValidatedManifest(closure.manifest()),
+        )
+        .expect("verified card");
         let store = Store::open(Some(temp.path())).expect("store");
 
         assert!(matches!(

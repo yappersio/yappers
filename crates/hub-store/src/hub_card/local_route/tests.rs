@@ -231,7 +231,11 @@ fn prepared_local_route_abort_leaves_no_partial_state_after_restart() {
         .unwrap()
         .unwrap();
     assert_eq!(route, fixture.first);
-    hub_crypto::verify_hub_card(&route, fixture.manifest.manifest()).unwrap();
+    hub_crypto::verify_hub_card(
+        &route,
+        &hub_crypto::TestValidatedManifest(fixture.manifest.manifest()),
+    )
+    .unwrap();
 }
 
 #[test]

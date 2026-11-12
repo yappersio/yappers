@@ -106,7 +106,11 @@ pub use governance::{
     CryptographicallyVerifiedManifestProof, verify_governance_operation_crypto,
     verify_manifest_governance_proof,
 };
-pub use hub_card::{CryptographicallyVerifiedHubCard, verify_hub_card};
+#[cfg(any(test, feature = "internal-test-hooks"))]
+pub use hub_card::TestValidatedManifest;
+pub use hub_card::{
+    CryptographicallyVerifiedHubCard, GovernanceValidatedManifest, check_hub_card, verify_hub_card,
+};
 pub use hub_card_governance_bootstrap::{
     CryptographicallyVerifiedHubCardGovernanceBootstrapEvidence,
     verify_hub_card_governance_bootstrap_evidence,

@@ -250,13 +250,14 @@ fn prepare_hub_card_batch(
             .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
         validate_peer_governance_target(summary, &snapshot.operations)?;
         let complete = validate_complete_governance(peer_account, &snapshot.operations)?;
-        let manifest = complete.authority_snapshot()?.manifest().clone();
+        let authority = complete.authority_snapshot()?;
+        let manifest = authority.manifest().clone();
         if summary.target_manifest_id != Some(manifest.manifest_id)
             || card.unsigned.manifest_id != manifest.manifest_id
         {
             return Err(PairingCatchUpStoreError::AuthorityMismatch);
         }
-        let verified = hub_crypto::verify_hub_card(card, &manifest)?;
+        let verified = hub_crypto::verify_hub_card(card, &authority)?;
         let mut catalog = ManifestCatalog::new();
         catalog
             .validate_and_insert(&manifest, &snapshot.operations)

@@ -243,7 +243,7 @@ impl ManifestRefreshUseCases {
                 {
                     return Err(ManifestRefreshNetworkError::Unavailable);
                 }
-                hub_crypto::verify_hub_card(card, &manifest)?;
+                hub_crypto::check_hub_card(card, &manifest)?;
                 (manifest, proof.governance_operations.as_slice().to_vec())
             } else {
                 (

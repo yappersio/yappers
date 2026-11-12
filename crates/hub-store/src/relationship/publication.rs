@@ -19,7 +19,7 @@ use hub_core::{
     wire::{PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
-    VerifiedPacket, VerifiedReceipt, verify_governance_operation_crypto, verify_hub_card,
+    VerifiedPacket, VerifiedReceipt, check_hub_card, verify_governance_operation_crypto,
 };
 use hub_viewbase::{
     RelationshipDocument, RelationshipDocumentMetrics as ValidatedDocumentMetrics,
@@ -1391,7 +1391,7 @@ fn validate_admission(
     {
         return Err(RelationshipStoreError::InvalidStagingAuthority);
     }
-    verify_hub_card(&return_hub_card, &current_manifest)
+    check_hub_card(&return_hub_card, &current_manifest)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     Ok(())
 }

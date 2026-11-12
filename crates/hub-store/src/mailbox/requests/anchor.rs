@@ -285,7 +285,7 @@ impl MailboxRepository<'_> {
                 proof.as_slice(),
             )?;
             let manifest = proof.manifest.decode()?;
-            hub_crypto::verify_hub_card(&card, &manifest)?;
+            hub_crypto::check_hub_card(&card, &manifest)?;
             manifest
         } else {
             let certificate = request.mailbox()?.certificate.decode()?;

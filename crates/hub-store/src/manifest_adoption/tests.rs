@@ -146,7 +146,11 @@ impl Fixture {
             ManifestPutOutcome::Inserted
         );
         let initial_card = self.card(self.initial_responder.clone(), &self.initial_manifest, 1);
-        let verified = verify_hub_card(&initial_card, &self.initial_manifest).unwrap();
+        let verified = verify_hub_card(
+            &initial_card,
+            &hub_crypto::TestValidatedManifest(&self.initial_manifest),
+        )
+        .unwrap();
         store
             .hub_cards()
             .put_current_local_route(&validated, &verified)

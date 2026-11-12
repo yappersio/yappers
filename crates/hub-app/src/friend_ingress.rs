@@ -896,6 +896,14 @@ pub(crate) struct ValidatedManifestAuthority {
     pub(crate) catalog: ManifestCatalog,
 }
 
+/// M-07: complete governance validation produced this manifest (`validate_manifest_proof`,
+/// `validate_manifest_authority`) or the current local authority holds it.
+impl hub_crypto::GovernanceValidatedManifest for ValidatedManifestAuthority {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
 pub(crate) fn validate_manifest_proof(
     bytes: &ManifestProofBytes,
 ) -> Result<ValidatedManifestProof, FriendIngressError> {
