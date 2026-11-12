@@ -281,7 +281,7 @@ impl HubApp {
         }
     }
 
-    fn project_account_from_checkpoint(
+    pub(crate) fn project_account_from_checkpoint(
         &self,
         account_id: AccountId,
         _now_ms: u64,
@@ -323,6 +323,12 @@ impl HubApp {
                 .filter(|contact| contact.state == ContactState::ACCEPTED)
                 .map(|contact| contact.peer_account),
         )?;
+        let mut last_known = self
+            .store()
+            .contact_last_known_names(account_id)?
+            .into_iter()
+            .map(|(peer, display_name)| (peer, last_known_profile(display_name)))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let contacts = checkpoint
             .snapshot
             .id_body
@@ -332,9 +338,15 @@ impl HubApp {
             .map(|contact| {
                 let state = contact_state(contact.state)?;
                 let profile = if state == AccountContactState::Accepted {
-                    accepted_profiles
-                        .remove(&contact.peer_account)
-                        .map(account_peer_profile)
+                    match accepted_profiles.remove(&contact.peer_account) {
+                        Some(card) => Some(account_peer_profile(card)),
+                        // #181/#200: until the friend's signed card arrives, the name it sent
+                        // in its request, else the one the restored backup carried.
+                        None => request_profile(self, account_id, contact)
+                            .ok()
+                            .flatten()
+                            .or_else(|| last_known.remove(&contact.peer_account)),
+                    }
                 } else {
                     request_profile(self, account_id, contact)?
                 };
@@ -369,6 +381,9 @@ impl HubApp {
                     && pending.contact.state == ContactState::ACCEPTED
                 {
                     contact.state = AccountContactState::Restoring;
+                    if contact.profile.is_none() {
+                        contact.profile = last_known.remove(&pending.contact.peer_account);
+                    }
                 }
             } else {
                 contacts.insert(
@@ -377,7 +392,7 @@ impl HubApp {
                         account_id: pending.contact.peer_account,
                         state: AccountContactState::Restoring,
                         request_id: None,
-                        profile: None,
+                        profile: last_known.remove(&pending.contact.peer_account),
                         can_accept: false,
                         can_ignore: false,
                         can_block: true,
@@ -444,6 +459,20 @@ fn account_profile(
         photo_hash,
         banner,
         revision: profile.revision,
+    }
+}
+
+/// #181: a friend's last known name, kept from a restored backup until its signed card
+/// arrives; it carries nothing else.
+fn last_known_profile(display_name: String) -> AccountPeerProfile {
+    AccountPeerProfile {
+        display_name,
+        about: None,
+        status: None,
+        has_avatar: false,
+        photo_hash: None,
+        banner: None,
+        revision: None,
     }
 }
 

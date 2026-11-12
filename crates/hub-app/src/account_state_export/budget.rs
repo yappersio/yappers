@@ -64,6 +64,7 @@ pub(crate) fn fit(
     }
     snapshot.contact_reachability =
         BoundedVec::new(routes).map_err(|_| AccountStateExportError::Snapshot)?;
+    snapshot.omitted.metadata += contact_names(snapshot, activity)?;
     if size(snapshot)? <= hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
         return Ok(());
     }
@@ -91,7 +92,52 @@ pub(crate) fn fit(
         snapshot.photo = None;
     }
     snapshot.omitted.metadata += retain(&mut snapshot.blocks, &mut left)?;
+    if size(snapshot)? > hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
+        // Names are display data the friends' cards bring back: the last thing kept.
+        snapshot.omitted.metadata += snapshot
+            .ext
+            .contact_names
+            .take()
+            .map_or(0, |names| names.len() as u32);
+    }
     Ok(())
+}
+
+/// #181: friends' names within [`MAX_EXPORT_CONTACT_NAME_BYTES`], the most recently active
+/// friends first; how many were left out.
+fn contact_names(
+    snapshot: &mut AccountStateExport,
+    activity: &BTreeMap<hub_core::ids::AccountId, u64>,
+) -> Result<u32, AccountStateExportError> {
+    let Some(names) = snapshot.ext.contact_names.take() else {
+        return Ok(0);
+    };
+    let mut names = names.into_inner();
+    names.sort_by_key(|name| {
+        (
+            Reverse(activity.get(&name.account_id).copied().unwrap_or(0)),
+            name.account_id,
+        )
+    });
+    // The region's own framing: field number, value length, list length.
+    let mut left = hub_core::account_state_export::MAX_EXPORT_CONTACT_NAME_BYTES - 16;
+    let before = names.len();
+    let mut kept = Vec::new();
+    for name in names {
+        let bytes = size(&name)?;
+        if bytes <= left {
+            left -= bytes;
+            kept.push(name);
+        }
+    }
+    let omitted = (before - kept.len()) as u32;
+    let mut names = kept;
+    names.sort_by_key(|name| name.account_id);
+    snapshot.ext.contact_names = (!names.is_empty())
+        .then(|| BoundedVec::new(names))
+        .transpose()
+        .map_err(|_| AccountStateExportError::Snapshot)?;
+    Ok(omitted)
 }
 
 fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateExportError> {

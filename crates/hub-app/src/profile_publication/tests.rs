@@ -256,8 +256,12 @@ fn contact_state(local: &LocalAccount, peer: AccountId) -> Option<AccountContact
 #[tokio::test]
 async fn accepted_friends_each_hold_the_other_s_display_name() {
     let Friends { alice, bob } = friends().await;
+    // #200: Bob took Alice's request, which carried her name; Alice's own request names no one.
     assert_eq!(contact_name(&alice, bob.account_id), None);
-    assert_eq!(contact_name(&bob, alice.account_id), None);
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice")
+    );
 
     let from_alice = publish(&alice, 2_000);
     let from_bob = publish(&bob, 2_000);
@@ -281,6 +285,106 @@ async fn accepted_friends_each_hold_the_other_s_display_name() {
     assert_eq!(
         contact_name(&bob, alice.account_id).as_deref(),
         Some("Alice")
+    );
+}
+
+/// #200: the friend who accepts a request lists the requester by the name the request carried
+/// at once, never as a placeholder, until the requester's signed card replaces it.
+#[tokio::test]
+async fn an_accepted_request_shows_the_name_it_carried_until_the_card_arrives() {
+    let Friends { alice, bob } = friends().await;
+    assert_eq!(
+        contact_state(&bob, alice.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice"),
+        "the accepted contact keeps the request's name before any card"
+    );
+
+    set_name(&alice, "Alice Liddell", 1_900);
+    let card = publish(&alice, 2_000);
+    deliver(&alice, &bob, &card[0]);
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice Liddell"),
+        "the signed card outranks the request's name"
+    );
+}
+
+fn unlock_root(account: &LocalAccount, password_text: &str) -> hub_crypto::RootVaultSession {
+    account
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(account.account_id, hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(password_text),
+            1_000,
+        )
+        .unwrap()
+}
+
+fn export_preferences() -> hub_core::account_state_export::ExportPreferences {
+    use hub_core::bounded::{BoundedString, BoundedVec};
+    hub_core::account_state_export::ExportPreferences {
+        language: BoundedString::new("en".to_owned()).unwrap(),
+        theme: BoundedString::new("dark".to_owned()).unwrap(),
+        requests_with_code: None,
+        requests_from_spaces: None,
+        protect_trusted_friends: None,
+        nicknames: BoundedVec::new(Vec::new()).unwrap(),
+        spaces: BoundedVec::new(Vec::new()).unwrap(),
+        desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    }
+}
+
+/// #181: the account backup carries each friend's last known name, so a device that adopts it
+/// lists the friend by name before the friend's card reaches it; the card then replaces it.
+#[tokio::test]
+async fn a_restored_backup_lists_friends_by_name_before_their_cards() {
+    let Friends { alice, bob } = friends().await;
+    let from_bob = publish(&bob, 2_000);
+    deliver(&bob, &alice, &from_bob[0]);
+    assert_eq!(contact_name(&alice, bob.account_id).as_deref(), Some("Bob"));
+    let root = unlock_root(&alice, "s47a-alice");
+    let backup = alice
+        .app
+        .export_account_state(
+            Some(&root),
+            export_preferences(),
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    root.lock();
+
+    // The same account on another device that holds the friendship but no card of Bob's.
+    let Friends {
+        alice: restored,
+        bob: bob_again,
+    } = friends().await;
+    assert_eq!(contact_name(&restored, bob.account_id), None);
+    let root = unlock_root(&restored, "s47a-alice");
+    restored
+        .app
+        .adopt_account_backup(Some(&root), backup.bytes())
+        .unwrap();
+    root.lock();
+    assert_eq!(
+        contact_name(&restored, bob.account_id).as_deref(),
+        Some("Bob"),
+        "the backup's name shows before any card"
+    );
+
+    set_name(&bob_again, "Robert", 2_500);
+    let card = publish(&bob_again, 2_600);
+    deliver(&bob_again, &restored, &card[0]);
+    assert_eq!(
+        contact_name(&restored, bob.account_id).as_deref(),
+        Some("Robert"),
+        "the card replaces the backup's name"
     );
 }
 

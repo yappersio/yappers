@@ -19,7 +19,23 @@ crate::codec::extensions! {
         /// #64: when the producing device sealed this export (its wall clock, milliseconds),
         /// shown before a restore; never compared with another device's clock.
         2 => created_at_ms: u64,
+        /// #181: each friend's last known display name, by account, so a restored account
+        /// lists its friends by name before their signed profile cards arrive. Display data
+        /// only, at most [`MAX_EXPORT_CONTACT_NAME_BYTES`] in all.
+        6 => contact_names: BoundedVec<ExportContactName, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
     }
+}
+
+/// #181: the encoded bytes all [`AccountStateExportExt::contact_names`] may take: about 45
+/// bytes a friend with a typical name (32-byte account, length, name), so every friend of a
+/// full list at typical lengths, and the most recently active ones beyond.
+pub const MAX_EXPORT_CONTACT_NAME_BYTES: usize = 256 * 1024;
+
+/// #181: a friend's last known display name; never friendship authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportContactName {
+    pub account_id: AccountId,
+    pub display_name: BoundedString<{ crate::limits::DISPLAY_NAME_BYTES }>,
 }
 // Leaves envelope, nonce/tag and future envelope room inside the single-file ceiling.
 pub const MAX_ACCOUNT_STATE_EXPORT_BYTES: usize =
@@ -139,7 +155,7 @@ impl CanonicalBody for AccountStateExport {
 
     const BODY_NAME: &'static str = "account-state-export-v3";
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES;
-    const MAX_EXTENSION_BYTES: usize = 4096;
+    const MAX_EXTENSION_BYTES: usize = 4096 + MAX_EXPORT_CONTACT_NAME_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
     }
@@ -222,6 +238,17 @@ impl CanonicalBody for AccountStateExport {
             {
                 return Err(bad());
             }
+        }
+        if let Some(names) = &self.ext.contact_names
+            && (!names
+                .as_slice()
+                .windows(2)
+                .all(|p| p[0].account_id < p[1].account_id)
+                || names.as_slice().iter().any(|name| {
+                    name.account_id == self.owner || name.display_name.as_str().is_empty()
+                }))
+        {
+            return Err(bad());
         }
         for space in self.spaces.as_slice() {
             space.validate_shape().map_err(|_| bad())?;
