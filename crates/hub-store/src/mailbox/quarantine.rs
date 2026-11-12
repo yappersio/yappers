@@ -46,7 +46,20 @@ impl MailboxRepository<'_> {
         state: QuarantineState,
         now_ms: u64,
     ) -> MailboxResult<()> {
-        self.put_quarantine(account, store, copy, state, now_ms, None)
+        self.put_quarantine(account, store, copy, state, now_ms, None, false)
+    }
+    /// Retains an authenticated copy whose content can never be read as
+    /// integrity-blocked evidence and queues its REJECTED ACK in the same write,
+    /// so the store stops listing it and its body is not fetched again.
+    pub fn block_received_copy(
+        &self,
+        account: AccountId,
+        store: StoreId,
+        copy: &CanonicalBytes<Copy, 278762>,
+        now_ms: u64,
+    ) -> MailboxResult<()> {
+        let state = QuarantineState::INTEGRITY_BLOCKED;
+        self.put_quarantine(account, store, copy, state, now_ms, None, true)
     }
     /// Holds exact encrypted bytes whose content is dated past this device's clock skew until
     /// `due_at_ms`, when a due retry admits it, under the custody quotas every quarantined copy
@@ -63,8 +76,9 @@ impl MailboxRepository<'_> {
             return self.reject_received_copy(account, store, copy);
         }
         let state = QuarantineState::NOT_DUE;
-        self.put_quarantine(account, store, copy, state, now_ms, Some(due_at_ms))
+        self.put_quarantine(account, store, copy, state, now_ms, Some(due_at_ms), false)
     }
+    #[allow(clippy::too_many_arguments)]
     fn put_quarantine(
         &self,
         account: AccountId,
@@ -73,6 +87,7 @@ impl MailboxRepository<'_> {
         state: QuarantineState,
         now_ms: u64,
         due_at_ms: Option<u64>,
+        reject: bool,
     ) -> MailboxResult<()> {
         let header = copy.decode()?.header.decode()?;
         let id = header.copy_id;
@@ -138,6 +153,9 @@ impl MailboxRepository<'_> {
         charged?;
         table.insert(key.as_slice(), encoded.as_slice())?;
         drop(table);
+        if reject {
+            super::inbox_state::reject_copy_in_write(&write, account, store, copy)?;
+        }
         write.commit()?;
         Ok(())
     }
