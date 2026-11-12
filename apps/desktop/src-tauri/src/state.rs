@@ -1117,10 +1117,16 @@ impl DesktopStartupFailure {
     }
 
     /// Whether startup may offer to keep the data folder aside and recreate the store files.
+    /// A stuck pairing journal belongs to a device that is still joining an account and holds no
+    /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
-            Self::SchemaResetRequired | Self::StoreIo | Self::StoreCorrupt | Self::StoreOpen
+            Self::SchemaResetRequired
+                | Self::StoreIo
+                | Self::StoreCorrupt
+                | Self::PairingJournal
+                | Self::StoreOpen
         )
     }
 }

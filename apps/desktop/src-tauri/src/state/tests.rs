@@ -361,7 +361,8 @@ fn every_open_error_maps_to_a_startup_failure() {
 }
 
 #[test]
-fn startup_failure_codes_are_stable_and_only_refused_stores_offer_a_fresh_start() {
+fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_offer_a_fresh_start()
+ {
     let failures = [
         (
             DesktopStartupFailure::SchemaResetRequired,
@@ -378,7 +379,7 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_offer_a_fresh_start(
         (
             DesktopStartupFailure::PairingJournal,
             "pairing_journal_failed",
-            false,
+            true,
         ),
         (DesktopStartupFailure::StoreOpen, "store_open_failed", true),
     ];

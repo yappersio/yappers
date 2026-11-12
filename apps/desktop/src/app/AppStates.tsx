@@ -127,6 +127,7 @@ const FRESH_START_CODES: ReadonlySet<string> = new Set([
   "store_schema_reset_required",
   "store_io_failed",
   "store_corrupt",
+  "pairing_journal_failed",
   "store_open_failed",
 ]);
 
