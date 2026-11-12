@@ -17,6 +17,8 @@ const desktop = fileURLToPath(new URL("../../", import.meta.url));
 const vite = fileURLToPath(new URL("../../node_modules/vite/bin/vite.js", import.meta.url));
 const motion = fileURLToPath(new URL("./motion.mjs", import.meta.url));
 const port = "1432";
+/** Keep the harness bundle out of Tauri's `frontendDist` (`dist`); this is a temporary preview. */
+const outDir = "target/motion-preview";
 
 function npmCommand() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
@@ -52,12 +54,14 @@ const forwarded = process.argv.slice(2).filter((arg, index, args) => {
   return args[index - 1] !== "--port";
 });
 
-const buildCode = await run(npmCommand(), ["run", "build:web", "--", "--mode", "preview", "--logLevel", "warn"], {
+const buildCode = await run(npmCommand(), ["run", "build:web", "--", "--mode", "preview", "--logLevel", "warn",
+  "--outDir", outDir], {
   shell: process.platform === "win32",
 });
 if (buildCode !== 0) process.exit(buildCode);
 
-const server = spawn(process.execPath, [vite, "preview", "--configLoader", "runner", "--host", "127.0.0.1", "--port", port, "--strictPort"], {
+const server = spawn(process.execPath, [vite, "preview", "--configLoader", "runner", "--host", "127.0.0.1",
+  "--port", port, "--strictPort", "--outDir", outDir], {
   cwd: desktop,
   stdio: ["ignore", "pipe", "pipe"],
 });
