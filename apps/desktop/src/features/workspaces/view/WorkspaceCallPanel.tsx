@@ -93,6 +93,8 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
   const current = useRef({ rect, bounds });
   current.current = { rect, bounds };
   const drag = useRef<Drag | null>(null);
+  const hiddenRef = useRef(hidden); hiddenRef.current = hidden;
+  const latestSize = useRef<{ width: number; height: number } | null>(null);
 
   const paint = useCallback((next: WorkspaceRect) => {
     const element = frame.current;
@@ -124,19 +126,38 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
     if (element === null) return undefined;
     let frame = 0;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry === undefined || frame !== 0) return;
+      if (entry === undefined || hiddenRef.current) return;
       const { width, height } = entry.contentRect;
-      const next = width < 320 || height < 220;
+      // A hidden panel reports 0x0; never let that become the compact decision.
+      if (width === 0 && height === 0) return;
+      latestSize.current = { width, height };
+      if (frame !== 0) return;
       // Commit the compact swap after the observation frame; a synchronous swap inside the
-      // observer can resize the body again and make the browser report an RO loop.
+      // observer can resize the body again and make the browser report an RO loop. Read the
+      // latest entry, not the one that happened to schedule this frame.
       frame = requestAnimationFrame(() => {
         frame = 0;
+        const size = latestSize.current;
+        if (size === null) return;
+        const next = size.width < 320 || size.height < 220;
         setCompact(current => current === next ? current : next);
       });
     });
     observer.observe(element);
     return () => { observer.disconnect(); if (frame !== 0) cancelAnimationFrame(frame); };
   }, []);
+
+  // On show the first frame must already know whether the panel is compact: measure before paint,
+  // so the faces row never flashes over the grid while the observer catches up.
+  useLayoutEffect(() => {
+    if (hidden) return;
+    const element = body.current;
+    if (element === null) return;
+    const width = element.clientWidth, height = element.clientHeight;
+    if (width === 0 && height === 0) return;
+    latestSize.current = { width, height };
+    setCompact(width < 320 || height < 220);
+  }, [hidden]);
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
