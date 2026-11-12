@@ -777,15 +777,15 @@ impl ServingWindow {
     }
 }
 /// ADR 0055 plan slice S23c2a: hard ceiling on how many attachment-permit
-/// requests one session will hold answers pending for at once. Twice
-/// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS`]
-/// (8) -- generous enough that a caller fetching every attachment off one
-/// richly-attached message from the same peer concurrently never trips it,
-/// while still bounded: nothing here lets a caller (or a bug) grow this
-/// session's own pending-reply table without limit. A request past this
+/// requests one session will hold answers pending for at once. P6-S1: the
+/// peer's permit request burst
+/// ([`super::attachment_permit::PERMIT_REQUEST_BURST`]) -- generous enough
+/// that a fetch running several GETs on each of several files from the same
+/// peer never trips it, while still bounded: nothing here lets a caller (or
+/// a bug) grow this session's own pending-reply table without limit. A request past this
 /// bound is refused locally, before anything is even sent to the peer --
 /// see [`ScopedAttachmentPermitRequestError::TooManyOutstanding`].
-pub(super) const SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS: usize = 16;
+pub(super) const SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS: usize = 32;
 /// Capacity of the channel [`ScopedSyncHandle::request_attachment_permit`]
 /// sends its own commands into. Sized to
 /// [`SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS`]: a
@@ -2741,7 +2741,7 @@ async fn handle_inbound_frame(
                 chunk_ranges,
                 nonce,
                 device,
-                &peer.serving,
+                peer,
             )
             .await?;
             Ok(LoopControl::Continue)
@@ -3345,6 +3345,10 @@ async fn answer_join_from_member(
 /// the peer's own request, the same must-deliver treatment a `WantOps`
 /// response already gets (module doc "Writer task") -- silently dropping
 /// one would strand the peer waiting for a response that already happened.
+///
+/// P6-S1: a request over the session's permit request rate
+/// ([`PeerKnowledge::permit_requests`]) is answered `BUSY` before the grant
+/// resolves or reserves anything.
 #[allow(clippy::too_many_arguments)]
 async fn serve_attachment_permit_request(
     app: &Arc<HubApp>,
@@ -3356,24 +3360,29 @@ async fn serve_attachment_permit_request(
     chunk_ranges: SpaceBlobChunkRanges,
     nonce: RoomScopedAttachmentPermitNonce,
     device: &Arc<DeviceKeyBundle>,
-    serving: &ServingWindow,
+    peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
-    let now_ms = system_now_ms()?;
-    let result = match app.scoped_rooms().grant_scoped_attachment_permit(
-        room_id,
-        peer_account_id,
-        peer_endpoint_id,
-        origin_operation_id,
-        chunk_ranges,
-        device,
-        now_ms,
-    ) {
-        Ok(result) => result,
-        Err(error) => {
-            tracing::warn!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id, ?error,
-                "scoped attachment permit request failed");
-            return Err(error.into());
+    let result = if peer.permit_requests.take(tokio::time::Instant::now()) {
+        let now_ms = system_now_ms()?;
+        match app.scoped_rooms().grant_scoped_attachment_permit(
+            room_id,
+            peer_account_id,
+            peer_endpoint_id,
+            origin_operation_id,
+            chunk_ranges,
+            device,
+            now_ms,
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id,
+                    ?error, "scoped attachment permit request failed");
+                return Err(error.into());
+            }
         }
+    } else {
+        app.scoped_rooms()
+            .refuse_attachment_permit_over_rate(room_id, peer_account_id)
     };
     match &result {
         // No copy here, or a full permit book: the grant logged and counted which. A non-holder's
@@ -3390,7 +3399,7 @@ async fn serve_attachment_permit_request(
                 "scoped attachment permit granted");
             // SW-18: the session is in use for the transfer this admits,
             // from before the requester can hear of the grant.
-            serving.note_grant(tokio::time::Instant::now());
+            peer.serving.note_grant(tokio::time::Instant::now());
         }
     }
     let frame = RoomScopedFrame {
@@ -3995,6 +4004,34 @@ fn visible_governance_scopes(
             .map(|(channel_id, _)| authoring::channel_scope(room_id, channel_id)),
     );
     scopes
+}
+
+/// P6-S1: whether the writer scope of `account_id`'s lane of incarnation
+/// `membership` in `channel_id` is among [`visible_scopes_for_peer`] for
+/// `peer_account_id`, without building that set: the scope is there exactly
+/// when the channel's lanes are visible to the peer ([`lanes_visible`]) and
+/// the content index holds the lane's row (what [`index::channel_lanes`]
+/// lists). A governance check and one point read, whatever the Space's size.
+/// `state` is the caller's snapshot of `room_id`'s governance.
+pub(super) fn writer_lane_visible(
+    store: &hub_store::Store,
+    state: &GovernanceState,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    membership: RoomOperationId,
+    peer_account_id: AccountId,
+) -> Result<bool, ScopedRoomError> {
+    if !lanes_visible(state, channel_id, peer_account_id) {
+        return Ok(false);
+    }
+    let topic = index::channel_topic(room_id, channel_id)?;
+    Ok(store
+        .room_scoped_index_get(
+            hub_store::RoomScopedIndexTable::Lanes,
+            &hub_store::lanes_key(topic, account_id, membership),
+        )?
+        .is_some())
 }
 
 /// Whether the writer lanes of `channel_id` are among what `peer_account_id`
@@ -7969,6 +8006,8 @@ struct PeerKnowledge {
     /// SW-18: until when this session serves its peer content, marked on
     /// each permit granted ([`serve_attachment_permit_request`]).
     serving: ServingWindow,
+    /// P6-S1: the peer's attachment permit request budget.
+    permit_requests: super::attachment_permit::PermitRequestBucket,
     /// RH: the history pages served to this session beyond its rate.
     history_budget: HistoryBudget,
     /// #51: the reaction states this session may still be answered.

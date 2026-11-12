@@ -114,6 +114,10 @@ use super::{
     delivery, governance, scoped_session_accept, scoped_session_initiate, sync,
 };
 
+// P6-S1: permit authorization and request rate, on this file's helpers.
+#[path = "attachment_permit_tests.rs"]
+mod attachment_permit_tests;
+
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One locally created account plus its data directory, closed over its own

@@ -471,7 +471,9 @@ async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
 }
 
 /// A full book answers `BUSY` and a file not held here `NOT_CUSTODIED`, and the serving
-/// device's stats tell them apart, the full book by the quota that was full.
+/// device's stats tell them apart, the full book by the quota that was full. P6-S1: a full
+/// book answers before anything is resolved, so the file not held is asked for once the
+/// book's permits expired.
 #[tokio::test]
 async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
     use hub_core::{
@@ -507,7 +509,7 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
         .await
         .unwrap();
     let origin_operation_id = sent_attachment_origin(&owner, room_id, channel_id);
-    let grant = |start_chunk: u64| {
+    let grant_at = |start_chunk: u64, now_ms: u64| {
         let range = SpaceBlobChunkRange::new(start_chunk, None).unwrap();
         let ranges = SpaceBlobChunkRanges::new(vec![range]).unwrap();
         owner
@@ -520,10 +522,11 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
                 origin_operation_id,
                 ranges,
                 owner.device(),
-                2_000,
+                now_ms,
             )
             .unwrap()
     };
+    let grant = |start_chunk: u64| grant_at(start_chunk, 2_000);
     let refused = RoomScopedAttachmentPermitResult::Refused;
 
     for start_chunk in 0..ENDPOINT_PERMITS {
@@ -545,7 +548,10 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
     let reference = message_reference(&owner, room_id, channel_id, sent.operation_id);
     remove_fetch_test_custody(&owner, &reference);
     assert_eq!(
-        grant(ENDPOINT_PERMITS + 1),
+        grant_at(
+            ENDPOINT_PERMITS + 1,
+            2_000 + hub_net::SCOPED_ATTACHMENT_PERMIT_TTL_MS
+        ),
         refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
         "no copy is held here"
     );
