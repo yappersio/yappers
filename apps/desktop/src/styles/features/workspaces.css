@@ -42,6 +42,9 @@
   .workspace-window-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--hub-text-primary); text-transform:none; padding-block:var(--hub-ink-room); margin-block:calc(-1 * var(--hub-ink-room)); }
   .workspace-window-subtitle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--hub-text-secondary); padding-block:var(--hub-ink-room); margin-block:calc(-1 * var(--hub-ink-room)); }
   .workspace-window-actions { display:flex; align-items:center; flex:none; gap:1px; }
+  /* The classic call pair becomes three fixed slots: Show call, join/leave, camera. A shorter
+     state leaves the lane empty instead of moving the window's own tools. */
+  .workspace-window-calls { display:flex; align-items:center; justify-content:flex-end; gap:1px; flex:none; inline-size:calc(3 * 24px + 2px); }
   .workspace-window-actions button { width:24px; height:26px; min-width:24px; min-height:26px; padding:4px; }
   .workspace-window-actions svg { width:14px; height:14px; }
   .workspace-window-search { position:absolute; z-index:3; right:53px; width:min(230px,calc(100% - 82px)); height:28px; display:flex; align-items:center; gap:5px; padding:0 5px 0 8px; border:1px solid var(--hub-field-border); border-radius:var(--hub-radius-control); background:var(--hub-surface-overlay); animation:workspace-search-open 180ms var(--hub-ease-standard) both; }
