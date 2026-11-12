@@ -4557,39 +4557,33 @@ fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
 /// Security hunt 2026-11-12, #2: FOURTH, holding `ban` through a role from
 /// before MEMBER joined, bans MEMBER from a chain that lags behind MEMBER's
 /// join. The ban removes MEMBER from then on, and MEMBER's join keeps its
-/// effect: no join is voided after the fact. What MEMBER did after the
-/// ban's frontier -- its invite of THIRD, so THIRD's join and the role THIRD
-/// got -- still loses effect, as ADR 0055 owner decisions 28 and 92 rule (a
-/// revocation beats a concurrent grant; a join through an invite issued
-/// after its issuer's cutoff has no effect): the accepted residual risk of
-/// a lagging frontier under decision 28's trust model (ADR 0062,
-/// "Consequences"). The fold agrees, in every order.
+/// effect: no join is voided after the fact. MEMBER's invite of THIRD, signed
+/// after the ban's frontier, loses its effect (a revocation beats a
+/// concurrent grant, ADR 0055 decision 28), but the cascade stops at that
+/// first hop (adversarial review G2, decision 92 as amended 2026-11-12):
+/// THIRD's join, which had not seen the ban, keeps its effect and so does
+/// the role THIRD got, since a loss counts at an acceptance only in the
+/// acceptance's causal past. This replaces ADR 0062's residual risk 13. The
+/// fold agrees, in every order.
 #[test]
 fn a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join() {
     let cast = cast_with_fourth();
     let (story, [moderator, member, invite_third, third, third_role, ban]) = lagging_ban(&cast);
     let evaluator = assert_order_independent(&story, 9201);
     let state = fold(&story);
-    for effective in [moderator, member, ban] {
+    for effective in [moderator, member, ban, third, third_role] {
         assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
     }
     assert_eq!(evaluator.membership(MEMBER), None);
     assert!(!state.is_member(MEMBER));
-    // The residual risk, as it behaves now.
-    assert_eq!(
-        verdict(&evaluator, invite_third),
-        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        invite_third,
+        no_effect(ScopedRejectReason::AfterDenialCutoff),
     );
-    for resting in [third, third_role] {
-        assert_eq!(
-            verdict(&evaluator, resting),
-            no_effect(ScopedRejectReason::IneffectiveReference)
-        );
-    }
-    for lost in [invite_third, third, third_role] {
-        assert!(!state.is_effective(lost));
-    }
-    assert_eq!(evaluator.membership(THIRD), None);
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+    assert_eq!(state.membership(THIRD), Some(third));
 }
 
 /// The story of [`a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join`]:
@@ -4922,8 +4916,10 @@ fn invite_used_after_its_issuers_kick_has_no_effect() {
 
 /// Plan slice S39: MEMBER invites through a role giving `invite`, which the
 /// default mask lacks, and the owner then drops `invite` from the role. An
-/// acceptance the update had seen keeps its effect; one after it, or
-/// concurrent with it, has none. The fold agrees.
+/// acceptance the update had seen keeps its effect, and so does one
+/// concurrent with it (ADR 0055 decision 92 as amended 2026-11-12: a loss
+/// counts at an acceptance only in its causal past); one after it has none.
+/// The fold agrees.
 #[test]
 fn role_update_dropping_invite_voids_later_uses_only() {
     let cast = cast();
@@ -4958,9 +4954,13 @@ fn role_update_dropping_invite_voids_later_uses_only() {
         assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
         assert_eq!(verdict(&evaluator, update), GovernanceVerdict::Effective);
         let state = fold(&story);
-        if order == 0 {
-            assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
-            assert!(state.is_effective(used));
+        if order != 1 {
+            assert_eq!(
+                verdict(&evaluator, used),
+                GovernanceVerdict::Effective,
+                "order {order}"
+            );
+            assert!(state.is_effective(used), "order {order}");
         } else {
             assert_eq!(
                 verdict(&evaluator, used),
@@ -5085,20 +5085,24 @@ fn refused_ownership_claim_suppresses_no_loss() {
     }
 }
 
-/// Plan slice S39 (wave-2 review M2): an issuer's loss counts against an
-/// acceptance of its invite only in the acceptance's causal past, or
-/// concurrent with it and signed no later. The owner's kick of MEMBER, and
-/// MEMBER's own leave from its other, stale device, each void an acceptance
-/// signed after them that never saw them, and keep one signed before them.
+/// Plan slice S39, as amended by ADR 0055 decision 92 (2026-11-12,
+/// adversarial review G2, deep audit M3): an issuer's loss counts against an
+/// acceptance of its invite only in the acceptance's causal past. The
+/// owner's kick of MEMBER, and MEMBER's own leave from its other, stale
+/// device, void an acceptance that had seen them, and keep one concurrent
+/// with them however the two are dated -- signed before or after the loss.
 /// The fold agrees.
 #[test]
-fn issuer_loss_voids_only_acceptances_signed_after_it() {
+fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
     let cast = cast();
-    for (seed, leave, loss_first) in [
-        (56, false, true),
-        (57, false, false),
-        (58, true, true),
-        (59, true, false),
+    // (seed, leave, loss signed first, acceptance had seen the loss)
+    for (seed, leave, loss_first, seen) in [
+        (56, false, true, false),
+        (57, false, false, false),
+        (58, true, true, false),
+        (59, true, false, false),
+        (61, false, true, true),
+        (62, true, true, true),
     ] {
         let mut story = Story::new(&cast, seed, member_bits());
         let (member, invite) = member_invites_third(&mut story);
@@ -5109,7 +5113,12 @@ fn issuer_loss_voids_only_acceptances_signed_after_it() {
         };
         let (loss, used) = if loss_first {
             let loss = story.deny(author, kind, MEMBER, Some(member), vec![invite]);
-            (loss, story.accept(4, invite, vec![invite]))
+            let parents = if seen {
+                vec![invite, loss]
+            } else {
+                vec![invite]
+            };
+            (loss, story.accept(4, invite, parents))
         } else {
             let used = story.accept(4, invite, vec![invite]);
             (
@@ -5126,7 +5135,7 @@ fn issuer_loss_voids_only_acceptances_signed_after_it() {
         );
         let state = fold(&story);
         assert!(state.is_effective(loss), "seed {seed}");
-        if loss_first {
+        if seen {
             assert_eq!(
                 verdict(&evaluator, used),
                 no_effect(ScopedRejectReason::InviteIssuerLostRight),

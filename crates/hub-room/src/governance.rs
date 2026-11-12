@@ -109,10 +109,10 @@
 //! An acceptance also rests on its invite's issuer's right to invite (plan
 //! slice S39): the invite's named sources are judged again at the
 //! acceptance, so a loss taking `invite` from the issuer in the
-//! acceptance's causal past, or concurrent with it and signed no later,
-//! leaves it without effect; one whose frontier holds the acceptance, or a
-//! concurrent one signed after it -- a lagging device's leave or kick --
-//! keeps it. The owner's invite loses effect only through a transfer of its
+//! acceptance's causal past leaves it without effect; one whose frontier
+//! holds the acceptance, or one concurrent with it however either is dated
+//! -- a lagging device's leave or kick -- keeps it (ADR 0055 decision 92 as
+//! amended 2026-11-12). The owner's invite loses effect only through a transfer of its
 //! ownership, when the old owner's member standing lacks `invite`.
 //!
 //! # Cuts and ranking

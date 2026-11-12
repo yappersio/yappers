@@ -424,9 +424,9 @@
 //! slice S39): a denial of the issuer that had seen the invite, a role or
 //! Admin revocation, or a transfer of the issuer's ownership leaves the
 //! acceptance without effect when it takes `invite` from the issuer there
-//! and lies in the acceptance's causal past, or is concurrent with it and
-//! signed no later -- a lagging device's leave or kick signed after the
-//! acceptance keeps it. An invite the owner issued thus loses effect only
+//! and lies in the acceptance's causal past -- a loss concurrent with the
+//! acceptance keeps it, however either is dated (ADR 0055 decision 92 as
+//! amended 2026-11-12). An invite the owner issued thus loses effect only
 //! through a transfer, and only when the old owner's member standing lacks
 //! `invite`.
 //!
@@ -1057,6 +1057,12 @@ pub struct ScopedSpaceState {
     /// account, ended or not (ADR 0055 owner decision 28).
     incarnations: BTreeMap<RoomOperationId, AccountId>,
     invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
+    /// Each invite a loss of its issuer left without effect -- a denial or a
+    /// revocation outside whose frontier it was signed -- which an acceptance
+    /// still judges at its own position: the loss counts there only in its
+    /// causal past (ADR 0055 decision 92 as amended 2026-11-12, adversarial
+    /// review G2), so the loss voids the invite and no join past it.
+    lost_invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
     channels: BTreeMap<RoomChannelId, ScopedSpaceChannel>,
     /// Every effective `CHANNEL_ACCESS_GRANTED`, keyed by its own operation
     /// id, revoked or not (ADR 0055 plan slice S34c).
@@ -1232,6 +1238,7 @@ impl ScopedSpaceState {
             memberships: BTreeMap::new(),
             incarnations: BTreeMap::new(),
             invites: BTreeMap::new(),
+            lost_invites: BTreeMap::new(),
             channels: BTreeMap::new(),
             access_grants: BTreeMap::new(),
             channel_access_grants: BTreeMap::new(),
@@ -3925,7 +3932,13 @@ fn authorize_target_invite_accepted(
             missing: vec![(body.authority.space_proof.scope, action.invite_operation_id)],
         };
     };
-    let Some(invite) = state.invites.get(&action.invite_operation_id) else {
+    // An invite a loss of its issuer left without effect is judged at the
+    // acceptance below, which that loss voids only in its causal past.
+    let invite = state
+        .invites
+        .get(&action.invite_operation_id)
+        .or_else(|| state.lost_invites.get(&action.invite_operation_id));
+    let Some(invite) = invite else {
         // An invite without effect is admitted but never recorded as one, and
         // a join through it has no effect either.
         let joined_through_ineffective =
@@ -5511,10 +5524,10 @@ impl<'a> RoleView<'a> {
     }
 
     /// The view an acceptance judges its invite's issuer through (ADR 0055
-    /// plan slice S39): a loss or role write counts there only when it lies
-    /// in the acceptance's causal past, or is concurrent with it and signed
-    /// no later, so a lagging device's loss signed after the acceptance
-    /// never voids it.
+    /// plan slice S39, decision 92 as amended 2026-11-12): a loss or role
+    /// write counts there only when it lies in the acceptance's causal past,
+    /// so a loss concurrent with the acceptance never voids it, however
+    /// either is dated.
     fn at_acceptance(
         state: &'a ScopedSpaceState,
         acceptance: &'a SignedRoomScopedOperation,
@@ -5530,10 +5543,7 @@ impl<'a> RoleView<'a> {
     /// [`RoleView::at_acceptance`] counts.
     fn revoked_by(&self, place: &ScopedSpacePlace) -> bool {
         !place.has_seen_operation(self.operation)
-            && self
-                .acceptance
-                .as_ref()
-                .is_none_or(|at| place.created_at_ms <= at.created_at_ms || at.has_seen(place))
+            && self.acceptance.as_ref().is_none_or(|at| at.has_seen(place))
     }
 
     /// Whether an unassignment or Admin removal the fold knows of ends
@@ -8086,8 +8096,43 @@ fn apply_ineffective_operation(
     reason: ScopedRejectReason,
 ) {
     let operation_id = operation.unsigned.operation_id;
+    if lost_to_a_loss(reason)
+        && let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(action)) =
+            decode_room_scoped_control_action(&operation)
+    {
+        state.lost_invites.insert(
+            operation_id,
+            scoped_space_invite(&operation.unsigned.id_body, &action),
+        );
+    }
     state.ineffective.insert(operation_id, reason);
     state.admitted.insert(operation_id, operation);
+}
+
+/// The invite record of `body`'s `action`, neither accepted nor cancelled.
+fn scoped_space_invite(
+    body: &RoomScopedOperationIdBody,
+    action: &hub_core::room_scoped_control::RoomTargetInviteAction,
+) -> ScopedSpaceInvite {
+    ScopedSpaceInvite {
+        issuer_account_id: body.author_account_id,
+        issuer_device_id: body.author_device_id,
+        target_account_id: action.target_account_id,
+        issued_at_ms: body.created_at_ms,
+        expires_at_ms: action.expires_at_ms,
+        accepted_by: None,
+        cancelled: false,
+    }
+}
+
+/// Whether `reason` is a loss of its author's standing: the effect a later
+/// record judged at its own position may still find standing (see
+/// `lost_invites`), as the evaluator's `Ctx::acceptance_alone` reads it.
+fn lost_to_a_loss(reason: ScopedRejectReason) -> bool {
+    matches!(
+        reason,
+        ScopedRejectReason::AfterDenialCutoff | ScopedRejectReason::PermissionRevoked
+    )
 }
 
 /// `MESSAGE_CREATED` needs no bookkeeping beyond `admitted` itself (its own
@@ -8240,21 +8285,16 @@ fn apply_admitted_governance(
             }
         }
         DecodedRoomScopedControlAction::TargetInviteCreated(action) => {
-            state.invites.insert(
-                operation_id,
-                ScopedSpaceInvite {
-                    issuer_account_id: body.author_account_id,
-                    issuer_device_id: body.author_device_id,
-                    target_account_id: action.target_account_id,
-                    issued_at_ms: body.created_at_ms,
-                    expires_at_ms: action.expires_at_ms,
-                    accepted_by: None,
-                    cancelled: false,
-                },
-            );
+            state
+                .invites
+                .insert(operation_id, scoped_space_invite(body, &action));
         }
         DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
-            if let Some(invite) = state.invites.get_mut(&action.invite_operation_id) {
+            let invite_id = action.invite_operation_id;
+            if let Some(invite) = state.invites.get_mut(&invite_id) {
+                invite.accepted_by = Some(operation_id);
+            }
+            if let Some(invite) = state.lost_invites.get_mut(&invite_id) {
                 invite.accepted_by = Some(operation_id);
             }
             state

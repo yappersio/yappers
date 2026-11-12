@@ -992,15 +992,13 @@ impl<'a> Ctx<'a> {
     /// Whether the loss `loss` takes what `node` relies on, judged at `at`:
     /// `node` itself (see [`Ctx::takes`]), or an acceptance of the invite
     /// `node` is (plan slice S39), where only a loss in the acceptance's
-    /// causal past, or one concurrent with it and signed no later, counts --
-    /// a lagging device's loss signed after the acceptance never voids it.
+    /// causal past counts (ADR 0055 decision 92 as amended 2026-11-12;
+    /// adversarial review G2, deep audit M3). No signed time is read: a loss
+    /// concurrent with the acceptance never voids it, however either is
+    /// dated, so a lagging or backdated loss stops at the first hop and a
+    /// backdated acceptance gains nothing over an honest concurrent one.
     fn takes_at(&self, node: NodeId, at: NodeId, loss: NodeId) -> bool {
-        if !self.takes(at, loss) {
-            return false;
-        }
-        at == node
-            || self.record(loss).body().created_at_ms <= self.record(at).body().created_at_ms
-            || self.graph.in_past(at, loss)
+        self.takes(at, loss) && (at == node || self.graph.reaches(at, loss))
     }
 
     // ---- The Space ----------------------------------------------------
@@ -3471,9 +3469,9 @@ impl<'a> Ctx<'a> {
     /// author is the invite's target, the invite has effect, the join
     /// request binds to it, the join stands against its account's denials,
     /// and (plan slice S39) the invite's issuer still holds `invite` through
-    /// what the invite names, judged at the acceptance: a loss that took it,
-    /// in the acceptance's causal past or concurrent with it and signed no
-    /// later (see [`Ctx::takes_at`]), leaves the acceptance without effect.
+    /// what the invite names, judged at the acceptance: a loss that took it
+    /// in the acceptance's causal past (see [`Ctx::takes_at`]) leaves the
+    /// acceptance without effect.
     fn acceptance_alone(&self, node: NodeId, invite: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -3489,6 +3487,12 @@ impl<'a> Ctx<'a> {
         );
         match self.verdict(invite) {
             GovernanceVerdict::Effective => {}
+            // An invite a loss of its issuer took is judged at the acceptance
+            // below, where that loss counts only in the acceptance's causal
+            // past: a lagging loss voids the invite and no join past it (ADR
+            // 0055 decision 92 as amended 2026-11-12, adversarial review G2).
+            GovernanceVerdict::NoEffect(Reason::AfterDenialCutoff | Reason::PermissionRevoked)
+                if context.is_ok() => {}
             GovernanceVerdict::NoEffect(_) if context.is_ok() => {
                 return Ok(no_effect(Reason::IneffectiveReference));
             }

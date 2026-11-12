@@ -526,3 +526,72 @@ fn a_transfer_under_an_incarnation_a_concurrent_leave_ended_has_no_effect() {
     assert_eq!(evaluator.owner(), Some(OWNER));
     assert_eq!(evaluator.membership(MEMBER), None);
 }
+
+/// Deep audit 2026-11-12, M3 (ADR 0055 decision 92 as amended): no signed
+/// time decides a loss at an acceptance. MEMBER invites THIRD and the
+/// owner's other device bans MEMBER; THIRD accepts concurrently with the
+/// ban, once dated after it and once backdated before it. Both are judged
+/// alike and stand: a backdated acceptance gains nothing over an honest
+/// concurrent one (before, only the backdated one stood). An acceptance that
+/// had seen the ban has no effect. The fold agrees, in every order.
+#[test]
+fn a_backdated_acceptance_gains_nothing_over_a_concurrent_one() {
+    let cast = cast();
+    let story_with = |acceptance_step: usize, seen: bool| {
+        let mut story = Story::new(&cast, 9805, member_bits());
+        let genesis = story.genesis;
+        story.builder.step = 100;
+        let invite_member = story.invite(0, MEMBER, vec![genesis]);
+        let member = story.accept(2, invite_member, vec![invite_member]);
+        let invite = story.invite(2, THIRD, vec![member]);
+        story.builder.step = 200;
+        let ban = story.deny(
+            1,
+            RoomScopedDenialKind::ACCOUNT_BANNED,
+            MEMBER,
+            None,
+            vec![invite],
+        );
+        story.builder.step = acceptance_step;
+        let parents = if seen {
+            vec![invite, ban]
+        } else {
+            vec![invite]
+        };
+        let accepted = story.accept(4, invite, parents);
+        (story, accepted)
+    };
+    for (label, step, seen, expected) in [
+        (
+            "dated after the ban",
+            300,
+            false,
+            GovernanceVerdict::Effective,
+        ),
+        (
+            "backdated before the ban",
+            120,
+            false,
+            GovernanceVerdict::Effective,
+        ),
+        (
+            "having seen the ban",
+            300,
+            true,
+            no_effect(ScopedRejectReason::InviteIssuerLostRight),
+        ),
+    ] {
+        let (story, accepted) = story_with(step, seen);
+        let evaluator = assert_order_independent(&story, 9805);
+        let state = fold(&story);
+        assert_eq!(verdict(&evaluator, accepted), expected, "{label}");
+        match expected {
+            GovernanceVerdict::Effective => assert!(state.is_effective(accepted), "{label}"),
+            GovernanceVerdict::NoEffect(reason) => {
+                assert_eq!(state.ineffective_reason(accepted), Some(&reason), "{label}");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
