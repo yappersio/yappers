@@ -29,9 +29,9 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, WorkParams, decrypt_verified_packet, friend_request_work_challenge,
+    DeviceKeyBundle, WorkParams, decrypt_verified_packet, verify_friend_request_work,
     verify_governance_operation_crypto, verify_manifest_authority_binding_signature,
-    verify_manifest_governance_proof, verify_receipt_for_manifest, verify_work,
+    verify_manifest_governance_proof, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, FriendControlBody, FriendRequestService, FriendRequestServiceError,
@@ -355,13 +355,15 @@ impl FriendRequestIngress {
     }
 
     /// Backlog item 7h: whether the request setting lets `peer_account`'s new request in, and
-    /// when it is a stranger's while work is asked, whether `work` makes it. Only then, and
-    /// only within the sender's verification budget, is the work verified.
+    /// when it is a stranger's while work is asked, whether `work` makes it for that `request`
+    /// (its id and signed creation time, L-05). Only then, and only within the sender's
+    /// verification budget, is the work verified.
     fn admits_request_source(
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
         work: Option<&RequestWork>,
+        request: (&[u8; 16], u64),
         now_ms: u64,
     ) -> bool {
         let sources = self.app.friend_request_sources();
@@ -382,9 +384,12 @@ impl FriendRequestIngress {
             SourceVerdict::NeedsWork(bits) => work.is_some_and(|work| {
                 self.app
                     .take_friend_request_verification(peer_account, now_ms)
-                    && verify_work(
+                    && verify_friend_request_work(
                         WorkParams::STANDARD,
-                        &friend_request_work_challenge(peer_account, local_account),
+                        peer_account,
+                        local_account,
+                        request.0,
+                        request.1,
                         work,
                         bits,
                     )

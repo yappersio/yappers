@@ -40,7 +40,8 @@
 //! asked. Only the recipient verifies, after a cheap rate check: each sender account gets
 //! [`VERIFICATIONS_PER_SENDER`] verifications a minute and all of them together
 //! [`VERIFICATIONS_PER_WINDOW`]; past either the request is dropped unverified. Requests with
-//! too little work, or work bound to another sender or recipient, are dropped.
+//! too little work, or work bound to another sender, recipient or request, or to a UTC day more
+//! than one away from the request's own (L-05), are dropped.
 //!
 //! ## Newcomer probation
 //!

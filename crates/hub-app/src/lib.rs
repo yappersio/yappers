@@ -387,8 +387,8 @@ pub use friend_private_decision::{
     FriendUnblockOutcome,
 };
 pub use friend_request_outbound::{
-    FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
-    send_friend_request, solve_friend_request_work,
+    FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, FriendRequestWork,
+    send_friend_accept, send_friend_request, solve_friend_request_work,
 };
 pub use friend_request_policy::{
     FriendRequestSources, FriendRequestSourcesError,
