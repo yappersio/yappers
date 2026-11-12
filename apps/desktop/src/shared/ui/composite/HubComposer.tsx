@@ -246,6 +246,8 @@ export function HubComposer({
   const lastMobileHeight = useRef(0);
   /** The pending safety check: one rAF after the last estimate wrote a height. */
   const verifyFrame = useRef(0);
+  /** The last corrected height, while the same text keeps growing; a later keystroke reuses it. */
+  const verifiedHeight = useRef<{ text: string; height: number } | null>(null);
   /** The field's last measured inline size; reading it per keystroke would force layout. */
   const mobileWidth = useRef(-1);
   /** The visual viewport's height, read only on its events, never per keystroke. */
@@ -277,6 +279,7 @@ export function HubComposer({
     element.style.blockSize = `${real}px`;
     element.style.overflowY = "auto";
     lastMobileHeight.current = real;
+    verifiedHeight.current = { text: element.value, height: real };
   }, []);
   const scheduleVerify = useCallback(() => {
     if (verifyFrame.current !== 0) return;
@@ -334,21 +337,28 @@ export function HubComposer({
         measured = element.scrollHeight + metrics.border;
       }
       const height = Math.max(minimum, Math.min(maximum, measured));
+      // A verified height from the same text that grew by a keystroke is a lower bound: do not
+      // write the short estimate again and make the field jump back for one frame.
+      const verified = verifiedHeight.current;
+      const remembered = verified !== null && text.startsWith(verified.text) ? verified.height : 0;
+      const applied = Math.max(height, Math.min(maximum, remembered));
+      if (text === "") verifiedHeight.current = null;
       // At the cap, or with text whose wrapping the canvas cannot be trusted to match, scroll
       // rather than clip; a hidden field must never cut off a line the estimate missed.
-      const overflow = estimateMayClip(text, height, maximum) ? "auto" : "hidden";
+      const overflow = estimateMayClip(text, applied, maximum) ? "auto" : "hidden";
       // Only an actual height or scrollbar change lays the composer out again; a short message
       // keeps the minimum from the first keystroke.
-      if (height !== lastMobileHeight.current || element.style.minBlockSize === "" ||
+      if (applied !== lastMobileHeight.current || element.style.minBlockSize === "" ||
         element.style.overflowY !== overflow) {
         element.style.minBlockSize = `${minimum}px`;
         element.style.maxBlockSize = `${maximum}px`;
-        element.style.blockSize = `${height}px`;
+        element.style.blockSize = `${applied}px`;
         element.style.overflowY = overflow;
-        lastMobileHeight.current = height;
+        lastMobileHeight.current = applied;
+        // Every non-empty height write gets the after-frame check, not only a clipped field:
+        // Turkish and other non-ASCII text scrolls instead of clipping and can still be short.
+        if (text !== "") scheduleVerify();
       }
-      // The clipped case gets one after-frame check of the real content height.
-      if (overflow === "hidden" && text !== "") scheduleVerify();
       return;
     }
     if (FEATURES.fieldSizing) return;
