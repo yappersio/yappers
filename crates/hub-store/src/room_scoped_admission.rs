@@ -1147,8 +1147,7 @@ impl Store {
         commit_durable_write(self, write)?;
         if outcome
             .operations
-            .iter()
-            .any(|item| *item == RoomScopedAdmissionItem::Inserted)
+            .contains(&RoomScopedAdmissionItem::Inserted)
             || !batch.index.is_empty()
         {
             self.note_mirror_source_change(Some(batch.room_id));
