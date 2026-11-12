@@ -600,6 +600,14 @@ impl GovernanceEvaluator {
 
     #[cfg(test)]
     #[doc(hidden)]
+    /// Every pair of losses the cut graph checked for a cut since this
+    /// evaluator was built.
+    pub fn cut_checks(&self) -> u64 {
+        self.cuts.checks
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
     /// Every causal test of one record against another since this evaluator
     /// was built.
     pub fn causal_tests(&self) -> u64 {

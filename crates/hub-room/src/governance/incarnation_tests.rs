@@ -729,3 +729,35 @@ fn a_checkpoint_naming_an_old_previous_is_refused() {
     assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
 }
 
+/// Security review 2026-11-12, verified-6 M13: the cut graph checks a new
+/// loss only against the losses that take a source it stands on, or stand
+/// on one it takes, so unrelated losses -- the owner's bans of different
+/// accounts -- cost it nothing; checking each against every loss made their
+/// cost grow with the square of their number.
+#[test]
+fn unrelated_losses_are_not_checked_against_each_other() {
+    let cast = cast();
+    let checks = |accounts: u8| {
+        let mut story = Story::new(&cast, 9810, member_bits());
+        let mut parents = vec![story.genesis];
+        for index in 1..=accounts {
+            let mut account = [index; 32];
+            account[0] = 0xb0;
+            let ban = story.deny(
+                0,
+                RoomScopedDenialKind::ACCOUNT_BANNED,
+                AccountId::from_bytes(account),
+                None,
+                parents.clone(),
+            );
+            parents = vec![ban];
+        }
+        evaluate(&story.inputs()).cut_checks()
+    };
+    let small = checks(20);
+    let large = checks(80);
+    assert!(
+        large <= 5 * small.max(1),
+        "cut checks grew from {small} to {large}"
+    );
+}
