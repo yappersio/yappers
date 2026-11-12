@@ -18,6 +18,10 @@ use crate::{
 
 pub const MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS: usize = 1_000_000;
 
+/// US-05: how long after this account ignored a request from an account that account's new
+/// requests are filed silently with the ignored one (see [`project_relationship_contact`]).
+pub const IGNORE_COOLDOWN_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
 #[derive(Clone, Copy)]
 pub struct RelationshipContactProjectionInput<'a> {
     pub public_pair: &'a RelationshipPairReduction,
@@ -164,7 +168,8 @@ impl RequestEvent {
     /// How the contact ranks the requests of a pair (test 0.0.1 #62): an acceptance first, then
     /// a request still waiting, and an ignored request last, so a new request that arrives after
     /// an ignore shows as pending instead of hiding behind the old ignored one. Within one
-    /// request [`Self::precedence`] still lets its ignore close it.
+    /// request [`Self::precedence`] still lets its ignore close it. A new request inside an
+    /// ignore's cooldown ranks [`FILED_WITH_IGNORE_RANK`], below the ignore.
     fn contact_rank(self) -> u8 {
         match self {
             Self::Accepted { .. } => 3,
@@ -172,6 +177,28 @@ impl RequestEvent {
             Self::Ignored { .. } | Self::Closed { .. } => 1,
         }
     }
+}
+
+/// US-05: the rank of a request the peer made within [`IGNORE_COOLDOWN_MS`] of this account
+/// ignoring one of its requests: below that ignore, so the contact stays the ignored request
+/// and the new one makes no pending row (no notification, no slot of the pending window).
+const FILED_WITH_IGNORE_RANK: u8 = 0;
+
+/// US-05: until when the peer's new requests are filed with its ignored one: the latest live
+/// ignore of a request the peer made, by its signed time, plus [`IGNORE_COOLDOWN_MS`].
+fn ignore_cooldown_end(
+    peer_account: AccountId,
+    selected: impl Iterator<Item = (RequestKey, RequestEvent)>,
+    private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
+) -> Option<u64> {
+    selected
+        .filter_map(|(key, event)| match event {
+            RequestEvent::Ignored { operation_id, .. } if key.requester == peer_account => private
+                .get(&operation_id)
+                .map(|policy| policy.created_at_ms.saturating_add(IGNORE_COOLDOWN_MS)),
+            _ => None,
+        })
+        .max()
 }
 
 pub fn project_relationship_contact(
@@ -621,7 +648,7 @@ fn project_request_contact(
         }
     }
 
-    let mut candidates = Vec::new();
+    let mut selections = Vec::new();
     for (key, events) in requests {
         let frontier = frontier_nodes(
             events.iter().map(|event| event.node()),
@@ -644,11 +671,23 @@ fn project_request_contact(
         let Some(selected) = selected else {
             continue;
         };
+        selections.push((key, selected));
+    }
+    let cooldown_end = ignore_cooldown_end(peer_account, selections.iter().copied(), private);
+    let mut candidates = Vec::new();
+    for (key, selected) in selections {
         let Some(view) = request_view(peer_account, key, selected, public) else {
             continue;
         };
+        let filed_with_ignore = matches!(selected, RequestEvent::Pending { .. })
+            && key.requester == peer_account
+            && cooldown_end.is_some_and(|end| public[&selected.requested()].created_at_ms < end);
         let tuple = (
-            selected.contact_rank(),
+            if filed_with_ignore {
+                FILED_WITH_IGNORE_RANK
+            } else {
+                selected.contact_rank()
+            },
             selected.node().bytes(),
             selected.requested(),
             key,
