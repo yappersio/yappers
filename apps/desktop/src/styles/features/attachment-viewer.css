@@ -733,13 +733,13 @@
   inset-block: var(--hub-attachment-band-inset) auto;
 }
 .hub-scope-inline-attachment.hub-part-band > .hub-scope-space-attachment.hub-part-root { inline-size: 100%; }
-/* A pointer sees a picture at rest whole: its band shows on hover and focus. Touch keeps it, and
- * so does any file that is not simply on this device or has a note. A picture still loading is
- * also at rest: showing its band until the preview arrives would flash the name on every
- * channel switch that remounts the timeline. */
+/* A pointer sees a loaded picture at rest whole: its band shows on hover and focus. Touch keeps
+ * it, and so does any file that is not simply on this device or has a note. A picture still
+ * loading keeps its name, so a preview that never arrives is never a blank box; the no-flash
+ * goal applies only once it is ready, where the band fades out at rest. */
 @media (hover: hover) {
   .hub-scope-inline-attachment.hub-part-root:not(:hover, :focus-within, [data-band="below"])
-    > .hub-part-body[data-kind="image"]
+    > .hub-part-body[data-kind="image"][data-ready]
     > .hub-part-band:not(:has(.hub-scope-attachment-card.hub-part-root:not([data-state="available"]),
       .hub-scope-attachment-card.hub-part-message:not(:empty))) {
     opacity: 0;
