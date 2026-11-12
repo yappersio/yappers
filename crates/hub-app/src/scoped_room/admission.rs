@@ -16,8 +16,9 @@
 //!    historical authority (see [`ScopedRoomUseCases::register_account_authority`]).
 //!    An author whose authority is not registered anywhere yet is
 //!    [`ScopedAdmissionPendingReason::UnknownAuthorAuthority`], never a
-//!    rejection (owner decision 17 extended to authority, not only direct
-//!    dependencies); so is an operation signed under a manifest the
+//!    rejection on arrival (owner decision 17 extended to authority, not
+//!    only direct dependencies), but dropped like a stale one below once it
+//!    waited past both bounds; so is an operation signed under a manifest the
 //!    registered authority does not hold yet, which is
 //!    [`ScopedAdmissionPendingReason::StaleAuthorAuthority`] (ADR 0055 plan
 //!    slice S37b, owner decision 64: the author's account moved on, a device
@@ -229,9 +230,12 @@ pub enum ScopedAdmissionRejectReason {
     /// [`SCOPED_STALE_AUTHORITY_WAIT`] (see
     /// [`registry::PendingWait`]): the relay fetches only an
     /// account's newest authority, and every manifest that authority's
-    /// history held verifies already, so this one would never arrive. Not a
-    /// verdict on the operation: a peer may offer it again once this device
-    /// holds the manifest.
+    /// history held verifies already, so this one would never arrive. Or it
+    /// names an author whose authority no peer brought in that time
+    /// ([`ScopedAdmissionPendingReason::UnknownAuthorAuthority`]): an
+    /// operation whose signature nothing can check yet holds no place in
+    /// the pending buffer for good. Not a verdict on the operation: a peer
+    /// may offer it again once this device holds the authority.
     StaleAuthorityExpired { account_id: AccountId },
     /// ADR 0062: the operation is signed by a device its author's account
     /// removed, at or after the removal, and no verified candidate of an
@@ -748,23 +752,26 @@ fn drop_dependents(
 /// fetched newest first, or a peer offering what never resolves -- drops the
 /// oldest of them, each with a typed rejection, rather than failing the
 /// whole call and every later one for the room. `pending_operations` lists
-/// the room's earlier buffer first.
+/// the room's earlier buffer first; #6: each peer's share goes first
+/// ([`registry::over_bounds`]), by the peer each came from (`origins`).
 fn trim_pending(
     report: &mut ScopedAdmissionReport,
     pending_operations: &[SignedRoomScopedOperation],
+    origins: &BTreeMap<RoomOperationId, AccountId>,
     dropped: &mut BTreeSet<RoomOperationId>,
 ) {
-    let buffered: Vec<RoomOperationId> = pending_operations
-        .iter()
-        .map(|operation| operation.unsigned.operation_id)
-        .collect();
-    let excess = buffered
-        .len()
-        .saturating_sub(registry::MAX_PENDING_IMPORT_OPERATIONS);
-    if excess == 0 {
+    let over = registry::over_bounds(pending_operations.iter().map(|operation| {
+        let operation_id = operation.unsigned.operation_id;
+        (operation_id, origins.get(&operation_id).copied())
+    }));
+    if over.is_empty() {
         return;
     }
-    for operation_id in buffered.into_iter().take(excess) {
+    for operation_id in pending_operations
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .filter(|operation_id| over.contains(operation_id))
+    {
         dropped.insert(operation_id);
         report.rejected.push(ScopedAdmissionRejection {
             operation_id,
@@ -1470,6 +1477,32 @@ impl ScopedRoomUseCases {
                         entry.insert(authority);
                     }
                     Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+                        // Nothing about it is checked yet: anyone may name any author. It
+                        // waits as one waiting on a newer authority does, and is dropped
+                        // once both bounds passed (or at once when dropped so before).
+                        let expired_before = self
+                            .app
+                            .scoped_room_runtime
+                            .stale_expired(room_id, operation_id);
+                        let wait = next_wait(previous_waits.get(&operation_id), now);
+                        if expired_before || wait_expired(wait, now) {
+                            tracing::debug!(
+                                room = ?room_id,
+                                operation = ?operation_id,
+                                author = ?author_account_id,
+                                "scoped admission: dropping an operation whose author's                                  authority never arrived"
+                            );
+                            report.rejected.push(ScopedAdmissionRejection {
+                                operation_id,
+                                reason: ScopedAdmissionRejectReason::StaleAuthorityExpired {
+                                    account_id: author_account_id,
+                                },
+                            });
+                            dropped.insert(operation_id);
+                            stale_expired.push(operation_id);
+                            continue;
+                        }
+                        stale_waits.insert(operation_id, wait);
                         report.pending.push(ScopedAdmissionPending {
                             operation_id,
                             reason: ScopedAdmissionPendingReason::UnknownAuthorAuthority {
@@ -1905,7 +1938,7 @@ impl ScopedRoomUseCases {
         let mut overflowed = Vec::new();
         if sweep {
             let dropped_before_trim = dropped.clone();
-            trim_pending(&mut report, &pending_operations, &mut dropped);
+            trim_pending(&mut report, &pending_operations, &origins, &mut dropped);
             if dropped.len() > dropped_before_trim.len() {
                 overflowed = pending_operations.clone();
             }
