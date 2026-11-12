@@ -10,6 +10,7 @@ use hub_core::{
         SignedMediaKeyGrant, decode_encrypted_media_datagram, encode_encrypted_media_datagram,
     },
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
+    codec::CanonicalWireError,
     ids::{AccountId, AudioSessionId, DeviceId},
     video_media::{StreamPeer, derive_call_video_session_id},
     wire::WireVersion,
@@ -570,9 +571,16 @@ async fn run_control_reader(
     let mut reports = super::ForwardAdmission::with_burst(now, super::RECEIVER_REPORT_BURST);
     let mut streams = super::ForwardAdmission::with_burst(now, super::STREAM_CONTROL_BURST);
     loop {
-        let kind = match read_wire_body::<MediaControlMessage>(receive.recv_mut(), read_timeout)
-            .await
-        {
+        let read = read_wire_body::<MediaControlMessage>(receive.recv_mut(), read_timeout).await;
+        let kind = match read {
+            // A newer peer's control is skipped and the call goes on; the
+            // stream controls' budget bounds a flood of them.
+            read if unreadable_control(&read) => {
+                if streams.admit(tokio::time::Instant::now()) {
+                    continue;
+                }
+                LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
+            }
             // A flood of reports or stream controls ends only this link (code review P5 #6).
             Ok(MediaControlMessage::ReceiverReport(_))
                 if !reports.admit(tokio::time::Instant::now()) =>
@@ -590,6 +598,8 @@ async fn run_control_reader(
                 }
                 continue;
             }
+            // Taken by the first arm.
+            Ok(MediaControlMessage::Unknown { .. }) => continue,
             Err(error) => LinkEventKind::Failed(error.into()),
         };
         let failed = matches!(kind, LinkEventKind::Failed(_));
@@ -597,6 +607,18 @@ async fn run_control_reader(
             return;
         }
     }
+}
+
+/// Whether `read` is a control a newer peer sent that this build cannot
+/// read: of a kind it does not know, or holding a critical field or a nested
+/// kind it does not know (P-FORWARD-COMPAT). The whole frame was read, so the
+/// stream stays in step; a malformed control still ends the link.
+fn unreadable_control(read: &Result<MediaControlMessage, FrameIoError>) -> bool {
+    matches!(
+        read,
+        Ok(MediaControlMessage::Unknown { .. })
+            | Err(FrameIoError::Canonical(CanonicalWireError::Unknown(_)))
+    )
 }
 
 async fn run_control_writer(
@@ -625,6 +647,8 @@ async fn run_datagram_reader(
         let kind = match session.connection().read_datagram().await {
             Ok(datagram) => match decode_encrypted_media_datagram(&datagram, session_id) {
                 Ok(envelope) => LinkEventKind::Media(envelope),
+                // A newer peer's datagram is dropped, as unreliable media may be.
+                Err(error) if error.is_unknown() => continue,
                 Err(error) => LinkEventKind::Failed(error.into()),
             },
             Err(error) => LinkEventKind::Failed(LiveAudioTransportError::DatagramRead(error)),

@@ -9,8 +9,14 @@
 //! validation here establishes no authority; room/channel membership, speak
 //! permission, block state and grant freshness are checked by the caller.
 
+use std::fmt;
+
 use crate::codec::canonical_body;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, SeqAccess, Visitor},
+    ser::SerializeTuple,
+};
 
 use crate::{
     audio_session::AudioReceiverReport,
@@ -143,8 +149,9 @@ impl MediaFrameAad {
         {
             return Err(AudioMediaShapeError::InvalidSelector);
         }
-        AudioCodecProfile::from_code(self.codec.code())
-            .map_err(|_| AudioMediaShapeError::InvalidCodec)?;
+        if !self.codec.is_known() {
+            return Err(AudioMediaShapeError::InvalidCodec);
+        }
         Ok(())
     }
 }
@@ -236,7 +243,7 @@ impl EncryptedMediaDatagram {
         if self.key_epoch == 0 {
             return Err(EncryptedMediaDatagramError::ZeroKeyEpoch);
         }
-        if AudioCodecProfile::from_code(self.codec.code()).is_err() || self.codec.is_share_media() {
+        if !self.codec.is_known() || self.codec.is_share_media() {
             return Err(EncryptedMediaDatagramError::InvalidCodec);
         }
         if self.ciphertext.is_empty()
@@ -282,20 +289,28 @@ pub fn decode_encrypted_media_datagram(
     if is_zero(expected_session_id.as_bytes()) {
         return Err(EncryptedMediaDatagramError::ZeroSessionId);
     }
-    if data.len() < ENCRYPTED_MEDIA_FRAME_HEADER_BYTES {
-        return Err(EncryptedMediaDatagramError::Truncated);
-    }
-    if data[..4] != ENCRYPTED_MEDIA_FRAME_MAGIC {
+    // Another kind or version is told apart before the length, which is
+    // this version's own.
+    if !data.starts_with(&ENCRYPTED_MEDIA_FRAME_MAGIC) {
         return Err(EncryptedMediaDatagramError::Magic);
     }
-    let version = read_u16(data, 4);
+    let Some(&[low, high]) = data.get(4..6) else {
+        return Err(EncryptedMediaDatagramError::Truncated);
+    };
+    let version = u16::from_le_bytes([low, high]);
     if version != ENCRYPTED_MEDIA_FRAME_VERSION {
         return Err(EncryptedMediaDatagramError::Version(version));
     }
-    let codec = AudioCodecProfile::from_code(read_u16(data, 6))
-        .ok()
-        .filter(|codec| !codec.is_share_media())
-        .ok_or(EncryptedMediaDatagramError::InvalidCodec)?;
+    if data.len() < ENCRYPTED_MEDIA_FRAME_HEADER_BYTES {
+        return Err(EncryptedMediaDatagramError::Truncated);
+    }
+    let code = read_u16(data, 6);
+    let codec = AudioCodecProfile::from_code(code)
+        .filter(|codec| codec.is_known())
+        .ok_or(EncryptedMediaDatagramError::UnknownCodec(code))?;
+    if codec.is_share_media() {
+        return Err(EncryptedMediaDatagramError::InvalidCodec);
+    }
 
     let mut session_id = [0_u8; AudioSessionId::BYTE_LEN];
     session_id.copy_from_slice(&data[8..24]);
@@ -354,8 +369,12 @@ pub enum EncryptedMediaDatagramError {
     Magic,
     #[error("unsupported encrypted media datagram version {0}")]
     Version(u16),
-    #[error("encrypted media frame codec is unknown")]
+    /// A codec this build knows that no live-audio datagram carries.
+    #[error("encrypted media frame codec is not a live-audio codec")]
     InvalidCodec,
+    /// A codec this build does not know: a newer peer's.
+    #[error("encrypted media frame codec {0} is unknown to this build")]
+    UnknownCodec(u16),
     #[error("encrypted media session id cannot be zero")]
     ZeroSessionId,
     #[error("encrypted media receiver device id cannot be zero")]
@@ -370,16 +389,110 @@ pub enum EncryptedMediaDatagramError {
     SizeMismatch,
 }
 
+impl EncryptedMediaDatagramError {
+    /// Whether the datagram is one a newer peer may send that this build
+    /// cannot read -- another datagram kind, a later version, a codec it does
+    /// not know -- rather than a malformed one. A receiver drops it and the
+    /// call goes on (P-FORWARD-COMPAT).
+    #[must_use]
+    pub const fn is_unknown(&self) -> bool {
+        matches!(self, Self::Magic | Self::Version(_) | Self::UnknownCodec(_))
+    }
+}
+
 /// One message on the live-audio reliable control stream carried alongside
 /// media-frame key grants: a receiver report, a key grant or (T13) a screen
 /// share's control. All share `MessageType::LiveAudio` with the other
 /// live-audio control bodies; wrapping them lets one control-stream reader
 /// tell them apart without guessing a type from unlabelled bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Every kind encodes as a (tag, body) pair, the tag a varint. The tag is
+/// open (P-FORWARD-COMPAT D3): a message of a tag this build does not know,
+/// or holding a part it does not know, decodes as
+/// `CanonicalWireError::Unknown`, and the reader skips it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaControlMessage {
+    /// Tag 0.
     ReceiverReport(AudioReceiverReport),
+    /// Tag 1.
     MediaKeyGrant(SignedMediaKeyGrant),
+    /// Tag 2.
     Stream(StreamControl),
+    /// A tag this build does not know. Only decoding produces it, and the
+    /// codec reports such a message as `CanonicalWireError::Unknown` without
+    /// reading past the tag, so no decoded message carries it and no build
+    /// sends it.
+    Unknown { tag: u16 },
+}
+
+impl Serialize for MediaControlMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        match self {
+            Self::ReceiverReport(report) => {
+                tuple.serialize_element(&0_u32)?;
+                tuple.serialize_element(report)?;
+            }
+            Self::MediaKeyGrant(grant) => {
+                tuple.serialize_element(&1_u32)?;
+                tuple.serialize_element(grant)?;
+            }
+            Self::Stream(control) => {
+                tuple.serialize_element(&2_u32)?;
+                tuple.serialize_element(control)?;
+            }
+            Self::Unknown { tag } => {
+                tuple.serialize_element(&u32::from(*tag))?;
+                tuple.serialize_element(&())?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for MediaControlMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MessageVisitor;
+        impl<'de> Visitor<'de> for MessageVisitor {
+            type Value = MediaControlMessage;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged media control message")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u32>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let message = match tag {
+                    0 => MediaControlMessage::ReceiverReport(body(&mut sequence, &self)?),
+                    1 => MediaControlMessage::MediaKeyGrant(body(&mut sequence, &self)?),
+                    2 => MediaControlMessage::Stream(body(&mut sequence, &self)?),
+                    // Not this build's to read past: the message stops here,
+                    // and the codec reports it unknown.
+                    tag => MediaControlMessage::Unknown {
+                        tag: u16::try_from(tag)
+                            .map_err(|_| de::Error::custom("media control tag is out of range"))?,
+                    },
+                };
+                Ok(message)
+            }
+        }
+        deserializer.deserialize_tuple(2, MessageVisitor)
+    }
+}
+
+/// The body after a tag; its absence is a short tuple.
+fn body<'de, A: SeqAccess<'de>, T: Deserialize<'de>>(
+    sequence: &mut A,
+    expected: &dyn de::Expected,
+) -> Result<T, A::Error> {
+    sequence
+        .next_element()?
+        .ok_or_else(|| de::Error::invalid_length(1, expected))
 }
 
 impl private::Sealed for MediaControlMessage {}
@@ -407,7 +520,7 @@ impl CanonicalBody for MediaControlMessage {
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         match self {
             Self::Stream(control) => control.extensions(),
-            Self::ReceiverReport(_) | Self::MediaKeyGrant(_) => None,
+            Self::ReceiverReport(_) | Self::MediaKeyGrant(_) | Self::Unknown { .. } => None,
         }
     }
 
@@ -422,6 +535,7 @@ impl CanonicalBody for MediaControlMessage {
             Self::Stream(control) => control
                 .validate_shape()
                 .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 stream")),
+            Self::Unknown { tag } => Err(CanonicalShapeError::unknown(*tag)),
         }
     }
 }

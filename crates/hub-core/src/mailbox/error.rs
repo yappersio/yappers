@@ -47,7 +47,8 @@ pub const ALLOCATION_CLOSED: ErrorCode = ErrorCode::ALLOCATION_CLOSED;
 mailbox_body! {
     /// Error reply, frame kind 0xff, with a scoped retry or reconciliation hint.
     ErrorReply, max=53, ext=32, {
-        /// Open error code; current refusal codes are 1 through 17.
+        /// Open error code; current refusal codes are 1 through 17. An unknown code
+        /// with a nonzero retry hint is a retry-later refusal, never success.
         code: ErrorCode,
         /// Retry delay hint in milliseconds, not an expiry or work demand.
         retry_after_ms: u32,
@@ -60,7 +61,9 @@ mailbox_body! {
 }
 
 fn validate_error(value: &ErrorReply) -> Result<(), CanonicalShapeError> {
-    if !value.code.is_known() {
+    // A newer service's refusal with a retry hint reads as retry-later; one
+    // without a hint stays unknown.
+    if !value.code.is_known() && value.retry_after_ms == 0 {
         return Err(CanonicalShapeError::unknown(value.code.code()));
     }
     if value.code != UNSUPPORTED && value.unsupported_kind != FrameKind::NONE {

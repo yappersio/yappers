@@ -314,6 +314,10 @@ impl CanonicalBody for SpaceDirectoryView {
 }
 
 impl CanonicalBody for AccountReductionIdBody {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.manifest)
+    }
+
     const BODY_NAME: &'static str = "account-view-id-body-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES;
 
@@ -326,6 +330,10 @@ impl CanonicalBody for AccountReductionIdBody {
 impl private::Sealed for AccountReductionSnapshot {}
 
 impl CanonicalBody for AccountReductionSnapshot {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.id_body)
+    }
+
     const BODY_NAME: &'static str = "account-view-snapshot-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES;
 

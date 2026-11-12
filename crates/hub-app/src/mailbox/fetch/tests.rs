@@ -211,3 +211,60 @@ async fn whole_get_refusal_has_no_copy_ordinal_and_leaves_other_store_usable() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_unknown_pending_entry_is_parked_by_copy_and_the_page_continues() {
+    let mut store = Store::new(1, &[10, 11], false);
+    let unknown = CopyId::from_bytes([10; 32]);
+    store.unknown_entries.insert(unknown);
+    let stores = [store];
+    let mut receiver = Receiver::default();
+    let result = coordinator()
+        .opportunity(&stores, &mut receiver, &mut Entropy(8))
+        .await
+        .unwrap();
+    assert_eq!(receiver.received, vec![CopyId::from_bytes([11; 32])]);
+    assert_eq!(result.acknowledged, 1);
+    assert_eq!(
+        receiver.parked,
+        std::collections::BTreeSet::from([(stores[0].id, Some(unknown))])
+    );
+    assert!(result.issues.contains(&FetchIssue {
+        store: stores[0].id,
+        kind: FetchIssueKind::Unsupported,
+    }));
+    // The store itself stays usable and the parked entry is never downloaded.
+    let again = coordinator()
+        .opportunity(&stores, &mut receiver, &mut Entropy(9))
+        .await
+        .unwrap();
+    assert_eq!(again.bodies, 0);
+    assert_eq!(again.acknowledged, 1);
+    assert_eq!(stores[0].gets.load(Ordering::SeqCst), 1);
+    assert_eq!(receiver.parked.len(), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_refusal_code_with_a_retry_hint_is_retry_later_not_unsupported() {
+    for (retry_after_ms, parked) in [(5000, false), (0, true)] {
+        let mut first = Store::new(1, &[10], false);
+        first.pending_refusal = Some((99, retry_after_ms));
+        let stores = [first, Store::new(2, &[20], false)];
+        let mut receiver = Receiver::default();
+        let result = coordinator()
+            .opportunity(&stores, &mut receiver, &mut Entropy(10))
+            .await
+            .unwrap();
+        assert_eq!(receiver.received, vec![CopyId::from_bytes([20; 32])]);
+        assert_eq!(receiver.parked.contains(&(stores[0].id, None)), parked);
+        assert!(result.issues.contains(&FetchIssue {
+            store: stores[0].id,
+            kind: if parked {
+                FetchIssueKind::Unsupported
+            } else {
+                FetchIssueKind::Unavailable
+            },
+        }));
+        assert_eq!(result.network_retry_after_ms, (!parked).then_some(5000));
+    }
+}

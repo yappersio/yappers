@@ -1779,7 +1779,11 @@ fn validate_relationship_descriptor(
 
 fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> {
     encode_canonical_body(id_body).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
-    if id_body.version != WireVersion::new() || id_body.generation == 0 {
+    // A document of a kind this build does not know is never held: it has no meaning here.
+    if id_body.version != WireVersion::new()
+        || id_body.generation == 0
+        || !id_body.document_kind.is_known()
+    {
         return Err(DocumentStoreError::InvalidDescriptor);
     }
     // P-ACCOUNT-LOG AL6: each rotation opens the next account-core generation.
@@ -2503,6 +2507,22 @@ mod tests {
                 .bytes,
             b"kept"
         );
+    }
+
+    #[test]
+    fn a_document_of_a_kind_this_build_does_not_know_is_never_held() {
+        let account = AccountId::from_bytes([77; 32]);
+        let newer = DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+            document_kind: DocumentKind::from_code(9).unwrap(),
+            partition: 1,
+            generation: 1,
+        };
+        assert!(matches!(
+            DocumentDescriptor::new(account, newer),
+            Err(DocumentStoreError::InvalidDescriptor)
+        ));
     }
 
     #[test]

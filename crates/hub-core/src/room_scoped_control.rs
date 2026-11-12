@@ -67,7 +67,7 @@ use crate::{
     room_category::RoomCategoryIdBody,
     room_channel::{RoomChannelName, RoomChannelTopic},
     room_document::{RoomChannelIdBody, derive_room_channel_id},
-    room_metadata::RoomAvatarContentRef,
+    room_metadata::{RoomAvatarContentRef, RoomMetadataShapeError},
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::RoomScopeKind,

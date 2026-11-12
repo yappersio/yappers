@@ -113,7 +113,24 @@ pub(crate) fn message_copies_at(
         &mut hub_store::mailbox::test_support::Entropy(id.wrapping_add(100)),
     )
     .unwrap();
-    let artifact = encode_canonical_body(&packet).unwrap();
+    sealed_copies(
+        f,
+        epoch,
+        packet.delivery_id,
+        encode_canonical_body(&packet).unwrap(),
+    )
+}
+/// Copies whose authenticated inner artifact is not a decodable packet.
+pub(crate) fn malformed_packet_copies(f: &Fixture, id: u8) -> Vec<CanonicalBytes<Copy, 278762>> {
+    sealed_copies(f, 1, DeliveryId::from_bytes([id; 16]), vec![0xff; 16])
+}
+/// Seals one peer-authored inner artifact to every fixture store.
+fn sealed_copies(
+    f: &Fixture,
+    epoch: u32,
+    delivery_id: DeliveryId,
+    artifact: Vec<u8>,
+) -> Vec<CanonicalBytes<Copy, 278762>> {
     let proof = evidence(
         f.peer.account(),
         &f.peer.device,
@@ -143,7 +160,7 @@ pub(crate) fn message_copies_at(
                 copy_id: copy_id(
                     &secret.copy_key(store, f.peer.account()).unwrap(),
                     store,
-                    packet.delivery_id.as_bytes(),
+                    delivery_id.as_bytes(),
                     1,
                     InnerKind::PACKET.code(),
                 )

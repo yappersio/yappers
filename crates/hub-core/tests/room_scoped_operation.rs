@@ -20,7 +20,7 @@ fn scoped_region_is_forwarded_and_committed_to_the_operation_id() {
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalWireError, decode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     limits::{ROOM_OPERATION_BODY_BYTES, SIGNED_ROOM_OPERATION_BYTES},
     room_operation::RoomOperationKind,
@@ -215,8 +215,12 @@ fn scoped_operation_rejects_invalid_selectors_sequences_and_encodings() {
     assert!(decode_canonical_body::<RoomScopedOperationIdBody>(&bytes).is_err());
     bytes = encode_canonical_body(&public_body()).unwrap();
     assert_eq!(bytes[241], 1); // Golden public grant-kind position.
+    // P-FORWARD-COMPAT D3: a grant kind this build does not know is unknown, never malformed.
     bytes[241] = 99;
-    assert!(decode_canonical_body::<RoomScopedOperationIdBody>(&bytes).is_err());
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedOperationIdBody>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
+    ));
     bytes = encode_canonical_body(&public_body()).unwrap();
     bytes.splice(0..1, [0x81, 0]);
     assert!(matches!(

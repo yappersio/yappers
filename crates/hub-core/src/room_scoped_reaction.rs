@@ -315,6 +315,10 @@ impl CanonicalBody for RoomScopedReactionStateUnsigned {
 
 impl private::Sealed for RoomScopedReactionState {}
 impl CanonicalBody for RoomScopedReactionState {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
+    }
+
     const BODY_NAME: &'static str = "room-scoped-reaction-state-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_REACTION_STATE_BYTES;
 

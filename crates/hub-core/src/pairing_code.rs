@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use data_encoding::{DecodeKind, Encoding, Specification};
 
 use crate::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     limits::{PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS},
     pairing::PairingQrPayload,
 };
@@ -61,8 +61,11 @@ pub fn decode_pairing_qr(input: &str) -> Result<PairingQrPayload, PairingCodeErr
         return Err(PairingCodeError::NonCanonicalEncoding);
     }
 
-    let payload = decode_canonical_body::<PairingQrPayload>(&canonical)
-        .map_err(|_| PairingCodeError::InvalidPayload)?;
+    let payload =
+        decode_canonical_body::<PairingQrPayload>(&canonical).map_err(|error| match error {
+            CanonicalWireError::Unknown(_) => PairingCodeError::Unsupported,
+            _ => PairingCodeError::InvalidPayload,
+        })?;
     payload
         .validate_shape()
         .map_err(|_| PairingCodeError::InvalidPayload)?;
@@ -95,4 +98,8 @@ pub enum PairingCodeError {
     NonCanonicalEncoding,
     #[error("pairing QR payload is oversized or invalid")]
     InvalidPayload,
+    /// The payload names a kind or holds a critical field this build does not know: a newer
+    /// version of the app made the code.
+    #[error("pairing QR code was made by a newer version of the app")]
+    Unsupported,
 }

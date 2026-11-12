@@ -118,8 +118,15 @@ pub(super) fn receive(
             InnerKind::PACKET if !key.own_history() => {
                 let packet = match decode_canonical_body::<PacketEnvelope>(opened.artifact()) {
                     Ok(packet) => packet,
-                    Err(error) => {
+                    Err(error @ CanonicalWireError::Unknown(_)) => {
                         return quarantine(store, account, source, &copy, now, error.into());
+                    }
+                    // An authenticated packet no build can read is kept as integrity
+                    // evidence and rejected at the store, so it is never fetched again.
+                    Err(error) => {
+                        tracing::debug!(?error, "mailbox packet is malformed");
+                        repo.block_received_copy(account, source, &copy, now)?;
+                        return Ok(Action::Done);
                     }
                 };
                 let content = if packet.kind == PacketKind::FRIEND_DECISION {
@@ -297,6 +304,7 @@ pub(super) fn quarantine(
             QuarantineState::UNSUPPORTED_AUTHORITY
         }
         MailboxError::Crypto(_)
+        | MailboxError::Canonical(_)
         | MailboxError::Inbox(
             hub_store::InboxStoreError::AudioControlExpired
             | hub_store::InboxStoreError::StreamControlExpired,

@@ -98,7 +98,8 @@ pub(super) async fn get<T: FetchTransport, R: FetchReceiver>(
         }
         let reply: GetReply = match operations::decode(raw) {
             Ok(reply) => reply,
-            Err(FetchError::Client(_)) => {
+            Err(error @ FetchError::Client(_)) => {
+                turn.retry_after(&error);
                 turn.issue(store, FetchIssueKind::Unavailable);
                 continue;
             }

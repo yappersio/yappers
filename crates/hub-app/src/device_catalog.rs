@@ -55,6 +55,16 @@ pub(crate) use summaries::{
 use summary_targets::SummaryTarget;
 pub(crate) use summary_targets::SummaryTargetCache;
 
+/// Whether this build knows the kind of `entry`'s document. A relationship document has no
+/// document kind.
+fn is_known_document(entry: &CatalogEntry) -> bool {
+    entry
+        .descriptor
+        .account
+        .as_ref()
+        .is_none_or(|body| body.document_kind.is_known())
+}
+
 /// Whether `entry` is an account-core document of some generation.
 pub(crate) fn is_account_core(entry: &CatalogEntry) -> bool {
     entry
@@ -731,6 +741,9 @@ impl<'app> DeviceCatalogUseCases<'app> {
         {
             return Err(DeviceCatalogError::InvalidPagination);
         }
+        // A newer sibling's document of a kind this build does not know is skipped, never the
+        // whole catalog: the signed pages and the catalog id above still cover it.
+        entries.retain(is_known_document);
         ensure_governance_frontier(self.app, account_id, &before)?;
         Ok(FetchedDeviceCatalog {
             catalog_id,

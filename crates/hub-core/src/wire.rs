@@ -7,7 +7,7 @@ pub use crate::device_sync::{DeviceSyncCarrierKind, DeviceSyncRecordKind};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, SeqAccess, Visitor},
-    ser::{SerializeStruct, SerializeTuple},
+    ser::SerializeTuple,
 };
 
 use crate::{
@@ -733,32 +733,6 @@ macro_rules! registry_error {
 pub(crate) use registry_error;
 
 closed_u16_registry!(
-    /// Backup-buddy request registry (P-ACCOUNT-BACKUP).
-    BackupBuddyRequestKind {
-        MEET = 1,
-        OFFER = 2,
-        RETRIEVE = 3,
-    }
-);
-closed_u16_registry!(
-    /// Backup-buddy response outcome registry (P-ACCOUNT-BACKUP).
-    BackupBuddyOutcome {
-        OK = 1,
-        NOT_TRUSTED = 2,
-        REFUSED = 3,
-        NOT_HELD = 4,
-    }
-);
-pub use crate::governance::GovernanceActionKind;
-closed_u16_registry!(
-    /// Public peer-scoped relationship event registry.
-    RelationshipEventKind {
-        CONTACT_ACCEPTED = 2,
-        REQUEST_WITHDRAWN = 3,
-        CONTACT_REMOVED = 4,
-    } reserved [1]
-);
-closed_u16_registry!(
     /// Canonical sparse-Merkle sibling representation.
     SparseMerkleSiblingKind {
         VALUE = 1,
@@ -858,6 +832,32 @@ macro_rules! open_u16_registry {
 pub(crate) use open_u16_registry;
 
 open_u16_registry!(
+    /// Backup-buddy request registry (P-ACCOUNT-BACKUP).
+    BackupBuddyRequestKind {
+        MEET = 1,
+        OFFER = 2,
+        RETRIEVE = 3,
+    }
+);
+open_u16_registry!(
+    /// Backup-buddy response outcome registry (P-ACCOUNT-BACKUP).
+    BackupBuddyOutcome {
+        OK = 1,
+        NOT_TRUSTED = 2,
+        REFUSED = 3,
+        NOT_HELD = 4,
+    }
+);
+pub use crate::governance::GovernanceActionKind;
+open_u16_registry!(
+    /// Public peer-scoped relationship event registry.
+    RelationshipEventKind {
+        CONTACT_ACCEPTED = 2,
+        REQUEST_WITHDRAWN = 3,
+        CONTACT_REMOVED = 4,
+    } reserved [1]
+);
+open_u16_registry!(
     /// Delivery receipt status registry (R-FRIEND-6). `RECEIVED` settles the delivery.
     /// `RETRY_LATER` answers a friend request refused at the receiver's pending-request window:
     /// the receiver kept nothing of it, and the sender keeps the delivery pending and sends it
@@ -928,7 +928,7 @@ closed_u16_registry!(
     /// Authorization and synchronization scope registry.
     ScopeKind { ACCOUNT = 1 }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Account-document partition registry. Code 3, the retired activity documents
     /// (P-ACCOUNT-LOG AL2), is reserved.
     DocumentKind {
@@ -951,14 +951,14 @@ closed_u16_registry!(
         FROZEN = 2,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Encrypted packet semantic registry.
     PacketKind {
         GENERIC = 1,
         FRIEND_DECISION = 3,
     } reserved [2]
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Packet payload transport class registry.
     PayloadClass {
         INLINE = 1,
@@ -1001,13 +1001,15 @@ closed_u16_registry!(
     }
     reserved [2]
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// The codec of one media frame: a live-audio session's negotiated
     /// profile, and (T13, `docs/design/screen-share.md`) the video codecs and
     /// the sound a screen share carries -- Opus, stereo, 48 kHz, 20 ms frames
     /// -- which the same media frame AAD names. P-VOICE-FORWARDERS adds a
     /// bundle of speakers' signed voice frames, each Opus mono 48 kHz 20 ms
-    /// (`crate::voice_bundle`).
+    /// (`crate::voice_bundle`). Open: a newer sharer's codec decodes, and a
+    /// stream info naming it is one this build cannot watch; every carrier
+    /// that must hold a known codec checks it.
     AudioCodecProfile {
         OPUS_VOIP_MONO_48K_20MS = 1,
         H264_ANNEXB = 2,
@@ -1059,7 +1061,7 @@ closed_u16_registry!(
         DEVICE_LOST = 5,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Friendship decisions disclosed to the peer.
     FriendDecisionKind {
         ACCEPTED = 1,
@@ -1068,7 +1070,7 @@ closed_u16_registry!(
     }
 );
 
-closed_u16_registry!(
+open_u16_registry!(
     /// device-catalog request/page registry.
     DeviceCatalogKind {
         REQUEST = 1,
@@ -1078,7 +1080,7 @@ closed_u16_registry!(
         PROFILE_CARDS_PAGE = 5,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// peer-governance request/page registry.
     PeerGovernanceKind {
         REQUEST = 1,
@@ -1086,7 +1088,7 @@ closed_u16_registry!(
         MANIFEST_AUTHORITY_PAGE = 3,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// direct manifest-refresh request/page registry.
     ManifestRefreshKind {
         REQUEST = 1,
@@ -1100,7 +1102,7 @@ closed_u16_registry!(
     /// Public Hub Card governance-bootstrap purpose registry.
     HubCardGovernanceBootstrapPurpose { HUB_CARD_IMPORT = 1 }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Device-sync session error registry. `LIMIT_EXCEEDED` keeps its
     /// permanent-limit meaning; `BUSY` is a separate, retryable refusal
     /// (ADR 0055 owner decisions items 7 and 12).
@@ -1114,7 +1116,7 @@ closed_u16_registry!(
         BUSY = 7,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Pairing outer-carrier registry.
     PairingCarrierKind {
         PRE_AUTHORIZATION = 1,
@@ -1132,7 +1134,7 @@ closed_u16_registry!(
         MANIFEST_AUTHORITY_PAGE = 13,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Pairing authentication-mode registry.
     PairingMode { QR = 1 }
 );
@@ -1159,8 +1161,9 @@ closed_u16_registry!(
     DescriptorCarrierKind { OPAQUE_DESCRIPTOR = 1 }
 );
 
-/// Frozen HPKE KEM/KDF/AEAD identifiers for V1 recipient key slots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// HPKE KEM/KDF/AEAD identifiers of a recipient key slot. V1 knows one suite; a newer sender's
+/// suite decodes, and the body naming it is unknown to this build, never malformed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeyWrapSuite {
     kem_id: u16,
     kdf_id: u16,
@@ -1172,6 +1175,7 @@ impl KeyWrapSuite {
     pub const KDF_ID: u16 = 0x0001;
     pub const AEAD_ID: u16 = 0x0003;
 
+    /// The V1 suite.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -1195,49 +1199,25 @@ impl KeyWrapSuite {
     pub const fn aead_id(self) -> u16 {
         self.aead_id
     }
+
+    /// The first identifier, in KEM, KDF, AEAD order, this build does not know; `None` for the
+    /// V1 suite. A body naming such a suite reports it as its unknown kind.
+    #[must_use]
+    pub const fn unknown_id(self) -> Option<u16> {
+        if self.kem_id != Self::KEM_ID {
+            Some(self.kem_id)
+        } else if self.kdf_id != Self::KDF_ID {
+            Some(self.kdf_id)
+        } else if self.aead_id != Self::AEAD_ID {
+            Some(self.aead_id)
+        } else {
+            None
+        }
+    }
 }
 
 impl Default for KeyWrapSuite {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Serialize for KeyWrapSuite {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut state = serializer.serialize_struct("KeyWrapSuite", 3)?;
-        state.serialize_field("kem_id", &self.kem_id)?;
-        state.serialize_field("kdf_id", &self.kdf_id)?;
-        state.serialize_field("aead_id", &self.aead_id)?;
-        state.end()
-    }
-}
-
-impl<'de> Deserialize<'de> for KeyWrapSuite {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        struct Repr {
-            kem_id: u16,
-            kdf_id: u16,
-            aead_id: u16,
-        }
-
-        let value = Repr::deserialize(deserializer)?;
-        if value.kem_id != Self::KEM_ID
-            || value.kdf_id != Self::KDF_ID
-            || value.aead_id != Self::AEAD_ID
-        {
-            return Err(de::Error::custom(format_args!(
-                "unsupported KeyWrapSuite: kem={:#06x}, kdf={:#06x}, aead={:#06x}",
-                value.kem_id, value.kdf_id, value.aead_id
-            )));
-        }
-        Ok(Self::new())
     }
 }

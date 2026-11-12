@@ -242,11 +242,17 @@ struct Sources {
     tried: BTreeSet<AccountId>,
     rounds: u8,
 }
+/// A page as its session read it, with the operations the read left out as
+/// unknown to this build (P-FORWARD-COMPAT), which its cursor goes on past.
+pub(super) struct HeldPage {
+    pub(super) page: RoomScopedHistoryPage,
+    pub(super) not_understood: Vec<RoomOperationId>,
+}
 struct Room {
     sessions: BTreeMap<u64, (AccountId, Capability)>,
     topics: BTreeMap<RoomScopeId, Topic>,
     selected: Option<Outstanding>,
-    held: Option<RoomScopedHistoryPage>,
+    held: Option<HeldPage>,
     debt: u64,
     debt_at: Instant,
     live_until: Option<Instant>,
@@ -912,11 +918,13 @@ impl Book {
         Ok(true)
     }
     /// An owned bounded canonical page consumes the shared Space byte debt.
+    /// `not_understood` names the operations its read left out.
     pub(super) fn receive(
         &self,
         room_id: RoomId,
         id: u64,
         page: RoomScopedHistoryPage,
+        not_understood: Vec<RoomOperationId>,
         now: Instant,
     ) -> Result<bool, ScopedSyncError> {
         // The page moves into its frame to be measured and back out: a page
@@ -947,7 +955,10 @@ impl Book {
         if let Some((_, capability)) = room.sessions.get_mut(&id) {
             *capability = Capability::Bound;
         }
-        room.held = Some(page);
+        room.held = Some(HeldPage {
+            page,
+            not_understood,
+        });
         room.waiting_source = None;
         drop(rooms);
         #[cfg(feature = "swarm-hooks")]
@@ -960,7 +971,7 @@ impl Book {
         room_id: RoomId,
         id: u64,
         now: Instant,
-    ) -> Option<(Outstanding, RoomScopedHistoryPage)> {
+    ) -> Option<(Outstanding, HeldPage)> {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let room = rooms.get_mut(&room_id)?;
         if room.live_until.is_some_and(|live| live > now)
@@ -1225,7 +1236,7 @@ impl Book {
         app: &HubApp,
         room_id: RoomId,
         request: &Outstanding,
-        page: RoomScopedHistoryPage,
+        page: HeldPage,
         now: Instant,
     ) -> Result<(), ScopedSyncError> {
         let revision = app
@@ -1691,12 +1702,16 @@ fn lower_link(
 /// floor only by its own link ([`closes_exactly`], [`lower_link`]). One that
 /// cannot -- this device's segment on another branch, a fork's run -- ends
 /// the page there and moves the cursor back; a page that would not move it
-/// is `stalled`, and its session serves this Space no ranged history.
+/// is `stalled`, and its session serves this Space no ranged history. When
+/// the page's read left out `not_understood`, operations unknown to this
+/// build (P-FORWARD-COMPAT), with what followed them on their chains, its
+/// continuation may name what was left out, and the cursor goes on past it.
 pub(super) fn validate_page(
     app: &Arc<HubApp>,
     room: RoomId,
     request: &Outstanding,
     page: &RoomScopedHistoryPage,
+    not_understood: &[RoomOperationId],
 ) -> Result<AdmissiblePage, ScopedSyncError> {
     if request.topic != page.topic
         || page.ext.request_nonce != Some(request.nonce)
@@ -1840,7 +1855,7 @@ pub(super) fn validate_page(
             operation.unsigned.operation_id,
         )
     });
-    if page.next.is_some() && page.next != last {
+    if page.next.is_some() && page.next != last && not_understood.is_empty() {
         return Err(ScopedSyncError::Protocol(
             "history continuation does not name the page's last position",
         ));
