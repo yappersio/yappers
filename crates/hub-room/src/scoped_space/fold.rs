@@ -8244,6 +8244,7 @@ fn apply_admitted_governance(
                 operation_id,
                 ScopedSpaceInvite {
                     issuer_account_id: body.author_account_id,
+                    issuer_device_id: body.author_device_id,
                     target_account_id: action.target_account_id,
                     issued_at_ms: body.created_at_ms,
                     expires_at_ms: action.expires_at_ms,

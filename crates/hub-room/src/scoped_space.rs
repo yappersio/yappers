@@ -82,6 +82,9 @@ pub struct ScopedSpaceGenesis {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceInvite {
     pub issuer_account_id: AccountId,
+    /// The device that signed the invite: the one that cancels it once it
+    /// expired (adversarial review 2026-11-12, G6).
+    pub issuer_device_id: DeviceId,
     pub target_account_id: AccountId,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,

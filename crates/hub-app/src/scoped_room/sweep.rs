@@ -138,13 +138,17 @@
 //! # Expired invites
 //!
 //! Each watcher also cancels, with a signed `TARGET_INVITE_CANCELLED`, the
-//! open targeted invites its own account issued in the room once they
-//! expired ([`ScopedRoomUseCases::cancel_expired_own_invites`]): first a
-//! while after it starts, then at the earliest expiry ahead, at least every
+//! open targeted invites its own device issued in the room once they
+//! expired by more than the allowed clock skew
+//! ([`ScopedRoomUseCases::cancel_expired_own_invites`]): first a while after
+//! it starts, then when the earliest invite ahead is due, at least every
 //! [`INVITE_EXPIRY_RECHECK`]. An acceptance only claims its own signing
 //! time, so one that had seen the cancellation has no effect whatever time
-//! it claims. Only the account's own invites are looked at, the open ones
-//! alone, never the members.
+//! it claims. Only the issuing device cancels, so an invite is cancelled
+//! once, not by every sibling, and the skew margin keeps a fast clock from
+//! cancelling an invite its invitee may still accept in time. Only the
+//! account's own invites are looked at, the open ones alone, never the
+//! members.
 //!
 //! # Who seals a changed account's devices
 //!
@@ -1021,10 +1025,10 @@ async fn off_runtime(
 }
 
 /// Security hunt 2026-11-12, #10: cancels, as `device` and off the async
-/// runtime, the expired open invites its account issued in `room_id`, and
-/// returns when to look again: at the earliest expiry still ahead, at most
-/// [`INVITE_EXPIRY_RECHECK`] from now. A failure is logged and looked at
-/// again then.
+/// runtime, the expired open invites `device` issued in `room_id`, and
+/// returns when to look again: when the earliest invite still ahead is due,
+/// at most [`INVITE_EXPIRY_RECHECK`] from now. A failure is logged and looked
+/// at again then.
 async fn cancel_expired_invites(
     app: &Arc<HubApp>,
     device: &Arc<DeviceKeyBundle>,
@@ -1037,7 +1041,7 @@ async fn cancel_expired_invites(
             .scoped_rooms()
             .cancel_expired_own_invites(&device, room_id, now_ms)
         {
-            Ok(next) => next.map(|expires_at_ms| expires_at_ms.saturating_sub(now_ms)),
+            Ok(next) => next.map(|due_ms| due_ms.saturating_sub(now_ms)),
             Err(error) => {
                 tracing::warn!(room = ?room_id, ?error, "scoped sweep: the invite expiry look failed");
                 None

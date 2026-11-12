@@ -1325,6 +1325,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             });
             given.push(Contribution::Invite(ScopedSpaceInvite {
                 issuer_account_id: record.author(),
+                issuer_device_id: record.body().author_device_id,
                 target_account_id: invite.target_account_id,
                 issued_at_ms: record.body().created_at_ms,
                 expires_at_ms: invite.expires_at_ms,

@@ -2901,15 +2901,19 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
-    /// Cancels, as `device`, every open targeted invite this device's account
-    /// issued in `room_id` that expired by `now_ms`, each with a signed
-    /// `TARGET_INVITE_CANCELLED` ([`Self::cancel_invite`]), so an acceptance
-    /// signed after the cancellation is seen has no effect whatever time it
-    /// claims (security hunt 2026-11-12, #10). Returns the earliest expiry
-    /// of its open invites still ahead, `None` for none. Reads the open
-    /// invites only, never the members; an account that may no longer
-    /// invite cancels nothing, as it could not. One cancellation that fails
-    /// is logged and the rest go on.
+    /// Cancels, as `device`, every open targeted invite `device` itself
+    /// issued in `room_id` that expired by `now_ms` beyond the allowed clock
+    /// skew, each with a signed `TARGET_INVITE_CANCELLED`
+    /// ([`Self::cancel_invite`]), so an acceptance signed after the
+    /// cancellation is seen has no effect whatever time it claims (security
+    /// hunt 2026-11-12, #10). Only the issuing device cancels, so an invite
+    /// gets one cancellation, not one per sibling, and the skew margin keeps
+    /// a device whose clock runs fast from cancelling an invite its invitee
+    /// may still accept in time (adversarial review 2026-11-12, G6). Returns
+    /// when the earliest of its open invites still ahead is due, `None` for
+    /// none. Reads the open invites only, never the members; an account that
+    /// may no longer invite cancels nothing, as it could not. One
+    /// cancellation that fails is logged and the rest go on.
     pub(super) fn cancel_expired_own_invites(
         &self,
         device: &DeviceKeyBundle,
@@ -2924,10 +2928,17 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
+        let issuer_device = device.device_id();
         let (expired, ahead): (Vec<_>, Vec<_>) = state
             .open_invites_by(account_id)
-            .map(|(invite_id, invite)| (invite_id, invite.expires_at_ms))
-            .partition(|(_, expires_at_ms)| now_ms >= *expires_at_ms);
+            .filter(|(_, invite)| invite.issuer_device_id == issuer_device)
+            .map(|(invite_id, invite)| {
+                let due_ms = invite
+                    .expires_at_ms
+                    .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+                (invite_id, due_ms)
+            })
+            .partition(|(_, due_ms)| now_ms >= *due_ms);
         drop(state);
         for (invite_id, _) in expired {
             if let Err(error) = self.cancel_invite(device, room_id, invite_id, now_ms) {
@@ -2939,10 +2950,7 @@ impl ScopedRoomUseCases {
                 );
             }
         }
-        Ok(ahead
-            .into_iter()
-            .map(|(_, expires_at_ms)| expires_at_ms)
-            .min())
+        Ok(ahead.into_iter().map(|(_, due_ms)| due_ms).min())
     }
 
     /// Signs a `SignedRoomTargetJoinRequest` naming `ticket`'s invite. Not
