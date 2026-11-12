@@ -3810,6 +3810,76 @@ fn role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
     }
 }
 
+/// Security hunt 2026-11-12, #1: a moderator holding only `kick`, `ban` and
+/// `delete_others_messages` cannot kick, ban or purge an Admin, even from a
+/// modified client that leaves the optional `ADMIN` read out of the header.
+/// The Admin class is judged as for a role assignment: from what the record's
+/// clock, frontier or causal past had seen. The fold agrees.
+#[test]
+fn a_moderator_cannot_deny_or_purge_an_admin_by_omitting_the_admin_read() {
+    let cast = cast();
+    let bits = member_bits().difference(RoomPermissions::KICK);
+    let mut story = Story::new(&cast, 9101, bits);
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, THIRD, third, vec![member, third]);
+    let moderator = RoomPermissions::KICK
+        .union(RoomPermissions::BAN)
+        .union(RoomPermissions::DELETE_OTHERS_MESSAGES);
+    let role = story.define_role(0, moderator, vec![appointment]);
+    let assignment = story.assign(0, role, MEMBER, member, vec![role]);
+    let kick = story.deny(
+        2,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![assignment],
+    );
+    let ban = story.deny(
+        2,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        THIRD,
+        None,
+        vec![assignment],
+    );
+    let purge = purge_record(&mut story, 2, THIRD, vec![assignment]);
+    let attacks = [kick, ban, purge];
+    let evaluator = assert_order_independent(&story, 9101);
+    let state = fold(&story);
+    assert_eq!(
+        verdict(&evaluator, assignment),
+        GovernanceVerdict::Effective
+    );
+    for attack in attacks {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            attack,
+            no_effect(ScopedRejectReason::PrivilegedSubject),
+        );
+    }
+    let mut inputs = story.inputs();
+    for attack in attacks {
+        let input = inputs
+            .iter_mut()
+            .find(|input| input.operation.unsigned.operation_id == attack)
+            .unwrap();
+        input.header.reads = BoundedVec::new(Vec::new()).unwrap();
+    }
+    for reversed in [false, true] {
+        if reversed {
+            inputs.reverse();
+        }
+        let evaluator = evaluate(&inputs);
+        for attack in attacks {
+            assert_eq!(
+                verdict(&evaluator, attack),
+                no_effect(ScopedRejectReason::PrivilegedSubject)
+            );
+        }
+        assert_eq!(evaluator.membership(THIRD), Some(third));
+    }
+}
+
 #[test]
 fn self_assignment_and_held_role_update_use_only_current_held_bits() {
     let cast = cast();

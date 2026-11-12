@@ -4510,7 +4510,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || standing.owner {
             return Ok(verdict);
         }
-        if self.admin_seen(node, subject) {
+        if self.subject_is_admin(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
@@ -4561,36 +4561,13 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// Whether `account` is an Admin to a record reading its incarnation's
-    /// `ADMIN` subject (today's `admin_seen_at`): the record had seen an
-    /// appointment of it, no removal ending it, and -- for a loss, whose
-    /// frontier tells -- no denial ending that incarnation.
-    fn admin_seen(&self, node: NodeId, account: AccountId) -> bool {
-        let record = self.record(node);
-        record.header.reads.as_slice().iter().any(|read| {
-            let SubjectId::Admin(membership) = SubjectId::of(&read.subject) else {
-                return false;
-            };
-            let subject = SubjectId::Admin(membership);
-            self.effective_of(subject).any(|appointment| {
-                let appointed = matches!(
-                    &self.record(appointment).action,
-                    Action::AdminAppointed(action) if action.subject_account_id == account
-                );
-                if !appointed || !self.dominates(node, subject, appointment) {
-                    return false;
-                }
-                let removed_seen = self
-                    .removals(appointment)
-                    .into_iter()
-                    .any(|removal| self.dominates(node, subject, removal));
-                let ended_seen = self.lookup(membership).is_some_and(|incarnation| {
-                    self.ended_by(account, incarnation)
-                        .into_iter()
-                        .any(|denial| self.frontier_contains(node, denial))
-                });
-                !removed_seen && !ended_seen
-            })
+    /// Whether `account` is an Admin to `node`, a denial or purge acting on
+    /// it: one of its incarnations is, by [`Ctx::role_subject_is_admin`] --
+    /// what the record's clock, frontier or causal past had seen, never an
+    /// optional `ADMIN` read its author may leave out.
+    fn subject_is_admin(&self, node: NodeId, account: AccountId) -> bool {
+        self.incarnations(account).into_iter().any(|incarnation| {
+            self.role_subject_is_admin(node, account, self.record(incarnation).id())
         })
     }
 
@@ -4676,7 +4653,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
-        if self.admin_seen(node, subject) {
+        if self.subject_is_admin(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
