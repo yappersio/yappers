@@ -490,3 +490,39 @@ fn an_ex_owners_transfer_does_not_revive_a_stale_join() {
     assert_eq!(evaluator.owner(), Some(THIRD));
     assert_eq!(evaluator.membership(MEMBER), None);
 }
+
+/// Adversarial review 2026-11-12, G7: MEMBER accepts two invites from two
+/// devices, neither acceptance having seen the other, and leaves from the
+/// first device naming its first incarnation, never having seen the second.
+/// The owner then hands MEMBER the Space under the second incarnation,
+/// without having seen the leave. The leave ends the second incarnation too
+/// (it is concurrent with it), so the transfer goes to no member and has no
+/// effect, in every order: the Space never passes to an owner that left.
+#[test]
+fn a_transfer_under_an_incarnation_a_concurrent_leave_ended_has_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9804, member_bits());
+    let genesis = story.genesis;
+    let invite_first = story.invite(0, MEMBER, vec![genesis]);
+    let invite_second = story.invite(1, MEMBER, vec![genesis]);
+    let first = story.accept(2, invite_first, vec![invite_first]);
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(first),
+        vec![first],
+    );
+    let second = story.accept(3, invite_second, vec![invite_second]);
+    let transfer = story.transfer(0, MEMBER, second, vec![second, invite_first]);
+    let evaluator = assert_order_independent(&story, 9804);
+    for effective in [first, second, left] {
+        assert_eq!(verdict(&evaluator, effective), GovernanceVerdict::Effective);
+    }
+    assert_eq!(
+        verdict(&evaluator, transfer),
+        no_effect(ScopedRejectReason::OwnershipTargetNotMember)
+    );
+    assert_eq!(evaluator.owner(), Some(OWNER));
+    assert_eq!(evaluator.membership(MEMBER), None);
+}

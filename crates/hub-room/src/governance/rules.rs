@@ -603,33 +603,38 @@ impl<'a> Ctx<'a> {
         } else {
             None
         };
-        let ending = if verdict.is_effective() {
-            if let Action::Denial(action) = &record.action {
-                match action.grant_operation_id {
-                    Some(id) => Some(id),
-                    None => record
-                        .frontier
-                        .as_ref()
-                        .map(|frontier| self.live_at_frontier(frontier, action.subject_account_id))
-                        .transpose()?
-                        .flatten()
-                        .map(|incarnation| incarnation.operation_id),
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        // What an effective denial ends of its subject in the count: the
+        // incarnation a kick or leave names, and the one live at its frontier,
+        // as `Ctx::ends` reads it (deep audit 2026-11-12, H1; adversarial
+        // review G7). An incarnation concurrent with the denial is left to
+        // the next one: a branch summary cannot tell it, so the count keeps
+        // it, never fewer members than are live.
+        let mut endings: Vec<RoomOperationId> = Vec::new();
+        if verdict.is_effective()
+            && let Action::Denial(action) = &record.action
+        {
+            endings.extend(action.grant_operation_id);
+            let live = record
+                .frontier
+                .as_ref()
+                .map(|frontier| self.live_at_frontier(frontier, action.subject_account_id))
+                .transpose()?
+                .flatten()
+                .map(|incarnation| incarnation.operation_id);
+            endings.extend(live.filter(|live| !endings.contains(live)));
+        }
         let (past, mut complete) = self.past_fingerprint(node);
         let mut hasher = blake3::Hasher::new_derive_key("hub.local-space-member-branch.v1");
         hasher.update(&past);
-        hasher.update(&[u8::from(founder.is_some()), u8::from(ending.is_some())]);
+        hasher.update(&[
+            u8::from(founder.is_some()),
+            u8::try_from(endings.len()).unwrap_or(u8::MAX),
+        ]);
         if let Some(founder) = founder {
             hasher.update(&founder.created_at_ms.to_be_bytes());
             hasher.update(founder.operation_id.as_bytes());
         }
-        if let Some(ending) = ending {
+        for ending in &endings {
             hasher.update(ending.as_bytes());
         }
         if let Action::GovernanceCheckpoint(_) = record.action {
@@ -651,9 +656,10 @@ impl<'a> Ctx<'a> {
                 _ => None,
             };
             match account {
-                Some(account) if founder.is_some() || ending.is_some() => {
-                    accounts.advanced(account, founder, ending)
-                }
+                Some(account) if founder.is_some() || !endings.is_empty() => endings.iter().fold(
+                    accounts.advanced(account, founder, None),
+                    |accounts, ending| accounts.advanced(account, None, Some(*ending)),
+                ),
                 _ => accounts,
             }
         });
@@ -661,7 +667,11 @@ impl<'a> Ctx<'a> {
         // restore that flag without restoring an exact ordinary-parent account map.
         hasher.update(&[u8::from(accounts.is_some())]);
         Ok(MemberSummary {
-            branch: branch.advanced(founder, ending),
+            branch: endings
+                .iter()
+                .fold(branch.advanced(founder, None), |branch, ending| {
+                    branch.advanced(None, Some(*ending))
+                }),
             accounts,
             fingerprint: *hasher.finalize().as_bytes(),
             complete,
@@ -882,16 +892,15 @@ impl<'a> Ctx<'a> {
                     {
                         continue;
                     }
-                    let ends = match action.grant_operation_id {
-                        Some(id) => id == latest.operation_id,
-                        None => {
-                            // A baseline founder may name a record this graph no longer
-                            // holds; peer input must not reach a panic here.
-                            let Some(incarnation) = self.graph.get(latest.operation_id) else {
-                                return Err(dependency());
-                            };
-                            self.frontier_contains(*current, incarnation)
-                        }
+                    // The named incarnation, or one its frontier holds, as the
+                    // branch summaries read it (H1, G7).
+                    let ends = action.grant_operation_id == Some(latest.operation_id) || {
+                        // A baseline founder may name a record this graph no longer
+                        // holds; peer input must not reach a panic here.
+                        let Some(incarnation) = self.graph.get(latest.operation_id) else {
+                            return Err(dependency());
+                        };
+                        self.frontier_contains(*current, incarnation)
                     };
                     if ends {
                         live = false;
@@ -5217,6 +5226,9 @@ impl<'a> Ctx<'a> {
             .takers(account, incarnation)
             .into_iter()
             .any(|denial| self.frontier_contains(node, denial));
+        // A leave that ends the incarnation -- naming it, holding it in its
+        // frontier or concurrent with it, as `Ctx::ends` reads it
+        // (adversarial review 2026-11-12, G7).
         let left = self
             .subject(SubjectId::Member(account))
             .iter()
@@ -5224,12 +5236,11 @@ impl<'a> Ctx<'a> {
                 let record = self.record(*leave);
                 matches!(
                     &record.action,
-                    Action::Denial(denial)
-                        if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-                            && denial.grant_operation_id == Some(membership)
+                    Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
                 ) && record.author() == account
                     && !self.frontier_contains(*leave, node)
                     && self.verdict(*leave).is_effective()
+                    && self.ends(*leave, incarnation)
             });
         if removed || left {
             return Err(no_effect(Reason::OwnershipTargetNotMember));
