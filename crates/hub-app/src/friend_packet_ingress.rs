@@ -119,11 +119,26 @@ impl FriendPacketIngress {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
         let (local, sender) = (body.packet.to_account, body.packet.from_account);
+        let sender_device = (body.packet.from_device, body.packet.from_device_generation);
         let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
-        if result.is_ok() {
+        match &result {
             // An accepted friend's packet over a live link: its app runs now (#3).
-            self.app.note_direct_contact(local, sender, now_ms);
+            Ok(_) => self.app.note_direct_contact(local, sender, now_ms),
+            // #181: refused on the sender's authority -- a device this one does not hold, or
+            // one it holds an older manifest of -- so that device's account manifest is pulled
+            // from it now; the sender's retry then lands. The refusal itself stands.
+            Err(error) if error.sender_authority_may_be_stale() => {
+                self.app
+                    .hint_contact_device(crate::manifest_refresh_runtime::ContactDeviceHint {
+                        local,
+                        peer: sender,
+                        device_id: sender_device.0,
+                        device_generation: sender_device.1,
+                        endpoint: peer.endpoint_id(),
+                    });
+            }
+            Err(_) => {}
         }
         result
     }
@@ -876,6 +891,18 @@ impl FriendPacketIngressError {
                     hub_store::PreparedAcceptedArtifactIngressError::ContactNotAccepted
                 )
         )
+    }
+
+    /// Whether the packet may have been refused only because this device holds an older
+    /// manifest of its sender's account: a sender-authority, manifest-proof or device-route
+    /// refusal of an accepted contact.
+    fn sender_authority_may_be_stale(&self) -> bool {
+        matches!(
+            self.diagnostic_failure(),
+            LocalDiagnosticFriendPacketFailure::SenderAuthority
+                | LocalDiagnosticFriendPacketFailure::ManifestProof
+                | LocalDiagnosticFriendPacketFailure::DeviceRoute
+        ) && !self.contact_not_accepted()
     }
 
     fn service_rejection(&self) -> &'static str {

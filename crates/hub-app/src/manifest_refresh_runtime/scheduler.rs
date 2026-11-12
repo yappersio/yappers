@@ -152,6 +152,7 @@ pub(super) fn spawn_runtime(
         endpoint,
         local_device,
         RuntimeInputs {
+            hints: app.contact_device_hints(),
             routes,
             config,
             command_rx,
@@ -172,6 +173,7 @@ fn initial_route_map(
 }
 
 struct RuntimeInputs {
+    hints: Arc<super::ContactDeviceHints>,
     routes: BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
     config: ManifestRefreshRetryRuntimeConfig,
     command_rx: mpsc::Receiver<RuntimeCommand>,
@@ -187,6 +189,7 @@ async fn run_runtime(
     inputs: RuntimeInputs,
 ) {
     let RuntimeInputs {
+        hints,
         mut routes,
         config,
         mut command_rx,
@@ -242,37 +245,17 @@ async fn run_runtime(
                     let _ = reply.send(());
                 }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
-                    let prior = routes.get(&route.key()).or_else(|| recovery.exhausted.get(&route.key()));
-                    let changed = prior != Some(route.as_ref());
-                    if !changed && recovery.exhausted.contains_key(&route.key()) {
-                        let _ = reply.send(Ok(()));
-                        continue;
-                    }
-                    let result = if prior.is_none()
-                        && routes.len() + recovery.exhausted.len() >= MAX_MANIFEST_REFRESH_RETRY_ROUTES
-                    {
-                        Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded)
-                    } else {
-                        if changed {
-                            recovery.exhausted.remove(&route.key());
-                            recovery.probe_only.remove(&route.key());
-                            backoffs.0.remove(&route.account_id);
-                        }
-                        account_revisions
-                            .get(&route.account_id)
-                            .copied()
-                            .unwrap_or(0)
-                            .checked_add(1)
-                            .ok_or(ManifestRefreshRetryRuntimeError::RouteRevisionExhausted)
-                            .map(|revision| {
-                                account_revisions.insert(route.account_id, revision);
-                                routes.insert(route.key(), *route);
-                            })
-                    };
+                    let result = upsert(
+                        &mut routes,
+                        &mut account_revisions,
+                        &mut backoffs,
+                        &mut recovery,
+                        *route,
+                    );
                     // Test round #13/#14: a new or changed route (a contact's new device seen
                     // in a packet, say) is refreshed now, not at the next interval tick.
-                    let start_now = changed && result.is_ok();
-                    let _ = reply.send(result);
+                    let start_now = matches!(result, Ok(true));
+                    let _ = reply.send(result.map(|_| ()));
                     if start_now {
                         interval_pending = true;
                         spawn_pending!();
@@ -309,6 +292,30 @@ async fn run_runtime(
                 }
                 None => return,
             },
+            // #181: a friend's device this one does not hold reached it: pull from it now.
+            () = hints.wake.notified() => {
+                let mut start_now = false;
+                for hint in hints.take() {
+                    let Ok(destination) = hub_net::endpoint_addr_from_id(hint.endpoint) else {
+                        continue;
+                    };
+                    let route = ManifestRefreshRetryRoute::new_for_contact(
+                        hint.local,
+                        hint.peer,
+                        hint.device_id,
+                        hint.device_generation,
+                        destination,
+                    );
+                    match upsert(&mut routes, &mut account_revisions, &mut backoffs, &mut recovery, route) {
+                        Ok(changed) => start_now |= changed,
+                        Err(error) => tracing::debug!(?error, "manifest refresh: a device hint did not fit"),
+                    }
+                }
+                if start_now {
+                    interval_pending = true;
+                    spawn_pending!();
+                }
+            },
             () = local_recovery.ready() => {
                 recovery.pending = true;
                 if refreshes.is_empty() {
@@ -343,6 +350,43 @@ async fn run_runtime(
             },
         }
     }
+}
+
+/// Arms `route`, replacing the one of its device; whether it is new or changed, which starts
+/// a refresh now. One parked as exhausted and unchanged stays parked.
+fn upsert(
+    routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    account_revisions: &mut BTreeMap<hub_core::ids::AccountId, u64>,
+    backoffs: &mut AccountBackoffs,
+    recovery: &mut Recovery,
+    route: ManifestRefreshRetryRoute,
+) -> Result<bool, ManifestRefreshRetryRuntimeError> {
+    let prior = routes
+        .get(&route.key())
+        .or_else(|| recovery.exhausted.get(&route.key()));
+    let changed = prior != Some(&route);
+    if !changed && recovery.exhausted.contains_key(&route.key()) {
+        return Ok(false);
+    }
+    if prior.is_none()
+        && routes.len() + recovery.exhausted.len() >= MAX_MANIFEST_REFRESH_RETRY_ROUTES
+    {
+        return Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded);
+    }
+    if changed {
+        recovery.exhausted.remove(&route.key());
+        recovery.probe_only.remove(&route.key());
+        backoffs.0.remove(&route.account_id);
+    }
+    let revision = account_revisions
+        .get(&route.account_id)
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(ManifestRefreshRetryRuntimeError::RouteRevisionExhausted)?;
+    account_revisions.insert(route.account_id, revision);
+    routes.insert(route.key(), route);
+    Ok(changed)
 }
 
 /// Shutdown cancels the in-flight refresh instead of draining it: one refresh can dial

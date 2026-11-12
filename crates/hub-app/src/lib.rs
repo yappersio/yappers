@@ -715,6 +715,9 @@ pub struct HubApp {
     /// Test round 0.0.1 #58: the queue of the worker that asks friends for missing profile
     /// cards ([`profile_card_asks`]).
     profile_card_asks: profile_card_asks::ProfileCardAsks,
+    /// #181: friends' devices this device does not hold yet, for the manifest refresh runtime
+    /// to pull their accounts' authority from ([`manifest_refresh_runtime::ContactDeviceHints`]).
+    contact_device_hints: Arc<manifest_refresh_runtime::ContactDeviceHints>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
@@ -920,6 +923,7 @@ impl HubApp {
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             direct_contacts: Default::default(),
             profile_card_asks: Default::default(),
+            contact_device_hints: Default::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),
