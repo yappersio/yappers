@@ -103,3 +103,155 @@ fn a_member_cannot_found_a_second_incarnation() {
     assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
     assert_eq!(state.membership(MEMBER), Some(rejoin));
 }
+
+impl Story<'_> {
+    /// [`Story::accept`] at `place` on `device`'s chain.
+    fn accept_at(
+        &mut self,
+        device: usize,
+        invite: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+        place: (u64, Option<RoomOperationId>),
+    ) -> RoomOperationId {
+        self.tick();
+        let requester = &self.builder.cast[device];
+        let request = requester
+            .key
+            .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                room_id: self.builder.room,
+                invite_operation_id: invite,
+                requester_account_id: requester.account,
+                requester_device_id: requester.key.device_id(),
+                requester_device_generation: requester.key.generation(),
+                requester_manifest_id: requester.manifest,
+                request_nonce: self.builder.nonce(),
+                requested_at_ms: self.builder.clock(),
+            })
+            .unwrap();
+        let action = RoomTargetInviteAcceptanceAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite,
+            target_account_id: requester.account,
+            request,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
+        let draft = self.builder.space_draft(&control);
+        self.sign(device, draft, parents, Some(place))
+    }
+
+    /// [`Story::cancel`] at `place` on `author`'s chain.
+    fn cancel_at(
+        &mut self,
+        author: usize,
+        invite: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+        place: (u64, Option<RoomOperationId>),
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomTargetInviteCancellationAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
+        let draft = self.builder.space_draft(&control);
+        self.sign(author, draft, parents, Some(place))
+    }
+}
+
+/// MEMBER accepts the owner's invite, then answers it `repeats` times more
+/// from one device, each answer a fork right after the first, so each had
+/// seen the first and none the others; the owner's other device cancels an
+/// invite of THIRD as often. Returns the story and the answers, the first
+/// acceptance first and the first cancellation `repeats + 1` later.
+fn repeated_answers(cast: &[Author], repeats: usize) -> (Story<'_>, Vec<RoomOperationId>) {
+    let mut story = Story::new(cast, 9601, member_bits());
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let invite_third = story.invite(1, THIRD, vec![genesis]);
+    let mut answers = Vec::new();
+    let first = story.accept(2, invite_member, vec![invite_member]);
+    answers.push(first);
+    for _ in 0..repeats {
+        answers.push(story.accept_at(2, invite_member, vec![invite_member], (2, Some(first))));
+    }
+    let first = story.cancel(1, invite_third, vec![invite_third]);
+    let (seq, _) = story.next(1, &story.space());
+    answers.push(first);
+    for _ in 0..repeats {
+        answers.push(story.cancel_at(1, invite_third, vec![invite_third], (seq, Some(first))));
+    }
+    (story, answers)
+}
+
+/// Deep audit 2026-11-12, H2: an acceptance or cancellation that had seen
+/// one of the same invite by its own account is refused -- never stored,
+/// charged to its sender -- and judging k of them, arriving one by one and
+/// each refused one removed as the room removes it, costs work that grows
+/// with k, not with its square. The fold agrees.
+#[test]
+fn repeated_answers_to_an_invite_are_refused_at_linear_cost() {
+    let cast = cast();
+    let cost = |repeats: usize| {
+        let (story, answers) = repeated_answers(&cast, repeats);
+        let state = fold(&story);
+        let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+        let mut verdicts = BTreeMap::new();
+        for input in story.inputs() {
+            let id = input.operation.unsigned.operation_id;
+            let report = evaluator.insert(vec![input]);
+            assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+            let judged = verdict(&evaluator, id);
+            if matches!(judged, GovernanceVerdict::Reject(_)) {
+                evaluator.remove(&[id]);
+                assert_eq!(
+                    evaluator.verdict(id),
+                    None,
+                    "a refused answer is not stored"
+                );
+            }
+            verdicts.insert(id, judged);
+        }
+        let (accepted, cancelled) = answers.split_at(repeats + 1);
+        for (first, repeated, reason) in [
+            (
+                accepted[0],
+                &accepted[1..],
+                ScopedRejectReason::TargetInviteAlreadyAccepted,
+            ),
+            (
+                cancelled[0],
+                &cancelled[1..],
+                ScopedRejectReason::TargetInviteAlreadyCancelled,
+            ),
+        ] {
+            assert_eq!(verdicts[&first], GovernanceVerdict::Effective);
+            assert!(state.is_effective(first));
+            for answer in repeated {
+                assert_eq!(
+                    verdicts[answer],
+                    GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
+                );
+                assert_eq!(state.rejection_reason(*answer), Some(&reason));
+            }
+        }
+        (evaluator.judgments(), evaluator.causal_tests())
+    };
+    let (judged_small, tested_small) = cost(16);
+    let (judged_large, tested_large) = cost(64);
+    eprintln!(
+        "H2 cost: 16 repeats {judged_small} judgments, {tested_small} causal tests;          64 repeats {judged_large} judgments, {tested_large} causal tests"
+    );
+    // Four times the answers cost at most about four times the work.
+    assert!(
+        judged_large <= 5 * judged_small,
+        "judgments grew from {judged_small} to {judged_large}"
+    );
+    assert!(
+        tested_large <= 5 * tested_small,
+        "causal tests grew from {tested_small} to {tested_large}"
+    );
+}

@@ -3435,10 +3435,12 @@ fn authorize_governance(
             authorize_target_invite_created(state, operation)
         }
         DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
-            authorize_target_invite_accepted(state, operation, &action)
+            repeated_invite_response(state, operation, action.invite_operation_id)
+                .unwrap_or_else(|| authorize_target_invite_accepted(state, operation, &action))
         }
         DecodedRoomScopedControlAction::TargetInviteCancelled(action) => {
-            authorize_target_invite_cancelled(state, operation, &action)
+            repeated_invite_response(state, operation, action.invite_operation_id)
+                .unwrap_or_else(|| authorize_target_invite_cancelled(state, operation, &action))
         }
         DecodedRoomScopedControlAction::ChannelAccessGranted(action) => {
             authorize_channel_access_granted(state, operation, &action)
@@ -4151,6 +4153,40 @@ fn live_incarnation_in_past(
                         *named == Some(*founding) || !founding_past.contains(denial)
                     })
                 })
+    })
+}
+
+/// The refusal of an acceptance or cancellation of `invite_id` whose causal
+/// past holds one of that invite by its own account (deep audit 2026-11-12,
+/// H2), but for an acceptance that found the Space full, as the evaluator's
+/// `Ctx::invite_response` reads it.
+fn repeated_invite_response(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    invite_id: RoomOperationId,
+) -> Option<ScopedAuthorization> {
+    let author = operation.unsigned.id_body.author_account_id;
+    causal_past(state, operation).iter().find_map(|id| {
+        let earlier = state.admitted.get(id)?;
+        if earlier.unsigned.id_body.author_account_id != author
+            || state.ineffective.get(id) == Some(&ScopedRejectReason::SpaceFull)
+        {
+            return None;
+        }
+        let reason = match decode_room_scoped_control_action(earlier) {
+            Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action))
+                if action.invite_operation_id == invite_id =>
+            {
+                ScopedRejectReason::TargetInviteAlreadyAccepted
+            }
+            Ok(DecodedRoomScopedControlAction::TargetInviteCancelled(action))
+                if action.invite_operation_id == invite_id =>
+            {
+                ScopedRejectReason::TargetInviteAlreadyCancelled
+            }
+            _ => return None,
+        };
+        Some(ScopedAuthorization::Reject(reason))
     })
 }
 

@@ -278,6 +278,14 @@ pub(super) struct Graph {
     pub(super) member_count_visits: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
+    /// Every judgment of a record, for tests that bound the work a batch
+    /// costs.
+    #[cfg(test)]
+    pub(super) judgments: std::sync::atomic::AtomicU64,
+    /// Every causal test of one record against another
+    /// ([`super::subject::dominates`]), for the same tests.
+    #[cfg(test)]
+    pub(super) causal_tests: std::sync::atomic::AtomicU64,
     pub(super) member_frontier_views: Mutex<MemberFrontierViews>,
     pub(super) member_point_queries: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,

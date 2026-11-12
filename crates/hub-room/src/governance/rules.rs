@@ -3089,10 +3089,10 @@ impl<'a> Ctx<'a> {
                 self.link_revoked(node, revocation.link_operation_id)
             }
             Action::TargetInviteAccepted(acceptance) => {
-                self.invite_race(node, acceptance.invite_operation_id)
+                self.invite_response(node, acceptance.invite_operation_id)
             }
             Action::TargetInviteCancelled(cancellation) => {
-                self.invite_race(node, cancellation.invite_operation_id)
+                self.invite_response(node, cancellation.invite_operation_id)
             }
             Action::ChannelAccessGranted(grant) => self.access_granted(node, grant.grantee),
             Action::ChannelAccessRevoked(revocation) => {
@@ -3545,33 +3545,32 @@ impl<'a> Ctx<'a> {
             return Ok(no_effect(Reason::JoinLinkExpired));
         }
         let subject = SubjectId::JoinLink(link_id);
+        // Once the uses reach the limit only a revocation can change the
+        // reason, so no further invite is asked whether this one had seen it
+        // (deep audit 2026-11-12, H2).
+        let max_uses = created.max_uses.map(usize::from);
         let mut uses = 0_usize;
         for other in self.subject(subject).iter().copied() {
-            if other == node || !self.dominates(node, subject, other) {
-                continue;
-            }
-            let counted = match &self.record(other).action {
-                Action::JoinLinkRevoked(_) | Action::TargetInviteCreated(_) => {
-                    match self.verdict(other) {
-                        GovernanceVerdict::Effective => true,
-                        verdict if verdict.is_admitted() => false,
-                        _ => return Err(dependency()),
-                    }
-                }
-                _ => false,
+            let revocation = match &self.record(other).action {
+                Action::JoinLinkRevoked(_) => true,
+                Action::TargetInviteCreated(_) => false,
+                _ => continue,
             };
-            if !counted {
+            let used_up = max_uses.is_some_and(|max_uses| uses >= max_uses);
+            if other == node || (used_up && !revocation) || !self.dominates(node, subject, other) {
                 continue;
             }
-            if matches!(self.record(other).action, Action::JoinLinkRevoked(_)) {
+            match self.verdict(other) {
+                GovernanceVerdict::Effective => {}
+                verdict if verdict.is_admitted() => continue,
+                _ => return Err(dependency()),
+            }
+            if revocation {
                 return Ok(no_effect(Reason::JoinLinkRevoked));
             }
             uses += 1;
         }
-        if created
-            .max_uses
-            .is_some_and(|max_uses| uses >= usize::from(max_uses))
-        {
+        if max_uses.is_some_and(|max_uses| uses >= max_uses) {
             return Ok(no_effect(Reason::JoinLinkUsedUp));
         }
         if !self.standing_at(link, node)?.holds(RoomPermissions::INVITE) {
@@ -3779,6 +3778,42 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// An acceptance or cancellation of the invite `invite_id`: refused when
+    /// it had seen one of that invite by its own account (deep audit
+    /// 2026-11-12, H2) -- an author answers an invite once, so a repeat is
+    /// never stored and costs its sender's rejection budget instead of
+    /// joining the race -- else judged by [`Ctx::invite_race`]. The one
+    /// exception is an acceptance after its own that found the Space full:
+    /// a retry, which stands once its own past holds room for it.
+    fn invite_response(
+        &self,
+        node: NodeId,
+        invite_id: RoomOperationId,
+    ) -> Judged<GovernanceVerdict> {
+        let author = self.record(node).author();
+        let subject = SubjectId::Invite(invite_id);
+        let repeated = self.subject(subject).iter().copied().find_map(|other| {
+            let reason = match self.record(other).action {
+                Action::TargetInviteAccepted(_) => ScopedRejectReason::TargetInviteAlreadyAccepted,
+                Action::TargetInviteCancelled(_) => {
+                    ScopedRejectReason::TargetInviteAlreadyCancelled
+                }
+                _ => return None,
+            };
+            let verdict = self.verdict(other);
+            (other != node
+                && self.record(other).author() == author
+                && self.dominates(node, subject, other)
+                && verdict.is_admitted()
+                && *verdict != no_effect(ScopedRejectReason::SpaceFull))
+            .then_some(reason)
+        });
+        match repeated {
+            Some(reason) => Ok(reject(reason)),
+            None => self.invite_race(node, invite_id),
+        }
+    }
+
     /// How one acceptance or cancellation of an invite stands against the
     /// others (the `INVITE` subject, erratum E8), as a pure function of the
     /// set of them: it never reads another's verdict, only whether each
@@ -3799,11 +3834,27 @@ impl<'a> Ctx<'a> {
         let subject = SubjectId::Invite(invite_id);
         let acceptance =
             |member: NodeId| matches!(self.record(member).action, Action::TargetInviteAccepted(_));
+        let author = self.record(node).author();
         let mut members: Vec<NodeId> = self
             .subject(subject)
             .iter()
             .copied()
             .filter(|member| {
+                // The author's own other answers, each one this had seen or
+                // that had seen this, take no part: one this had seen found
+                // the Space full and stands for nothing (else this was refused
+                // as a repeat, see [`Ctx::invite_response`]), and one that had
+                // seen this cannot beat it. Asked of the clocks first, so
+                // retries never cost a walk of the causal past (deep audit
+                // 2026-11-12, H2).
+                if *member != node
+                    && self.record(*member).author() == author
+                    && ((self.dominates(node, subject, *member)
+                        && self.verdict(*member).is_admitted())
+                        || self.dominates(*member, subject, node))
+                {
+                    return false;
+                }
                 // A descendant has seen this standing node and cannot beat it. If this
                 // node does not stand alone, the early return decides it before the race.
                 // Excluding descendants also prevents their cap read from reading this
@@ -3841,10 +3892,13 @@ impl<'a> Ctx<'a> {
         if !stands.contains(&node) {
             return Err(dependency());
         }
-        let seen: BTreeMap<NodeId, Vec<NodeId>> = members
+        // Only the records standing on their own take part from here on, so
+        // which had seen which is asked of those alone (deep audit
+        // 2026-11-12, H2).
+        let seen: BTreeMap<NodeId, Vec<NodeId>> = stands
             .iter()
             .map(|member| {
-                let seen = members
+                let seen = stands
                     .iter()
                     .copied()
                     .filter(|other| self.dominates(*member, subject, *other))
@@ -3854,13 +3908,10 @@ impl<'a> Ctx<'a> {
             .collect();
         // Causal order: a record had seen more of the others than any record
         // it had seen.
-        let mut order = members.clone();
+        let mut order: Vec<NodeId> = stands.iter().copied().collect();
         order.sort_by_key(|member| (seen[member].len(), self.record(*member).id()));
         let (mut accepted, mut cancelled) = (BTreeSet::new(), BTreeSet::new());
         for member in order {
-            if !stands.contains(&member) {
-                continue;
-            }
             let earlier = &seen[&member];
             if acceptance(member) {
                 if !earlier.iter().any(|other| cancelled.contains(other)) {

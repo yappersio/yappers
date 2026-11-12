@@ -590,6 +590,25 @@ impl GovernanceEvaluator {
     }
 
     #[cfg(test)]
+    #[doc(hidden)]
+    /// Every judgment of a record since this evaluator was built.
+    pub fn judgments(&self) -> u64 {
+        self.graph
+            .judgments
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every causal test of one record against another since this evaluator
+    /// was built.
+    pub fn causal_tests(&self) -> u64 {
+        self.graph
+            .causal_tests
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
     pub(crate) fn ancestry_in_past_for_test(
         &self,
         operation: RoomOperationId,
@@ -1068,6 +1087,10 @@ impl GovernanceEvaluator {
             }
             let (verdict, summary, reads) = {
                 let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
+                #[cfg(test)]
+                self.graph
+                    .judgments
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let verdict = ctx.judge(node);
                 let summary = if self.graph.nodes[node].is_present() {
                     ctx.member_summary(node, &verdict).ok()
