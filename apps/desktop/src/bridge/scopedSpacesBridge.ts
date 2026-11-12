@@ -38,7 +38,9 @@ import { BridgeValidationError } from "./commandErrors";
 // account's other devices or a member. 0.0.1 test #75: it carries the name
 // the account's backup gave it, how long it has waited and how many members
 // can serve it; `scopedRetrySyncingSpace` tries it again now and
-// `scopedRemoveSyncingSpace` removes it from the account's Spaces.
+// `scopedRemoveSyncingSpace` leaves it. 0.0.1 test #185: that leave is done at
+// once (`"left"`) or waits until a member or another device of the account is
+// reached (`"pending"`); either way the Space is no longer listed.
 //
 // Plan slice T15: a new Space also gets a `general-chat` text channel and a
 // `general-voice` voice channel, made by the same command; when one of them
@@ -678,10 +680,29 @@ export async function scopedRetrySyncingSpace(spaceId: string): Promise<void> {
   await invoke<unknown>("scoped_retry_syncing_space", { spaceId });
 }
 
-/** Removes `spaceId`, a Space this device is still fetching, from the account's Spaces (#75). */
-export async function scopedRemoveSyncingSpace(spaceId: string): Promise<void> {
+/** How leaving a Space this device is still fetching went (#185). */
+export type ScopedSyncingSpaceLeaveOutcome = "left" | "pending";
+
+const SYNCING_SPACE_LEAVE_OUTCOMES: readonly ScopedSyncingSpaceLeaveOutcome[] = ["left", "pending"];
+
+function parseScopedSyncingSpaceLeave(value: unknown): ScopedSyncingSpaceLeaveOutcome {
+  const response = record(value, "Scoped syncing Space leave response");
+  exactKeys(response, ["outcome"], "Scoped syncing Space leave response");
+  assertClosedValue(response.outcome, SYNCING_SPACE_LEAVE_OUTCOMES, "outcome");
+  return response.outcome;
+}
+
+/**
+ * Leaves `spaceId`, a Space this device is still fetching (#75, #185): `"left"` at once, or
+ * `"pending"` until a member or another device of the account is reached.
+ */
+export async function scopedRemoveSyncingSpace(
+  spaceId: string,
+): Promise<ScopedSyncingSpaceLeaveOutcome> {
   assertScopedId(spaceId, "spaceId");
-  await invoke<unknown>("scoped_remove_syncing_space", { spaceId });
+  return invoke<unknown>("scoped_remove_syncing_space", { spaceId }).then(
+    parseScopedSyncingSpaceLeave,
+  );
 }
 
 export async function scopedCreateSpace(name: string): Promise<ScopedCreateSpaceResponse> {

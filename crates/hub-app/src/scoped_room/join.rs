@@ -1270,6 +1270,8 @@ async fn run_invitee_join(
             }
         }
     };
+    // 0.0.1 test #185: joining again ends a leave this device still waits to sign.
+    use_cases.cancel_pending_leave(ticket.room_id);
     let rejoined = use_cases
         .record_explicit_rejoin(device, ticket, operation, now_ms)
         .map_err(|error| {
@@ -1987,7 +1989,12 @@ pub(super) async fn establish_and_redeem_join_link(
         }
         // Plan slice S37f: the link device holds this account for a member
         // and goes on syncing it (see the module doc's "Already a member").
-        LinkRequesterOutcome::AlreadyMember => false,
+        // 0.0.1 test #185: joining again ends a leave this device still
+        // waits to sign.
+        LinkRequesterOutcome::AlreadyMember => {
+            app.scoped_rooms().cancel_pending_leave(room_id);
+            false
+        }
         LinkRequesterOutcome::Pending => return Ok(ScopedJoinLinkRequesterOutcome::Pending),
     };
     // Only a join that ran over this session marks it: the peer marks it alike.

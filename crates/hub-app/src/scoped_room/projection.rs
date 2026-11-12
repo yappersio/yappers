@@ -1080,7 +1080,8 @@ impl ScopedRoomUseCases {
     /// account's directory lists as left -- a leave or removal another device
     /// of the account recorded -- is left out too, while this device's own
     /// state still shows the membership (`super::space_directory`). A
-    /// directory this device cannot read hides nothing.
+    /// directory this device cannot read hides nothing. So is a Space the
+    /// account waits to leave (`super::pending_leave`).
     pub(crate) fn list_joined_rooms(
         &self,
     ) -> Result<Vec<ScopedSpaceSummary>, ScopedProjectionError> {
@@ -1090,8 +1091,10 @@ impl ScopedRoomUseCases {
             .room_scoped_known_rooms()
             .map_err(ScopedRoomError::from)?;
         let directory = self.space_directory().ok();
+        // 0.0.1 test #185: a Space the account waits to leave shows nowhere.
+        let leaving = self.pending_leaves();
         let mut summaries = Vec::new();
-        for room_id in room_ids {
+        for room_id in room_ids.into_iter().filter(|room| !leaving.contains(room)) {
             let result = (|| -> Result<Option<ScopedSpaceSummary>, ScopedProjectionError> {
                 let state = governance::state(&self.app, room_id)?;
                 let Some(name) = state.name() else {
@@ -1194,13 +1197,18 @@ impl ScopedRoomUseCases {
     /// runtime is getting on with it, which it reports on every reconcile
     /// pass; a Space no running runtime reported on has no peer reachable. A
     /// Space listed under several incarnations shows once, since the earliest
-    /// of them.
+    /// of them. A Space the account waits to leave shows not at all
+    /// (`super::pending_leave`).
     pub fn syncing_spaces(&self) -> Result<Vec<ScopedSyncingSpace>, ScopedProjectionError> {
         let directory = self.space_directory()?;
         let local_account_id = self.local_account_id()?;
+        let leaving = self.pending_leaves();
         let mut syncing: Vec<ScopedSyncingSpace> = Vec::new();
         for entry in directory.entries() {
             let room_id = entry.room_id;
+            if leaving.contains(&room_id) {
+                continue;
+            }
             if let Some(listed) = syncing.iter_mut().find(|space| space.room_id == room_id) {
                 listed.since_ms = listed.since_ms.min(entry.joined_at_ms);
                 continue;

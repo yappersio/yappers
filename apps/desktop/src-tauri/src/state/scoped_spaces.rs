@@ -9,11 +9,11 @@ use std::sync::Arc;
 use hub_app::{
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageReview,
-    ScopedMessageView, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
-    ScopedReplyState, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
-    ScopedVoiceCallFull, UnlockedLocalDevice,
+    ScopedLeaveOutcome, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply,
+    ScopedMessageReview, ScopedMessageView, ScopedProjectionError, ScopedReactionSummary,
+    ScopedReadMarkerError, ScopedReplyState, ScopedRoomError, ScopedSpaceMember,
+    ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -183,6 +183,16 @@ pub struct ScopedSpaceListResponse {
     /// ADR 0055 plan slice S37f: every Space the account's directory lists
     /// that this device is still fetching.
     syncing: Vec<ScopedSyncingSpaceDto>,
+}
+
+/// 0.0.1 test #185: what leaving a Space this device is still fetching did
+/// (`hub_app::ScopedLeaveOutcome`): `"left"`, or `"pending"` -- the leave is
+/// signed and sent as soon as a member or another device of the account is
+/// reached, and the Space shows nowhere meanwhile.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSyncingSpaceLeaveResponse {
+    outcome: &'static str,
 }
 
 /// One Space this device is still fetching from the account's other
@@ -1026,7 +1036,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::ContentStaging(_)
         | E::SpaceDirectoryUnavailable
         | E::StoreReopened
-        | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
+        | E::RoomOrigin(_)
+        | E::PendingLeave(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
@@ -1216,25 +1227,31 @@ impl DesktopState {
             .map_err(map_scoped_room_error)
     }
 
-    /// 0.0.1 test #75: removes `space_id`, a Space this device is still
-    /// fetching, from the account's Spaces
-    /// (`ScopedRoomUseCases::forget_syncing_space`); a Space here is left
-    /// through `scoped_leave_space` instead.
+    /// 0.0.1 tests #75 and #185: leaves `space_id`, a Space this device is
+    /// still fetching (`ScopedRoomUseCases::leave_syncing_space`), at once or
+    /// as soon as its state arrives; a Space here is left through
+    /// `scoped_leave_space` instead.
     pub async fn scoped_remove_syncing_space(
         &self,
         space_id: String,
-    ) -> Result<(), DesktopStateError> {
+    ) -> Result<ScopedSyncingSpaceLeaveResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        self.app
+        let outcome = self
+            .app
             .scoped_rooms()
-            .forget_syncing_space(device.signing_device(), room_id, now)
+            .leave_syncing_space(device.signing_device(), room_id, now)
             .map_err(map_scoped_room_error)?;
         self.syncing_spaces.forget(room_id);
-        Ok(())
+        Ok(ScopedSyncingSpaceLeaveResponse {
+            outcome: match outcome {
+                ScopedLeaveOutcome::Left => "left",
+                ScopedLeaveOutcome::Pending => "pending",
+            },
+        })
     }
 
     /// ADR 0055 plan slice S7b1a: the Space alone, with no channel in it. The

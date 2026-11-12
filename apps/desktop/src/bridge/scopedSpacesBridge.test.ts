@@ -151,11 +151,21 @@ describe("scopedRetrySyncingSpace and scopedRemoveSyncingSpace", () => {
 
   it("send the Space id and refuse a bad one before invoking", async () => {
     await scopedRetrySyncingSpace(SPACE_ID);
-    await scopedRemoveSyncingSpace(SPACE_ID);
+    vi.mocked(invoke).mockResolvedValueOnce({ outcome: "pending" });
+    await expect(scopedRemoveSyncingSpace(SPACE_ID)).resolves.toBe("pending");
     expect(invoke).toHaveBeenNthCalledWith(1, "scoped_retry_syncing_space", { spaceId: SPACE_ID });
     expect(invoke).toHaveBeenNthCalledWith(2, "scoped_remove_syncing_space", { spaceId: SPACE_ID });
     await expect(scopedRemoveSyncingSpace("short")).rejects.toThrow();
     expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["no outcome", {}],
+    ["an unknown outcome", { outcome: "gone" }],
+    ["an extra key", { outcome: "left", operationId: SPACE_ID }],
+  ])("rejects a leave response with %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(scopedRemoveSyncingSpace(SPACE_ID)).rejects.toThrow();
   });
 });
 

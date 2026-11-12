@@ -266,6 +266,7 @@ pub use scoped_spaces::{
     ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageReactorsResponse,
     ScopedMessageSentResponse, ScopedMessagesAroundResponse, ScopedPinnedMessagesResponse,
     ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
+    ScopedSyncingSpaceLeaveResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{

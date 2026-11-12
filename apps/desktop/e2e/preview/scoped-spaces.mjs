@@ -188,7 +188,7 @@ export function spaceHandlers(context) {
       if (index === -1) refuse("scoped_not_found");
       state.syncing.splice(index, 1);
       context.invalidate(scope.spaceList());
-      return null;
+      return { outcome: "pending" };
     },
     scoped_create_space(args) {
       assertName(args.name);
