@@ -15,8 +15,12 @@
 //! incarnation the directory lists live that this device's state shows a
 //! leave, kick or ban ended, it records `LEFT` with that reason. It never
 //! records a `JOINED` for an incarnation a `LEFT` already ended
-//! ([`hub_viewbase::SpaceDirectoryReduction::has_left`]): that record could
-//! never become live, and a rejoin is a new incarnation anyway. A leave on
+//! ([`hub_viewbase::SpaceDirectoryReduction::has_left`]): a rejoin is a new
+//! incarnation. Only an explicit rejoin of a Space the directory hides while
+//! its governance still holds the account a member lists that incarnation
+//! again, with a `JOINED` naming the `LEFT` it overrides
+//! ([`ScopedRoomUseCases::record_explicit_rejoin`]): a directory `LEFT` never
+//! outlives a live incarnation. A leave on
 //! this device records its `LEFT` at once ([`ScopedRoomUseCases::record_space_left`],
 //! from `super::denial`), with no runtime needed.
 //!
@@ -761,11 +765,31 @@ impl ScopedRoomUseCases {
             Vec::new(),
         )?;
         let state = governance::state(&self.app, ticket.room_id)?;
-        if !report.rejected.is_empty()
-            || (state.is_admitted(incarnation) && !state.is_effective(incarnation))
-        {
-            return Err(ScopedRoomError::SpaceDirectoryUnavailable.into());
-        }
+        // An account the Space's governance still holds a member -- only the
+        // directory recorded it as left -- founds no second incarnation (ADR
+        // 0054 `TargetAlreadyMember`, deep audit 2026-11-12, H1): the live one
+        // is listed again, since a directory LEFT never outlives a live
+        // incarnation.
+        let still_member = state.membership(self.local_account_id()?).filter(|_| {
+            state.ineffective_reason(incarnation)
+                == Some(hub_room::ScopedRejectReason::TargetAlreadyMember)
+        });
+        // The joined record names the left record it overrides, so every
+        // device of the account lists the incarnation again.
+        let mut relists_left = None;
+        let incarnation = match still_member {
+            Some(current) => {
+                relists_left = self.space_directory()?.latest_left(ticket.room_id, current);
+                current
+            }
+            None if !report.rejected.is_empty()
+                || (state.is_admitted(incarnation) && !state.is_effective(incarnation)) =>
+            {
+                return Err(ScopedRoomError::SpaceDirectoryUnavailable.into());
+            }
+            None => incarnation,
+        };
+        drop(state);
         let bootstrap = ticket
             .issuer_endpoint_hint
             .as_ref()
@@ -786,7 +810,10 @@ impl ScopedRoomUseCases {
                 room_id: ticket.room_id,
                 membership_operation_id: incarnation,
                 bootstrap: BoundedVec::new(bootstrap)?,
-                ext: Default::default(),
+                ext: hub_core::domain::SpaceDirectoryJoinedExt {
+                    relists_left,
+                    ..Default::default()
+                },
             })],
             now_ms,
         )?;

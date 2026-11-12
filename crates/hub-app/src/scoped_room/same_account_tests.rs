@@ -1873,11 +1873,16 @@ async fn hidden_space_invite_rejoin(leave: bool) {
     );
     let member_runtime = spawn_runtime(&member, &network);
     assert_eq!(member_runtime.redeem_invite(ticket).await.unwrap(), room);
+    // After a leave the rejoin founds a new incarnation. While the Space's
+    // governance still holds the account a member -- only the directory
+    // recorded it as left -- the acceptance founds none (deep audit
+    // 2026-11-12, H1), and the Space is listed again under the incarnation
+    // the account still holds: a directory LEFT never outlives it.
     wait_for(|| {
         let incarnation = space_state(&member, room).membership(member.account_id());
         lists_space(&member, room)
             && incarnation.is_some()
-            && incarnation != Some(old)
+            && (incarnation != Some(old)) == leave
             && incarnation == space_state(&owner, room).membership(member.account_id())
     })
     .await;
