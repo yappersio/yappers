@@ -209,6 +209,48 @@ fn duplicated_root_session_preserves_the_unlock_deadline() {
     copy.lock();
 }
 
+/// M6: a backoff stored while the clock ran far ahead never locks the owner out for longer than
+/// the failures it counts allow, once the clock is back.
+#[test]
+fn a_far_future_backoff_is_clamped_to_one_delay_from_now() {
+    let password = VaultPassword::new("right password");
+    let wrong = VaultPassword::new("wrong password");
+    let mut entropy = PatternEntropy(30);
+    let record = low_cost_root_record(&password, &mut entropy);
+    let mut throttle = UnlockThrottle::default();
+    // The wrong entry happens while the clock reads the year 2096.
+    let ahead = 4_000_000_000_000;
+    assert_eq!(
+        record
+            .unlock_root_password(&wrong, &mut throttle, ahead)
+            .unwrap_err(),
+        VaultError::UnlockFailed
+    );
+    throttle = UnlockThrottle::decode(&throttle.encode().unwrap()).unwrap();
+    assert_eq!(throttle.retry_not_before_ms(1_000), 1_250);
+    // The first attempt after the clock is back pins the wait to one backoff from then, and the
+    // persisted throttle keeps it there.
+    assert_eq!(
+        record
+            .unlock_root_password(&password, &mut throttle, 1_000)
+            .unwrap_err(),
+        VaultError::UnlockThrottled { retry_at_ms: 1_250 }
+    );
+    throttle = UnlockThrottle::decode(&throttle.encode().unwrap()).unwrap();
+    assert_eq!(throttle.retry_not_before_ms(1_249), 1_250);
+    assert_eq!(
+        record
+            .unlock_root_password(&password, &mut throttle, 1_249)
+            .unwrap_err(),
+        VaultError::UnlockThrottled { retry_at_ms: 1_250 }
+    );
+    record
+        .unlock_root_password(&password, &mut throttle, 1_250)
+        .unwrap()
+        .lock();
+    assert_eq!(throttle, UnlockThrottle::default());
+}
+
 #[test]
 fn wrong_password_and_authenticated_payload_damage_have_distinct_failures() {
     let password = VaultPassword::new("right password");
@@ -224,7 +266,7 @@ fn wrong_password_and_authenticated_payload_damage_have_distinct_failures() {
         VaultError::UnlockFailed
     );
     assert_eq!(throttle.consecutive_failures(), 1);
-    assert_eq!(throttle.retry_not_before_ms(), 1_250);
+    assert_eq!(throttle.retry_not_before_ms(1_000), 1_250);
     let persisted_throttle = throttle.encode().unwrap();
     throttle = UnlockThrottle::decode(&persisted_throttle).unwrap();
     assert_eq!(
@@ -336,7 +378,7 @@ fn throttle_is_exponential_capped_and_entropy_failures_propagate() {
         throttle.record_failure(1_000);
         assert_eq!(throttle.consecutive_failures(), failure);
     }
-    assert_eq!(throttle.retry_not_before_ms(), 301_000);
+    assert_eq!(throttle.retry_not_before_ms(1_000), 301_000);
 
     let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
     let password = VaultPassword::new("entropy password");
@@ -1192,7 +1234,7 @@ fn a_device_vault_opens_with_its_data_key_and_never_with_another() {
             .unwrap_err(),
         VaultError::UnlockFailed
     );
-    assert!(throttle.retry_not_before_ms() > 0);
+    assert!(throttle.retry_not_before_ms(1_000) > 0);
 
     let mut throttle = UnlockThrottle::default();
     let dek = record

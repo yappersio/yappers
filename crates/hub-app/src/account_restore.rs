@@ -303,24 +303,26 @@ impl crate::HubApp {
         })
         .await?;
         let root = match root {
-            Some(root) => root.map_err(|error| self.password_unlock_error(root_key, error))?,
+            Some(root) => {
+                root.map_err(|error| self.password_unlock_error(root_key, error, now_ms))?
+            }
             None => self
                 .store()
                 .vault()
                 .unlock_root_platform_user(root_key)
                 .await
-                .map_err(|error| self.password_unlock_error(root_key, error))?,
+                .map_err(|error| self.password_unlock_error(root_key, error, now_ms))?,
         };
         let device = match device {
             Some(device) => {
-                device.map_err(|error| self.password_unlock_error(device_key, error))?
+                device.map_err(|error| self.password_unlock_error(device_key, error, now_ms))?
             }
             None => self
                 .store()
                 .vault()
                 .unlock_exact_device_platform_user(device_key, pending.device_vault())
                 .await
-                .map_err(|error| self.password_unlock_error(device_key, error))?
+                .map_err(|error| self.password_unlock_error(device_key, error, now_ms))?
                 .ok_or(crate::AppPasswordError::Conflict)?,
         };
         self.install_restore_credentials(&pending, root, device, owner)
@@ -412,13 +414,25 @@ impl crate::HubApp {
             .vault()
             .unlock_root_platform_user(root_key)
             .await
-            .map_err(|error| self.password_unlock_error(root_key, error))?;
+            .map_err(|error| {
+                self.password_unlock_error(
+                    root_key,
+                    error,
+                    hub_core::time::unix_now_ms_saturating(),
+                )
+            })?;
         let device = self
             .store()
             .vault()
             .unlock_exact_device_platform_user(device_key, pending.device_vault())
             .await
-            .map_err(|error| self.password_unlock_error(device_key, error))?
+            .map_err(|error| {
+                self.password_unlock_error(
+                    device_key,
+                    error,
+                    hub_core::time::unix_now_ms_saturating(),
+                )
+            })?
             .ok_or(crate::AppPasswordError::Conflict)?;
         self.install_restore_credentials(pending, root, device, owner)?;
         self.account_restore

@@ -190,10 +190,12 @@ async fn a_duress_entry_waits_out_the_backoff_like_any_other() {
             .unwrap(),
         AppPasswordEntry::Duress
     );
-    assert_eq!(
-        app.app_password_status().unwrap().retry_not_before_ms(),
-        T0 + 750
-    );
+    // Read at the entries' own clock: the status reads the real one, which stands before T0.
+    assert!(matches!(
+        app.unlock_app_password(password("app password"), T0 + 260)
+            .await,
+        Err(AppPasswordError::Throttled { retry_at_ms }) if retry_at_ms == T0 + 750
+    ));
 }
 
 #[tokio::test]
