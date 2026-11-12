@@ -2900,6 +2900,50 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
+    /// Cancels, as `device`, every open targeted invite this device's account
+    /// issued in `room_id` that expired by `now_ms`, each with a signed
+    /// `TARGET_INVITE_CANCELLED` ([`Self::cancel_invite`]), so an acceptance
+    /// signed after the cancellation is seen has no effect whatever time it
+    /// claims (security hunt 2026-11-12, #10). Returns the earliest expiry
+    /// of its open invites still ahead, `None` for none. Reads the open
+    /// invites only, never the members; an account that may no longer
+    /// invite cancels nothing, as it could not. One cancellation that fails
+    /// is logged and the rest go on.
+    pub(super) fn cancel_expired_own_invites(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state
+            .permission_of(account_id)
+            .is_some_and(|permissions| permissions.contains(RoomPermissions::INVITE))
+        {
+            return Ok(None);
+        }
+        let (expired, ahead): (Vec<_>, Vec<_>) = state
+            .open_invites_by(account_id)
+            .map(|(invite_id, invite)| (invite_id, invite.expires_at_ms))
+            .partition(|(_, expires_at_ms)| now_ms >= *expires_at_ms);
+        drop(state);
+        for (invite_id, _) in expired {
+            if let Err(error) = self.cancel_invite(device, room_id, invite_id, now_ms) {
+                tracing::warn!(
+                    room = ?room_id,
+                    invite = ?invite_id,
+                    ?error,
+                    "scoped sweep: cancelling an expired invite failed"
+                );
+            }
+        }
+        Ok(ahead
+            .into_iter()
+            .map(|(_, expires_at_ms)| expires_at_ms)
+            .min())
+    }
+
     /// Signs a `SignedRoomTargetJoinRequest` naming `ticket`'s invite. Not
     /// itself admitted anywhere: it travels inline inside the
     /// `TARGET_INVITE_ACCEPTED` operation [`Self::accept_join`] produces

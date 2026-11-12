@@ -352,3 +352,48 @@ fn targeted_invites_continue_after_the_last_examined_record_across_scan_budgets(
     assert_eq!(ids, expected, "every invite is reached");
     assert!(pages >= 2);
 }
+
+/// Security hunt 2026-11-12, #10: the sweep's look cancels exactly the
+/// expired open invites its own account issued, with a signed cancellation
+/// each, leaves the unexpired and other accounts' ones alone, returns the
+/// earliest expiry still ahead, and authors nothing more when run again.
+#[test]
+fn expired_own_invites_are_cancelled_and_nothing_else() {
+    let owner = TestAccount::create("h10-expiry-owner");
+    let member = TestAccount::create("h10-expiry-member");
+    let (room, _) = room_with_member(&owner, &member, &[]);
+    invite_role(&owner, &member, room, "Inviters", 1_500);
+    let by_member = issue(&member, room, stranger(0x71), 1_600);
+    import_scope(&member, &owner, room, authoring::space_scope(room));
+    let expiring = issue(&owner, room, stranger(0x72), 1_700);
+    let (rows, _) = sent(&owner, room, NOW);
+    let expiry = find(&rows, expiring).unwrap().expires_at_ms;
+    let lasting = issue(&owner, room, stranger(0x73), expiry - 1_000);
+    let lasting_expiry = find(&sent(&owner, room, expiry - 900).0, lasting)
+        .unwrap()
+        .expires_at_ms;
+
+    let rooms = owner.app.scoped_rooms();
+    let state = governance::state(&owner.app, room).unwrap();
+    assert!(state.invite(by_member).unwrap().expires_at_ms <= expiry);
+    let ahead = rooms
+        .cancel_expired_own_invites(owner.device(), room, expiry)
+        .unwrap();
+    assert_eq!(ahead, Some(lasting_expiry));
+    let state = governance::state(&owner.app, room).unwrap();
+    assert!(state.invite(expiring).unwrap().cancelled);
+    assert!(!state.invite(lasting).unwrap().cancelled);
+    assert!(
+        !state.invite(by_member).unwrap().cancelled,
+        "another account's invite is not this device's to cancel"
+    );
+    let (rows, _) = sent(&owner, room, expiry);
+    assert_eq!(find(&rows, expiring).unwrap().lifecycle, "revoked");
+
+    let before = snapshot(&owner);
+    let again = rooms
+        .cancel_expired_own_invites(owner.device(), room, expiry + 10)
+        .unwrap();
+    assert_eq!(again, Some(lasting_expiry));
+    assert_eq!(before, snapshot(&owner), "a second look authors nothing");
+}
