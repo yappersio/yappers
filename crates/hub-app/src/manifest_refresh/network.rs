@@ -118,6 +118,34 @@ impl ManifestRefreshIngress {
         }
     }
 
+    /// #181: an accepted contact asking from a device whose manifest this device does not
+    /// hold -- a device it added, or the one a restore made -- cannot be answered until this
+    /// device pulls that manifest, so it pulls it from that device now
+    /// (`HubApp::hint_contact_device`).
+    fn hint_if_unlisted_contact_device(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: &ManifestRefreshRequest,
+        error: &ManifestRefreshNetworkError,
+    ) {
+        let unsigned = &request.unsigned;
+        if unsigned.requester_account != unsigned.responder_account
+            && matches!(
+                error,
+                ManifestRefreshNetworkError::RequesterAuthorityUnavailable { .. }
+            )
+        {
+            self.app
+                .hint_contact_device(crate::manifest_refresh_runtime::ContactDeviceHint {
+                    local: unsigned.responder_account,
+                    peer: unsigned.requester_account,
+                    device_id: unsigned.requester_device_id,
+                    device_generation: unsigned.requester_device_generation,
+                    endpoint: peer.endpoint_id(),
+                });
+        }
+    }
+
     fn prepare(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -619,8 +647,9 @@ impl ManifestRefreshService for ManifestRefreshIngress {
             let _peer_guard = peer_guard;
             let _permit = permit;
             let prepared = ingress.prepare(peer, &request);
-            if prepared.is_err() {
+            if let Err(error) = &prepared {
                 ingress.wake_if_sibling_ahead(&request);
+                ingress.hint_if_unlisted_contact_device(peer, &request, error);
             }
             prepared
         })

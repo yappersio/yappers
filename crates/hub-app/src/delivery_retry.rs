@@ -1971,13 +1971,15 @@ fn direct_diagnostic_protocol(kind: PacketKind) -> Option<LocalDiagnosticProtoco
 
 /// Whether `peer_account` is an accepted contact by the current account view, rebuilt when the
 /// stored one is stale (R-SYNC-5): a stale checkpoint must not read as a closed relationship.
-fn contact_is_accepted(
+/// A relationship publication in flight refuses that rebuild until it publishes its own view;
+/// the read waits for it to settle and reads again (#181: three retries failed at once on it).
+pub(crate) fn contact_is_accepted(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<bool, DeliveryRetryError> {
     let checkpoint = app
-        .current_account_view(local_account)
+        .behind_relationship_publications(local_account, || app.current_account_view(local_account))
         .map_err(|error| DeliveryRetryError::RebuildAccountView(Box::new(error)))?;
     let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
     Ok(contacts

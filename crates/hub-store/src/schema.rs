@@ -559,6 +559,11 @@ pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_backup_friends");
 
+/// #181: friends' last known display names from a restored backup
+/// (`contact_last_known_names`), owner || peer -> UTF-8 name.
+pub(crate) const CONTACT_LAST_KNOWN_NAMES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("contact_last_known_names");
+
 pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_file_references");
 

@@ -3,10 +3,10 @@
 use crate::{DeviceAuthorityStatus, HubApp};
 use hub_core::{
     account_state_export::{
-        ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportBlock, ExportContactReachability,
-        ExportPreferences, ExportRelationship,
+        ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportBlock, ExportContactName,
+        ExportContactReachability, ExportPreferences, ExportRelationship,
     },
-    bounded::BoundedVec,
+    bounded::{BoundedString, BoundedVec},
     codec::encode_canonical_body,
     wire::WireVersion,
 };
@@ -378,6 +378,31 @@ impl HubApp {
             });
         }
         contact_reachability.sort_by_key(|route| route.account_id);
+        // #181: the names the friend list shows now (card, request, or an earlier backup's),
+        // so a restored list shows them before any card arrives.
+        let projected = self
+            .project_account_from_checkpoint(
+                identity.account_id(),
+                0,
+                Some(prepared.checkpoint.checkpoint()),
+            )
+            .map(|projection| projection.contacts)
+            .unwrap_or_else(|error| {
+                tracing::debug!(?error, "account backup: friends' names are left out");
+                Vec::new()
+            });
+        let mut contact_names = projected
+            .into_iter()
+            .filter(|contact| contacts.contains_key(&contact.account_id))
+            .filter_map(|contact| {
+                Some(ExportContactName {
+                    account_id: contact.account_id,
+                    display_name: BoundedString::new(contact.profile?.display_name).ok()?,
+                })
+            })
+            .filter(|name| !name.display_name.is_empty())
+            .collect::<Vec<_>>();
+        contact_names.sort_by_key(|name| name.account_id);
         let mut snapshot = AccountStateExport {
             version: WireVersion::new(),
             owner: identity.account_id(),
@@ -411,6 +436,10 @@ impl HubApp {
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             ext: hub_core::account_state_export::AccountStateExportExt {
                 created_at_ms: Some(hub_core::time::unix_now_ms_saturating()),
+                contact_names: (!contact_names.is_empty())
+                    .then(|| BoundedVec::new(contact_names))
+                    .transpose()
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
                 ..Default::default()
             },
         };

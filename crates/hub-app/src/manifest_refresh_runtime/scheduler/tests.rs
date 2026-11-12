@@ -1,7 +1,7 @@
 use hub_core::ids::{AccountId, DeviceId};
 use iroh::{EndpointAddr, SecretKey};
 
-use super::{AccountBackoffs, Recovery, select_due_routes};
+use super::{AccountBackoffs, HintedRoutes, Recovery, drop_ended_hints, select_due_routes};
 use super::{RefreshCompletion, finish_completion, initial_route_map, select_routes};
 use crate::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
@@ -225,6 +225,114 @@ fn completion(
         terminal_routes: terminal,
         reply: None,
     }
+}
+
+/// #181: a device hint pulls once. A hinted device the refreshed authority never lists -- its
+/// attempt fails -- leaves no route, no backoff and no parked entry; a hint for a device whose
+/// route reconcile owns leaves that route as it is; a reconcile upsert of a hinted device makes
+/// it an ordinary route that its failure keeps.
+#[test]
+fn a_hint_pulls_once_and_never_touches_a_reconcile_route() {
+    let (snapshots, _) = tokio::sync::watch::channel(None);
+    let base = std::time::Duration::from_secs(60);
+    let mut routes = initial_route_map(vec![route(1)]).unwrap();
+    let mut revisions = [(AccountId::from_bytes([1; 32]), 1_u64)]
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut backoffs = AccountBackoffs::default();
+    let mut recovery = Recovery::default();
+    let mut hinted = HintedRoutes::default();
+
+    // Reconcile owns route(1): a hint for that device, even at another endpoint, changes nothing.
+    let owned = route(1);
+    let mut moved = route(1);
+    moved.destination = EndpointAddr::new(SecretKey::from_bytes(&[77; 32]).public());
+    assert!(
+        !hinted
+            .arm(
+                &mut routes,
+                &mut revisions,
+                &mut backoffs,
+                &mut recovery,
+                moved
+            )
+            .unwrap()
+    );
+    assert_eq!(routes.get(&owned.key()), Some(&owned));
+
+    // A hint for an unlisted device pulls once; its failure leaves nothing behind.
+    let hint = route(2);
+    assert!(
+        hinted
+            .arm(
+                &mut routes,
+                &mut revisions,
+                &mut backoffs,
+                &mut recovery,
+                hint.clone()
+            )
+            .unwrap()
+    );
+    for _ in 0..super::MAX_REFRESH_ATTEMPTS {
+        let mut failed = completion(vec![hint.clone()], Vec::new());
+        let ended = hinted.take_ended(&mut failed, &routes);
+        finish_completion(
+            &mut routes,
+            &mut revisions,
+            &mut backoffs,
+            base,
+            &snapshots,
+            &mut recovery,
+            failed,
+        );
+        drop_ended_hints(
+            ended,
+            &mut routes,
+            &mut revisions,
+            &mut backoffs,
+            &mut recovery,
+        );
+    }
+    assert!(!routes.contains_key(&hint.key()));
+    assert!(recovery.exhausted.is_empty());
+    assert!(
+        backoffs.0.is_empty(),
+        "a hint's failure puts no backoff on the account"
+    );
+    assert_eq!(routes.get(&owned.key()), Some(&owned));
+
+    // A hinted device that reconcile then arms is an ordinary route: its failure keeps it.
+    let claimed = route(3);
+    hinted
+        .arm(
+            &mut routes,
+            &mut revisions,
+            &mut backoffs,
+            &mut recovery,
+            claimed.clone(),
+        )
+        .unwrap();
+    hinted.claim(claimed.key());
+    let mut failed = completion(vec![claimed.clone()], Vec::new());
+    let ended = hinted.take_ended(&mut failed, &routes);
+    assert!(ended.is_empty());
+    finish_completion(
+        &mut routes,
+        &mut revisions,
+        &mut backoffs,
+        base,
+        &snapshots,
+        &mut recovery,
+        failed,
+    );
+    drop_ended_hints(
+        ended,
+        &mut routes,
+        &mut revisions,
+        &mut backoffs,
+        &mut recovery,
+    );
+    assert_eq!(routes.get(&claimed.key()), Some(&claimed));
 }
 
 /// Code review P1 #11: a route whose contact is gone ends at once; one that keeps failing
