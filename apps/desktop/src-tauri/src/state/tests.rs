@@ -350,6 +350,16 @@ fn every_open_error_maps_to_a_startup_failure() {
             DesktopOpenError::ContentStorage(DesktopContentInitializationError::ShuttingDown),
             DesktopStartupFailure::StoreOpen,
         ),
+        (
+            DesktopOpenError::AccountActivation(LocalAccountActivationError::IdentityMismatch),
+            DesktopStartupFailure::StoreCorrupt,
+        ),
+        (
+            DesktopOpenError::AccountActivation(LocalAccountActivationError::Store(
+                StoreError::DataDir(io()),
+            )),
+            DesktopStartupFailure::StoreIo,
+        ),
     ];
     for (error, failure) in cases {
         assert_eq!(
@@ -357,6 +367,53 @@ fn every_open_error_maps_to_a_startup_failure() {
             failure,
             "{error}"
         );
+    }
+}
+
+/// M5: an account whose device vault the OS keystore no longer opens is a failed start that
+/// offers Start fresh, never a running app whose network can never start.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_unreadable_device_vault_fails_the_start_with_a_fresh_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    drop(state);
+    let reopen = || {
+        DesktopState::open_runtime_with_options(
+            Some(directory.path()),
+            true,
+            EndpointMode::LocalOnly,
+            Default::default(),
+        )
+    };
+    drop(reopen().await.expect("a readable vault opens"));
+    let mut damaged = 0;
+    for entry in std::fs::read_dir(directory.path().join("vault")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".device.vault") {
+            // The record's last byte, the end of its sealed payload, past the 24-byte header.
+            let mut bytes = std::fs::read(&path).unwrap();
+            let record_len = u32::from_be_bytes(bytes[18..22].try_into().unwrap()) as usize;
+            bytes[24 + record_len - 1] ^= 0x5a;
+            std::fs::write(&path, bytes).unwrap();
+            damaged += 1;
+        }
+    }
+    assert_eq!(damaged, 1);
+    for _ in 0..2 {
+        let error = reopen()
+            .await
+            .err()
+            .expect("an unreadable vault fails the start");
+        assert!(
+            matches!(
+                error,
+                DesktopOpenError::DeviceVault(_) | DesktopOpenError::AccountActivation(_)
+            ),
+            "{error:?}"
+        );
+        assert!(DesktopStartupFailure::from_open_error(&error).allows_fresh_start());
     }
 }
 

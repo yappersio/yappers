@@ -1073,6 +1073,31 @@ pub enum DesktopOpenError {
     ContentStorage(#[from] DesktopContentInitializationError),
     #[error(transparent)]
     Deadhand(#[from] hub_app::DeadhandError),
+    #[error("the local account could not be activated: {0}")]
+    AccountActivation(#[source] LocalAccountActivationError),
+    #[error("the device vault does not open: {0}")]
+    DeviceVault(#[source] hub_app::LocalDeviceUnlockError),
+}
+
+/// Whether the OS keystore refuses the device vault for good, as opposed to being unavailable now.
+fn device_vault_is_unreadable(error: &hub_app::LocalDeviceUnlockError) -> bool {
+    use hub_app::LocalDeviceUnlockError as Unlock;
+    use hub_crypto::VaultError;
+    use hub_store::VaultAccessError as Access;
+    match error {
+        Unlock::DeviceIdentityMismatch | Unlock::EndpointIdentityMismatch => true,
+        Unlock::Vault(Access::Vault(
+            VaultError::UnlockFailed
+            | VaultError::InvalidPayload
+            | VaultError::InvalidRecord
+            | VaultError::WrongRecordKind
+            | VaultError::RecordTooLarge,
+        )) => true,
+        Unlock::Store(error) | Unlock::Vault(Access::Store(error)) => {
+            error.failure_kind() == StoreFailureKind::Corrupt
+        }
+        _ => false,
+    }
 }
 
 /// Why the desktop state did not open (R-DESK-3): every open error is one of these, so a failed
@@ -1107,6 +1132,12 @@ impl DesktopStartupFailure {
             }
             DesktopOpenError::PairingRecovery(_) => Self::PairingJournal,
             DesktopOpenError::Deadhand(_) => Self::WipeUnfinished,
+            DesktopOpenError::AccountActivation(LocalAccountActivationError::Store(error)) => {
+                Self::from_store_error(error)
+            }
+            DesktopOpenError::AccountActivation(_) | DesktopOpenError::DeviceVault(_) => {
+                Self::StoreCorrupt
+            }
             DesktopOpenError::NetworkConfig(_) | DesktopOpenError::ContentStorage(_) => {
                 Self::StoreOpen
             }
@@ -1424,12 +1455,39 @@ impl DesktopState {
             tracing::warn!("persistent logs are unavailable");
         }
         let mut state = Self::open_with_network(data_dir, None)?;
+        state.check_device_vault().await?;
         state.deadhand = DesktopDeadhand::new(wiped);
         #[cfg(target_os = "ios")]
         {
             state.backup_exclusion_failed = backup_exclusion_failed;
         }
         Ok(state)
+    }
+    /// M5: a ready account's device vault must still open with the OS keystore. One the keystore
+    /// refuses for good (another user or machine, damaged bytes) fails the start, offering Start
+    /// fresh; a keystore that is only unavailable now is logged and left to the network's
+    /// retries, and a vault sealed with the app password waits for it.
+    async fn check_device_vault(&self) -> Result<(), DesktopOpenError> {
+        if !matches!(
+            *self.account.lock().unwrap_or_else(PoisonError::into_inner),
+            StartupAccount::Ready(_)
+        ) {
+            return Ok(());
+        }
+        match self.app.unlock_local_device_platform_user().await {
+            Ok(device) => {
+                device.lock();
+                Ok(())
+            }
+            Err(error) if device_vault_is_unreadable(&error) => {
+                Err(DesktopOpenError::DeviceVault(error))
+            }
+            Err(hub_app::LocalDeviceUnlockError::AppPasswordLocked) => Ok(()),
+            Err(error) => {
+                tracing::warn!(%error, "the device vault did not open at start; the network retries");
+                Ok(())
+            }
+        }
     }
     async fn finish_open_runtime(
         mut self,
@@ -1480,9 +1538,13 @@ impl DesktopState {
                 Ok(None) => StartupAccount::Uninitialized,
                 Err(error) => match app.store().local_identity()? {
                     Some(identity) if activation_error_is_retryable(&error) => {
+                        tracing::warn!(%error, "account activation will be retried");
                         StartupAccount::Recovering(identity)
                     }
-                    identity => StartupAccount::RecoveryRequired(identity),
+                    // M5: an account this start cannot open -- an OS keystore that no longer
+                    // unlocks its vault, damaged account data -- has no way forward inside the
+                    // app. The start fails, offering Retry and Start fresh.
+                    _ => return Err(DesktopOpenError::AccountActivation(error)),
                 },
             }
         };
@@ -3615,7 +3677,10 @@ fn terminal_restore_account(
         Err(error) if activation_error_is_retryable(&error) => {
             Some(StartupAccount::Recovering(identity))
         }
-        Err(_) => Some(StartupAccount::RecoveryRequired(Some(identity))),
+        Err(error) => {
+            tracing::warn!(%error, "restored account could not be activated");
+            Some(StartupAccount::RecoveryRequired(Some(identity)))
+        }
         _ => None,
     }
 }
