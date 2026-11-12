@@ -108,6 +108,8 @@ pub struct FriendRequestWork {
     pub request_id: [u8; 16],
     /// The work.
     pub work: RequestWork,
+    /// The difficulty it was solved at, for a request that keeps another id (F9).
+    pub bits: u8,
 }
 
 /// Backlog item 7h: the work of `work_bits` a friend request from `sender` to `recipient`
@@ -129,7 +131,27 @@ pub async fn solve_friend_request_work(
     let work = hub_net::solve_request_work(challenge, work_bits)
         .await?
         .ok_or(FriendControlOutboundError::WorkUnavailable)?;
-    Ok(Some(FriendRequestWork { request_id, work }))
+    Ok(Some(FriendRequestWork {
+        request_id,
+        work,
+        bits: work_bits,
+    }))
+}
+
+/// F9: the work of `bits` for the request `request_id` from `sender` to `recipient` made at
+/// `created_at_ms`, solved off the async runtime: for a pending request sent again as it is,
+/// which keeps its own id, not the one its work was first solved for.
+async fn solve_kept_request_work(
+    sender: AccountId,
+    recipient: AccountId,
+    request_id: &[u8; 16],
+    created_at_ms: u64,
+    bits: u8,
+) -> Result<RequestWork, FriendControlOutboundError> {
+    let challenge = friend_request_work_challenge(sender, recipient, request_id, created_at_ms);
+    hub_net::solve_request_work(challenge, bits)
+        .await?
+        .ok_or(FriendControlOutboundError::WorkUnavailable)
 }
 
 mod decision;
