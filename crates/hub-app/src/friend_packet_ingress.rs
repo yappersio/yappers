@@ -121,6 +121,7 @@ impl FriendPacketIngress {
         let (local, sender) = (body.packet.to_account, body.packet.from_account);
         let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
+        log_sender_authority_refusal(sender, &result);
         if result.is_ok() {
             // An accepted friend's packet over a live link: its app runs now (#3).
             self.app.note_direct_contact(local, sender, now_ms);
@@ -135,8 +136,10 @@ impl FriendPacketIngress {
     ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
+        let sender = body.packet.from_account;
         let result = self.receive_inner(None, body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
+        log_sender_authority_refusal(sender, &result);
         result
     }
 
@@ -944,6 +947,26 @@ impl FriendPacketIngressError {
             }
             Self::InvalidReceiptCarrier => LocalDiagnosticFriendPacketFailure::Receipt,
         }
+    }
+}
+
+/// #210: a packet refused for its sender's authority names its exact reason in the log, so a
+/// real-device report shows which check refused it, not only the diagnostics family count.
+fn log_sender_authority_refusal(
+    sender: hub_core::ids::AccountId,
+    result: &Result<PreparedFriendReceipt, FriendPacketIngressError>,
+) {
+    if let Err(error) = result
+        && matches!(
+            error.diagnostic_failure(),
+            LocalDiagnosticFriendPacketFailure::SenderAuthority
+        )
+    {
+        tracing::info!(
+            peer = %crate::latency_trace::Short(sender.as_bytes()),
+            %error,
+            "friend packet: refused for its sender's authority"
+        );
     }
 }
 
