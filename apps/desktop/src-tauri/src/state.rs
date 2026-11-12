@@ -148,7 +148,7 @@ mod device_cleanup;
 pub use connected_peers::ConnectedPeersResponse;
 pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;
-pub(crate) use device_book::{DeviceBook, DeviceDetails};
+pub(crate) use device_book::{DeviceBook, DeviceDetails, DeviceRemoval};
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{

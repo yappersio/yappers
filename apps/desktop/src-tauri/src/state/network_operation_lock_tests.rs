@@ -710,6 +710,68 @@ async fn device_revoke_releases_operations_during_network_refresh() {
     .expect("device revoke lock extraction test must not hang");
 }
 
+/// #180: "Remove unused devices" returns once the signed removal is durable here. It waits
+/// neither on the removed device, which is gone for good, nor on the account network, held
+/// here for the whole call; the device list shows the publication still going out, and the
+/// background part finishes it once the network is free.
+#[tokio::test]
+async fn removing_an_unreachable_device_returns_before_the_network_part() {
+    let fixture = PairingFixture::open().await;
+    timeout(Duration::from_secs(90), async {
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await
+            .unwrap();
+        fixture.wait_for_joiner_ready().await;
+        fixture.joiner.shutdown_network().await;
+        let device = |value: &serde_json::Value| {
+            value["account"]["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|device| device["deviceId"] == approved.paired_device_id)
+                .cloned()
+                .unwrap()
+        };
+
+        let network = fixture.owner.network.lock().await;
+        let (response, follow_up) = timeout(
+            SHORT_WAIT,
+            fixture.owner.remove_devices(vec![(
+                approved.paired_device_id.clone(),
+                approved.paired_device_generation,
+            )]),
+        )
+        .await
+        .expect("the removal must not wait on the network")
+        .unwrap();
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["removed"], 1);
+        assert_eq!(value["pending"], 0);
+        assert_eq!(value["incomplete"], false);
+        let removed = device(&value["snapshot"]);
+        assert_eq!(
+            removed["status"], "revoked",
+            "durable before the call returned"
+        );
+        assert_eq!(removed["removal"], "publishing");
+        drop(network);
+
+        let revision = timeout(COMMAND_WAIT, fixture.owner.finish_device_removal(follow_up))
+            .await
+            .expect("the background part finishes once the network is free");
+        assert!(revision > response.revision());
+        let snapshot = serde_json::to_value(fixture.owner.snapshot().unwrap()).unwrap();
+        let removed = device(&snapshot);
+        assert_eq!(removed["status"], "revoked");
+        assert!(removed["removal"].is_null());
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("a device removal must not hang");
+}
+
 #[tokio::test]
 async fn stale_device_revoke_result_does_not_publish_state() {
     let fixture = PairingFixture::open().await;

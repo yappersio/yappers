@@ -8,8 +8,8 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 use super::enter_network_operation_gate;
 use super::{
-    AppSnapshot, DesktopState, DesktopStateError, MAX_SEED_INPUT_BYTES, StartupAccount, encode_id,
-    map_platform_vault_error,
+    AppSnapshot, DesktopState, DesktopStateError, DeviceRemoval, MAX_SEED_INPUT_BYTES,
+    StartupAccount, encode_id, map_platform_vault_error,
 };
 
 /// How long removing devices waits for friends' re-sync acceptances before it removes anyway.
@@ -35,9 +35,22 @@ pub struct DeviceRevokeResponse {
 pub struct DevicesRemoveResponse {
     revision: u64,
     snapshot: Option<AppSnapshot>,
+    /// Removals signed and durable here when the call returned.
     removed: usize,
+    /// #180: removals still running in the background (friends re-sync before they are
+    /// signed); the device list shows each one's `removal` state.
+    pending: usize,
     /// A removal failed; the ones before it stand.
     incomplete: bool,
+}
+
+/// #180: what [`DesktopState::remove_devices`] leaves to [`DesktopState::finish_device_removal`].
+pub struct DeviceRemovalFollowUp {
+    context: super::NetworkOperationContext,
+    targets: Vec<(String, u32)>,
+    parsed: Vec<(DeviceId, u32)>,
+    /// The friends to re-sync before the removal is signed; `None` once it is signed.
+    resync: Option<Vec<hub_core::ids::AccountId>>,
 }
 
 impl DevicesRemoveResponse {
@@ -195,14 +208,23 @@ impl DesktopState {
 
 impl DesktopState {
     /// Revokes every one of `targets` under one root unlock (#34, the restore step).
+    ///
+    /// #180: the person never waits on the network. When no friendship rests only on a target,
+    /// the signed removal is committed here and the call returns once it is durable; the
+    /// network publication and the backup re-adoption follow in the background
+    /// ([`Self::finish_device_removal`]). When one does (a device restored from the recovery
+    /// words), those friends must re-sync before the removal is signed, so its lane map covers
+    /// the lanes they hold; the call then returns at once with the targets `pending`, and the
+    /// re-sync, the signed removal and its publication run in the background. Either way each
+    /// target's state reads in the device list (`removal`).
     pub async fn remove_devices(
         &self,
         targets: Vec<(String, u32)>,
-    ) -> Result<DevicesRemoveResponse, DesktopStateError> {
+    ) -> Result<(DevicesRemoveResponse, DeviceRemovalFollowUp), DesktopStateError> {
         if targets.is_empty() || targets.len() > hub_core::limits::ACTIVE_DEVICES {
             return Err(DesktopStateError::InvalidDeviceId);
         }
-        let targets = targets
+        let parsed = targets
             .iter()
             .map(|(device_id, generation)| parse_device_id(device_id).map(|id| (id, *generation)))
             .collect::<Result<Vec<_>, _>>()?;
@@ -212,56 +234,153 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::DeviceAdminUnavailable)
             .await?;
-        // A friendship that rests only on a device about to go is re-synced first: the friend's
-        // re-sync acceptance anchors it on this device, and its history brings the removed
-        // devices' lanes the friend holds, so the removal's lane map covers them.
-        self.app
-            .resync_friends_before_removal(
-                context.identity.account_id(),
-                &targets,
-                REMOVAL_FRIEND_RESYNC_WAIT,
-            )
+        {
+            // Fail fast, before any root unlock or background work: the local device, an
+            // unknown or inactive generation.
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                return Err(DesktopStateError::DeviceAdminUnavailable);
+            }
+            for (device_id, generation) in &parsed {
+                self.app
+                    .devices()
+                    .prepare_revoke(*device_id, *generation)
+                    .map_err(map_prepare_error)?;
+            }
+        }
+        let local = context.identity.account_id();
+        let resync =
+            hub_app::run_store_work(|| self.app.friends_to_resync_before_removal(local, &parsed));
+        if resync.is_empty() {
+            let (removed, incomplete, revision) =
+                self.commit_device_removals(context, &parsed).await?;
+            self.device_book
+                .set_removal(&targets, Some(DeviceRemoval::Publishing));
+            let _operation = self.operations.lock().await;
+            let snapshot = self
+                .build_snapshot(StartupAccount::Ready(context.identity), revision)
+                .ok();
+            return Ok((
+                DevicesRemoveResponse {
+                    revision,
+                    snapshot,
+                    removed,
+                    pending: 0,
+                    incomplete,
+                },
+                DeviceRemovalFollowUp {
+                    context,
+                    targets,
+                    parsed,
+                    resync: None,
+                },
+            ));
+        }
+        self.device_book
+            .set_removal(&targets, Some(DeviceRemoval::Removing));
+        let _operation = self.operations.lock().await;
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let snapshot = self
+            .build_snapshot(StartupAccount::Ready(context.identity), revision)
+            .ok();
+        Ok((
+            DevicesRemoveResponse {
+                revision,
+                snapshot,
+                removed: 0,
+                pending: targets.len(),
+                incomplete: false,
+            },
+            DeviceRemovalFollowUp {
+                context,
+                targets,
+                parsed,
+                resync: Some(resync),
+            },
+        ))
+    }
+
+    /// #180: the part of [`Self::remove_devices`] the person does not wait for: the friends'
+    /// re-sync and the signed removal when they were needed, then the network publication and
+    /// the backup re-adoption. The device list shows each step (`removal`). Returns the
+    /// revision of the last change, for the embedder to announce.
+    pub async fn finish_device_removal(&self, follow_up: DeviceRemovalFollowUp) -> u64 {
+        let DeviceRemovalFollowUp {
+            context,
+            targets,
+            parsed,
+            resync,
+        } = follow_up;
+        if let Some(resync) = resync {
+            self.app
+                .resync_friends_before_removal(
+                    context.identity.account_id(),
+                    &parsed,
+                    resync,
+                    REMOVAL_FRIEND_RESYNC_WAIT,
+                )
+                .await;
+            match self.commit_device_removals(context, &parsed).await {
+                // A removal that stopped part way leaves the ones before it standing.
+                Ok((_, incomplete, _)) => self.device_book.set_removal(
+                    &targets,
+                    Some(if incomplete {
+                        DeviceRemoval::Failed
+                    } else {
+                        DeviceRemoval::Publishing
+                    }),
+                ),
+                Err(error) => {
+                    tracing::warn!(?error, "devices: the background removal was not signed");
+                    self.device_book
+                        .set_removal(&targets, Some(DeviceRemoval::Failed));
+                    return self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+                }
+            }
+        }
+        self.refresh_network_after_mutation_for_generation(context.network_generation)
             .await;
+        self.readopt_restored_backup().await;
+        let published: Vec<_> = targets
+            .into_iter()
+            .filter(|(device_id, generation)| {
+                self.device_book.removal(device_id, *generation) == Some(DeviceRemoval::Publishing)
+            })
+            .collect();
+        self.device_book.set_removal(&published, None);
+        self.revision.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Unlocks the root and signs the removal of each of `targets`: durable here when it
+    /// returns. The removed count, whether a removal stopped part way, and the revision.
+    async fn commit_device_removals(
+        &self,
+        context: super::NetworkOperationContext,
+        targets: &[(DeviceId, u32)],
+    ) -> Result<(usize, bool, u64), DesktopStateError> {
         let root = self
             .app
             .unlock_local_root_platform_user()
             .await
             .map_err(map_root_unlock_error)?;
-        let (removed, incomplete, mutation_revision) = {
-            let _operation = self.operations.lock().await;
-            if !self.network_operation_is_current(context) {
-                root.lock();
-                return Err(DesktopStateError::DeviceAdminUnavailable);
-            }
-            let (reports, failure) = self.app.devices().revoke_many(root, &targets);
-            if let Some(error) = &failure {
-                tracing::warn!(?error, removed = reports.len(), "device removal stopped");
-            }
-            if reports.is_empty() {
-                return Err(failure.map_or(DesktopStateError::DeviceRevoke, map_prepare_error));
-            }
-            *self
-                .friend_invite
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)? = None;
-            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-            (reports.len(), failure.is_some(), mutation_revision)
-        };
-        let refresh_revision = self
-            .refresh_network_after_mutation_for_generation(context.network_generation)
-            .await;
-        self.readopt_restored_backup().await;
         let _operation = self.operations.lock().await;
-        let revision = refresh_revision.unwrap_or(mutation_revision);
-        let snapshot = self
-            .build_snapshot(StartupAccount::Ready(context.identity), revision)
-            .ok();
-        Ok(DevicesRemoveResponse {
-            revision,
-            snapshot,
-            removed,
-            incomplete,
-        })
+        if !self.network_operation_is_current(context) {
+            root.lock();
+            return Err(DesktopStateError::DeviceAdminUnavailable);
+        }
+        let (reports, failure) = self.app.devices().revoke_many(root, targets);
+        if let Some(error) = &failure {
+            tracing::warn!(?error, removed = reports.len(), "device removal stopped");
+        }
+        if reports.is_empty() {
+            return Err(failure.map_or(DesktopStateError::DeviceRevoke, map_prepare_error));
+        }
+        *self
+            .friend_invite
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)? = None;
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok((reports.len(), failure.is_some(), revision))
     }
 }
 

@@ -405,6 +405,7 @@ pub fn run() {
             commands::confirm_account_backup,
             commands::import_account,
             commands::abandon_account_restore,
+            commands::start_account_restore_empty,
             commands::enable_device_admin,
             commands::recovery_words_available,
             commands::reveal_recovery_words,
