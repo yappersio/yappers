@@ -177,7 +177,6 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   flipKey,
   onActivate,
   activateLabel,
-  onOpenProfile,
 }: {
   tile: VoiceTileModel;
   /** Whether the speaking set holds this device now. */
@@ -197,19 +196,13 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   onActivate?(): void;
   /** The activation button's name (the person's name is already in the card). */
   activateLabel?: string;
-  /** Opens the person's profile from the pressed avatar or name; the app host supplies it. */
-  onOpenProfile?(anchor: HTMLElement): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
   const profileHost = usePersonProfileHost();
-  const openProfile =
-    tile.accountId.trim().length === 0
-      ? null
-      : (onOpenProfile ??
-        (profileHost === null
-          ? null
-          : (anchor: HTMLElement) => profileHost(tile.accountId, anchor)));
+  const openProfile = profileHost === null || tile.accountId.trim().length === 0
+    ? null
+    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor);
   const menu = useVoiceParticipantMenu({
     accountId: tile.accountId,
     name: tile.name,
@@ -218,6 +211,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
     pressable,
     detail: voicePathLabel(tile, text),
   });
+  const { onContextMenu, ...menuTargetProps } = menu.targetProps;
   const state = voiceTileState(tile.baseState, speaking);
   const shownSpeaking = state === "speaking";
   const label = stateLabel(state, text);
@@ -267,7 +261,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
 "data-focused": video?.focused ? "" : undefined,
 "data-call-role": callRole,
 "data-flip-key": flipKey,
-...(video ? {} : menu.targetProps)
+...(video ? {} : pressable ? { onContextMenu } : menu.targetProps)
 })}
     >
       <span data-scope="voice-tile" data-part="frame" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-frame">
@@ -399,11 +393,12 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       <span data-scope="voice-tile" data-part="level" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-level">
         <i />
       </span>
-      {onActivate && !video && (
-        <button type="button" data-scope="voice-tile" data-part="tile-activate"
-          aria-label={activateLabel}
-          className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-tile-activate"
-          onClick={onActivate} />
+      {!video && (pressable || onActivate) && (
+        <button type="button"
+          {...(pressable ? menuTargetProps : { onClick: onActivate })}
+          data-scope="voice-tile" data-part="tile-activate"
+          aria-label={pressable ? text.participantActions(tile.name) : activateLabel}
+          className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-tile-activate" />
       )}
       {video && <VoiceVideoFace tile={tile} video={video} menu={menu.targetProps}
         lookStyle={look.style} live={liveBadge} />}
@@ -488,34 +483,24 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
   speaking,
   spaceId,
   onWatch,
-  pressable = false,
-  onOpenProfile,
 }: {
   tile: VoiceTileModel;
   speaking: boolean;
   /** The Space of the channel: the person's menu offers their person actions in it. */
   spaceId?: string;
   onWatch?(): void;
-  pressable?: boolean;
-  /** Opens the person's profile from the pressed avatar or name; the app host supplies it. */
-  onOpenProfile?(anchor: HTMLElement): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
   const profileHost = usePersonProfileHost();
-  const openProfile =
-    tile.accountId.trim().length === 0
-      ? null
-      : (onOpenProfile ??
-        (profileHost === null
-          ? null
-          : (anchor: HTMLElement) => profileHost(tile.accountId, anchor)));
+  const openProfile = profileHost === null || tile.accountId.trim().length === 0
+    ? null
+    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor);
   const menu = useVoiceParticipantMenu({
     accountId: tile.accountId,
     name: tile.name,
     isLocal: tile.isLocal,
     spaceId: spaceId ?? null,
-    pressable,
     detail: voicePathLabel(tile, text),
   });
   const state = voiceTileState(tile.baseState, speaking);

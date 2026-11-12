@@ -1,4 +1,5 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
 import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {portalStore} from "../../shared/ui/portal/portalStore";
 import {dockExitStyle, dockFlip, dockPanePublished, ContextDockController, type DockBox} from "./contextDockMotion";
@@ -167,16 +168,21 @@ describe("Context dock cohort",()=>{
     expect(reads()).toBeGreaterThan(before);
     f.controller.dispose();
   });
-  it("skips the zoom probe while a look switch is running, then snaps on the next idle mutation", () => {
+  it("takes the switched look's identity without snapping the dock run it was playing", () => {
     const f=fixture("none");f.open();tick();tick();
+    const appearance=appliedAppearanceStore.getState();
+    const snap=vi.spyOn(f.controller,"snap");
     const html=document.documentElement as unknown as Node;
-    html.zoom="1.25";
     switchStatusStore.setState({phase:"animating"});
+    appliedAppearanceStore.setState({effective:{...appearance.effective,look:"night-dark"}});
     mutations[0].callback([{target:html,type:"attributes"}]);
     expect(f.root.dataset.contextMotion).toBe("busy");
+    expect(snap).not.toHaveBeenCalled();
     switchStatusStore.setState({phase:"idle"});
     mutations[0].callback([{target:html,type:"attributes"}]);
-    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(snap).not.toHaveBeenCalled();
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    appliedAppearanceStore.setState(appearance);
     f.controller.dispose();
   });
   it("cancels on a real document zoom change while no-op appearance publication preserves native motion", () => {

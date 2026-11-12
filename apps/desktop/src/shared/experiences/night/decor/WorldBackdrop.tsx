@@ -28,6 +28,7 @@ import type { WorldHandle } from "../../../theme/themePack";
 import { ambientMode, registerAmbientLoop, type AmbientMode } from "../../../ui/motion/ambientPolicy";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textures } from "../../../ui/portal/textureCache";
+import { sessionSheetWidth } from "../../../ui/overlay/sheetWidths";
 import { windowSizeStore, worldDpr } from "../../../ui/portal/worldBakeQueue";
 import { createWorldHandle, retireCanceledSpare } from "../../../ui/portal/worldSlots";
 import { framingOf, type FramingUse } from "../art/renderPlace";
@@ -303,7 +304,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
 /** A box resize is taken once it has settled this long (the window's settle, 5.3.4). */
 const BOX_SETTLE_MS = 150;
 
-/** A box's size, remembered per look/layout and window so a later mount does not read layout again. */
+/** A box's size, remembered per look/layout, window and shell panels so a later mount does not read layout again. */
 const BOX_SIZE_CACHE = new Map<string, { width: number; height: number }>();
 function rememberBoxSize(key: string, size: { width: number; height: number }): void {
   BOX_SIZE_CACHE.delete(key);
@@ -312,6 +313,18 @@ function rememberBoxSize(key: string, size: { width: number; height: number }): 
     const oldest = BOX_SIZE_CACHE.keys().next().value;
     if (oldest !== undefined) BOX_SIZE_CACHE.delete(oldest);
   }
+}
+
+/**
+ * The shell panels that decide how much room a Night place gets: the nav's mode and drawer, the
+ * context column's state, and the column's own resized width. Read from the shell's attributes
+ * (and the sheet's session width), never from layout, so building this key forces no reflow.
+ */
+function panelWidthsKey(): string {
+  if (typeof document === "undefined") return "none";
+  const shell = document.querySelector<HTMLElement>('[data-scope="shell"][data-part="root"]');
+  if (shell === null) return "none";
+  return `${shell.dataset.sysnav ?? ""}:${shell.dataset.context ?? ""}:${shell.dataset.drawer ?? ""}:${sessionSheetWidth("hub-shell-context") ?? "auto"}`;
 }
 
 /** A box's CSS size: the first measure at once, later ones once they settle; null before the first. */
@@ -330,10 +343,14 @@ function useSettledBoxSize(ref: RefObject<HTMLElement | null>, cacheKey: string)
         current !== null && current.width === width && current.height === height ? current : next,
       );
     };
-    // A cached box (the same look, use and window seen before) skips the
-    // synchronous clientWidth/clientHeight read that would force layout inside
-    // an experience switch's capture; the observer confirms it after settling.
-    if (!BOX_SIZE_CACHE.has(cacheKey)) take();
+    // A cached box (the same look, use, window and panels seen before) skips the synchronous
+    // clientWidth/clientHeight read that would force layout inside an experience switch's
+    // capture; the observer confirms it after settling. A key change takes its own cached box
+    // before the observer runs, so a widened panel never keeps the old size.
+    const cached = BOX_SIZE_CACHE.get(cacheKey);
+    if (cached === undefined) take();
+    else setSize((current) =>
+      current !== null && current.width === cached.width && current.height === cached.height ? current : cached);
     const observer = new ResizeObserver(() => {
       window.clearTimeout(timer);
       timer = window.setTimeout(take, BOX_SETTLE_MS);
@@ -372,7 +389,7 @@ export function NightPlace({
   const layout = useStore(appliedAppearanceStore, (state) =>
     `${state.effective.look}:${state.effective.material}:${state.effective.density}:${state.effective.dpr}`);
   const viewport = typeof window === "undefined" ? "0x0" : `${window.innerWidth}x${window.innerHeight}`;
-  const size = useSettledBoxSize(box, `${layout}:${use}:${viewport}`);
+  const size = useSettledBoxSize(box, `${layout}:${use}:${viewport}:${panelWidthsKey()}`);
   const modes = useLoopModes();
   const flying = useStore(portalStore, (state) => state.phase !== "idle" && state.phase !== "preparing");
   const [view, setView] = useState<PlaceView | null>(null);

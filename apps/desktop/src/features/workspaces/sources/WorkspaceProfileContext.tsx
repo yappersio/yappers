@@ -10,17 +10,11 @@ import { useKnownMemberNames, contactDisplayName, unnamedContactName } from "../
 import type { WorkspaceSource } from "../model/types";
 import { underlyingSource } from "./sourceModel";
 
-type OpenProfile = (peerId: string, anchor?: HTMLElement | null) => void;
-
 /**
  * A Workspace's author and recipient triggers open the app's one person-profile popover; the
  * Workspace route no longer owns a second profile layer of its own.
  */
-export function useWorkspaceOpenProfile(): OpenProfile | null {
-  return usePersonProfileHost();
-}
-
-export function WorkspaceProfileSummary({ accountId, peerId, contacts, titleId }: { accountId: string; peerId: string; contacts: readonly ContactSnapshot[]; titleId?: string }) {
+export function WorkspaceProfileSummary({ accountId, peerId, contacts }: { accountId: string; peerId: string; contacts: readonly ContactSnapshot[] }) {
   const { messages } = useI18n();
   const names = useKnownMemberNames();
   const presence = usePersonPresenceLookup(accountId);
@@ -36,11 +30,11 @@ export function WorkspaceProfileSummary({ accountId, peerId, contacts, titleId }
     <dt data-type="section-label">{messages.people.identity.fieldLabel}</dt>
     <dd><AccountIdentity accountId={peerId} claimedName={friend === null ? name : null} /></dd>
   </div>;
-  return <section data-scope="person-card" data-part="root" className="hub-scope-person-card"><ProfileSummary scope="person-card" titleId={titleId} accountId={peerId} name={name} presence={profile ? shown.dot : null} status={profile ? shown.label : null} about={profile?.about ?? null} aboutLabel={messages.people.aboutLabel} banner={profile?.banner} fields={identity} /></section>;
+  return <section data-scope="person-card" data-part="root" className="hub-scope-person-card"><ProfileSummary scope="person-card" accountId={peerId} name={name} presence={profile ? shown.dot : null} status={profile ? shown.label : null} about={profile?.about ?? null} aboutLabel={messages.people.aboutLabel} banner={profile?.banner} fields={identity} /></section>;
 }
 
 export function WorkspaceRecipient({ source, onMembers }: { source: WorkspaceSource; onMembers(): void }) {
-  const { localeTag } = useI18n(), open = useWorkspaceOpenProfile();
+  const { localeTag } = useI18n(), open = usePersonProfileHost();
   const target = underlyingSource(source), dm = target.kind === "dm";
   const label = localeTag.startsWith("tr") ? (dm ? "Profil" : "Üyeler") : (dm ? "Profile" : "Members");
   return <button type="button" className="workspace-recipient-button" aria-label={label} aria-haspopup={dm ? "dialog" : undefined} onClick={event => { if (target.kind === "dm") open?.(target.peerId, event.currentTarget); else onMembers(); }}>{dm ? <UserRound size={16} /> : <Users size={16} />}</button>;

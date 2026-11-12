@@ -238,9 +238,6 @@
 
     .hub-scope-message-row.hub-part-row {
       grid-template-columns: var(--hub-message-avatar) minmax(0, 1fr);
-      /* The row gives back the group's full-bleed margin, so its text column starts on the
-         author header's column. */
-      padding-inline: 22px;
     }
 
 

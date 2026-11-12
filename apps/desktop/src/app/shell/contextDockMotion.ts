@@ -74,6 +74,8 @@ export class ContextDockController {
   private resize:ResizeObserver | null = null;
   private mutation:MutationObserver | null = null;
   private releasePortal:(() => void) | null = null;
+  private releaseSwitch:(() => void) | null = null;
+  private switching = false;
   private opener:HTMLElement | null = null;
   private focusInside = false;
   private recordFrame = 0;
@@ -140,6 +142,7 @@ export class ContextDockController {
     this.focusInside = false;
     this.root = root;
     this.identity = this.layoutIdentity();
+    this.switching = switchStatusStore.getState().phase !== "idle";
     roots.set(root, this);
     this.resize = new ResizeObserver((entries) => {
       // Expected grid size change belongs to this FLIP. A real root resize cancels it.
@@ -178,6 +181,18 @@ export class ContextDockController {
     this.releasePortal = portalStore.subscribe((state) => {
       if (state.phase !== "idle") this.snap(false);
       else this.scheduleRecord();
+    });
+    // The switch's new class is the new layout identity. Take it once the switch has settled, so
+    // the first later class change (a theme token, a zoom) does not mistake it for a new layout
+    // and snap a dock run that is still playing. A real browser zoom still fires `resize`.
+    this.releaseSwitch = switchStatusStore.subscribe((state) => {
+      if (state.phase !== "idle") {
+        this.switching = true;
+        return;
+      }
+      if (!this.switching) return;
+      this.switching = false;
+      this.identity = this.layoutIdentity();
     });
   }
   private onFocus = (event:FocusEvent) => { this.focusInside = this.dock?.contains(event.target as Node) ?? false; };
@@ -448,6 +463,7 @@ export class ContextDockController {
     this.resize?.disconnect();
     this.mutation?.disconnect();
     this.releasePortal?.();
+    this.releaseSwitch?.();
     if (this.root !== null) {
       this.root.removeEventListener("focusin",this.onFocus);
       this.root.removeEventListener("pointerdown",this.onPointer);

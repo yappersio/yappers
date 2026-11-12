@@ -516,11 +516,13 @@ export function CommandSurface() {
         className="hub-has-scope hub-scope-command hub-has-part hub-part-results"
       >
         {results.length === 0 ? (
-          <p data-scope="command" data-part="empty" data-type="caption" role="status"
-            className="hub-has-scope hub-scope-command hub-has-part hub-part-empty"
-          >
-            {query.length === 0 ? text.emptyQuery : text.empty(query)}
-          </p>
+          registryReady ? (
+            <p data-scope="command" data-part="empty" data-type="caption" role="status"
+              className="hub-has-scope hub-scope-command hub-has-part hub-part-empty"
+            >
+              {query.length === 0 ? text.emptyQuery : text.empty(query)}
+            </p>
+          ) : null
         ) : (
           groups.map(([group, members]) => {
             return (
