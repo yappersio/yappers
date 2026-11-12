@@ -3606,6 +3606,45 @@ pub(super) fn request_authority_if_needed(
     Ok(())
 }
 
+/// #6: asks this session's peer for each of `accounts`' authority
+/// ([`request_authority_if_needed`]), the room's members first: an author
+/// the room's governance knows never waits behind the ids anyone may put on
+/// operations, which take this session's few request slots in turns, each
+/// call going on after the last one it asked
+/// ([`AuthorityRelayState::turn_after`]).
+pub(super) fn request_authorities(
+    app: &HubApp,
+    room_id: RoomId,
+    queue: &WriterQueue,
+    accounts: impl IntoIterator<Item = AccountId>,
+    authority_relay: &mut AuthorityRelayState,
+) -> Result<(), ScopedSyncError> {
+    let state = governance::state(app, room_id).ok();
+    let mut accounts: Vec<AccountId> = accounts.into_iter().collect();
+    accounts.sort_unstable();
+    accounts.dedup();
+    let (members, others): (Vec<_>, Vec<_>) = accounts.into_iter().partition(|account| {
+        state
+            .as_ref()
+            .is_some_and(|state| state.is_member(*account))
+    });
+    for account_id in members {
+        request_authority_if_needed(queue, account_id, authority_relay)?;
+    }
+    let turn = authority_relay.turn_after;
+    let (later, earlier): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|account| turn.is_none_or(|turn| *account > turn));
+    for account_id in later.into_iter().chain(earlier) {
+        let asked = authority_relay.requests.contains_key(&account_id);
+        request_authority_if_needed(queue, account_id, authority_relay)?;
+        if !asked && authority_relay.requests.contains_key(&account_id) {
+            authority_relay.turn_after = Some(account_id);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn fresh_authority_request_nonce()
 -> Result<RoomScopedAuthorityRequestNonce, ScopedSyncError> {
     let mut bytes = [0_u8; 32];
@@ -3632,9 +3671,8 @@ pub(super) fn retry_stale_authority_requests(
     authority_relay: &mut AuthorityRelayState,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S37d: the authors operations of this room still
-    // wait on a newer authority of -- whose older one resolves, so the
-    // resolve below alone would forget them -- after one more authority
-    // round, which drops every such operation past its bound.
+    // wait on an authority of -- a newer one, or (#6) any -- after one more
+    // authority round, which drops every such operation past its bound.
     let stale = app.scoped_rooms().stale_authority_round(room_id)?;
     // ADR 0062 R6: tell the peer which accounts removed a device, by their
     // current manifest, so a peer holding an older authority fetches it.
@@ -3649,28 +3687,24 @@ pub(super) fn retry_stale_authority_requests(
         })?;
     }
     // Every account this session ever asked about is in `attempts`, the
-    // outstanding ones included, and every stale author joins them. Each
-    // tick gives every one still unresolved locally, or still waited on as
-    // stale, a fresh round of attempts, so an authority this peer only
-    // learns later (it met the author meanwhile) still arrives, and forgets
-    // the ones learned meanwhile from anywhere.
+    // outstanding ones included, and every author the pending buffer waits
+    // on joins them. Each tick gives every one the buffer still waits on a
+    // fresh round of attempts, so an authority this peer only learns later
+    // (it met the author meanwhile) still arrives, and forgets the rest: the
+    // ones learned meanwhile from anywhere, and (#6) the ones whose
+    // operations left the buffer, so the list is never longer than what the
+    // bounded buffer waits on.
     let mut asked: BTreeSet<AccountId> = authority_relay.attempts.keys().copied().collect();
     asked.extend(stale.iter().copied());
-    for account_id in asked {
-        authority_relay.requests.remove(&account_id);
-        let unresolved = match app.scoped_rooms().resolve_authority(room_id, account_id) {
-            Ok(_) => stale.contains(&account_id),
-            Err(ScopedRoomError::AuthorityUnavailable { .. }) => true,
-            Err(other) => return Err(ScopedSyncError::App(other)),
-        };
-        if unresolved {
-            authority_relay.attempts.insert(account_id, 0);
-            request_authority_if_needed(queue, account_id, authority_relay)?;
+    for account_id in &asked {
+        authority_relay.requests.remove(account_id);
+        if stale.contains(account_id) {
+            authority_relay.attempts.insert(*account_id, 0);
         } else {
-            authority_relay.attempts.remove(&account_id);
+            authority_relay.attempts.remove(account_id);
         }
     }
-    Ok(())
+    request_authorities(app, room_id, queue, stale, authority_relay)
 }
 
 /// ADR 0055 plan slice S27a: the peer refused (module doc "Account
@@ -3871,9 +3905,13 @@ async fn readmit_after_authority(
     send_ops_admitted(queue, delivery, &outcome.report)?;
     request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
     want_missing(app, gossip, repair, &outcome)?;
-    for account_id in outcome.unknown_author_authorities {
-        request_authority_if_needed(queue, account_id, authority_relay)?;
-    }
+    request_authorities(
+        app,
+        room_id,
+        queue,
+        outcome.unknown_author_authorities,
+        authority_relay,
+    )?;
     Ok(())
 }
 
@@ -4784,11 +4822,15 @@ pub(super) fn send_want_ops_with_held_tips(
 
 /// ADR 0055 plan slice S46g: how many more operations the room's pending
 /// buffer takes, which bounds what a pull asks for (design section 6.1).
-fn pending_room(app: &HubApp, room_id: RoomId) -> usize {
-    let pending = app
-        .scoped_room_runtime
-        .update_pending(room_id, |entries| entries.len());
-    registry::MAX_PENDING_IMPORT_OPERATIONS.saturating_sub(pending)
+/// #6: only entries whose signature verified count: one that waits on its
+/// author's authority proves nothing yet, and anyone may make many, so they
+/// never pause the room's pulls. They are bounded by the buffer's per-peer
+/// share and expire ([`registry::MAX_PENDING_PER_ORIGIN`]).
+pub(super) fn pending_room(app: &HubApp, room_id: RoomId) -> usize {
+    let verified = app.scoped_room_runtime.update_pending(room_id, |entries| {
+        entries.iter().filter(|entry| entry.token.is_some()).count()
+    });
+    registry::MAX_PENDING_IMPORT_OPERATIONS.saturating_sub(verified)
 }
 
 /// ADR 0055 plan slice S46g: the window a pull asks for with `room`
@@ -7525,9 +7567,13 @@ async fn handle_ops_push(
     // delivered the operations that just landed on `unknown_author_authorities`
     // -- see the module doc's "Account authority relay" for why that makes
     // it the right (and only) peer this round asks.
-    for account_id in outcome.unknown_author_authorities {
-        request_authority_if_needed(queue, account_id, authority_relay)?;
-    }
+    request_authorities(
+        app,
+        room_id,
+        queue,
+        outcome.unknown_author_authorities,
+        authority_relay,
+    )?;
     Ok(())
 }
 
@@ -7639,9 +7685,13 @@ async fn handle_gossip_push(
         want_missing(app, gossip, repair, &outcome)?;
         // As in `handle_ops_push`: the peer that pushed them is the one to
         // ask.
-        for account_id in outcome.unknown_author_authorities {
-            request_authority_if_needed(queue, account_id, authority_relay)?;
-        }
+        request_authorities(
+            app,
+            room_id,
+            queue,
+            outcome.unknown_author_authorities,
+            authority_relay,
+        )?;
         repair.arrived(&in_flight);
     }
     gossip.report_duplicates(topic, triage).await;
@@ -7901,6 +7951,9 @@ pub(super) struct AuthorityRelayState {
     /// refusal/timeout cycles for the same account, per
     /// [`SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS`].
     pub(super) attempts: BTreeMap<AccountId, u32>,
+    /// #6: the last account outside the room's members [`request_authorities`] asked for;
+    /// its next call goes on after it, so those take turns.
+    pub(super) turn_after: Option<AccountId>,
 }
 
 /// Plan slice P1: what one session learned of its peer -- the operations the
@@ -10231,7 +10284,7 @@ fn drive_ranged_history_store(
                     .is_none_or(|cursor| cursor.done);
                 book.settled(room, id, request.nonce, done);
                 if done {
-                    book.finished_pass(app, room, request.channel, id)?;
+                    book.finished_pass(app, room, request.channel, id, request.since)?;
                 }
                 #[cfg(feature = "swarm-hooks")]
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");

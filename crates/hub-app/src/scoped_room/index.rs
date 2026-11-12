@@ -8117,12 +8117,16 @@ pub(super) fn floor_anchors_from(
 
 /// Slice D: whether some writer chain of `channel_id` this device stores is
 /// held from a floor, reading at most `work` index and floor rows: once
-/// when a pass to the start finishes the channel. `None` when the bound
-/// ends the walk first.
+/// when a pass finishes the channel. With `above_ms`, only a floor created
+/// after it counts: a window's pass ends with each chain held from a seed at
+/// or below its start, so a floor above it is history the window still
+/// lacks (a floor whose time this device does not record counts too).
+/// `None` when the bound ends the walk first.
 pub(super) fn channel_floored(
     store: &Store,
     room_id: RoomId,
     channel_id: RoomChannelId,
+    above_ms: Option<u64>,
     mut work: usize,
 ) -> Result<Option<bool>, ScopedRoomError> {
     let mut after = None;
@@ -8136,11 +8140,22 @@ pub(super) fn channel_floored(
         if spend(&mut work).is_err() {
             return Ok(None);
         }
-        if store
-            .room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?
-            .is_some()
-        {
-            return Ok(Some(true));
+        if let Some(floor) = store.room_scoped_lane_floor(
+            chain.lane_scope,
+            chain.device_id,
+            chain.device_generation,
+        )? {
+            let Some(above_ms) = above_ms else {
+                return Ok(Some(true));
+            };
+            if spend(&mut work).is_err() {
+                return Ok(None);
+            }
+            if history_position_time(store, floor.operation_id)?
+                .is_none_or(|created| created > above_ms)
+            {
+                return Ok(Some(true));
+            }
         }
         after = Some(chain);
     }
