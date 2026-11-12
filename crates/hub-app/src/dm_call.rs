@@ -51,6 +51,7 @@ mod cooldown;
 mod link;
 #[cfg(test)]
 mod memory;
+mod sibling_holds;
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +64,7 @@ use std::{
 use hub_core::{
     ids::{AccountId, AudioSessionId, DeviceId, IrohEndpointId},
     manifest::ActiveDeviceEntry,
+    ring_holds::{RingHold, RingHolds},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
@@ -299,6 +301,39 @@ impl DmCallTransport {
         }
     }
 
+    /// F4: signs `holds` as this device's ring-holds record, which its sibling devices fold
+    /// into their own books; off the async worker, and a failure only costs that sharing.
+    fn publish_ring_holds(&self, app: &Arc<HubApp>, holds: RingHolds) {
+        match self {
+            Self::Live(live) => {
+                let app = Arc::clone(app);
+                let device = Arc::clone(&live.device);
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) =
+                        app.account_checkpoints()
+                            .publish_ring_holds(&device, &holds, wall_ms())
+                    {
+                        tracing::debug!(?error, "dm call: ring holds were not published");
+                    }
+                });
+            }
+            #[cfg(test)]
+            Self::Memory(memory) => memory.publish_ring_holds(holds),
+        }
+    }
+
+    /// F4: when a sibling device of this account refuses `caller` until, by the latest
+    /// ring-holds record each active sibling signed; `None` once every such hold ended.
+    fn sibling_ring_hold(&self, app: &HubApp, caller: AccountId, now_ms: u64) -> Option<u64> {
+        match self {
+            Self::Live(live) => {
+                sibling_holds::sibling_hold(app, live.account_id, &live.device, caller, now_ms)
+            }
+            #[cfg(test)]
+            Self::Memory(memory) => memory.sibling_ring_hold(caller, now_ms),
+        }
+    }
+
     fn is_closed(&self) -> bool {
         match self {
             Self::Live(live) => live.endpoint.is_closed(),
@@ -520,6 +555,43 @@ impl DmCallRuntime {
             _ => return,
         };
         book.ended(peer, end, now);
+    }
+
+    /// F4: whether a ring from `peer` is refused here: by this device's own book, or by a
+    /// sibling device's signed hold, which this device then keeps in its own book too.
+    fn ring_refused(&self, app: &HubApp, transport: &DmCallTransport, peer: AccountId) -> bool {
+        let now = Instant::now();
+        if self.state().incoming_cooldowns.ring(peer, now).is_some() {
+            return true;
+        }
+        let wall = wall_ms();
+        let Some(until_ms) = transport.sibling_ring_hold(app, peer, wall) else {
+            return false;
+        };
+        let left = Duration::from_millis(until_ms.saturating_sub(wall)).min(cooldown::DECLINE_MAX);
+        self.state()
+            .incoming_cooldowns
+            .hold_until(peer, now + left, now);
+        true
+    }
+
+    /// F4: this device's ring-holds record now: every caller its book still holds off.
+    fn ring_holds_record(&self) -> RingHolds {
+        let now = Instant::now();
+        let wall = wall_ms();
+        let state = self.state();
+        RingHolds::active(
+            state
+                .incoming_cooldowns
+                .holds(now)
+                .map(|(caller, until)| RingHold {
+                    caller,
+                    until_ms: wall.saturating_add(
+                        u64::try_from(until.duration_since(now).as_millis()).unwrap_or(u64::MAX),
+                    ),
+                }),
+            wall,
+        )
     }
 
     /// Hands a call that never ran to the sink.
@@ -945,6 +1017,22 @@ fn incoming_ring(
         drop(session);
         return;
     }
+    // US-04/F4: a caller this device, or a sibling device of this account,
+    // still holds off is refused before anything rings or notifies here, and
+    // without a record.
+    let transport = runtime
+        .state()
+        .transport
+        .as_ref()
+        .filter(|(current, _)| *current == owner.attachment)
+        .map(|(_, transport)| Arc::clone(transport));
+    if transport
+        .as_ref()
+        .is_some_and(|transport| runtime.ring_refused(app, transport, peer_account_id))
+    {
+        link::answer(session, CallSignal::Decline);
+        return;
+    }
     let now_ms = wall_ms();
     let view = DmCallView {
         owner,
@@ -966,17 +1054,6 @@ fn incoming_ring(
         {
             drop(state);
             drop(session);
-            return;
-        }
-        // US-04: a caller still cooling down is refused before anything
-        // rings or notifies here, and without a record.
-        if state
-            .incoming_cooldowns
-            .ring(peer_account_id, Instant::now())
-            .is_some()
-        {
-            drop(state);
-            link::answer(session, CallSignal::Decline);
             return;
         }
         // Busy only for a DM call this device holds or rings for: a Space voice channel it is in
@@ -1642,6 +1719,20 @@ impl Call {
         self.app
             .dm_calls
             .settle_cooldown(self.view, outcome, self.incoming_ring_end);
+        // F4: a decline holds on this account's other devices too, by this
+        // device's signed ring-holds record; the caller is never trusted for it.
+        if self.incoming_ring_end == Some(RingEnd::Declined) {
+            let transport = self
+                .app
+                .dm_calls
+                .state()
+                .transport
+                .as_ref()
+                .map(|(_, transport)| Arc::clone(transport));
+            if let Some(transport) = transport {
+                transport.publish_ring_holds(&self.app, self.app.dm_calls.ring_holds_record());
+            }
+        }
         self.app.dm_calls.end(self.view.call_id, record);
     }
 }
