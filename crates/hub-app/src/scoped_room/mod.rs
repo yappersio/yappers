@@ -492,6 +492,7 @@ pub(crate) use space_directory::{departed_here, local_space_directory};
 pub use session_runtime::{
     ScopedInviteRedemptionError, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
 };
+pub(crate) use sync::ScopedMemberInviteError;
 pub use sync::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,

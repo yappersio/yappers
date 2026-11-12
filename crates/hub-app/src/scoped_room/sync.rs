@@ -453,7 +453,7 @@
 //! over their session: [`MemberInviteRequester::request`] sends a
 //! `MemberInviteRequest` through the same command channel as a permit
 //! request and awaits the `MemberInviteResponse` of its nonce, bounded by
-//! [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`], with at most one pending
+//! the timeout its caller names, with at most one pending
 //! per session ([`ScopedMemberInviteError::TooManyOutstanding`]).
 //! [`serve_member_invite_request`] answers an inbound request with
 //! what `member_profiles`'s `member_invite_for` decides: the invite only
@@ -708,10 +708,6 @@ const SCOPED_SYNC_LOOP_STEP_TIMEOUT: Duration = Duration::from_secs(90);
 /// still has room to answer before this side's own read loop would time out
 /// for an unrelated reason.
 pub(super) const SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// R-FRIEND-1: bound on one [`MemberInviteRequester::request`] awaiting its
-/// `MemberInviteResponse`. The peer answers from its own state alone, so
-/// this is shorter than a permit's bound.
-pub(super) const SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// SW-18: how long one attachment permit this device granted keeps its
 /// session in use for the transfer it admits ([`ServingWindow`]): the
 /// permit's own lifetime, for the requester's GET to start in
@@ -1060,7 +1056,7 @@ pub(crate) enum ScopedMemberInviteError {
     /// The member's device handed out no invite, or knows no such request.
     #[error("the member's device handed out no friend invite")]
     Refused,
-    /// [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`] elapsed with no answer.
+    /// The caller's timeout elapsed with no answer.
     #[error("the member invite request timed out")]
     TimedOut,
     /// A member invite request was already pending on this session.
@@ -1162,12 +1158,15 @@ pub(super) struct MemberInviteRequester {
 
 impl MemberInviteRequester {
     /// Sends one `MemberInviteRequest` and awaits its answer, bounded by
-    /// [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`]: the canonical bytes of
-    /// the peer account's HubCard as its friend invite carries it, unchecked.
+    /// `timeout` ([`ScopedMemberInviteError::TimedOut`] once it passes): the
+    /// canonical bytes of the peer account's HubCard as its friend invite
+    /// carries it, unchecked. The peer answers from its own state alone, so
+    /// a caller names a bound well below a permit's.
     pub(super) async fn request(
         &self,
+        timeout: Duration,
     ) -> Result<RoomScopedMemberInviteCard, ScopedMemberInviteError> {
-        let deadline = tokio::time::Instant::now() + SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut nonce = [0_u8; 16];
         OsEntropy
             .fill(&mut nonce)

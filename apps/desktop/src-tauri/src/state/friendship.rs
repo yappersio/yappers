@@ -685,6 +685,28 @@ pub(super) const fn outbox_pending(path: FriendDeliveryPath) -> bool {
 mod publication_error_tests {
     use super::*;
 
+    /// Report B: a request that reached neither the friend nor a mailbox
+    /// says so in its response, so the person reads "queued", not "sent".
+    #[test]
+    fn a_direct_only_or_deferred_request_reads_as_queued() {
+        for (path, wire) in [
+            (FriendDeliveryPath::DirectOnly, "direct_only"),
+            (FriendDeliveryPath::Deferred, "deferred"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(FriendDeliveryPathSnapshot::from(path)).unwrap(),
+                wire
+            );
+            assert!(outbox_pending(path));
+        }
+        for path in [
+            FriendDeliveryPath::DirectDelivered,
+            FriendDeliveryPath::MailboxSubmitted,
+        ] {
+            assert!(!outbox_pending(path));
+        }
+    }
+
     #[test]
     fn an_unsynced_friend_request_has_a_distinct_retryable_mapping() {
         let error = AccountFriendControlError::from(
