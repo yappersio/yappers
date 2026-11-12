@@ -56,7 +56,7 @@ pub use governance::{
     DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, FreezeRestatement,
     GovernanceAuthoritySnapshot, GovernanceReduction, MAX_DERIVED_MANIFESTS, MailboxAuthorityError,
     RejectedGovernanceNode, ValidatedMailboxAuthority, historical_manifests, reduce_governance,
-    validate_complete_governance,
+    same_governance_operation, validate_complete_governance,
 };
 pub use governance_cas::{GovernanceCas, GovernanceCasSnapshot};
 pub use hub_card_governance_bootstrap::{
@@ -137,7 +137,7 @@ pub use source::{
 pub use space_directory::{SpaceDirectoryReduction, reduce_space_directory};
 pub use validated_governance::{
     ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
-    ValidatedGovernanceClosureUnionError, refused_activations, same_governance_operation,
+    ValidatedGovernanceClosureUnionError,
 };
 
 #[cfg(test)]

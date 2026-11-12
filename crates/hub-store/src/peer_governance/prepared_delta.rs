@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceActionKind, GovernanceEnvelope},
-    ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest},
+    governance::GovernanceEnvelope,
+    ids::{AccountId, GovernanceOpId},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     peer_governance::{
         MAX_PEER_GOVERNANCE_RECORDS, PeerGovernanceEvidenceEntry,
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
-        derive_peer_governance_evidence_set_hash,
+        derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
     wire::WireVersion,
 };
@@ -26,7 +26,6 @@ use super::{
 };
 
 const PREPARED_DELTA_DIGEST_DOMAIN: &str = "hub.prepared-peer-governance-delta.v1";
-const GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str = "hub.peer-governance-envelope-digest.v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreparedPeerGovernanceExpected {
@@ -75,10 +74,6 @@ pub struct PreparedPeerGovernanceDelta {
     prepared_manifest: crate::manifest::PreparedTrustedManifestInsert,
     operations: Vec<PreparedPeerGovernanceOperation>,
     operation_bytes: u64,
-    /// Stored activations the proposed closure refuses (a removal or a duplicate the stored
-    /// closure lacked): their evidence rows are deleted.
-    dropped: Vec<PreparedPeerGovernanceOperation>,
-    dropped_bytes: u64,
     account_usage: RawGuard,
     directory_usage: RawGuard,
     refresh: bool,
@@ -104,7 +99,6 @@ impl PreparedPeerGovernanceDelta {
         !self.refresh
             && super::mailbox::unchanged(self.mailbox.as_ref())
             && self.operations.is_empty()
-            && self.dropped.is_empty()
             && matches!(
                 &self.expected,
                 PreparedPeerGovernanceExpected::Current(frontier)
@@ -406,16 +400,12 @@ impl PeerGovernanceRepository<'_> {
             });
         let proposed_cas = proposed_governance.governance_cas_snapshot().clone();
 
-        let (expected, expected_ids, dropped) = match snapshot {
+        let (expected, expected_ids) = match snapshot {
             None => {
                 if expected_governance.is_some() {
                     return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
                 }
-                (
-                    PreparedPeerGovernanceExpected::Absent,
-                    BTreeSet::new(),
-                    Vec::new(),
-                )
+                (PreparedPeerGovernanceExpected::Absent, BTreeSet::new())
             }
             Some(snapshot) => {
                 let Some(current_governance) = expected_governance.as_ref() else {
@@ -429,12 +419,11 @@ impl PeerGovernanceRepository<'_> {
                 {
                     return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
                 }
-                let (expected_ids, dropped) =
+                let expected_ids =
                     contained_operation_ids(current_governance.operations(), proposed)?;
                 (
                     PreparedPeerGovernanceExpected::Current(snapshot.frontier),
                     expected_ids,
-                    dropped,
                 )
             }
         };
@@ -454,10 +443,8 @@ impl PeerGovernanceRepository<'_> {
             let operation_id = envelope.unsigned.governance_op_id;
             all_entries.push(PeerGovernanceEvidenceEntry {
                 governance_op_id: operation_id,
-                envelope_digest: PeerGovernanceEnvelopeDigest::from_bytes(blake3::derive_key(
-                    GOVERNANCE_ENVELOPE_DIGEST_DOMAIN,
-                    &canonical_bytes,
-                )),
+                envelope_digest: derive_peer_governance_envelope_digest(envelope)
+                    .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?,
             });
             if !expected_ids.contains(&operation_id) {
                 operation_bytes = operation_bytes
@@ -470,29 +457,19 @@ impl PeerGovernanceRepository<'_> {
             }
         }
 
-        let mut dropped_bytes = 0_u64;
-        for operation in &dropped {
-            dropped_bytes = dropped_bytes
-                .checked_add(
-                    u64::try_from(operation.canonical_bytes.len())
-                        .map_err(|_| PeerGovernanceDeltaPrepareError::QuotaExceeded)?,
-                )
-                .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
-        }
-        let revision = match &expected {
-            PreparedPeerGovernanceExpected::Absent => 1,
-            PreparedPeerGovernanceExpected::Current(frontier)
-                if operations.is_empty() && dropped.is_empty() && !frontier.refresh_required =>
-            {
-                frontier.revision
-            }
-            PreparedPeerGovernanceExpected::Current(frontier) => {
-                frontier
+        let revision =
+            match &expected {
+                PreparedPeerGovernanceExpected::Absent => 1,
+                PreparedPeerGovernanceExpected::Current(frontier)
+                    if operations.is_empty() && !frontier.refresh_required =>
+                {
+                    frontier.revision
+                }
+                PreparedPeerGovernanceExpected::Current(frontier) => frontier
                     .revision
                     .checked_add(1)
-                    .ok_or(PeerGovernanceDeltaPrepareError::RevisionExhausted)?
-            }
-        };
+                    .ok_or(PeerGovernanceDeltaPrepareError::RevisionExhausted)?,
+            };
         let evidence_body =
             PeerGovernanceEvidenceSetHashBody::new(local_account, peer_account, all_entries)
                 .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
@@ -541,9 +518,6 @@ impl PeerGovernanceRepository<'_> {
             u64::try_from(operations.len())
                 .map_err(|_| PeerGovernanceDeltaPrepareError::QuotaExceeded)?,
             operation_bytes,
-            u64::try_from(dropped.len())
-                .map_err(|_| PeerGovernanceDeltaPrepareError::QuotaExceeded)?,
-            dropped_bytes,
         )?;
 
         let mailbox = super::mailbox::prepare(
@@ -568,8 +542,6 @@ impl PeerGovernanceRepository<'_> {
             prepared_manifest,
             operations,
             operation_bytes,
-            dropped,
-            dropped_bytes,
             account_usage,
             directory_usage,
             refresh: allow_refresh,
@@ -648,25 +620,13 @@ fn validate_durable_governance(
     closure.map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)
 }
 
-/// The stored operations the proposed closure keeps, and the stored ones it drops.
-///
-/// A proposed closure is a union with the stored one, which drops only activations the union
-/// refuses; any other stored operation missing from it, or a stored operation with other bytes,
-/// is a conflict.
 fn contained_operation_ids(
     current: &[GovernanceEnvelope],
     proposed: &[GovernanceEnvelope],
-) -> Result<
-    (
-        BTreeSet<GovernanceOpId>,
-        Vec<PreparedPeerGovernanceOperation>,
-    ),
-    PeerGovernanceDeltaPrepareError,
-> {
+) -> Result<BTreeSet<GovernanceOpId>, PeerGovernanceDeltaPrepareError> {
     let mut current_index = 0;
     let mut proposed_index = 0;
     let mut contained = BTreeSet::new();
-    let mut dropped = Vec::new();
     while let Some(current_envelope) = current.get(current_index) {
         let current_id = current_envelope.unsigned.governance_op_id;
         while let Some(proposed_envelope) = proposed.get(proposed_index) {
@@ -677,32 +637,21 @@ fn contained_operation_ids(
             }
             proposed_index += 1;
         }
+        let Some(proposed_envelope) = proposed.get(proposed_index) else {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+        };
         #[cfg(test)]
         record_prepared_containment_comparison();
-        match proposed.get(proposed_index) {
-            Some(proposed_envelope)
-                if proposed_envelope.unsigned.governance_op_id == current_id =>
-            {
-                if proposed_envelope != current_envelope {
-                    return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
-                }
-                contained.insert(current_id);
-                proposed_index += 1;
-            }
-            _ if current_envelope.unsigned.id_body.action_kind.code()
-                == GovernanceActionKind::DEVICE_ACTIVATED.code() =>
-            {
-                dropped.push(PreparedPeerGovernanceOperation {
-                    operation_id: current_id,
-                    canonical_bytes: encode_canonical_body(current_envelope)
-                        .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?,
-                });
-            }
-            _ => return Err(PeerGovernanceDeltaPrepareError::CurrentConflict),
+        if proposed_envelope.unsigned.governance_op_id != current_id
+            || proposed_envelope != current_envelope
+        {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
         }
+        contained.insert(current_id);
         current_index += 1;
+        proposed_index += 1;
     }
-    Ok((contained, dropped))
+    Ok(contained)
 }
 
 #[cfg(test)]
@@ -808,22 +757,6 @@ fn persist_prepared_governance_in_write<'write>(
     prepared: &PreparedPeerGovernanceDelta,
     checked_manifest: crate::manifest::CheckedTrustedManifestInsert<'_, 'write>,
 ) -> Result<PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaApplyError> {
-    if !prepared.dropped.is_empty() {
-        let mut evidence = write.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
-        for operation in &prepared.dropped {
-            let removed = evidence.remove(
-                evidence_key(
-                    prepared.local_account,
-                    prepared.peer_account,
-                    operation.operation_id,
-                )
-                .as_slice(),
-            )?;
-            if removed.is_none_or(|stored| stored.value() != operation.canonical_bytes.as_slice()) {
-                return Err(PeerGovernanceDeltaApplyError::EvidenceChanged);
-            }
-        }
-    }
     if !prepared.operations.is_empty() {
         let mut evidence = write.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
         for operation in &prepared.operations {
@@ -907,8 +840,6 @@ fn prepare_usage_guards(
     local_account: AccountId,
     inserted_records: u64,
     inserted_bytes: u64,
-    removed_records: u64,
-    removed_bytes: u64,
 ) -> Result<(RawGuard, RawGuard), PeerGovernanceDeltaPrepareError> {
     let account_key = local_account.as_bytes().to_vec();
     let account_table = read.open_table(schema::PEER_GOVERNANCE_USAGE)?;
@@ -925,15 +856,11 @@ fn prepare_usage_guards(
     }
     account.record_count = account
         .record_count
-        .checked_sub(removed_records)
-        .ok_or(PeerGovernanceDeltaPrepareError::Corrupt)?
         .checked_add(inserted_records)
         .filter(|count| *count <= MAX_RECORDS_PER_ACCOUNT)
         .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
     account.canonical_envelope_bytes = account
         .canonical_envelope_bytes
-        .checked_sub(removed_bytes)
-        .ok_or(PeerGovernanceDeltaPrepareError::Corrupt)?
         .checked_add(inserted_bytes)
         .filter(|bytes| *bytes <= MAX_BYTES_PER_ACCOUNT)
         .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
@@ -949,15 +876,11 @@ fn prepare_usage_guards(
             .map_err(PeerGovernanceDeltaPrepareError::Store)?;
     directory.record_count = directory
         .record_count
-        .checked_sub(removed_records)
-        .ok_or(PeerGovernanceDeltaPrepareError::Corrupt)?
         .checked_add(inserted_records)
         .filter(|count| *count <= MAX_RECORDS_PER_DIRECTORY)
         .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
     directory.canonical_envelope_bytes = directory
         .canonical_envelope_bytes
-        .checked_sub(removed_bytes)
-        .ok_or(PeerGovernanceDeltaPrepareError::Corrupt)?
         .checked_add(inserted_bytes)
         .filter(|bytes| *bytes <= MAX_BYTES_PER_DIRECTORY)
         .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
@@ -1068,18 +991,12 @@ fn verify_prepared(
     };
     let operation_count = u64::try_from(prepared.operations.len())
         .map_err(|_| PeerGovernanceDeltaApplyError::InvalidPrepared)?;
-    let dropped_count = u64::try_from(prepared.dropped.len())
-        .map_err(|_| PeerGovernanceDeltaApplyError::InvalidPrepared)?;
-    if expected_records
-        .checked_sub(dropped_count)
-        .and_then(|records| records.checked_add(operation_count))
+    if expected_records.checked_add(operation_count)
         != Some(prepared.proposed_frontier.record_count)
-        || expected_bytes
-            .checked_sub(prepared.dropped_bytes)
-            .and_then(|bytes| bytes.checked_add(prepared.operation_bytes))
+        || expected_bytes.checked_add(prepared.operation_bytes)
             != Some(prepared.proposed_frontier.canonical_bytes)
         || prepared.proposed_frontier.revision
-            != if operation_count != 0 || dropped_count != 0 || prepared.refresh {
+            != if operation_count != 0 || prepared.refresh {
                 expected_revision
                     .checked_add(1)
                     .ok_or(PeerGovernanceDeltaApplyError::InvalidPrepared)?
@@ -1088,10 +1005,6 @@ fn verify_prepared(
             }
         || !prepared
             .operations
-            .windows(2)
-            .all(|pair| pair[0].operation_id < pair[1].operation_id)
-        || !prepared
-            .dropped
             .windows(2)
             .all(|pair| pair[0].operation_id < pair[1].operation_id)
     {
@@ -1115,13 +1028,7 @@ fn verify_prepared(
             )
             .ok_or(PeerGovernanceDeltaApplyError::InvalidPrepared)?;
     }
-    let dropped_bytes = prepared.dropped.iter().try_fold(0_u64, |total, operation| {
-        u64::try_from(operation.canonical_bytes.len())
-            .ok()
-            .and_then(|len| total.checked_add(len))
-    });
     if bytes != prepared.operation_bytes
-        || dropped_bytes != Some(prepared.dropped_bytes)
         || encode_canonical_body(&prepared.proposed_frontier)
             .map_err(|_| PeerGovernanceDeltaApplyError::InvalidPrepared)?
             != prepared.proposed_frontier_bytes
@@ -1174,12 +1081,6 @@ fn prepared_digest(prepared: &PreparedPeerGovernanceDelta) -> Result<[u8; 32], (
     digest_part(&mut hasher, &[u8::from(prepared.refresh)])?;
     digest_part(&mut hasher, &[u8::from(prepared.relationship)])?;
     for operation in &prepared.operations {
-        digest_part(&mut hasher, operation.operation_id.as_bytes())?;
-        digest_part(&mut hasher, &operation.canonical_bytes)?;
-    }
-    digest_part(&mut hasher, &prepared.dropped_bytes.to_le_bytes())?;
-    for operation in &prepared.dropped {
-        digest_part(&mut hasher, &[2])?;
         digest_part(&mut hasher, operation.operation_id.as_bytes())?;
         digest_part(&mut hasher, &operation.canonical_bytes)?;
     }

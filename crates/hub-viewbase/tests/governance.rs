@@ -1059,113 +1059,115 @@ fn second_activation(
         .unwrap()
 }
 
-/// Finding #4: a removed device that signs an activation below its removal changes neither the
-/// validated authority nor the manifest id.
+fn joiner_generation(
+    reduction: &governance::GovernanceReduction,
+    joiner: &DeviceKeyBundle,
+) -> governance::DeviceGenerationState {
+    reduction
+        .devices
+        .iter()
+        .find(|device| device.device_id == joiner.device_id())
+        .unwrap()
+        .generations[0]
+        .clone()
+}
+
+/// Finding #4: a removed device that signs an activation below its removal grants nothing: the
+/// activation stays accepted (closures and heads never shrink) but is void.
 #[test]
-fn a_removed_devices_activation_below_its_removal_changes_nothing() {
+fn a_removed_devices_activation_below_its_removal_is_void() {
     let fixture = Fixture::new();
     let (joiner, mut nodes) = pending_and_activation(&fixture);
     let removal = fixture.revoke(joiner.device_id(), 1, refs([id(&nodes[2])]), 3);
-    nodes.push(removal.clone());
+    nodes.push(removal);
     let late = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[1])]), 2);
     let honest = reduce_governance(fixture.account(), &nodes).unwrap();
     let mut flooded_input = nodes.clone();
     flooded_input.push(late.clone());
     let flooded = reduce_governance(fixture.account(), &flooded_input).unwrap();
-    assert_eq!(flooded.manifest, honest.manifest);
-    assert_eq!(flooded.accepted, honest.accepted);
-    assert_eq!(flooded.governance_heads, honest.governance_heads);
+    assert!(flooded.rejected.is_empty());
+    assert_eq!(flooded.void_activations, vec![id(&late)]);
+    assert_eq!(flooded.devices, honest.devices);
+    let generation = joiner_generation(&flooded, &joiner);
+    assert!(!generation.active && !generation.pending);
+    assert_eq!(generation.activation_id, Some(id(&nodes[2])));
     assert_eq!(
-        flooded
-            .rejected
-            .iter()
-            .map(|node| (node.governance_op_id, node.reason.clone()))
-            .collect::<Vec<_>>(),
-        vec![(
-            id(&late),
-            GovernanceRejectionReason::ActivationAfterRemoval {
-                removal: id(&removal)
-            }
-        )]
+        flooded.manifest.as_ref().unwrap().id_body.active_devices,
+        honest.manifest.as_ref().unwrap().id_body.active_devices
     );
 
     // A friend that first held the late activation alone, then the honest authority, ends with
-    // the honest authority: the union drops the refused activation.
+    // their union in either order: it only adds the void activation to the honest authority.
     let early = ValidatedGovernanceClosure::validate(
         fixture.account(),
-        [nodes[0].clone(), nodes[1].clone(), late.clone()],
+        [nodes[0].clone(), nodes[1].clone(), late],
     )
     .unwrap();
     let full = ValidatedGovernanceClosure::validate(fixture.account(), nodes.clone()).unwrap();
-    for union in [early.union(&full).unwrap(), full.union(&early).unwrap()] {
-        assert_eq!(union.operations(), full.operations());
-        assert_eq!(union.manifest().manifest_id, full.manifest().manifest_id);
-        assert_eq!(
-            union.governance_cas_snapshot(),
-            full.governance_cas_snapshot()
-        );
-    }
-    assert!(ValidatedGovernanceClosure::validate(fixture.account(), flooded_input).is_err());
+    let union = early.union(&full).unwrap();
+    assert_eq!(full.union(&early).unwrap().operations(), union.operations());
+    assert!(union.adds_only_void_activations(&full));
+    assert!(!union.adds_only_void_activations(&early));
+    ValidatedGovernanceClosure::validate(fixture.account(), flooded_input).unwrap();
 }
 
-/// Finding #4: at most one activation stands per device generation and authorization.
+/// Finding #4 (honest break): an admin authorizes D, D activates, and the user removes the
+/// pending D before the activation reaches the admin. The device holding the activation and the
+/// admin holding the removal both take the other's evidence, in either order, and converge on
+/// one closure where D is removed and its activation void.
 #[test]
-fn only_one_activation_stands_per_device_generation_and_authorization() {
+fn an_activation_the_removal_did_not_see_converges_everywhere() {
     let fixture = Fixture::new();
     let (joiner, nodes) = pending_and_activation(&fixture);
-    let concurrent = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[1])]), 2);
-    let descendant = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[2])]), 3);
-    let winner = id(&nodes[2]).min(id(&concurrent));
-    let mut input = nodes.clone();
-    input.push(concurrent.clone());
-    let both = reduce_governance(fixture.account(), &input).unwrap();
-    let activations = [id(&nodes[2]), id(&concurrent)];
-    assert_eq!(
-        both.accepted
-            .iter()
-            .filter(|node| activations.contains(&node.governance_op_id))
-            .map(|node| node.governance_op_id)
-            .collect::<Vec<_>>(),
-        vec![winner]
-    );
-    assert!(
-        both.rejected
-            .iter()
-            .all(|node| node.reason == GovernanceRejectionReason::DuplicateActivation { winner })
-    );
+    let removal = fixture.revoke(joiner.device_id(), 1, refs([id(&nodes[1])]), 2);
+    let device_side =
+        ValidatedGovernanceClosure::validate(fixture.account(), nodes.clone()).unwrap();
+    let admin_side = ValidatedGovernanceClosure::validate(
+        fixture.account(),
+        [nodes[0].clone(), nodes[1].clone(), removal.clone()],
+    )
+    .unwrap();
+    let on_device = device_side.union(&admin_side).unwrap();
+    let on_admin = admin_side.union(&device_side).unwrap();
+    assert_eq!(on_device.operations(), on_admin.operations());
+    assert_eq!(on_device.manifest(), on_admin.manifest());
+    assert_eq!(on_device.operations().len(), 4);
+    let mut all = nodes.clone();
+    all.push(removal);
+    let reduced = reduce_governance(fixture.account(), &all).unwrap();
+    assert!(reduced.rejected.is_empty());
+    assert_eq!(reduced.void_activations, vec![id(&nodes[2])]);
+    let generation = joiner_generation(&reduced, &joiner);
+    assert!(!generation.active && !generation.pending);
+    assert_eq!(generation.activation_id, None);
+    assert_eq!(reduced.manifest.unwrap().id_body.active_devices.len(), 1);
+}
 
+/// Finding #4: a repeat of an activation that saw the first is void; concurrent first
+/// activations all stand, and none is chosen by id.
+#[test]
+fn a_repeated_activation_is_void_and_concurrent_first_ones_stand() {
+    let fixture = Fixture::new();
+    let (joiner, nodes) = pending_and_activation(&fixture);
+    let descendant = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[2])]), 3);
     let mut input = nodes.clone();
     input.push(descendant.clone());
     let chained = reduce_governance(fixture.account(), &input).unwrap();
     let alone = reduce_governance(fixture.account(), &nodes).unwrap();
-    // A later activation that saw the first one never wins, whatever its id.
-    assert_eq!(chained.manifest, alone.manifest);
-    assert_eq!(chained.accepted, alone.accepted);
-    assert_eq!(
-        chained
-            .rejected
-            .iter()
-            .map(|node| node.governance_op_id)
-            .collect::<Vec<_>>(),
-        vec![id(&descendant)]
-    );
+    assert!(chained.rejected.is_empty());
+    assert_eq!(chained.void_activations, vec![id(&descendant)]);
+    assert_eq!(chained.devices, alone.devices);
 
-    // An activation the root built on stands even when a concurrent one has a smaller id.
-    let later = fixture.authorize(&fixture.device(5, 1), refs([id(&nodes[2])]), 3, 12);
+    let concurrent = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[1])]), 2);
     let mut input = nodes.clone();
-    input.push(later.clone());
-    input.push(concurrent);
-    let rooted = reduce_governance(fixture.account(), &input).unwrap();
+    input.push(concurrent.clone());
+    let both = reduce_governance(fixture.account(), &input).unwrap();
+    assert!(both.rejected.is_empty());
+    assert!(both.void_activations.is_empty());
+    let generation = joiner_generation(&both, &joiner);
+    assert!(generation.active);
     assert!(
-        rooted
-            .accepted
-            .iter()
-            .any(|node| node.governance_op_id == id(&later))
-    );
-    assert!(
-        rooted
-            .accepted
-            .iter()
-            .any(|node| node.governance_op_id == id(&nodes[2]))
+        generation.activation_id == Some(id(&nodes[2]))
+            || generation.activation_id == Some(id(&concurrent))
     );
 }

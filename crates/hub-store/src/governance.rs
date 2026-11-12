@@ -476,13 +476,20 @@ pub(crate) fn merge_closure_in_write(
     for entry in operation_table.range(range_start.as_slice()..=range_end.as_slice())? {
         let (key, durable) = entry?;
         let operation_id = operation_id_from_key(key.value(), account_id)?;
-        let (_, incoming_encoded) =
+        let (incoming_operation, incoming_encoded) =
             prepared
                 .get(&operation_id)
                 .ok_or(GovernanceStoreError::ClosureConflict(
                     "incoming governance closure omits a durable operation",
                 ))?;
-        if durable.value() != incoming_encoded.as_slice() {
+        // Finding #5: a re-signed copy (same body, same signer) of a durable operation is the
+        // same operation; the durable copy stays (the write below never replaces a row).
+        if durable.value() != incoming_encoded.as_slice()
+            && !hub_viewbase::same_governance_operation(
+                &decode_operation(durable.value(), account_id, operation_id)?,
+                incoming_operation,
+            )
+        {
             return Err(GovernanceStoreError::ClosureConflict(
                 "incoming governance operation collides with durable bytes",
             ));

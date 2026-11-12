@@ -8,8 +8,8 @@ use hub_core::{
     manifest_authority::ManifestAuthorityCommitment,
 };
 use hub_viewbase::{
-    CompleteGovernance, MAX_TRUSTED_MANIFESTS, ManifestCatalog, refused_activations,
-    same_governance_operation, validate_complete_governance,
+    CompleteGovernance, MAX_TRUSTED_MANIFESTS, ManifestCatalog, same_governance_operation,
+    validate_complete_governance,
 };
 
 /// Validated room-scoped account authority assembled from one complete transfer.
@@ -162,18 +162,9 @@ impl AcceptedRoomAccountAuthority {
                 std::collections::btree_map::Entry::Occupied(_) => {}
             }
         }
-        let mut envelopes: Vec<GovernanceEnvelope> = union.into_values().collect();
-        let mut governance = validate_complete_governance(self.account_id, &envelopes)
+        let envelopes: Vec<GovernanceEnvelope> = union.into_values().collect();
+        let governance = validate_complete_governance(self.account_id, &envelopes)
             .map_err(|_| RoomAccountAuthorityError::InvalidGovernance)?;
-        // Finding #4: an activation one side held that the union refuses (a removal or a
-        // duplicate that side lacked) is dropped; nothing else may be refused.
-        let refused = refused_activations(&governance, &envelopes)
-            .ok_or(RoomAccountAuthorityError::RejectedGovernance)?;
-        if !refused.is_empty() {
-            envelopes.retain(|envelope| !refused.contains(&envelope.unsigned.governance_op_id));
-            governance = validate_complete_governance(self.account_id, &envelopes)
-                .map_err(|_| RoomAccountAuthorityError::InvalidGovernance)?;
-        }
         let current = governance
             .authority_snapshot()
             .map_err(|_| RoomAccountAuthorityError::InvalidGovernance)?
@@ -190,7 +181,6 @@ impl AcceptedRoomAccountAuthority {
             .flat_map(|side| {
                 std::iter::once(&side.current_manifest).chain(&side.historical_manifests)
             })
-            .filter(|manifest| !rests_on_refused(manifest, &refused))
             .cloned()
             .chain(hub_viewbase::historical_manifests(&governance, &envelopes))
         {
@@ -213,10 +203,8 @@ impl AcceptedRoomAccountAuthority {
                 .get(device)
                 .is_some_and(|extended_at| extended_at <= at)
         });
-        // A held manifest that rests on a refused activation no longer verifies anything.
         let keeps_manifests = std::iter::once(&self.current_manifest)
             .chain(&self.historical_manifests)
-            .filter(|manifest| !rests_on_refused(manifest, &refused))
             .all(|manifest| extended.manifests.manifest(manifest.manifest_id).is_some());
         if !keeps_removals || !keeps_manifests {
             return Err(RoomAccountAuthorityError::NotAnExtension);
@@ -275,19 +263,6 @@ impl AcceptedRoomAccountAuthority {
     pub fn historical_manifests(&self) -> &[DeviceManifest] {
         &self.historical_manifests
     }
-}
-
-/// Whether `manifest` names a refused activation among its governance heads.
-fn rests_on_refused(
-    manifest: &DeviceManifest,
-    refused: &std::collections::BTreeSet<hub_core::ids::GovernanceOpId>,
-) -> bool {
-    manifest
-        .id_body
-        .governance_heads
-        .as_slice()
-        .iter()
-        .any(|head| refused.contains(head))
 }
 
 /// Every device generation an accepted `REVOKE_WITH_LANES` of `governance` removes, at the

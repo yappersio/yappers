@@ -36,7 +36,7 @@ fn governance_ancestry_limit_accepts_boundary_and_rejects_plus_one() {
 }
 
 #[test]
-fn repeated_activation_chain_is_linear_and_keeps_only_the_first_activation() {
+fn repeated_activation_chain_is_linear_and_keeps_the_first_activation() {
     use super::test_support::*;
     let root = root();
     let device = device(42);
@@ -69,14 +69,20 @@ fn repeated_activation_chain_is_linear_and_keeps_only_the_first_activation() {
     )
     .unwrap();
     assert!(steps < 20_000, "{steps} ancestry steps");
-    // Finding #4: one activation stands per device generation and authorization: the first,
-    // which every later one saw. The repeats are refused, the authority stays valid.
-    let first = operations[1].unsigned.governance_op_id;
-    assert_eq!(reduced.reduction().rejected.len(), operations.len() - 2);
-    assert_eq!(reduced.reduction().accepted.len(), 2);
+    assert!(reduced.reduction().rejected.is_empty());
+    assert_eq!(reduced.reduction().accepted.len(), operations.len());
     let generation = &reduced.reduction().devices[0].generations[0];
     assert!(generation.active);
-    assert_eq!(generation.activation_id, Some(first));
+    // Finding #4: every repeat saw the first activation, so the repeats are void (accepted,
+    // never the generation's activation) and the first one stands.
+    assert_eq!(
+        generation.activation_id,
+        Some(operations[1].unsigned.governance_op_id)
+    );
+    assert_eq!(
+        reduced.reduction().void_activations.len(),
+        operations.len() - 2
+    );
     operations.reverse();
     assert_eq!(
         validate_complete_governance(root.account_id(), &operations).unwrap(),
@@ -134,9 +140,8 @@ fn activation_work_does_not_scan_concurrent_root_authorizations() {
     .unwrap();
     assert!(steps < 1_000, "{steps} ancestry steps");
     assert!(reduced.authority_snapshot().is_ok());
-    // Finding #4: only the first of the chained activations stands.
-    assert_eq!(reduced.reduction().rejected.len(), 99);
-    assert_eq!(reduced.reduction().accepted.len(), operations.len() - 99);
+    assert!(reduced.reduction().rejected.is_empty());
+    assert_eq!(reduced.reduction().accepted.len(), operations.len());
     assert!(
         reduced
             .reduction()

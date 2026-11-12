@@ -42,13 +42,7 @@ fn receiver_accepts_first_anchor_without_reducing_a_later_over_budget_closure() 
         })
         .find(|proof| proof.unsigned.governance_op_id > cheap.unsigned.governance_op_id)
         .unwrap();
-    // The root built on both proofs, so both stand (finding #4); the expensive one roots the
-    // whole repeated chain of `other` below it too.
-    let cheap_rooted = rooted(&root, &cheap, 100);
-    let expensive_rooted = rooted(&root, &expensive, 105);
     operations.push(expensive);
-    operations.push(cheap_rooted.clone());
-    operations.push(expensive_rooted);
     let current = validate_complete_governance(root.account_id(), &operations).unwrap();
     let mut sender = RequestAnchorSearch::new(&operations, &current, &certificate).unwrap();
     let anchor = sender.canonical(&operations).unwrap();
@@ -99,10 +93,7 @@ fn receiver_accepts_first_anchor_without_reducing_a_later_over_budget_closure() 
     );
     let expensive_closure = operations
         .iter()
-        .filter(|op| {
-            op.unsigned.governance_op_id != cheap.unsigned.governance_op_id
-                && op.unsigned.governance_op_id != cheap_rooted.unsigned.governance_op_id
-        })
+        .filter(|op| op.unsigned.governance_op_id != cheap.unsigned.governance_op_id)
         .cloned()
         .collect::<Vec<_>>();
     let expensive_manifest = validate_complete_governance(root.account_id(), &expensive_closure)

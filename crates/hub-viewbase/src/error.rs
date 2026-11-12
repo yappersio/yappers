@@ -16,21 +16,8 @@ pub enum GovernanceRejectionReason {
     WrongAccount,
     InvalidCryptography,
     InvalidActivation,
-    /// A removal of the activation's device generation did not see the activation.
-    ActivationAfterRemoval {
-        removal: GovernanceOpId,
-    },
-    /// Another activation of the same device generation and authorization stands.
-    DuplicateActivation {
-        winner: GovernanceOpId,
-    },
-    InvalidParent {
-        parent: GovernanceOpId,
-    },
-    InvalidLogicalHeight {
-        expected: u64,
-        actual: u64,
-    },
+    InvalidParent { parent: GovernanceOpId },
+    InvalidLogicalHeight { expected: u64, actual: u64 },
     LogicalHeightOverflow,
 }
 

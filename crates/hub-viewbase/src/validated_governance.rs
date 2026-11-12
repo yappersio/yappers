@@ -1,15 +1,15 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceActionKind, GovernanceEnvelope},
+    governance::GovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
     manifest::DeviceManifest,
     manifest_authority::{ManifestAuthorityCommitment, ManifestAuthorityShapeError},
 };
 
-use crate::governance::MAX_GOVERNANCE_OPERATIONS;
 use crate::governance::reduce::validate_complete_trusted_governance;
+use crate::governance::{MAX_GOVERNANCE_OPERATIONS, same_governance_operation};
 use crate::{
     CompleteGovernance, CompleteGovernanceError, GovernanceCasSnapshot, ManifestCatalog,
     ManifestCatalogError, ManifestError, TrustedManifestAnchor, ValidatedManifest,
@@ -138,42 +138,16 @@ impl ValidatedGovernanceClosure {
             return Ok(other.clone());
         }
 
-        let trusted = [self.complete_governance(), other.complete_governance()];
         let operation_refs = operations.iter().collect::<Vec<_>>();
-        let complete_governance =
-            validate_complete_trusted_governance(self.account_id(), &operation_refs, &trusted)
-                .map_err(ValidatedGovernanceClosureError::from)?;
-        if complete_governance.reduction().rejected.is_empty() {
-            return Ok(Self::from_complete(
-                self.account_id(),
-                operations,
-                complete_governance,
-            )?);
-        }
-        // Each side was complete alone, so the union refuses only activations judged against the
-        // whole set (a removal or a duplicate one side lacked): they are dropped, never stored.
-        let refused = refused_activations(&complete_governance, &operations).ok_or_else(|| {
-            ValidatedGovernanceClosureError::RejectedGovernanceOperation {
-                governance_op_id: complete_governance.reduction().rejected[0].governance_op_id,
-            }
-        })?;
-        let kept = operations
-            .into_iter()
-            .filter(|operation| !refused.contains(&operation.unsigned.governance_op_id))
-            .collect::<Vec<_>>();
-        if kept.as_slice() == self.operations() {
-            return Ok(self.clone());
-        }
-        if kept.as_slice() == other.operations() {
-            return Ok(other.clone());
-        }
-        let kept_refs = kept.iter().collect::<Vec<_>>();
-        let complete_governance =
-            validate_complete_trusted_governance(self.account_id(), &kept_refs, &trusted)
-                .map_err(ValidatedGovernanceClosureError::from)?;
+        let complete_governance = validate_complete_trusted_governance(
+            self.account_id(),
+            &operation_refs,
+            &[self.complete_governance(), other.complete_governance()],
+        )
+        .map_err(ValidatedGovernanceClosureError::from)?;
         Ok(Self::from_complete(
             self.account_id(),
-            kept,
+            operations,
             complete_governance,
         )?)
     }
@@ -287,50 +261,31 @@ impl ValidatedGovernanceClosure {
         &self.0.governance_cas_snapshot
     }
 
-    /// Whether both closures hold the same operations, each copy the same signed body by the
-    /// same signer, whatever its signature (finding #5).
+    /// Whether this closure holds every operation of `other` -- the same operation, whatever its
+    /// signature (finding #5) -- and adds to them only activations its own governance voids
+    /// (finding #4). Such a closure grants nothing `other` does not.
     #[must_use]
-    pub fn same_operations(&self, other: &Self) -> bool {
-        self.operations().len() == other.operations().len()
-            && self
-                .operations()
-                .iter()
-                .zip(other.operations())
-                .all(|(left, right)| same_governance_operation(left, right))
+    pub fn adds_only_void_activations(&self, other: &Self) -> bool {
+        let void = &self.complete_governance().reduction().void_activations;
+        other.operations().iter().all(|theirs| {
+            find_operation(self.operations(), theirs.unsigned.governance_op_id)
+                .is_some_and(|ours| same_governance_operation(ours, theirs))
+        }) && self.operations().iter().all(|ours| {
+            let id = ours.unsigned.governance_op_id;
+            find_operation(other.operations(), id).is_some() || void.contains(&id)
+        })
     }
 }
 
-/// Whether two copies of one governance operation id are the same operation: the same signed
-/// body by the same signer. Only the signature may differ (a re-signed copy, finding #5); a caller
-/// treats them as one only when both copies' signatures verified.
-#[must_use]
-pub fn same_governance_operation(left: &GovernanceEnvelope, right: &GovernanceEnvelope) -> bool {
-    left.unsigned == right.unsigned && left.signer == right.signer
-}
-
-/// The operations `governance` refused, when every one is an activation of `envelopes`: an
-/// activation judged against the whole set, which a union of two complete closures may refuse
-/// (a removal or a duplicate one side lacked) and drops. `None` when it refused anything else.
-#[must_use]
-pub fn refused_activations(
-    governance: &CompleteGovernance,
-    envelopes: &[GovernanceEnvelope],
-) -> Option<BTreeSet<GovernanceOpId>> {
-    let refused = governance
-        .reduction()
-        .rejected
-        .iter()
-        .map(|rejected| rejected.governance_op_id)
-        .collect::<BTreeSet<_>>();
-    let activations = envelopes
-        .iter()
-        .filter(|envelope| {
-            refused.contains(&envelope.unsigned.governance_op_id)
-                && envelope.unsigned.id_body.action_kind.code()
-                    == GovernanceActionKind::DEVICE_ACTIVATED.code()
-        })
-        .count();
-    (activations == refused.len()).then_some(refused)
+/// The copy of operation `id` among `operations`, sorted by id.
+fn find_operation(
+    operations: &[GovernanceEnvelope],
+    id: GovernanceOpId,
+) -> Option<&GovernanceEnvelope> {
+    operations
+        .binary_search_by_key(&id, |operation| operation.unsigned.governance_op_id)
+        .ok()
+        .and_then(|at| operations.get(at))
 }
 
 fn merge_operations(

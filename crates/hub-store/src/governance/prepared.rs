@@ -363,7 +363,9 @@ fn prepare_in_read(
     }
     for operation in incoming_by_id.values() {
         match all_by_id.get(&operation.unsigned.governance_op_id) {
-            Some(existing) if existing == *operation => {}
+            // Finding #5: a re-signed copy (same body, same signer) of a stored operation is the
+            // same operation, and the stored copy stays. Another body under one id conflicts.
+            Some(existing) if hub_viewbase::same_governance_operation(existing, operation) => {}
             Some(_) => return Err(GovernanceDeltaPrepareError::CurrentConflict),
             None => {
                 all_by_id.insert(operation.unsigned.governance_op_id, (*operation).clone());

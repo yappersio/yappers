@@ -544,19 +544,19 @@ fn prepare_governance_cas(
     }
     if !holds_exactly(current, durable) {
         // The durable closure holds an operation the current one lacks or holds another copy
-        // of: an activation the current evidence refuses (finding #4) or a re-signed copy
-        // (finding #5). Their union decides: it drops the refused activation and keeps the
-        // stored copy, and what is stored is that union.
+        // of: a void activation (finding #4) or a re-signed copy (finding #5). What is stored
+        // is their union, which keeps the stored copy and never shrinks. When the union adds
+        // only void activations to the current authority, that authority is current.
         let union = durable
             .union(current)
             .map_err(|_| ArtifactAuthorityEvaluationError::AuthorityFork)?;
-        if union.manifest().manifest_id == current.manifest().manifest_id {
+        if union.adds_only_void_activations(current) {
             return Ok(GovernanceCas::new(
                 expected,
                 union.governance_cas_snapshot().clone(),
             ));
         }
-        if union.manifest().manifest_id == durable.manifest().manifest_id {
+        if union.adds_only_void_activations(durable) {
             return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
         }
         return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
@@ -1017,7 +1017,7 @@ mod tests {
     }
 
     /// Finding #4: a friend that first stored a removed device's late activation still takes the
-    /// honest authority, which the union shows to refuse it, instead of calling it a fork.
+    /// honest authority: their union only adds that activation, void, so it is no fork.
     #[test]
     fn governance_cas_takes_the_authority_that_refuses_a_late_activation() {
         use hub_core::{
@@ -1077,9 +1077,13 @@ mod tests {
         )
         .unwrap();
 
+        // The friend stores the union: the late activation stays, void, beside the honest ones.
+        let union = stored.union(&honest).unwrap();
+        assert_eq!(union.operations().len(), 5);
+        assert!(union.adds_only_void_activations(&honest));
         let cas = prepare_governance_cas(Some(&stored), &honest).unwrap();
         assert_eq!(cas.expected(), stored.governance_cas_snapshot());
-        assert_eq!(cas.proposed(), honest.governance_cas_snapshot());
+        assert_eq!(cas.proposed(), union.governance_cas_snapshot());
         assert!(matches!(
             prepare_governance_cas(Some(&honest), &stored),
             Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired)
