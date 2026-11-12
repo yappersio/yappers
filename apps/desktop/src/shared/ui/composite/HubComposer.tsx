@@ -265,17 +265,19 @@ export function HubComposer({
   );
   /**
    * The estimate can be short (a ligature, an emoji cluster, a font the canvas measured
-   * differently). While the field is clipped, one rAF after the write checks the real content
-   * height and grows the field to it, capped at the maximum. The check is separate from the
-   * keystroke's layout: it runs after the frame, and only a field that is allowed to clip asks
-   * for it.
+   * differently), and a keystroke whose estimate does not change can still make the real text
+   * taller. Every non-empty input therefore schedules one rAF after the write to compare the
+   * real `scrollHeight` with the field and grow it when needed, capped at the maximum. The
+   * remembered corrected height keeps the next keystroke from writing the short estimate again.
    */
   const verifyHeight = useCallback(() => {
     const element = input.current, metrics = mobileMetrics.current;
-    if (element === null || metrics === null || element.scrollHeight <= element.clientHeight) return;
-    const maximum = Number.parseFloat(element.style.maxBlockSize) || element.clientHeight;
-    const real = Math.min(maximum, element.scrollHeight + metrics.border);
-    if (real <= element.clientHeight) return;
+    if (element === null || metrics === null) return;
+    const scrollHeight = element.scrollHeight, clientHeight = element.clientHeight;
+    if (scrollHeight <= clientHeight) return;
+    const maximum = Number.parseFloat(element.style.maxBlockSize) || clientHeight;
+    const real = Math.min(maximum, scrollHeight + metrics.border);
+    if (real <= clientHeight) return;
     element.style.blockSize = `${real}px`;
     element.style.overflowY = "auto";
     lastMobileHeight.current = real;
@@ -355,10 +357,10 @@ export function HubComposer({
         element.style.blockSize = `${applied}px`;
         element.style.overflowY = overflow;
         lastMobileHeight.current = applied;
-        // Every non-empty height write gets the after-frame check, not only a clipped field:
-        // Turkish and other non-ASCII text scrolls instead of clipping and can still be short.
-        if (text !== "") scheduleVerify();
       }
+      // Even when the estimate and every written height stayed the same, the real text may have
+      // grown by a line; the after-frame check runs on every non-empty input, not only a write.
+      if (text !== "") scheduleVerify();
       return;
     }
     if (FEATURES.fieldSizing) return;
