@@ -70,7 +70,10 @@ impl PermanentCode {
 
     /// Reads the code text or its link spelling (see `hub_core::friend_code`).
     pub fn parse(input: &str) -> Result<Self, ShortCodeError> {
-        let code = FriendCode::parse(input).map_err(|_| ShortCodeError::Malformed)?;
+        let code = FriendCode::parse(input).map_err(|error| match error {
+            hub_core::friend_code::FriendCodeError::Unsupported => ShortCodeError::Unsupported,
+            _ => ShortCodeError::Malformed,
+        })?;
         Ok(Self {
             fingerprint: *code.fingerprint(),
         })

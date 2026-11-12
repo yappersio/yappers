@@ -2890,8 +2890,12 @@ impl DesktopState {
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
         }
-        let qr = decode_pairing_qr(pairing_code.trim())
-            .map_err(|_| DesktopStateError::InvalidPairingCode)?;
+        let qr = decode_pairing_qr(pairing_code.trim()).map_err(|error| match error {
+            hub_core::pairing_code::PairingCodeError::Unsupported => {
+                DesktopStateError::CodeUnsupported
+            }
+            _ => DesktopStateError::InvalidPairingCode,
+        })?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("shutdown"));
         }

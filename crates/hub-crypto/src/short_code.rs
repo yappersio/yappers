@@ -786,10 +786,15 @@ fn open(
         )
         .map_err(|_| ShortCodeError::Unreadable)?,
     );
-    if plaintext.len() < HEADER_BYTES + 2 || plaintext[0] != BODY_VERSION {
+    if plaintext.len() < HEADER_BYTES + 2 || plaintext[0] < BODY_VERSION {
         return Err(ShortCodeError::Unreadable);
     }
-    let kind = ShortTicketKind::from_code(plaintext[1]).ok_or(ShortCodeError::Unreadable)?;
+    // The records opened under the code, so they are its publisher's: a later body version or
+    // ticket kind comes from a newer app, which this build cannot read but must not call broken.
+    if plaintext[0] > BODY_VERSION {
+        return Err(ShortCodeError::Unsupported);
+    }
+    let kind = ShortTicketKind::from_code(plaintext[1]).ok_or(ShortCodeError::Unsupported)?;
     let mut offset = 2;
     let mut expiry = [0_u8; 8];
     expiry.copy_from_slice(&plaintext[offset..offset + 8]);
@@ -814,8 +819,7 @@ fn open(
         return Err(ShortCodeError::Unreadable);
     }
     let after_label = &rest[label_len..];
-    let (ext, ticket) =
-        ShortTicketExt::decode(after_label).map_err(|_| ShortCodeError::Unreadable)?;
+    let (ext, ticket) = ShortTicketExt::decode(after_label).map_err(|_| ext_error(after_label))?;
     if ticket.is_empty() {
         return Err(ShortCodeError::Unreadable);
     }
@@ -892,6 +896,8 @@ fn aad(form: CodeForm, total: u8) -> Vec<u8> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShortCodeError {
+    #[error("the code was made by a newer version of the app")]
+    Unsupported,
     #[error("the code is neither 10 characters of the code alphabet nor a lookup code")]
     Malformed,
     #[error("the ticket is too large for a short code")]
@@ -906,6 +912,16 @@ pub enum ShortCodeError {
     EntropyUnavailable,
     #[error("the code's binding could not be computed")]
     BindingUnavailable,
+}
+
+/// Why a ticket's extension region does not read: a critical field this build does not know is a
+/// newer publisher's, [`ShortCodeError::Unsupported`]; anything else is unreadable.
+fn ext_error(bytes: &[u8]) -> ShortCodeError {
+    use hub_core::codec::ExtensionRegion as _;
+    match postcard::take_from_bytes::<ShortTicketExt>(bytes) {
+        Ok((region, _)) if region.unknown_critical().is_some() => ShortCodeError::Unsupported,
+        _ => ShortCodeError::Unreadable,
+    }
 }
 
 #[cfg(test)]
