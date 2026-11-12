@@ -3571,8 +3571,8 @@ fn authorize_governance(
             operation,
             ScopedRejectReason::ChannelArchivePermissionDenied,
         ),
-        DecodedRoomScopedControlAction::SpaceUpdated(_) => {
-            authorize_space_updated(state, operation)
+        DecodedRoomScopedControlAction::SpaceUpdated(action) => {
+            authorize_space_updated(state, operation, &action)
         }
         DecodedRoomScopedControlAction::SpaceArchived(_) => {
             authorize_space_archived(state, operation)
@@ -4872,7 +4872,18 @@ fn authorize_content_pruned(
 fn authorize_space_updated(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
+    action: &hub_core::room_scoped_control::RoomSpaceUpdatedAction,
 ) -> ScopedAuthorization {
+    // Shape lets an empty name through: it unnames a group. A Space keeps one.
+    let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
+    if !group
+        && action
+            .name
+            .as_ref()
+            .is_some_and(|name| name.as_str().is_empty())
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    }
     require_info(
         state,
         operation,
