@@ -298,6 +298,27 @@ fn an_ignored_accounts_new_request_stays_silent_for_7_days() {
     assert!(result.pending_inbound());
 }
 
+/// F1 (US-05): the stock "send again" withdraws the ignored request and makes a new one. The
+/// withdrawal closes the ignored request, but the ignore still holds: the new request made
+/// within 7 days stays silent.
+#[test]
+fn withdraw_and_send_again_during_the_hold_stays_silent() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(peer, local, 1);
+    let ignore = ignore(local, peer, &first, 2);
+    let withdrawal = withdrawn(peer, local, &first, 3);
+    let again = requested_at(peer, local, 4, 2 + IGNORE_COOLDOWN_MS - 1);
+    let pair = pair_with(local, peer, &[&first, &withdrawal, &again]);
+
+    let result = project(&pair, policies(local, peer, &[&ignore], &pair));
+    assert!(!result.pending_inbound());
+    assert_ne!(
+        result.contact().map(|contact| contact.state),
+        Some(ContactState::PENDING)
+    );
+}
+
 fn pair_with(
     local: AccountId,
     peer: AccountId,
@@ -745,7 +766,7 @@ fn pair(
 }
 
 use crate::relationship_test_support::{
-    accepted, account, direction, event_id, request_id, requested, requested_at,
+    accepted, account, direction, event_id, request_id, requested, requested_at, withdrawn,
 };
 
 #[test]
