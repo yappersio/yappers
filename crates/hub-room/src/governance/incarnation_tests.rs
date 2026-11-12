@@ -451,3 +451,42 @@ fn mutual_kicks_through_a_concurrent_rejoin_settle_alike_in_every_order() {
     assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
     assert_eq!(evaluator.membership(THIRD), None);
 }
+
+/// Adversarial review 2026-11-12, G5: the founder hands the Space to THIRD,
+/// THIRD kicks MEMBER, and MEMBER joins again through an invite from before
+/// the kick, having seen it: a stale join. The founder, no longer owner,
+/// then signs a transfer to MEMBER under that join from a chain that had
+/// not seen the kick. The transfer has no effect, and it shields nothing:
+/// only the effective transfer of an ownership record keeps a join from a
+/// denial it had not seen. The join stays stale, in every order.
+#[test]
+fn an_ex_owners_transfer_does_not_revive_a_stale_join() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9803, member_bits());
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let old_invite = story.invite(0, MEMBER, vec![member]);
+    let invite_third = story.invite(0, THIRD, vec![old_invite]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+    let handover = story.transfer(0, THIRD, third, vec![third]);
+    let kick = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![handover],
+    );
+    let stale = story.accept(3, old_invite, vec![old_invite, kick]);
+    let late = story.transfer(1, MEMBER, stale, vec![handover]);
+    let evaluator = assert_order_independent(&story, 9803);
+    assert_eq!(verdict(&evaluator, handover), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert!(!verdict(&evaluator, late).is_effective());
+    assert_eq!(
+        verdict(&evaluator, stale),
+        no_effect(ScopedRejectReason::StaleInviteAfterDenial)
+    );
+    assert_eq!(evaluator.owner(), Some(THIRD));
+    assert_eq!(evaluator.membership(MEMBER), None);
+}

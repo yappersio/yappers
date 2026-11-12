@@ -3710,7 +3710,14 @@ impl<'a> Ctx<'a> {
     /// the ownership that had not seen the denial. Such a denial meets the
     /// transfer's new owner instead (see [`Ctx::owner_facing`]), so it never
     /// voids the incarnation the handover rests on -- the two judged apart
-    /// would let either keep the other alive. It reads no verdict.
+    /// would let either keep the other alive.
+    ///
+    /// Only a transfer of the latest link of the ownership chain it had seen
+    /// counts (adversarial review 2026-11-12, G5): the ownership record it
+    /// hands over has effect, and no transfer of that record it had seen
+    /// does. So an ex-owner's transfer of an ownership a transfer it had seen
+    /// already took shields nothing. It reads no verdict of a transfer to
+    /// this join, nor of one racing it, so no cycle forms through it.
     fn handover_shields(&self, node: NodeId, account: AccountId, denial: NodeId) -> bool {
         let node_id = self.record(node).id();
         self.subject(OWNER).iter().any(|transfer| {
@@ -3721,7 +3728,28 @@ impl<'a> Ctx<'a> {
                         && handover.new_owner_membership_operation_id == node_id
             ) && self.claims_ownership(*transfer)
                 && !self.frontier_contains(*transfer, denial)
+                && self.hands_over_latest_seen(*transfer)
         })
+    }
+
+    /// Whether the ownership record `transfer` hands over has effect and no
+    /// other transfer of it that `transfer` had seen does (see
+    /// [`Ctx::handover_shields`]).
+    fn hands_over_latest_seen(&self, transfer: NodeId) -> bool {
+        let Some(ownership) = self
+            .record(transfer)
+            .header
+            .authority
+            .as_slice()
+            .first()
+            .and_then(|first| self.lookup(*first))
+        else {
+            return false;
+        };
+        self.verdict(ownership).is_effective()
+            && !self.transfers_from(ownership).into_iter().any(|other| {
+                self.dominates(transfer, OWNER, other) && self.verdict(other).is_effective()
+            })
     }
 
     /// A record's place in the conflict order (ADR 0055 design section 3.1.4):
