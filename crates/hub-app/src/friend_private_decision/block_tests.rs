@@ -1725,6 +1725,29 @@ async fn a_friend_request_waits_for_another_publication_in_flight() {
     );
 }
 
+/// #181: Carol's acceptance is still being published on Alice's device when a delivery to Bob,
+/// an older friend, checks that Bob is still one. The check waits for that publication and
+/// reads the view again, instead of failing the delivery with `PublicationInFlight` (three
+/// retries of a restored device once failed at once on it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_s_contact_check_waits_for_a_publication_in_flight() {
+    let Friends { alice, bob } = friends().await;
+    let carol = local_account(CAROL_WORDS, "settle-delivery-carol", 85).await;
+    let packet = hold_peer_acceptance(&alice, &carol);
+    let finisher = finish_while_waiting(&alice, packet);
+
+    assert!(
+        crate::delivery_retry::contact_is_accepted(&alice.app, alice.account_id, bob.account_id)
+            .expect("the check waits for the publication instead of failing")
+    );
+
+    assert_waited(&finisher);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
 /// Carol's request waits on Alice's device while Bob's acceptance of Alice's own request is
 /// still being published there; returns Carol's request and who finishes that publication.
 fn pending_request_while_an_acceptance_is_in_flight(
