@@ -16,7 +16,7 @@ use super::DeviceAuthorizedPayload;
 use crate::{
     codec::{
         CanonicalShapeError, CanonicalWireError, OpaqueExtensions, canonical_body, child_error,
-        decode_canonical_body, encode_canonical_body,
+        decode_canonical_body, encode_canonical_body_preserving_unknown,
     },
     domains::IdentifierDomain,
     governance::{
@@ -79,10 +79,52 @@ pub struct GovernanceEnvelope {
     pub signature: Ed25519Signature,
 }
 
+/// What this build can do with a governance operation (the even/odd rule of
+/// [`crate::codec`], applied to action codes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GovernanceSemantics {
+    /// A kind, schema and signer this build reads.
+    Known,
+    /// An unknown even kind, or an even kind at an unknown schema, with a known signer: its
+    /// signature is checked by the signer it names and it is accepted as a link that changes no
+    /// device state.
+    Ignorable,
+    /// An unknown odd kind or schema, a critical payload field this build does not know, or an
+    /// unknown signer: this account needs a newer app. The operation is never accepted.
+    NeedsNewerApp,
+}
+
 impl GovernanceOpIdBody {
+    /// Whether this build reads the action's kind and schema; the payload is not consulted.
+    #[must_use]
+    pub fn action_semantics(&self) -> GovernanceSemantics {
+        let supported = match self.action_kind {
+            GovernanceActionKind::AUTHORIZE => matches!(self.action_schema_version, 1 | 2),
+            GovernanceActionKind::REVOKE_WITH_LANES | GovernanceActionKind::DEVICE_ACTIVATED => {
+                self.action_schema_version == 1
+            }
+            _ => false,
+        };
+        if supported {
+            GovernanceSemantics::Known
+        } else if self.action_kind.code().is_multiple_of(2) {
+            GovernanceSemantics::Ignorable
+        } else {
+            GovernanceSemantics::NeedsNewerApp
+        }
+    }
+
+    /// Whether this is `kind` at a schema this build reads. An even kind at an unknown schema
+    /// is ignorable, never the known action.
+    #[must_use]
+    pub fn is_known_action(&self, kind: GovernanceActionKind) -> bool {
+        self.action_kind == kind && self.action_semantics() == GovernanceSemantics::Known
+    }
+
     /// Preserves existing ancestry/schema rules while validating current action bytes.
     ///
-    /// Unknown action semantics propagate as Unknown; no signature is verified here.
+    /// An ignorable action's payload is opaque and passes; a critical unknown reports Unknown.
+    /// No signature is verified here.
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if !require_nonzero(self.account_id.as_bytes()) {
             return Err(CanonicalShapeError::new("zero governance account"));
@@ -101,16 +143,12 @@ impl GovernanceOpIdBody {
         {
             return Err(CanonicalShapeError::new("invalid governance height"));
         }
-        if !self.action_kind.is_known() {
-            return Err(CanonicalShapeError::unknown(self.action_kind.code()));
-        }
-        if self.action_schema_version != 1
-            && !(self.action_kind.code() == GovernanceActionKind::AUTHORIZE.code()
-                && self.action_schema_version == 2)
-        {
-            return Err(CanonicalShapeError::new(
-                "unsupported governance action schema",
-            ));
+        match self.action_semantics() {
+            GovernanceSemantics::Known => {}
+            GovernanceSemantics::Ignorable => return Ok(()),
+            GovernanceSemantics::NeedsNewerApp => {
+                return Err(CanonicalShapeError::unknown(self.action_kind.code()));
+            }
         }
         let payload = self.action_payload.as_slice();
         match self.action_kind {
@@ -137,26 +175,40 @@ impl GovernanceOpIdBody {
 }
 
 impl GovernanceUnsigned {
-    /// Validates current payload shape and recomputes the exact operation identity.
+    /// Validates current payload shape and recomputes the exact operation identity. The identity
+    /// is checked even when the action is unknown, so a carrier can pass the bytes through.
     pub fn validate_integrity(&self) -> Result<(), CanonicalShapeError> {
-        self.id_body.validate_shape()?;
+        let shape = self.id_body.validate_shape();
+        if shape.is_err_and(|error| error.unknown_part().is_none()) {
+            return shape;
+        }
         let derived = derive_governance_op_id(&self.id_body).map_err(child_error)?;
         if derived != self.governance_op_id {
             return Err(CanonicalShapeError::new("governance identifier mismatch"));
         }
-        Ok(())
+        shape
     }
 }
 
 impl GovernanceEnvelope {
     /// Checks operation integrity and the existing root-versus-device action rule.
     ///
-    /// A matching signature and accepted governance ancestry are still required.
+    /// A known action keeps its signer rule; an ignorable one may name either known signer. An
+    /// unknown signer reports Unknown with its code. A matching signature and accepted governance
+    /// ancestry are still required.
     pub fn validate_integrity(&self) -> Result<(), CanonicalShapeError> {
-        self.unsigned.validate_integrity()?;
-        if matches!(self.signer, GovernanceSigner::Device { .. })
-            != (self.unsigned.id_body.action_kind.code()
-                == GovernanceActionKind::DEVICE_ACTIVATED.code())
+        let unsigned = self.unsigned.validate_integrity();
+        if unsigned.is_err_and(|error| error.unknown_part().is_none()) {
+            return unsigned;
+        }
+        if let GovernanceSigner::Unknown { code, .. } = self.signer {
+            return Err(CanonicalShapeError::unknown(code));
+        }
+        unsigned?;
+        let body = &self.unsigned.id_body;
+        if body.action_semantics() == GovernanceSemantics::Known
+            && matches!(self.signer, GovernanceSigner::Device { .. })
+                != body.is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
         {
             return Err(CanonicalShapeError::new(
                 "governance signer/action mismatch",
@@ -164,13 +216,23 @@ impl GovernanceEnvelope {
         }
         Ok(())
     }
+
+    /// What this build can do with the operation. Its shape must already be valid.
+    #[must_use]
+    pub fn semantics(&self) -> GovernanceSemantics {
+        match self.validate_integrity() {
+            Err(error) if error.unknown_part().is_some() => GovernanceSemantics::NeedsNewerApp,
+            _ => self.unsigned.id_body.action_semantics(),
+        }
+    }
 }
 
 /// Hashes the exact current canonical operation body using the existing domain.
 pub fn derive_governance_op_id(
     body: &GovernanceOpIdBody,
 ) -> Result<GovernanceOpId, CanonicalWireError> {
-    let bytes = encode_canonical_body(body)?;
+    // An unknown action keeps a checkable identity, so a carrier can pass it through.
+    let bytes = encode_canonical_body_preserving_unknown(body)?;
     Ok(GovernanceOpId::from_bytes(blake3::derive_key(
         IdentifierDomain::GovernanceOperation.as_str(),
         &bytes,

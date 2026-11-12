@@ -236,8 +236,10 @@ fn append_restore_activation(
     if !matches!(
         activation.signer,
         hub_core::governance::GovernanceSigner::Device { .. }
-    ) || activation.unsigned.id_body.action_kind
-        != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
+    ) || !activation
+        .unsigned
+        .id_body
+        .is_known_action(hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED)
         || activation.unsigned.id_body.account_id != authorization.unsigned.id_body.account_id
         || activated.account_id != authorization.unsigned.id_body.account_id
         || activated.device_id != authorized.device_id

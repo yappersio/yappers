@@ -34,8 +34,10 @@ pub(super) fn retain(
     witness: &ValidatedMailboxAuthority,
 ) -> MailboxResult<()> {
     if account != peer
-        || operation.unsigned.id_body.action_kind
-            != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
+        || !operation
+            .unsigned
+            .id_body
+            .is_known_action(hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED)
     {
         return Ok(());
     }

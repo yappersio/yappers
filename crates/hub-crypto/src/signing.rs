@@ -149,7 +149,10 @@ pub(crate) fn sign_root_governance(
     signing_key: &SigningSecret,
     unsigned: GovernanceUnsigned,
 ) -> Result<GovernanceEnvelope, CryptoError> {
-    if unsigned.id_body.action_kind == hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED {
+    if unsigned
+        .id_body
+        .is_known_action(hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED)
+    {
         return Err(CryptoError::InvalidProtocolBody);
     }
     unsigned

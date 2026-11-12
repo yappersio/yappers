@@ -142,7 +142,11 @@ fn load(
         .operations()
         .iter()
         .find(|operation| {
-            if operation.unsigned.id_body.action_kind != GovernanceActionKind::DEVICE_ACTIVATED {
+            if !operation
+                .unsigned
+                .id_body
+                .is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
+            {
                 return false;
             }
             hub_core::codec::decode_canonical_body::<DeviceActivatedPayload>(
