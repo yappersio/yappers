@@ -32,6 +32,7 @@ import { WorkspaceSourceInspector } from "./sources/WorkspaceSourceTools";
 import { useWorkspaceOnScreen } from "./sources/WorkspaceSourceContent";
 import { useWorkspaceGestures } from "./input/useWorkspaceGestures";
 import { useActiveCallOwner } from "../calls/useCallMedia";
+import { heldCallOwner } from "../calls/activeCallOwner";
 import { WorkspaceCallPanel } from "./view/WorkspaceCallPanel";
 import {
   hideCanvasCallPanel,
@@ -59,8 +60,8 @@ export function WorkspaceRoute(props: Props) {
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
   const hasWindows = Object.keys(workspace.windows).length > 0;
-  // One call at a time: the panel follows `activeCallOwner` and is not part of the saved layout.
-  const callOwner = useActiveCallOwner();
+  // One call at a time: the panel follows the held call owner and is not part of the saved layout.
+  const callOwner = heldCallOwner(useActiveCallOwner());
   const callKey = callOwner === null ? null
     : callOwner.kind === "dm" ? `dm:${callOwner.call.callId}` : `voice:${callOwner.channel.joinId}`;
   const callPanel = useCanvasCallPanel();

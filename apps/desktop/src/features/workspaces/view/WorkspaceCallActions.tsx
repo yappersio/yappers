@@ -14,6 +14,7 @@ import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { CameraIconButton } from "../../calls/CameraViews";
 import { useCamera } from "../../calls/cameraHooks";
 import { useActiveCallOwner } from "../../calls/useCallMedia";
+import { heldCallOwner } from "../../calls/activeCallOwner";
 import { useGroups } from "../../groups/groupData";
 import { useGroupsCopy } from "../../groups/groupsCopy";
 import { joinGroupConversationCall } from "../../groups/groupVoice";
@@ -46,7 +47,8 @@ function DmCallActions({ peerId }: { peerId: string }) {
   const name = usePeerName(peerId);
   const camera = useCamera();
   const owner = useActiveCallOwner();
-  const inCall = owner?.kind === "dm" && owner.call.peerAccountId === peerId;
+  const held = heldCallOwner(owner);
+  const inCall = held?.kind === "dm" && held.call.peerAccountId === peerId;
   return <>
     {inCall && <ShowCallButton />}
     <DmCallButton peerAccountId={peerId} name={name} video={false} />
