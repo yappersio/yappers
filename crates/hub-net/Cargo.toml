@@ -48,3 +48,8 @@ iroh = { workspace = true, features = ["test-utils"] }
 postcard.workspace = true
 tempfile = "=3.20.0"
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+
+# Shortens the blob stream limits through `BlobProtocol::with_stream_limits`.
+[[test]]
+name = "blob_stream_limits"
+required-features = ["test-support"]
