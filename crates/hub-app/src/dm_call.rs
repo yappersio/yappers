@@ -47,6 +47,7 @@
 
 #[cfg(test)]
 mod authority_tests;
+mod cooldown;
 mod link;
 #[cfg(test)]
 mod memory;
@@ -54,7 +55,7 @@ mod memory;
 mod tests;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
@@ -75,6 +76,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use cooldown::{RingCooldowns, RingEnd};
 use link::{LinkCommand, LinkEvent, LinkId, RingSession};
 
 use crate::{
@@ -180,6 +182,9 @@ pub enum DmCallOutcome {
     NoAnswer,
     /// A callee device declined.
     Declined,
+    /// Outgoing (US-04): the callee declined or missed this caller's recent
+    /// rings and refused this one before it rang: "declined, try later".
+    DeclinedTryLater,
     /// Outgoing: every device that could be reached was in a call.
     /// Incoming: the ring arrived while this device held or rang for a call.
     Busy,
@@ -227,6 +232,10 @@ pub enum DmCallError {
     UnknownCall,
     #[error("the DM call state is unavailable")]
     Unavailable,
+    /// US-04: the peer declined or missed this device's recent calls; it
+    /// is not dialed until that cooldown passes.
+    #[error("the peer declined recent calls; try later")]
+    DeclinedTryLater,
 }
 
 /// Where rings go: the account network, or (tests) an in-memory one.
@@ -413,6 +422,10 @@ struct DmCallState {
     attachments: u64,
     call: Option<ActiveCall>,
     sink: Option<RecordSink>,
+    /// US-04: callers this device refuses to ring for a while.
+    incoming_cooldowns: RingCooldowns,
+    /// US-04: callees this device does not dial for a while.
+    outgoing_cooldowns: RingCooldowns,
 }
 
 type RecordSink = Arc<dyn Fn(DmCallRecord) + Send + Sync>;
@@ -472,6 +485,45 @@ impl DmCallRuntime {
             state.call = None;
             self.publish(&state);
         }
+    }
+
+    /// US-04: books how a ring with the call's peer ended (see `cooldown.rs`).
+    fn settle_cooldown(&self, view: DmCallView, outcome: DmCallOutcome) {
+        let mut state = self.state();
+        let now = Instant::now();
+        let peer = view.peer_account_id;
+        if view.connected_at_ms.is_some() {
+            state.incoming_cooldowns.forget(peer);
+            state.outgoing_cooldowns.forget(peer);
+            return;
+        }
+        let (book, end) = match (view.direction, outcome) {
+            (DmCallDirection::Incoming, DmCallOutcome::Declined) => {
+                (&mut state.incoming_cooldowns, RingEnd::Declined)
+            }
+            (DmCallDirection::Incoming, DmCallOutcome::Missed) => {
+                (&mut state.incoming_cooldowns, RingEnd::Missed)
+            }
+            (DmCallDirection::Outgoing, DmCallOutcome::Declined) => {
+                (&mut state.outgoing_cooldowns, RingEnd::Declined)
+            }
+            (DmCallDirection::Outgoing, DmCallOutcome::NoAnswer) => {
+                (&mut state.outgoing_cooldowns, RingEnd::Missed)
+            }
+            (DmCallDirection::Outgoing, DmCallOutcome::DeclinedTryLater) => {
+                (&mut state.outgoing_cooldowns, RingEnd::TryLater)
+            }
+            _ => return,
+        };
+        book.ended(peer, end, now);
+    }
+
+    /// Tests of other rules than US-04's: forgets every ring cooldown.
+    #[cfg(test)]
+    fn forget_ring_cooldowns(&self) {
+        let mut state = self.state();
+        state.incoming_cooldowns = RingCooldowns::default();
+        state.outgoing_cooldowns = RingCooldowns::default();
     }
 
     /// Hands a call that never ran to the sink.
@@ -668,6 +720,15 @@ impl DmCallUseCases {
         if peer_account_id == transport.account_id() {
             return Err(DmCallError::NotAContact);
         }
+        if self
+            .runtime()
+            .state()
+            .outgoing_cooldowns
+            .ring(peer_account_id, Instant::now())
+            .is_some()
+        {
+            return Err(DmCallError::DeclinedTryLater);
+        }
         let targets = transport.targets(&self.app, peer_account_id)?;
         let call_id = fresh_call_id()?;
         let view = DmCallView {
@@ -697,6 +758,9 @@ impl DmCallUseCases {
                 holds_slot: true,
                 commands,
             });
+            // Calling the peer is wanting to hear from it: its rings here
+            // are welcome again.
+            state.incoming_cooldowns.forget(peer_account_id);
             self.runtime().publish(&state);
         }
         let call = Call::new(
@@ -908,6 +972,17 @@ fn incoming_ring(
             drop(session);
             return;
         }
+        // US-04: a caller still cooling down is refused before anything
+        // rings or notifies here, and without a record.
+        if state
+            .incoming_cooldowns
+            .ring(peer_account_id, Instant::now())
+            .is_some()
+        {
+            drop(state);
+            link::answer(session, CallSignal::Decline);
+            return;
+        }
         // Busy only for a DM call this device holds or rings for: a Space voice channel it is in
         // does not answer the ring busy (accepting it leaves the channel first).
         // Crossed calls from the same two people keep the smaller initiator.
@@ -937,7 +1012,7 @@ fn incoming_ring(
         }
     };
     let Some(receiver) = receiver else {
-        link::answer_busy(session);
+        link::answer(session, CallSignal::Busy);
         runtime.record(DmCallRecord {
             owner,
             end_reason: None,
@@ -981,6 +1056,10 @@ struct Call {
     rang: bool,
     busy: bool,
     peer_lacks_protocol: bool,
+    /// Outgoing: the links that sent `RINGING`; a `DECLINE` from any other
+    /// is a callee device cooling down (US-04), which sets `cooling`.
+    ringing_links: BTreeSet<LinkId>,
+    cooling: bool,
     authority: Option<(AccountId, Arc<DeviceKeyBundle>)>,
     invalidations: broadcast::Receiver<StateInvalidation>,
     invalidations_open: bool,
@@ -1017,6 +1096,8 @@ impl Call {
             rang: false,
             busy: false,
             peer_lacks_protocol: false,
+            ringing_links: BTreeSet::new(),
+            cooling: false,
             authority,
             invalidations,
             invalidations_open: true,
@@ -1260,6 +1341,9 @@ impl Call {
                 if self.rang {
                     break DmCallOutcome::NoAnswer;
                 }
+                if self.cooling {
+                    break DmCallOutcome::DeclinedTryLater;
+                }
                 if self.peer_lacks_protocol {
                     self.end_reason
                         .get_or_insert(DmCallEndReason::PeerNeedsUpdate);
@@ -1313,6 +1397,8 @@ impl Call {
                     self.signal_all(CallSignal::Cancel);
                     break if self.rang {
                         DmCallOutcome::NoAnswer
+                    } else if self.cooling {
+                        DmCallOutcome::DeclinedTryLater
                     } else {
                         DmCallOutcome::Unavailable
                     };
@@ -1349,6 +1435,7 @@ impl Call {
         }
         match event {
             LinkEvent::Signal(CallSignal::Ringing) => {
+                self.ringing_links.insert(link);
                 self.rang = true;
                 self.update(|view| view.peer_ringing = true);
                 None
@@ -1358,6 +1445,14 @@ impl Call {
                 self.signal_all(CallSignal::AnsweredElsewhere);
                 self.links.insert(link, winner);
                 self.start_media(link, LinkCommand::Connect).err()
+            }
+            // US-04: refused before it rang, the callee device cools down.
+            LinkEvent::Signal(CallSignal::Decline)
+                if self.winner.is_none() && !self.ringing_links.contains(&link) =>
+            {
+                self.cooling = true;
+                self.links.remove(&link);
+                None
             }
             LinkEvent::Signal(CallSignal::Decline) if self.winner.is_none() => {
                 self.links.remove(&link);
@@ -1518,6 +1613,7 @@ impl Call {
             }),
         };
         tracing::debug!(?outcome, "dm call: ended");
+        self.app.dm_calls.settle_cooldown(self.view, outcome);
         self.app.dm_calls.end(self.view.call_id, record);
     }
 }
