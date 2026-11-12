@@ -647,8 +647,11 @@ const TRANSITIONS = {
       // "People, 1 pending request".
       await page.getByRole("link", { name: /^People(,|$)/ }).click();
       await waitForRoute(page, "/people");
+      // The route is set before the view has painted; the heading is its own stable id.
+      await page.locator("#people-heading").waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
       await page.getByRole("link", { name: /^Home(,|$)/ }).click();
       await waitForRoute(page, "/home");
+      await page.locator("#people-heading").waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
     },
   },
   // The context column's side panels (ui-panels 2026-10-24): closed and reopened from the channel
