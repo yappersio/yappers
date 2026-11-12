@@ -148,7 +148,7 @@ mod device_cleanup;
 pub use connected_peers::ConnectedPeersResponse;
 pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;
-pub(crate) use device_book::{DeviceBook, DeviceDetails};
+pub(crate) use device_book::{DeviceBook, DeviceDetails, DeviceRemoval};
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{
@@ -368,6 +368,9 @@ pub struct DesktopState {
     contact_mutation_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     device_revoke_gates: AsyncMutex<NetworkOperationTestGates>,
+    /// #180: the friendships a device removal re-syncs first, named by a test.
+    #[cfg(test)]
+    removal_resync_override: std::sync::Mutex<Option<Vec<AccountId>>>,
     #[cfg(test)]
     joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
@@ -1573,6 +1576,8 @@ impl DesktopState {
             contact_mutation_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             device_revoke_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            removal_resync_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             joiner_pairing_start_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]

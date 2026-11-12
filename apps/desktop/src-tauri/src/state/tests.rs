@@ -4504,6 +4504,7 @@ fn recovery_snapshot_serializes_frontend_contract() {
             phase: "pending",
             reason: Some("mailbox_unavailable"),
             retrying: false,
+            start_empty: true,
             binding: AccountRestoreBindingSnapshot {
                 account_id: "1".repeat(64),
                 local_device_id: "2".repeat(64),
@@ -4536,6 +4537,7 @@ fn recovery_snapshot_serializes_frontend_contract() {
     assert_eq!(value["restoreStatus"]["phase"], "pending");
     assert_eq!(value["restoreStatus"]["reason"], "mailbox_unavailable");
     assert_eq!(value["restoreStatus"]["retrying"], false);
+    assert_eq!(value["restoreStatus"]["startEmpty"], true);
     assert_eq!(
         value["restoreStatus"]["binding"]["accountId"],
         "1".repeat(64)

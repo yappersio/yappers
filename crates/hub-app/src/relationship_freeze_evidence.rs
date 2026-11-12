@@ -437,32 +437,42 @@ impl HubApp {
         Ok(resting)
     }
 
-    /// Before `removed` go: re-syncs every friendship that rests only on one of them
-    /// ([`Self::friends_resting_on_devices`]) and waits up to `wait` for the friends' re-sync
-    /// acceptances, which anchor them on this device. Only a device restored from the recovery
-    /// words waits. Returns the friends still resting on a removed device when the wait ends.
-    pub async fn resync_friends_before_removal(
+    /// The friendships to re-sync before `removed` go ([`Self::friends_resting_on_devices`]).
+    /// Only a device restored from the recovery words can lack lanes its friends hold: a
+    /// paired sibling synced them all, and the removal's own cutoffs reach the friends.
+    pub fn friends_to_resync_before_removal(
         &self,
         local: AccountId,
         removed: &[(DeviceId, u32)],
-        wait: Duration,
     ) -> Vec<AccountId> {
-        let resting = || {
-            crate::run_store_work(|| self.friends_resting_on_devices(local, removed))
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "devices: friendships unreadable before removal");
-                    Vec::new()
-                })
-        };
-        // Only a device restored from the recovery words can lack lanes its friends hold: a
-        // paired sibling synced them all, and the removal's own cutoffs reach the friends.
         let restored = self
             .store()
             .local_identity()
             .ok()
             .flatten()
             .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Restored);
-        let mut waiting = if restored { resting() } else { Vec::new() };
+        if !restored {
+            return Vec::new();
+        }
+        self.friends_resting_on_devices(local, removed)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "devices: friendships unreadable before removal");
+                Vec::new()
+            })
+    }
+
+    /// Before `removed` go: re-syncs `waiting`, the friendships that rest only on them
+    /// ([`Self::friends_to_resync_before_removal`]), and waits up to `wait` for the friends'
+    /// re-sync acceptances, which anchor them on this device. Returns the friends still resting
+    /// on a removed device when the wait ends. #180: the embedder runs this in the background,
+    /// never while the person waits.
+    pub async fn resync_friends_before_removal(
+        &self,
+        local: AccountId,
+        removed: &[(DeviceId, u32)],
+        mut waiting: Vec<AccountId>,
+        wait: Duration,
+    ) -> Vec<AccountId> {
         if waiting.is_empty() {
             return waiting;
         }
@@ -476,7 +486,11 @@ impl HubApp {
         let deadline = tokio::time::Instant::now() + wait;
         while !waiting.is_empty() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            waiting = resting();
+            waiting = crate::run_store_work(|| self.friends_resting_on_devices(local, removed))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "devices: friendships unreadable before removal");
+                    Vec::new()
+                });
         }
         if !waiting.is_empty() {
             tracing::info!(

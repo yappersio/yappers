@@ -789,6 +789,7 @@ impl DesktopState {
             *owner = Some(RestoreOwnerSnapshot { binding });
         }
         let mut statuses = runtime.subscribe();
+        let mut start_empty = self.app.subscribe_account_restore_start_empty();
         let mut ready = None;
         let mut local_handoff = false;
         let outcome = loop {
@@ -805,9 +806,18 @@ impl DesktopState {
             }
             // A mailbox outage may follow a real verified authority install.
             // Only the App/Store capability can authorize its local handoff.
+            // #179 "Start empty": the person enters once the device is authorized on the
+            // verified history; the restore service finishes the mailbox part in the background.
+            let start_empty_ready = *start_empty.borrow_and_update()
+                && matches!(
+                    status.phase,
+                    AccountRestorePhase::Activating | AccountRestorePhase::Incomplete
+                );
             if !binding.root_reconcile
-                && status.phase == AccountRestorePhase::Incomplete
-                && status.reason == Some(hub_app::AccountRestoreReason::MailboxUnavailable)
+                && (start_empty_ready
+                    || (status.phase == AccountRestorePhase::Incomplete
+                        && status.reason
+                            == Some(hub_app::AccountRestoreReason::MailboxUnavailable)))
                 && self.app.store().local_identity().is_ok_and(|identity| {
                     identity.is_some_and(|identity| restore_identity_matches(&status, identity))
                 })
@@ -822,6 +832,7 @@ impl DesktopState {
                     if changed.is_err() || !self.restore_binding_is_current(binding) { break RecoveryDriveOutcome::Stale; }
                 }
                 changed = statuses.changed() => { if changed.is_err() { break RecoveryDriveOutcome::Fatal; } }
+                Ok(()) = start_empty.changed() => {}
             }
         };
         // Join the restoring transport before opening the normal account endpoint.
@@ -868,6 +879,20 @@ impl DesktopState {
             self.announce_restore_progress();
         }
         outcome
+    }
+
+    /// #179 "Start empty": a pending restore enters as soon as its device is authorized on a
+    /// verified history; after Ready the backup search stops holding the restore step. Every
+    /// authority check stays: without a complete verified history the restore keeps waiting.
+    pub fn start_account_restore_empty(&self) -> Result<AppSnapshot, DesktopStateError> {
+        self.require_app_unlocked()?;
+        self.app.start_account_restore_empty();
+        let revision = self.announce_restore_progress();
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        self.build_snapshot(account, revision)
     }
 
     /// Drops a staged restore that installed nothing and returns this device

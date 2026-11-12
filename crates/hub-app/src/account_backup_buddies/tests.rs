@@ -634,6 +634,7 @@ async fn an_offer_waits_for_the_holders_work_permits() {
 mod merge;
 mod removal_cutoffs;
 mod restore;
+mod start_empty;
 
 /// Recovery/pairing installs signed own-account authority before any account-data restore.
 pub(super) fn fresh_sibling(owner: &HubApp) -> (Arc<HubApp>, tempfile::TempDir) {

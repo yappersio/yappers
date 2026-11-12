@@ -851,6 +851,18 @@ pub fn abandon_account_restore(
     })
 }
 
+/// #179 "Start empty": enter the restored account as soon as its device is authorized on a
+/// verified history, with empty local data; a device or a trusted friend's copy syncs in later.
+#[tauri::command]
+pub fn start_account_restore_empty(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let snapshot = state.start_account_restore_empty()?;
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
+}
+
 #[tauri::command]
 pub async fn enable_device_admin(
     words: String,
@@ -1648,7 +1660,9 @@ pub struct DeviceTargetInput {
     device_generation: u32,
 }
 
-/// #34: "Remove selected" in the restore step: one root unlock for all of them.
+/// #34: "Remove selected" in the restore step: one root unlock for all of them. #180: returns
+/// once the signed removals are durable here (or, when friends must re-sync first, at once with
+/// them pending); the network part runs in the background and the device list shows it.
 #[tauri::command]
 pub async fn remove_devices(
     devices: Vec<DeviceTargetInput>,
@@ -1661,8 +1675,14 @@ pub async fn remove_devices(
         .collect();
     let result = state.remove_devices(targets).await;
     match result {
-        Ok(response) => {
+        Ok((response, follow_up)) => {
             emit_revision(&app, response.revision());
+            let background = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = background.state::<DesktopState>();
+                let revision = state.finish_device_removal(follow_up).await;
+                emit_revision(&background, revision);
+            });
             Ok(response)
         }
         Err(error) => {
