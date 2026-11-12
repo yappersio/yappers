@@ -355,6 +355,10 @@ pub struct DesktopState {
     network_generation: tokio::sync::broadcast::Sender<u64>,
     network_start_retry: tokio::sync::watch::Sender<Option<u64>>,
     friend_invite: Mutex<Option<String>>,
+    /// Report B: the latest friend code preview, which a request by that
+    /// code reuses (see `state/short_codes.rs`).
+    friend_code_previews:
+        Mutex<short_codes::FriendCodePreviews<(hub_core::friend_invite::FriendInvite, u8)>>,
     #[cfg(test)]
     friend_invite_publication_gates: AsyncMutex<FriendInvitePublicationTestGates>,
     #[cfg(test)]
@@ -782,8 +786,19 @@ pub enum DesktopStateError {
     CodeTargetChanged,
     /// Plan slice FF1: this device shares as many Space codes as it may.
     SpaceCodesFull,
-    /// Plan slice FF1: the Space member shares no usable friend code.
+    /// Plan slice FF1: what the Space member's device handed out is no
+    /// usable friend invite.
     MemberFriendCodeUnavailable,
+    /// Report B: no session reached the Space member in time; it is most
+    /// likely offline.
+    MemberUnreachable,
+    /// Report B: the Space member's device did not answer in time.
+    MemberInviteTimedOut,
+    /// Report B: the Space member takes no friend requests from Space
+    /// members.
+    MemberRefusesFriendRequests,
+    /// Report B: an ask of the same member is still pending.
+    MemberInviteBusy,
     /// Backlog item 7h: a newcomer on probation in the Space sends no friend
     /// request from it to a member who is no friend.
     FriendRequestOnProbation,
@@ -1558,6 +1573,7 @@ impl DesktopState {
             network_generation,
             network_start_retry: tokio::sync::watch::channel(None).0,
             friend_invite: Mutex::new(None),
+            friend_code_previews: Mutex::new(short_codes::FriendCodePreviews::default()),
             #[cfg(test)]
             friend_invite_publication_gates: AsyncMutex::new(
                 FriendInvitePublicationTestGates::default(),

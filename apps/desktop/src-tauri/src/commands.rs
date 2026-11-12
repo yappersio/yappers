@@ -182,6 +182,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::CodeTargetChanged => "code_target_changed",
             DesktopStateError::SpaceCodesFull => "space_codes_full",
             DesktopStateError::MemberFriendCodeUnavailable => "member_friend_code_unavailable",
+            DesktopStateError::MemberUnreachable => "member_unreachable",
+            DesktopStateError::MemberInviteTimedOut => "member_invite_timeout",
+            DesktopStateError::MemberRefusesFriendRequests => "member_friend_requests_refused",
+            DesktopStateError::MemberInviteBusy => "member_invite_busy",
             DesktopStateError::FriendRequestOnProbation => "friend_request_on_probation",
             DesktopStateError::FriendRequestSettingUnavailable => {
                 "friend_request_setting_unavailable"
