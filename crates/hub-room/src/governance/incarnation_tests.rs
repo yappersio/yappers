@@ -378,3 +378,76 @@ fn a_lagging_moderator_cannot_deny_or_purge_a_concurrent_admin() {
     assert_eq!(evaluator.membership(MEMBER), Some(member));
     assert!(state.is_member(MEMBER));
 }
+
+/// The story of adversarial review 2026-11-12, G3: THIRD (X) joins and holds
+/// `kick` through a role; MEMBER (M) joins, leaves and rejoins, having seen
+/// its leave, and gets `kick` under its rejoin -- an Admin appointment when
+/// `admin`, else the same role. X kicks M's first incarnation from a chain
+/// that had seen neither the leave nor the rejoin, and M kicks X without
+/// having seen X's kick. Returns the story, M's rejoin, X's kick and M's.
+fn mutual_kicks(cast: &[Author], seed: u64, admin: bool) -> (Story<'_>, [RoomOperationId; 3]) {
+    let bits = member_bits().difference(RoomPermissions::KICK);
+    let mut story = Story::new(cast, seed, bits);
+    let genesis = story.genesis;
+    let invite_third = story.invite(0, THIRD, vec![genesis]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+    let role = story.define_role(0, RoomPermissions::KICK, vec![third]);
+    let assignment = story.assign(0, role, THIRD, third, vec![role]);
+    let invite_member = story.invite(0, MEMBER, vec![assignment]);
+    let first = story.accept(2, invite_member, vec![invite_member]);
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(first),
+        vec![first],
+    );
+    let invite_again = story.invite(0, MEMBER, vec![left]);
+    let rejoin = story.accept(3, invite_again, vec![invite_again]);
+    let grant = if admin {
+        story.appoint(0, MEMBER, rejoin, vec![rejoin])
+    } else {
+        story.assign(0, role, MEMBER, rejoin, vec![rejoin])
+    };
+    let kick = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(first),
+        vec![assignment, first],
+    );
+    let counter = story.deny(
+        3,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![grant],
+    );
+    (story, [rejoin, kick, counter])
+}
+
+/// Adversarial review 2026-11-12, G3: X's kick takes M's rejoin, concurrent
+/// with it, and M's kick takes X's incarnation, so each cuts the other and
+/// the two form one component, ranked by what their authority proves --
+/// whichever arrives last. Two role holders' kicks are both void (erratum
+/// E5); an Admin's stands against a role holder's, which a racing Admin
+/// appointment voids besides (G1).
+#[test]
+fn mutual_kicks_through_a_concurrent_rejoin_settle_alike_in_every_order() {
+    let cast = cast();
+    let (story, [_, kick, counter]) = mutual_kicks(&cast, 9802, false);
+    let evaluator = assert_order_independent(&story, 9802);
+    assert_late_arrivals_settle_alike(&story, &[kick, counter]);
+    assert_eq!(evaluator.cut_component_size(kick), 2);
+    assert!(!verdict(&evaluator, kick).is_effective());
+    assert!(!verdict(&evaluator, counter).is_effective());
+    assert!(evaluator.membership(THIRD).is_some());
+
+    let (story, [rejoin, kick, counter]) = mutual_kicks(&cast, 9803, true);
+    let evaluator = assert_order_independent(&story, 9803);
+    assert_late_arrivals_settle_alike(&story, &[kick, counter]);
+    assert_eq!(verdict(&evaluator, counter), GovernanceVerdict::Effective);
+    assert!(!verdict(&evaluator, kick).is_effective());
+    assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
+    assert_eq!(evaluator.membership(THIRD), None);
+}

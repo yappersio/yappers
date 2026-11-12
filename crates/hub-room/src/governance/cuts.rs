@@ -16,6 +16,7 @@ use hub_core::{
 use super::{
     GovernanceVerdict,
     graph::{Graph, NodeId},
+    subject::{SubjectId, dominates},
 };
 use crate::ScopedRejectReason;
 
@@ -523,19 +524,19 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
     };
     match &graph.nodes[taker].action {
         // A kick or leave takes the incarnation it names and every other one
-        // its frontier holds (deep audit 2026-11-12, H1), as `Ctx::takers`
-        // reads it.
+        // not founded after it -- one its frontier holds (deep audit
+        // 2026-11-12, H1) or a concurrent one (`Ctx::concurrent_join`) -- as
+        // `Ctx::takers` reads it. So two denials cutting each other's authors
+        // through a concurrent incarnation form a component and are ranked,
+        // whichever arrives last (adversarial review 2026-11-12, G3).
         Action::Denial(denial) => {
             let subject = denial.subject_account_id;
-            let held = |incarnation: NodeId| {
-                graph.nodes[taker]
-                    .frontier
-                    .as_ref()
-                    .is_some_and(|frontier| graph.contains(frontier, incarnation))
+            let taken = |incarnation: NodeId| {
+                !dominates(graph, incarnation, SubjectId::Member(subject), taker)
             };
             subject == body.author_account_id
                 && denial.grant_operation_id.is_none_or(|membership| {
-                    stands_on(subject, membership) || incarnation_of(subject).is_some_and(held)
+                    stands_on(subject, membership) || incarnation_of(subject).is_some_and(taken)
                 })
         }
         Action::RoleUnassigned(unassignment) => {
