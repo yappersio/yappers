@@ -124,6 +124,8 @@ export interface InviteFlowDeps {
   now(): number;
   /** A run ended while the dialog was closed. */
   notify(summary: InviteSummary): void;
+  /** A single row's send failed while the dialog was closed. */
+  notifyPersonFailure?(name: string, errorCode: string): void;
 }
 
 export interface InviteFlow {
@@ -408,6 +410,12 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
     patchRow(accountId, {
       status: { kind: "failed", errorCode, retryable: !FINAL_CODES.has(errorCode) },
     });
+    // A row's own send has no picker left to show its failure when the dialog is closed; the
+    // summary path covers a run, this covers the one person who was invited from their row.
+    if (attached === 0 && read().phase === "compose") {
+      const person = rowOf(accountId)?.person;
+      if (person !== undefined) deps.notifyPersonFailure?.(person.name, errorCode);
+    }
     settled();
   }
 

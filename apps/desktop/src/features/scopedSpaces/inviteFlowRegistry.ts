@@ -100,6 +100,13 @@ export function inviteFlowFor(accountId: string, spaceId: string): InviteFlow {
         description: words.summary(summary),
       });
     },
+    notifyPersonFailure(name, errorCode) {
+      toast.show({
+        tone: "warning",
+        title: words.toastTitle(1),
+        description: `${name}: ${words.sending.failure(errorCode)}`,
+      });
+    },
   });
   flows.set(key, flow);
   return flow;

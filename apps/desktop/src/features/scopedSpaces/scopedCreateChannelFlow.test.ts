@@ -399,6 +399,20 @@ describe("attemptCreateChannel", () => {
     expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
   });
 
+  it("retries only the setting that failed", async () => {
+    slow.mockResolvedValueOnce({ ok: false, errorCode: "scoped_rejected" }).mockResolvedValueOnce({ ok: true });
+    const progress = { topic: false, slowMode: false };
+    const state = filled({ createdChannelId: CHANNEL_ID, topic: "Trip photos", slowModeSeconds: 30 });
+    const first = await attemptCreateChannel(state, SPACE_ID, enCatalog, false, progress);
+    expect(first.kind).toBe("created");
+    expect(progress).toEqual({ topic: true, slowMode: false });
+    update.mockClear(); slow.mockClear();
+    await attemptCreateChannel(state, SPACE_ID, enCatalog, false, progress);
+    expect(update).not.toHaveBeenCalled();
+    expect(slow).toHaveBeenCalledTimes(1);
+    expect(progress).toEqual({ topic: true, slowMode: true });
+  });
+
   it("sends nothing for a topic too long, and makes no channel", async () => {
     await expect(
       attemptCreateChannel(filled({ topic: "x".repeat(1_025) }), SPACE_ID, enCatalog, false),

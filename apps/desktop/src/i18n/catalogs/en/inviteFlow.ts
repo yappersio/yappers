@@ -42,8 +42,6 @@ export const inviteFlowMessages = {
     optionCount: (count: number) => (count === 1 ? "1 friend" : `${count} friends`),
     hint: "Each friend gets their own invite, as a message.",
     pickedCount: (count: number) => (count === 1 ? "1 person picked" : `${count} people picked`),
-    invite: (count: number) =>
-      count <= 0 ? "Invite" : count === 1 ? "Invite 1 person" : `Invite ${count} people`,
     inviteSelected: (count: number) => (count === 1 ? "Invite selected" : `Invite ${count} selected`),
     inviteOne: "Invite",
     inviteOneLabel: (name: string) => `Invite ${name}`,

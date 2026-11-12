@@ -3,7 +3,8 @@
 // and T29b). Like the rest of this feature's actions, each calls exactly one
 // bridge command and then re-runs the cached fetch its change moves, so nothing
 // here writes a row by hand and the backend's own invalidation refetches the
-// same entries again.
+// same entries again. The slow-mode setter is the thin exception: it only calls
+// the bridge and lets the channel's own invalidation refetch the list.
 //
 // A deletion whose target is already gone (`scoped_not_found`: another device
 // of the account, or the owner, got there first) is the outcome the caller

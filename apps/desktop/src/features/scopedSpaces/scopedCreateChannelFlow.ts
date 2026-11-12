@@ -200,30 +200,48 @@ function categoryChannelIds(spaceId: string, categoryId: string): string[] {
     .map((channel) => channel.channelId);
 }
 
+/** The optional-setting steps already saved in this dialog visit, so a retry sends only what is owed. */
+export interface CreateChannelProgress {
+  topic: boolean;
+  slowMode: boolean;
+}
+
 /**
  * Saves the optional settings the form carries, in the order it offers them:
  * the topic when one was typed (normalized as the wire takes it), then the
  * slow mode when one was chosen. The words for the settings that failed,
- * joined by a space, else `null`. Retrying re-sends the same values; both
- * commands are idempotent.
+ * joined by a space, else `null`. A step `progress` already records as saved is
+ * never sent again; otherwise a retry would re-send a value that already
+ * landed.
  */
 async function saveChannelSettings(
   state: CreateChannelState,
   spaceId: string,
   channelId: string,
   messages: MessageCatalog,
+  progress: CreateChannelProgress | undefined,
 ): Promise<string | null> {
   const text = messages.scopedSpaces;
   const form = messages.createForms;
   const failures: string[] = [];
   const topic = normalizeChannelTopic(state.topic);
-  if (topic.length > 0) {
-    const updated = await updateScopedChannelAction(scopedSpaceQueryStore, spaceId, channelId, { topic });
-    if (!updated.ok) failures.push(form.topicSaveFailed(text.errorMessage(updated.errorCode)));
+  if (progress?.topic !== true) {
+    if (topic.length === 0) {
+      if (progress) progress.topic = true;
+    } else {
+      const updated = await updateScopedChannelAction(scopedSpaceQueryStore, spaceId, channelId, { topic });
+      if (updated.ok) { if (progress) progress.topic = true; }
+      else failures.push(form.topicSaveFailed(text.errorMessage(updated.errorCode)));
+    }
   }
-  if (state.slowModeSeconds > 0) {
-    const paced = await setScopedSlowModeAction(spaceId, channelId, state.slowModeSeconds);
-    if (!paced.ok) failures.push(form.slowModeSaveFailed(text.errorMessage(paced.errorCode)));
+  if (progress?.slowMode !== true) {
+    if (state.slowModeSeconds <= 0) {
+      if (progress) progress.slowMode = true;
+    } else {
+      const paced = await setScopedSlowModeAction(spaceId, channelId, state.slowModeSeconds);
+      if (paced.ok) { if (progress) progress.slowMode = true; }
+      else failures.push(form.slowModeSaveFailed(text.errorMessage(paced.errorCode)));
+    }
   }
   return failures.length === 0 ? null : failures.join(" ");
 }
@@ -241,6 +259,7 @@ export async function attemptCreateChannel(
   spaceId: string,
   messages: MessageCatalog,
   syncWithCategory: boolean,
+  progress?: CreateChannelProgress,
 ): Promise<CreateChannelAttempt> {
   const text = messages.scopedSpaces;
   let channelId = state.createdChannelId;
@@ -260,7 +279,7 @@ export async function attemptCreateChannel(
     if (!made.ok) return { kind: "failed", message: text.errorMessage(made.errorCode) };
     channelId = made.channelId;
   }
-  const settingsError = await saveChannelSettings(state, spaceId, channelId, messages);
+  const settingsError = await saveChannelSettings(state, spaceId, channelId, messages, progress);
   const settings = settingsError === null ? {} : { settingsError };
   if (state.categoryId === null) {
     return { kind: "created", channelId, categoryError: null, unsynced: false, ...settings };

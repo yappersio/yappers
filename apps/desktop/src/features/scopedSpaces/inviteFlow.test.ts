@@ -91,6 +91,7 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
   const watchers = new Map<string, () => void>();
   const released: string[] = [];
   const notified: InviteSummary[] = [];
+  const notifiedFailures: { name: string; errorCode: string }[] = [];
   const adopted: unknown[] = [];
   const deps: InviteFlowDeps = {
     localAccountId: LOCAL,
@@ -120,6 +121,7 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
     adoptSnapshot: (snapshot) => adopted.push(snapshot),
     now: () => now,
     notify: (summary) => notified.push(summary),
+    notifyPersonFailure: (name, errorCode) => notifiedFailures.push({ name, errorCode }),
     ...overrides,
   };
   const flow = createInviteFlow(deps);
@@ -132,6 +134,7 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
     watchers,
     released,
     notified,
+    notifiedFailures,
     adopted,
     setActivity: (items: ActivityItemSnapshot[]) => {
       activity = items;
@@ -505,6 +508,18 @@ describe("failures and retry", () => {
     await settle();
     expect(statusOf(flow, AIKO)).toEqual({ kind: "queued" });
     expect(made).toBe(2);
+  });
+
+  it("surfaces a row's failure as a toast when the dialog is closed", async () => {
+    const { flow, close, notifiedFailures } = harness({
+      async createInvite() {
+        return { ok: false, errorCode: "scoped_internal" };
+      },
+    });
+    flow.invitePerson(AIKO);
+    close();
+    await settle();
+    expect(notifiedFailures).toEqual([{ name: "Aiko", errorCode: "scoped_internal" }]);
   });
 
   it("fails a refused message, and the retry sends the same invite again, not a second one", async () => {

@@ -22,6 +22,7 @@ import {
   createChannelReducer,
   listedCategoryId,
   SCOPED_CHANNEL_KINDS,
+  type CreateChannelProgress,
   type CreateChannelState,
   type ScopedChannelKind,
 } from "./scopedCreateChannelFlow";
@@ -46,7 +47,7 @@ const NO_CATEGORIES: readonly ScopedCategorySummary[] = [];
  * categories; the topic the channel header shows; the slow mode; and, for a
  * text or voice channel, a private switch that opens the picker of who reads
  * and writes it -- for an announcement channel the picker of who writes it,
- * always shown (`ScopedChannelAccessFields`). The Space's members and roles
+ * in the same (initially closed) settings section (`ScopedChannelAccessFields`). The Space's members and roles
  * are fetched when the dialog opens, for that picker. The dialog closes, and a
  * new text or announcement channel opens, only once the backend confirms the
  * creation and every optional setting it carries; a typed refusal, or a
@@ -76,6 +77,7 @@ export function ScopedCreateChannelDialog({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const topicRef = useRef<HTMLTextAreaElement>(null);
+  const progress = useRef<CreateChannelProgress>({ topic: false, slowMode: false });
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
@@ -96,6 +98,7 @@ export function ScopedCreateChannelDialog({
   // Each opening starts empty, in the category it was opened from, with its settings closed.
   useEffect(() => {
     if (!open) return;
+    progress.current = { topic: false, slowMode: false };
     dispatch({ kind: "open", categoryId: initialCategoryId });
     setSettingsOpen(false);
     void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
@@ -163,6 +166,7 @@ export function ScopedCreateChannelDialog({
           spaceId,
           messages,
           canManageRoles,
+          progress.current,
         );
         switch (attempt.kind) {
           case "nameError":

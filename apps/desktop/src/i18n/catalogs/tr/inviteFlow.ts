@@ -37,7 +37,6 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     optionCount: (count: number) => `${count} arkadaş`,
     hint: "Her arkadaş davetini mesaj olarak alır.",
     pickedCount: (count: number) => `${count} kişi seçildi`,
-    invite: (count: number) => (count <= 0 ? "Davet et" : `${count} kişiyi davet et`),
     inviteSelected: (count: number) => `${count} seçileni davet et`,
     inviteOne: "Davet et",
     inviteOneLabel: (name: string) => `${name} kişisini davet et`,
