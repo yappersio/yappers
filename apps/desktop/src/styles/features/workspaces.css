@@ -60,7 +60,8 @@
   @keyframes workspace-search-open { from { opacity:0; transform:translateX(10px); } to { opacity:1; transform:none; } }
   .workspace-window-body { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; overflow:hidden; }
   .workspace-window-body>.workspace-source { flex:1; min-height:0; }
-  .workspace-separator { position:absolute; z-index:7; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; touch-action:none; }
+  /* The hit strip stays above a focused tiled window (25); floating windows (30+) still cover it. */
+  .workspace-separator { position:absolute; z-index:26; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; touch-action:none; }
   .workspace-separator.is-x { cursor:col-resize; }.workspace-separator.is-y { cursor:row-resize; }
   .workspace-separator:hover,.workspace-separator:focus-visible { background:var(--hub-accent-soft); outline:none; }
   /* No marks at rest: a seam shows its grip only under the pointer or keyboard focus. */
@@ -68,6 +69,9 @@
   .workspace-separator:hover::after,.workspace-separator:focus-visible::after { opacity:1; }
   .workspace-separator.is-x::after { width:2px; height:24px; left:calc(50% - 1px); top:calc(50% - 12px); }.workspace-separator.is-y::after { width:24px; height:2px; left:calc(50% - 12px); top:calc(50% - 1px); }
   .workspace-corner { position:absolute; z-index:8; width:14px; height:14px; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; opacity:0; touch-action:none; }
+  /* A focused tiled window (24/25) sits above the call panel's base (20), so its own
+     resize corners must sit above the window; floating corners keep their higher layers. */
+  .workspace-corner.is-focused:not(.is-floating) { z-index:26; }
   .workspace-corner.is-floating { z-index:calc(var(--workspace-floating-layer,30) + 2); }
   .workspace-corner::after { content:""; position:absolute; inset:4px; border-right:1.5px solid var(--hub-accent); border-bottom:1.5px solid var(--hub-accent); border-bottom-right-radius:2px; }
   .workspace-corner.is-nw::after { transform:rotate(180deg); }.workspace-corner.is-ne::after { transform:rotate(270deg); }.workspace-corner.is-sw::after { transform:rotate(90deg); }
