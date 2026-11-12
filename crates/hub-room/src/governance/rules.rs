@@ -3135,7 +3135,21 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::MANAGE_SPACE,
                 Reason::SpaceHistoryPolicyPermissionDenied,
             ),
-            Action::SpaceUpdated(_) => self.require_info(node, Reason::SpaceUpdatePermissionDenied),
+            Action::SpaceUpdated(update) => {
+                // Shape lets an empty name through: it unnames a group. A Space keeps one.
+                let genesis = self.genesis().ok_or_else(unresolved)?;
+                let group = matches!(&self.record(genesis).action,
+                    Action::SpaceCreated(created) if created.genesis.space_kind == hub_core::room_scoped_control::SpaceKind::GROUP);
+                if !group
+                    && update
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| name.as_str().is_empty())
+                {
+                    return Ok(reject(Reason::InvalidPayload));
+                }
+                self.require_info(node, Reason::SpaceUpdatePermissionDenied)
+            }
             Action::SpaceArchived(_) => {
                 if !self.standing(node)?.owner {
                     return Ok(self.not_owner(node, Reason::SpaceArchiveNotOwner));

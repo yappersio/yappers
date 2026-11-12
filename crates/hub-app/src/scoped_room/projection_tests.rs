@@ -50,6 +50,7 @@ use super::{
 mod dashboard_tests;
 mod future_dated_tests;
 mod lane_floor_tests;
+mod space_read_tests;
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. Trimmed to exactly what this file's tests use: unlike

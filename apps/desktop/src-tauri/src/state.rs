@@ -263,9 +263,10 @@ pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
     ScopedCancelInviteResponse, ScopedChannelType, ScopedCreateChannelResponse,
     ScopedCreateSpaceResponse, ScopedDeleteMessageResponse, ScopedInviteLinkResponse,
-    ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageReactorsResponse,
-    ScopedMessageSentResponse, ScopedMessagesAroundResponse, ScopedPinnedMessagesResponse,
-    ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
+    ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse, ScopedMessagePageResponse,
+    ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
+    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
+    ScopedSpaceListResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{

@@ -2938,6 +2938,10 @@ fn channel_and_space_settings_reject_empty_updates_malformed_names_topics_and_ze
             Err(RoomScopedControlShapeError::InvalidDisplayName),
             "{name:?}"
         );
+        // The shared action cannot tell a group from a Space; an empty name unnames a group (b802d1f66).
+        if name.is_empty() {
+            continue;
+        }
         assert_eq!(
             space_updated(name).validate_shape(),
             Err(RoomScopedControlShapeError::InvalidDisplayName),
