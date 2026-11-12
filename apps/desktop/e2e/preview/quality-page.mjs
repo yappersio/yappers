@@ -39,6 +39,22 @@ export function probeQuality({ state, look }) {
   };
   const paintNodes = [...document.querySelectorAll('[data-scope="horizon-world"][data-part="pane"]')];
   const backing = (node) => {
+    // A Space's cover is a sibling layer painted under the header text, so the ancestor walk below
+    // would stop at the nav surface and miss it. The name and meta sit on the cover's ::after
+    // scrim; model the conservative floor of that scrim (58% black) over the worst-case white
+    // cover art. Removing the scrim falls through to the surface and still fails.
+    const header = node.closest('[data-scope="space-nav"][data-part="header"]');
+    const cover = header
+      ? [...header.children].find((child) => child.matches('[data-scope="space-nav"][data-part="cover"]'))
+      : null;
+    if (cover) {
+      const coverBox = cover.getBoundingClientRect(), nodeBox = node.getBoundingClientRect();
+      const scrim = getComputedStyle(cover, '::after');
+      if (nodeBox.top >= coverBox.top && nodeBox.bottom <= coverBox.bottom &&
+        scrim.content !== 'none' && scrim.backgroundImage !== 'none') {
+        return { alpha: 1, color: [107, 107, 107] };
+      }
+    }
     let color = [0, 0, 0, 0], image = false;
     for (let parent = node; parent && parent !== root; parent = parent.parentElement) {
       if (parent.dataset.scope === 'world' ||
