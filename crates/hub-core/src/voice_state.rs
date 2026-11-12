@@ -349,6 +349,10 @@ impl CanonicalBody for VoiceStateUnsigned {
 
 impl private::Sealed for SignedVoiceState {}
 impl CanonicalBody for SignedVoiceState {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
+    }
+
     const BODY_NAME: &'static str = "signed-voice-state-v1";
     const MAX_BODY_BYTES: usize = SIGNED_VOICE_STATE_BYTES;
 

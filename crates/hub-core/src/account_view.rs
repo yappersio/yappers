@@ -429,13 +429,15 @@ canonical_body!(
     AccountViewIdBody,
     "account-view-id-body-v1",
     ACCOUNT_VIEW_SNAPSHOT_BYTES,
-    AccountViewIdBody::validate_shape
+    AccountViewIdBody::validate_shape;
+    nested = |value: &AccountViewIdBody| crate::codec::validate_nested_body(&value.manifest)
 );
 canonical_body!(
     AccountViewSnapshot,
     "account-view-snapshot-v1",
     ACCOUNT_VIEW_SNAPSHOT_BYTES,
-    AccountViewSnapshot::validate_integrity
+    AccountViewSnapshot::validate_integrity;
+    nested = |value: &AccountViewSnapshot| crate::codec::validate_nested_body(&value.id_body)
 );
 canonical_body!(
     AccountEvidenceFrontier,
@@ -447,5 +449,6 @@ canonical_body!(
     AccountViewCheckpoint,
     "account-view-checkpoint-v1",
     ACCOUNT_VIEW_CHECKPOINT_BYTES,
-    AccountViewCheckpoint::validate_integrity
+    AccountViewCheckpoint::validate_integrity;
+    nested = |value: &AccountViewCheckpoint| crate::codec::validate_nested_body(&value.snapshot)
 );

@@ -208,6 +208,9 @@ impl CanonicalBody for BackupTrustUnsigned {
 }
 impl private::Sealed for SignedBackupTrust {}
 impl CanonicalBody for SignedBackupTrust {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
+    }
     const BODY_NAME: &'static str = "account-backup-trust-v1";
     const MAX_BODY_BYTES: usize = 1024;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -228,6 +231,9 @@ impl CanonicalBody for BackupRetrieveUnsigned {
 }
 impl private::Sealed for SignedBackupRetrieve {}
 impl CanonicalBody for SignedBackupRetrieve {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
+    }
     const BODY_NAME: &'static str = "account-backup-retrieve-v1";
     const MAX_BODY_BYTES: usize = 1024;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -237,6 +243,16 @@ impl CanonicalBody for SignedBackupRetrieve {
 
 impl private::Sealed for BackupBuddyRequest {}
 impl CanonicalBody for BackupBuddyRequest {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        if let Some(trust) = &self.trust {
+            crate::codec::validate_nested_body(trust)?;
+        }
+        if let Some(retrieve) = &self.retrieve {
+            crate::codec::validate_nested_body(retrieve)?;
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "account-backup-buddy-request-v1";
     const MAX_BODY_BYTES: usize = BACKUP_BUDDY_CONTROL_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
@@ -280,6 +296,13 @@ impl WireBody for BackupBuddyRequest {
 
 impl private::Sealed for BackupBuddyResponse {}
 impl CanonicalBody for BackupBuddyResponse {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        if let Some(trust) = &self.trust {
+            crate::codec::validate_nested_body(trust)?;
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "account-backup-buddy-response-v1";
     const MAX_BODY_BYTES: usize = BACKUP_BUDDY_CONTROL_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
@@ -406,6 +429,36 @@ mod tests {
         assert_eq!(BackupBuddyResponse::MESSAGE_TYPE.code(), 0x0029);
         assert_eq!(BackupFileChunk::MESSAGE_TYPE.code(), 0x002a);
         assert_eq!(crate::ALPN_ACCOUNT_BACKUP, b"/hub/account-backup/1");
+    }
+
+    #[test]
+    fn a_critical_field_inside_a_signed_statement_is_unknown_and_an_ignorable_one_is_kept() {
+        let with_field = |field: u16| {
+            let mut statement = trust(1, true);
+            statement.unsigned.ext.unknown.push(field, vec![7]);
+            BackupBuddyRequest {
+                version: WireVersion::new(),
+                kind: BackupBuddyRequestKind::MEET,
+                trust: Some(statement),
+                nonce: [4; 32],
+                file_len: 0,
+                retrieve: None,
+                ext: OpaqueExtensions::default(),
+            }
+        };
+        let critical = postcard::to_allocvec(&with_field(9)).unwrap();
+        assert!(matches!(
+            decode_canonical_body::<BackupBuddyRequest>(&critical),
+            Err(crate::codec::CanonicalWireError::Unknown(
+                crate::codec::UnknownPart::CriticalField(9)
+            ))
+        ));
+        let ignorable = with_field(8);
+        let bytes = encode_canonical_body(&ignorable).unwrap();
+        assert_eq!(
+            decode_canonical_body::<BackupBuddyRequest>(&bytes).unwrap(),
+            ignorable
+        );
     }
 
     #[test]

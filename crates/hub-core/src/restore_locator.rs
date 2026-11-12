@@ -252,6 +252,10 @@ pub struct SignedRestoreRendezvousGrant {
 }
 impl private::Sealed for SignedRestoreRendezvousGrant {}
 impl CanonicalBody for SignedRestoreRendezvousGrant {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.grant)
+    }
+
     const BODY_NAME: &'static str = "account-restore-rendezvous-grant-signed-v1";
     const MAX_BODY_BYTES: usize = RestoreRendezvousGrant::MAX_BODY_BYTES + 128;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

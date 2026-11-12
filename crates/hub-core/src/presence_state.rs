@@ -335,6 +335,10 @@ impl CanonicalBody for PresenceStateUnsigned {
 
 impl private::Sealed for SignedPresenceState {}
 impl CanonicalBody for SignedPresenceState {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
+    }
+
     const BODY_NAME: &'static str = "signed-presence-state-v1";
     const MAX_BODY_BYTES: usize = SIGNED_PRESENCE_STATE_BYTES;
 
