@@ -2,7 +2,10 @@
 @layer hub.features {
   .workspace-call-panel {
     position: absolute;
-    z-index: calc(var(--hub-layer-floating) - 1);
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    transform-origin: 0 0;
+    z-index: calc(var(--workspace-floating-layer, 30) - 1);
     box-sizing: border-box;
   }
   .workspace-call-panel[hidden] { display: none; }

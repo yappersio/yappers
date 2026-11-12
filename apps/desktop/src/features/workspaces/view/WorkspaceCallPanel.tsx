@@ -17,10 +17,12 @@ import {
 import { useI18n } from "../../../i18n/I18nProvider";
 import { workspaceCopy } from "./workspaceCopy";
 import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { CallSurface } from "../../calls/CallSurface";
 import { registerCanvasCallOpener } from "../../calls/callPresentation";
 import { useActiveCallOwner } from "../../calls/useCallMedia";
 import { useCallStrip } from "../../calls/useCallStrip";
+import { paintWorkspaceRect } from "../motion/rectMotion";
 import { fetchScopedSpaceChannels } from "../../scopedSpaces/scopedSpaceQueries";
 import { scopedChannelsKey, scopedVoiceParticipantsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
@@ -95,10 +97,7 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
   const paint = useCallback((next: WorkspaceRect) => {
     const element = frame.current;
     if (element === null) return;
-    element.style.left = `${next.x}px`;
-    element.style.top = `${next.y}px`;
-    element.style.width = `${next.width}px`;
-    element.style.height = `${next.height}px`;
+    paintWorkspaceRect(element, next, false);
   }, []);
 
   useLayoutEffect(() => { paint(rect); }, [paint, rect]);
@@ -212,7 +211,8 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
   const title = model?.name ?? (scoped !== null ? messages.voice.panelLabel : messages.calls.panelLabel);
   const status = model?.status ?? "";
   return <div ref={frame} className="workspace-call-panel" data-workspace-call-panel hidden={hidden}
-    style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}>
+    style={{ width: rect.width, height: rect.height }}
+    onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}>
     <div className="workspace-material is-floating" aria-hidden="true" />
     <section className="workspace-window is-floating" role="region" aria-label={title}
       data-workspace-call-window="">
@@ -220,7 +220,7 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
         aria-label={title} onPointerDown={event => begin("move", event)}>
         <PhoneCall aria-hidden="true" className="workspace-window-kind" size={14} />
         <div className="workspace-window-identity">
-          <span className="workspace-window-title" data-type="panel-title">{title}</span>
+          <HubTooltip kind="truncation" label={title}><span className="workspace-window-title" data-type="panel-title" data-user-text="">{title}</span></HubTooltip>
           {status !== "" && <span className="workspace-window-subtitle" data-type="caption">{status}</span>}
         </div>
         <div className="workspace-window-actions">
@@ -229,7 +229,8 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, onHide }: {
         </div>
       </header>
       <div ref={body} className="workspace-window-body" data-workspace-body="true">
-        <CallSurface forceExpanded showPlaceBar={false} showChatToggle={false} compact={compact} />
+        <CallSurface forceExpanded showPlaceBar={false} showChatToggle={false} compact={compact}
+          escapeDisabled={hidden || compact} />
       </div>
     </section>
     {!hidden && (["nw", "ne", "sw", "se"] as const).map(corner => <button key={corner} type="button"

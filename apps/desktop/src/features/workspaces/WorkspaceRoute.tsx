@@ -109,6 +109,7 @@ export function WorkspaceRoute(props: Props) {
   const contextColumn = useContextColumn();
   const stage = useRef<HTMLDivElement | null>(null);
   const [bounds, setBounds] = useState<WorkspaceRect>({ x: 0, y: 0, width: 1200, height: 800 });
+  const [stageMeasured, setStageMeasured] = useState(false);
   const [gap, setGap] = useState(8);
   // The handlers the windows hold read the stage's size here, so a new size (the column folding,
   // a window resize) re-renders no window (#110).
@@ -161,7 +162,10 @@ export function WorkspaceRoute(props: Props) {
     const measure = () => {
       frame = 0;
       const width = element.clientWidth, height = element.clientHeight;
-      if (width > 0 && height > 0) setBounds(previous => previous.width === width && previous.height === height ? previous : { x: 0, y: 0, width, height });
+      if (width > 0 && height > 0) {
+        setStageMeasured(true);
+        setBounds(previous => previous.width === width && previous.height === height ? previous : { x: 0, y: 0, width, height });
+      }
       const value = Number.parseFloat(getComputedStyle(element).getPropertyValue("--workspace-gap"));
       if (Number.isFinite(value)) setGap(value);
     };
@@ -461,7 +465,7 @@ export function WorkspaceRoute(props: Props) {
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
         {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={showMembers} />; })}
-        {ready && callOwner !== null && !isMobileRuntime() && <WorkspaceCallPanel accountId={props.accountId}
+        {ready && stageMeasured && callOwner !== null && !isMobileRuntime() && <WorkspaceCallPanel accountId={props.accountId}
           bounds={bounds} hidden={callPanel.hidden} onHide={hideCanvasCallPanel} />}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}

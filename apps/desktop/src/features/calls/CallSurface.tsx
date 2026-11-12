@@ -38,10 +38,12 @@ export interface CallSurfaceProps {
   showChatToggle?: boolean;
   /** A panel too small for the grid shows one row of faces instead. */
   compact?: boolean;
+  /** The Canvas panel is hidden or compact: the call's Escape shortcut must not consume it. */
+  escapeDisabled?: boolean;
 }
 
 export function CallSurface({ forceExpanded = false, showPlaceBar = true,
-  showChatToggle = true, compact = false }: CallSurfaceProps = {}) {
+  showChatToggle = true, compact = false, escapeDisabled = false }: CallSurfaceProps = {}) {
   const model = useCallStrip(), expanded = model !== null && (forceExpanded || model.expanded);
   const chatOpen = useCallChatOpen(model?.key ?? "");
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(expanded);
@@ -63,7 +65,7 @@ export function CallSurface({ forceExpanded = false, showPlaceBar = true,
         if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
       }}>
       <div className="call-expansion-inner">{mounted && <CallStage model={model} compact={compact}
-        showChatToggle={showChatToggle} />}</div>
+        showChatToggle={showChatToggle} escapeDisabled={escapeDisabled} />}</div>
     </div>
   </>;
 }
@@ -109,8 +111,8 @@ function useEscapeTo(active: boolean, back: () => void) {
  * the big slot with the others in a strip, and a watched screen takes that slot. The bar floats
  * over the picture and sleeps when nothing happens.
  */
-function CallStage({ model, compact, showChatToggle }: {
-  model: CallStripModel; compact: boolean; showChatToggle: boolean;
+function CallStage({ model, compact, showChatToggle, escapeDisabled }: {
+  model: CallStripModel; compact: boolean; showChatToggle: boolean; escapeDisabled: boolean;
 }) {
   const state = useCallMedia(), camera = useCamera(), watch = useWatchState();
   const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
@@ -124,7 +126,7 @@ function CallStage({ model, compact, showChatToggle }: {
   const watchedName = model.people.find(person =>
     person.accountId === watch.sharer?.accountId)?.name;
   const focused = layout.focused !== null || screen;
-  useEscapeTo(focused || (oneToOne && swapped), () => {
+  useEscapeTo(!escapeDisabled && (focused || (oneToOne && swapped)), () => {
     if (screen) callMediaRuntime.showCameras();
     else if (oneToOne) setSwapped(false);
     else setFocus(null);
