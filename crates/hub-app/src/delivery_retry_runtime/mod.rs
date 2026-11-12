@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::{
     DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
     delivery_retry::{
-        DeliveryManifestRefreshContext, DeliveryRetryBatch, current_peer_destination,
+        DeliveryManifestRefreshContext, DeliveryRetryBatch, FanOutTails, current_peer_destination,
         current_peer_destination_for_card,
     },
 };
@@ -452,21 +452,26 @@ impl DeliveryRetryRoute {
         }
     }
 
-    async fn flush(
-        &self,
-        retry: &crate::DeliveryRetry<'_>,
-        endpoint: &IrohEndpoint,
+    /// One flush of this route's due deliveries, returning once they are done: what their
+    /// delivered fan-outs still owe comes back to run beside the route's next flush (Report A).
+    async fn flush<'flush>(
+        &'flush self,
+        retry: &'flush crate::DeliveryRetry<'_>,
+        endpoint: &'flush IrohEndpoint,
         now_ms: u64,
         limit: usize,
         reset_backoff: bool,
         skip_direct: bool,
-    ) -> Result<crate::DeliveryRetryReport, DeliveryRetryError> {
+    ) -> (
+        Result<crate::DeliveryRetryReport, DeliveryRetryError>,
+        FanOutTails<'flush>,
+    ) {
         let batch = match self.removal_delivery {
             Some(delivery) => DeliveryRetryBatch::exact_delivery(now_ms, delivery, reset_backoff),
             None => DeliveryRetryBatch::route(now_ms, limit, reset_backoff),
         };
         retry
-            .flush_route_configured(
+            .flush_route_detaching(
                 endpoint,
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
@@ -478,15 +483,18 @@ impl DeliveryRetryRoute {
             .await
     }
 
-    async fn flush_delivery(
-        &self,
-        retry: &crate::DeliveryRetry<'_>,
-        endpoint: &IrohEndpoint,
+    async fn flush_delivery<'flush>(
+        &'flush self,
+        retry: &'flush crate::DeliveryRetry<'_>,
+        endpoint: &'flush IrohEndpoint,
         delivery_id: hub_core::ids::DeliveryId,
         now_ms: u64,
-    ) -> Result<crate::DeliveryRetryReport, DeliveryRetryError> {
+    ) -> (
+        Result<crate::DeliveryRetryReport, DeliveryRetryError>,
+        FanOutTails<'flush>,
+    ) {
         retry
-            .flush_route_configured(
+            .flush_route_detaching(
                 endpoint,
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),

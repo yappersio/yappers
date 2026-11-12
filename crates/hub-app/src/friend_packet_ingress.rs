@@ -124,6 +124,7 @@ impl FriendPacketIngress {
         if result.is_ok() {
             // An accepted friend's packet over a live link: its app runs now (#3).
             self.app.note_direct_contact(local, sender, now_ms);
+            self.app.note_device_reached(peer.endpoint_id());
         }
         result
     }
