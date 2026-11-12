@@ -597,7 +597,7 @@ impl<'a> Ctx<'a> {
                 Action::SpaceCreated(_) | Action::TargetInviteAccepted(_)
             ) {
             Some(Incarnation {
-                created_at_ms: record.body().created_at_ms,
+                depth: record.depth,
                 operation_id: record.id(),
             })
         } else {
@@ -631,7 +631,7 @@ impl<'a> Ctx<'a> {
             u8::try_from(endings.len()).unwrap_or(u8::MAX),
         ]);
         if let Some(founder) = founder {
-            hasher.update(&founder.created_at_ms.to_be_bytes());
+            hasher.update(&founder.depth.to_be_bytes());
             hasher.update(founder.operation_id.as_bytes());
         }
         for ending in &endings {
@@ -870,7 +870,7 @@ impl<'a> Ctx<'a> {
                 };
                 if relevant && self.verdict(*current).is_effective() {
                     latest = latest.max(Some(Incarnation {
-                        created_at_ms: self.record(*current).body().created_at_ms,
+                        depth: self.record(*current).depth,
                         operation_id: self.record(*current).id(),
                     }));
                 }
