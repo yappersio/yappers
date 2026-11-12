@@ -545,6 +545,31 @@ describe("reuseScopedGroups", () => {
     expect(next[2]).toBe(first[2]);
   });
 
+  it("re-renders an unchanged group when an earlier run start moves into it", () => {
+    const locked = (id: string, atMs: number, author: string) =>
+      message(id, author, atMs, { content: { kind: "keyPending" } });
+    const m4 = locked("m4", BASE + 4 * MINUTE, LOCAL);
+    const m3 = locked("m3", BASE + 3 * MINUTE, LOCAL);
+    const m2 = locked("m2", BASE + 2 * MINUTE, PEER);
+    const m1 = locked("m1", BASE + MINUTE, PEER);
+    const first = groupScopedMessages([m4, m3, m2, m1], null, NONE_BLOCKED);
+    expect(ids(first)).toEqual([["m1", "m2"], ["m3", "m4"]]);
+    expect([...(first[0].keyPendingStarts ?? [])]).toEqual(["m1"]);
+    expect([...(first[1].keyPendingStarts ?? [])]).toEqual([]);
+    const next = reuseScopedGroups(first, groupScopedMessages([
+      m4,
+      m3,
+      // m1 and m2 unlock: the run now starts at m3, in the group whose messages did not change.
+      message("m2", PEER, BASE + 2 * MINUTE),
+      message("m1", PEER, BASE + MINUTE),
+    ], null, NONE_BLOCKED));
+    expect(next[0]).not.toBe(first[0]);
+    expect(next[1].messages[0]).toBe(m3);
+    expect(next[1].messages[1]).toBe(m4);
+    expect(next[1]).not.toBe(first[1]);
+    expect([...(next[1].keyPendingStarts ?? [])]).toEqual(["m3"]);
+  });
+
   it("replaces only the groups a new or edited message touched", () => {
     const first = groupScopedMessages([m3, m2, m1], null, NONE_BLOCKED);
     const edited = message("m3", LOCAL, BASE + 3 * MINUTE, {
