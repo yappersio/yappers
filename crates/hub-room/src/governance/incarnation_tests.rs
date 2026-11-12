@@ -684,3 +684,48 @@ fn an_honest_leave_still_needs_a_new_invite() {
     assert_verdict_matches_fold(&evaluator, &state, rejoin, GovernanceVerdict::Effective);
     assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
 }
+
+/// Security review 2026-11-12, verified-6 H3: a checkpoint is due against
+/// the coverage of the `previous` it names, so one naming no previous, or an
+/// old one, was always due and made every device digest the whole history
+/// again. A checkpoint now has effect only when its `previous` is the newest
+/// effective checkpoint of its scope it had seen (`None` only while it had
+/// seen none): after a first checkpoint, a second naming no previous is
+/// refused, and one naming the first is not.
+#[test]
+fn a_checkpoint_naming_an_old_previous_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9809, member_bits());
+    let mut last = story.genesis;
+    let invites = |story: &mut Story<'_>, salt: u8, last: &mut RoomOperationId| {
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = salt;
+            *last = story.invite(0, AccountId::from_bytes(target), vec![]);
+        }
+    };
+    invites(&mut story, 0xa0, &mut last);
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let first = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    invites(&mut story, 0xa1, &mut last);
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let stale = story.space_record(1, &checkpoint_control(&digest, None), vec![last]);
+    story.tick();
+    let next = story.space_record(0, &checkpoint_control(&digest, Some(first)), vec![last]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, stale),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointNotLatest
+        ))
+    );
+    assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
+}
+

@@ -4593,6 +4593,9 @@ impl<'a> Ctx<'a> {
         if previous.is_some_and(|previous| !self.verdict(previous).is_effective()) {
             return Ok(reject(Reason::CheckpointNotDue));
         }
+        if self.checkpoint_not_latest(node, checkpoint.previous, previous) {
+            return Ok(reject(Reason::CheckpointNotLatest));
+        }
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
         }
@@ -4629,6 +4632,40 @@ impl<'a> Ctx<'a> {
             GovernanceVerdict::Effective
         } else {
             reject(Reason::CheckpointMismatch)
+        })
+    }
+
+    /// Whether the checkpoint `node` names a `previous` older than the newest
+    /// effective checkpoint of its scope it had seen -- `None` while it had
+    /// seen one -- or had seen another checkpoint of its author naming the
+    /// same previous (security review 2026-11-12, verified-6 H3). A
+    /// checkpoint is due against the coverage of its `previous`, so one
+    /// naming an old or no previous was always due and made every device
+    /// recompute a whole digest; now each previous has one effective
+    /// successor per author, besides concurrent ones. This reads the
+    /// verdicts of checkpoints in its own past only.
+    fn checkpoint_not_latest(
+        &self,
+        node: NodeId,
+        previous_id: Option<RoomOperationId>,
+        previous: Option<NodeId>,
+    ) -> bool {
+        let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
+        let author = self.record(node).author();
+        self.subject(subject).iter().copied().any(|other| {
+            let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
+                return false;
+            };
+            if other == node || Some(other) == previous || !self.dominates(node, subject, other) {
+                return false;
+            }
+            let verdict = self.verdict(other);
+            let repeated = self.record(other).author() == author
+                && earlier.previous == previous_id
+                && verdict.is_admitted();
+            let newer = verdict.is_effective()
+                && previous.is_none_or(|previous| self.dominates(other, subject, previous));
+            repeated || newer
         })
     }
 

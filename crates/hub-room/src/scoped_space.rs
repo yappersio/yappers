@@ -650,6 +650,14 @@ pub enum ScopedRejectReason {
     /// or the previous one has no effect.
     #[error("the governance checkpoint is not due")]
     CheckpointNotDue,
+    /// Security review 2026-11-12 (verified-6 H3): the checkpoint names a
+    /// `previous` older than an effective checkpoint of its scope it had
+    /// seen (or none while it had seen one), or its author had another
+    /// checkpoint naming the same `previous`.
+    #[error(
+        "a checkpoint names a previous checkpoint older than one it had seen, or repeats its author's"
+    )]
+    CheckpointNotLatest,
     /// P-SPACE-CHECKPOINTS section 2: a committed count or root differs from
     /// this device's recomputation at the checkpoint's causal frontier.
     #[error("the governance checkpoint differs from the governance it covers")]

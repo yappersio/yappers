@@ -232,6 +232,8 @@ const RANK_STEP: Duration = Duration::from_secs(15);
 const MAX_RANK_WAIT: u32 = 40;
 /// The context of [`sweep_rank`]'s hash.
 const SWEEP_RANK_CONTEXT: &str = "hub.sweep-rank.v1";
+/// The context of [`rank_wait`]'s spread past [`MAX_RANK_WAIT`].
+const SWEEP_SPREAD_CONTEXT: &str = "hub.sweep-spread.v1";
 
 /// The ranked steps of one channel (see the module doc's "Who acts").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -282,9 +284,22 @@ pub(super) struct DeferredSteps {
 }
 
 /// How long a step deferred at `rank` waits after the sweep that deferred it:
-/// [`RANK_STEP`] per rank, up to rank [`MAX_RANK_WAIT`].
-pub(super) fn rank_wait(rank: u32) -> Duration {
-    RANK_STEP * rank.min(MAX_RANK_WAIT)
+/// [`RANK_STEP`] per rank, up to rank [`MAX_RANK_WAIT`]. Past that rank each
+/// device waits as long again at most, by a hash of `spread` (its own id),
+/// so the devices ranked past it do not all act at once (security review
+/// 2026-11-12, verified-6 H3).
+pub(super) fn rank_wait(rank: u32, spread: &[u8]) -> Duration {
+    let ranked = RANK_STEP * rank.min(MAX_RANK_WAIT);
+    if rank <= MAX_RANK_WAIT {
+        return ranked;
+    }
+    let window = u64::try_from((RANK_STEP * MAX_RANK_WAIT).as_millis()).unwrap_or(u64::MAX);
+    let hash = blake3::Hasher::new_derive_key(SWEEP_SPREAD_CONTEXT)
+        .update(spread)
+        .finalize();
+    let mut first = [0; 8];
+    first.copy_from_slice(&hash.as_bytes()[..8]);
+    ranked + Duration::from_millis(u64::from_be_bytes(first) % window.max(1))
 }
 
 /// `device_id`'s rank among `eligible` for one sweep step of `channel_id`
@@ -674,9 +689,10 @@ impl RankedSweep {
         accounts: Option<BTreeSet<AccountId>>,
         floor_ms: u64,
         exchanges: u64,
+        device_id: DeviceId,
     ) -> Self {
         Self {
-            at: Instant::now() + rank_wait(steps.rank),
+            at: Instant::now() + rank_wait(steps.rank, device_id.as_bytes()),
             steps: steps.steps,
             accounts,
             floor_ms,
@@ -1234,7 +1250,13 @@ fn run_sweep(
         };
         let exchanges = runtime.equal_exchanges(room_id, topic);
         let accounts = sweep.target.accounts.clone();
-        let later = RankedSweep::new(&steps, accounts, sweep.floor_ms, exchanges);
+        let later = RankedSweep::new(
+            &steps,
+            accounts,
+            sweep.floor_ms,
+            exchanges,
+            device.device_id(),
+        );
         let joined = match ranked.remove(&steps.channel_id) {
             Some(earlier) => earlier.joined(later),
             None => later,

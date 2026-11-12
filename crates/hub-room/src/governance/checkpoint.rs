@@ -360,6 +360,9 @@ pub(super) fn precheck(
     }
 }
 
+/// How many checkpoint digests a graph keeps by covered root.
+const CHECKPOINT_DIGEST_CACHE: usize = 16;
+
 fn digest(
     graph: &Graph,
     scope: RoomScopeIdBody,
@@ -368,6 +371,15 @@ fn digest(
 ) -> CheckpointDigest {
     let (covered_records, covered_bytes, covered_chains, covered_root) =
         coverage(graph, covered, covered_stubs);
+    // The same covered records give the same digest: reuse one already made.
+    let mut cache = graph
+        .checkpoint_digests
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some((_, digest)) = cache.iter().find(|(root, _)| *root == covered_root) {
+        return digest.clone();
+    }
+    drop(cache);
 
     let mut evaluator =
         GovernanceEvaluator::new(scope.room_id, u64::MAX).with_member_cap(graph.member_cap);
@@ -414,7 +426,7 @@ fn digest(
 
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
     let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
-    CheckpointDigest {
+    let digest = CheckpointDigest {
         covered_records,
         covered_bytes,
         covered_chains,
@@ -424,7 +436,14 @@ fn digest(
         stub_count,
         stub_root,
         members,
-    }
+    };
+    cache = graph
+        .checkpoint_digests
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cache.push_front((covered_root, digest.clone()));
+    cache.truncate(CHECKPOINT_DIGEST_CACHE);
+    digest
 }
 
 /// A list's entry count and root.
