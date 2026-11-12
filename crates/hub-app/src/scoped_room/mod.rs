@@ -416,7 +416,7 @@ pub(crate) use join_link::join_link_closed;
 pub use join_link::{ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkSummary};
 pub use join_preview::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
-    ScopedJoinPreviewStatus, ScopedJoinPreviewer,
+    ScopedJoinPreviewStatus, ScopedJoinPreviewer, ScopedPreviewDial,
 };
 pub use probation::ScopedNewcomerRestriction;
 // `pub(crate)`: `crate::account_protocol_server` answers previews on its

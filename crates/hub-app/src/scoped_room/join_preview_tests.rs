@@ -70,13 +70,23 @@ fn endpoint_id_of(byte: u8) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
-/// A dialable hint naming the answering endpoint at one loopback address.
+/// A dialable hint naming the answering endpoint at one public address
+/// (`MemoryNetwork` routes by id alone, so nothing is sent there), which a
+/// preview nobody asked for may dial (M-06).
 fn answering_hint() -> ScopedEndpointHint {
-    let loopback = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4_433));
-    let address = hub_net::endpoint_addr_from_id(endpoint_id_of(0x61))
-        .expect("a valid endpoint id")
-        .with_ip_addr(loopback);
-    ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
+    hint_at(&["1.1.1.1:4433"], &[])
+}
+
+/// A hint naming the answering endpoint at `direct` and `relays`.
+fn hint_at(direct: &[&str], relays: &[&str]) -> ScopedEndpointHint {
+    let address = direct.iter().fold(
+        hub_net::endpoint_addr_from_id(endpoint_id_of(0x61)).expect("a valid endpoint id"),
+        |address, direct| address.with_ip_addr(direct.parse().expect("a socket address")),
+    );
+    let address = relays.iter().fold(address, |address, relay| {
+        address.with_relay_url(relay.parse().expect("a relay URL"))
+    });
+    ScopedEndpointHint::from_endpoint_addr(&address).expect("a hint")
 }
 
 /// A Space named "Book club" `owner` creates at `now_ms`.
@@ -113,13 +123,18 @@ fn invite_link(
 
 /// A join link to `room_id`, named by the Space's signed display hint.
 fn join_link(owner: &TestAccount, room_id: RoomId) -> String {
+    join_link_at(owner, room_id, answering_hint())
+}
+
+/// A join link to `room_id` naming its device at `hint`.
+fn join_link_at(owner: &TestAccount, room_id: RoomId, hint: ScopedEndpointHint) -> String {
     let use_cases = owner.app.scoped_rooms();
     let display_hint = use_cases.link_display_hint(room_id, &answering_secret());
     ScopedJoinLink::new(
         room_id,
         hub_core::ids::RoomOperationId::from_bytes([0x6e; 32]),
         hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x6e; 32])),
-        answering_hint(),
+        hint,
     )
     .with_display_hint(display_hint)
     .and_then(ScopedJoinLink::into_text)
@@ -133,7 +148,8 @@ fn serve(owner: &TestAccount, network: &MemoryNetwork) {
     tokio::spawn(serve_join_previews(Arc::downgrade(&owner.app), listener));
 }
 
-/// Previews `input` as `account` over `dialer`, `registry` and `cache`.
+/// Previews `input` as `account` over `dialer`, `registry` and `cache`, as
+/// a card does with nobody asking.
 async fn preview_over(
     account: &TestAccount,
     dialer: &dyn ScopedDialer,
@@ -141,10 +157,31 @@ async fn preview_over(
     cache: &ScopedJoinPreviewCache,
     input: &str,
 ) -> ScopedJoinPreview {
+    preview_dialing(
+        account,
+        dialer,
+        registry,
+        cache,
+        input,
+        ScopedPreviewDial::Unasked,
+    )
+    .await
+}
+
+/// [`preview_over`] with `dial` saying whether the user asked.
+async fn preview_dialing(
+    account: &TestAccount,
+    dialer: &dyn ScopedDialer,
+    registry: Option<&dyn ShortCodeRegistry>,
+    cache: &ScopedJoinPreviewCache,
+    input: &str,
+    dial: ScopedPreviewDial,
+) -> ScopedJoinPreview {
     let network = PreviewNetwork {
         dialer,
         registry,
         cache,
+        dial,
     };
     preview_join(&account.app, Some(network), input, test_now_ms()).await
 }
@@ -426,6 +463,150 @@ async fn a_device_without_join_previews_needs_to_update() {
     assert_eq!(preview.status, ScopedJoinPreviewStatus::NeedsUpdate);
     let hinted = preview.link.and_then(|link| link.hinted_name);
     assert_eq!(hinted.as_deref(), Some("Book club"));
+}
+
+/// M-06: a card previewing with nobody asking dials only a link whose direct
+/// addresses are all public and whose relays are the build's own; a private,
+/// loopback, link-local or unique-local address, or a stranger's relay, waits
+/// for a click and dials nothing. A preview the user asked for dials the
+/// link's public addresses and relays, never the others, and nothing when no
+/// public address is left.
+#[tokio::test(start_paused = true)]
+async fn a_preview_nobody_asked_for_dials_only_public_hints_and_chosen_relays() {
+    /// Records each address dialed, then dials `inner`.
+    struct Recording {
+        inner: Arc<dyn ScopedDialer>,
+        dialed: Mutex<Vec<IrohEndpointAddr>>,
+    }
+    impl ScopedDialer for Recording {
+        fn dial<'a>(
+            &'a self,
+            remote: IrohEndpointAddr,
+            alpn: &'a [u8],
+        ) -> hub_net::ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+            self.dialed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(remote.clone());
+            self.inner.dial(remote, alpn)
+        }
+    }
+
+    let now = test_now_ms();
+    let owner = TestAccount::create("m06-preview-owner");
+    let invitee = TestAccount::create("m06-preview-invitee");
+    let room_id = book_club(&owner, now);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            now + 5,
+        )
+        .expect("take requests");
+    let network = MemoryNetwork::new();
+    serve(&owner, &network);
+    let dialer = Recording {
+        inner: network.dialer(endpoint_id_of(0x62)),
+        dialed: Mutex::default(),
+    };
+    let dialed =
+        || std::mem::take(&mut *dialer.dialed.lock().unwrap_or_else(PoisonError::into_inner));
+    let bundled = hub_net::BUNDLED_RELAY_URLS[0];
+    let stranger = "https://relay.stranger.example";
+
+    // Public addresses and the build's relay: the card previews on its own.
+    let public = join_link_at(
+        &owner,
+        room_id,
+        hint_at(&["1.1.1.1:4433", "[2606:4700::1111]:4433"], &[bundled]),
+    );
+    let cache = ScopedJoinPreviewCache::default();
+    let open = preview_over(&invitee, &dialer, None, &cache, &public).await;
+    assert!(
+        matches!(open.status, ScopedJoinPreviewStatus::Open(_)),
+        "{open:?}"
+    );
+    assert_eq!(dialed().len(), 1);
+
+    for (direct, relays) in [
+        (&["127.0.0.1:4433"][..], &[][..]),
+        (&["1.1.1.1:4433", "192.168.1.20:4433"][..], &[][..]),
+        (&["10.0.0.7:4433"][..], &[bundled][..]),
+        (&["169.254.10.1:4433"][..], &[][..]),
+        (&["[fd00::1]:4433"][..], &[][..]),
+        (&["[::1]:4433"][..], &[][..]),
+        (&["1.1.1.1:4433"][..], &[stranger][..]),
+        (&[][..], &[stranger][..]),
+    ] {
+        let text = join_link_at(&owner, room_id, hint_at(direct, relays));
+        let cache = ScopedJoinPreviewCache::default();
+        let unasked = preview_over(&invitee, &dialer, None, &cache, &text).await;
+        assert_eq!(
+            unasked.status,
+            ScopedJoinPreviewStatus::NeedsClick,
+            "{direct:?} {relays:?}"
+        );
+        assert!(
+            dialed().is_empty(),
+            "nothing dialed for {direct:?} {relays:?}"
+        );
+        assert_eq!(
+            unasked.link.and_then(|link| link.hinted_name).as_deref(),
+            Some("Book club"),
+            "the card still shows the signed name"
+        );
+    }
+
+    // The user asks: the public address and the stranger's relay are dialed,
+    // the private address never.
+    let mixed = join_link_at(
+        &owner,
+        room_id,
+        hint_at(&["1.1.1.1:4433", "192.168.1.20:4433"], &[stranger]),
+    );
+    let cache = ScopedJoinPreviewCache::default();
+    let asked = preview_dialing(
+        &invitee,
+        &dialer,
+        None,
+        &cache,
+        &mixed,
+        ScopedPreviewDial::UserAsked,
+    )
+    .await;
+    assert!(
+        matches!(asked.status, ScopedJoinPreviewStatus::Open(_)),
+        "{asked:?}"
+    );
+    let remote = dialed().pop().expect("one dial");
+    assert_eq!(
+        remote.ip_addrs().copied().collect::<Vec<_>>(),
+        vec!["1.1.1.1:4433".parse().unwrap()]
+    );
+    assert_eq!(
+        remote
+            .relay_urls()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        vec![format!("{stranger}/")]
+    );
+
+    // Only private addresses: even asked, nothing is dialed.
+    let loopback = join_link_at(&owner, room_id, hint_at(&["127.0.0.1:4433"], &[]));
+    let asked = preview_dialing(
+        &invitee,
+        &dialer,
+        None,
+        &ScopedJoinPreviewCache::default(),
+        &loopback,
+        ScopedPreviewDial::UserAsked,
+    )
+    .await;
+    assert_eq!(asked.status, ScopedJoinPreviewStatus::Unreachable);
+    assert!(dialed().is_empty());
 }
 
 /// A Space code previews as the link it stands for.

@@ -80,13 +80,29 @@ describe("the Space join preview", () => {
   it("passes the input as typed and reads an open preview", async () => {
     vi.mocked(invoke).mockResolvedValue(OPEN);
     await expect(scopedPreviewJoin("7k2p 9qxm")).resolves.toEqual(OPEN);
-    expect(invoke).toHaveBeenCalledWith("scoped_preview_join", { linkOrCode: "7k2p 9qxm" });
+    expect(invoke).toHaveBeenCalledWith("scoped_preview_join", {
+      linkOrCode: "7k2p 9qxm",
+      userAsked: false,
+    });
+  });
+
+  it("asks the backend to dial only when the user asked (M-06)", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...OPEN, status: "needsClick", details: null });
+    await expect(scopedPreviewJoin("yapinvite1:AAAA")).resolves.toMatchObject({
+      status: "needsClick",
+    });
+    vi.mocked(invoke).mockResolvedValue(OPEN);
+    await expect(scopedPreviewJoin("yapinvite1:AAAA", true)).resolves.toEqual(OPEN);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_preview_join", {
+      linkOrCode: "yapinvite1:AAAA",
+      userAsked: true,
+    });
   });
 
   it("reads every verdict, with details only where they belong", async () => {
     const member = { ...OPEN, status: "alreadyMember" };
     const memberOffline = { ...OPEN, status: "alreadyMember", details: null };
-    const closed = ["expired", "revoked", "notForYou", "unreachable"].map((status) => ({
+    const closed = ["expired", "revoked", "notForYou", "unreachable", "needsUpdate", "needsClick"].map((status) => ({
       ...OPEN,
       status,
       details: null,

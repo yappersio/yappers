@@ -570,7 +570,7 @@ pub use scoped_room::{
 pub use scoped_room::{ScopedDeviceMessage, ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
-    ScopedJoinPreviewStatus, ScopedJoinPreviewer,
+    ScopedJoinPreviewStatus, ScopedJoinPreviewer, ScopedPreviewDial,
 };
 pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
 pub use scoped_room::{SpaceRelayTrust, canonical_space_relays};
