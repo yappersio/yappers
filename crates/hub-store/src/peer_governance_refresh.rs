@@ -486,6 +486,13 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         }
 
         let (operations, staging) = prepare_staging_guards(&read, &marker)?;
+        // The peer's account holds an operation this build cannot read: its authority stays at
+        // what this build last accepted, and the refresh says so.
+        if operations.iter().any(|operation| {
+            operation.semantics() == hub_core::governance::GovernanceSemantics::NeedsNewerApp
+        }) {
+            return Err(PeerGovernanceRefreshStoreError::NeedsNewerApp);
+        }
         let hash = evidence_set_hash(local, peer, &operations)?;
         if hash != closure.evidence_set_hash
             || u64::try_from(operations.len())
@@ -1149,6 +1156,9 @@ pub enum PeerGovernanceRefreshStoreError {
     },
     #[error("peer-governance refresh evidence is invalid")]
     InvalidEvidence,
+    /// The peer's governance holds an operation this build cannot read and may not ignore.
+    #[error("peer-governance refresh needs a newer app")]
+    NeedsNewerApp,
     #[error("peer-governance refresh evidence conflicts with staged bytes")]
     ConflictingEvidence,
     #[error("peer-governance refresh quota exceeded")]

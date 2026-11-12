@@ -77,6 +77,17 @@ pub struct GovernanceReduction {
     pub manifest: Result<DeviceManifest, ManifestError>,
 }
 
+impl GovernanceReduction {
+    /// Whether the account holds an operation this build cannot read and may not ignore. Its
+    /// authority stays at what this build can read: the account needs a newer app.
+    #[must_use]
+    pub fn needs_newer_app(&self) -> bool {
+        self.rejected
+            .iter()
+            .any(|node| node.reason == GovernanceRejectionReason::NeedsNewerApp)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompleteGovernance {
     pub(super) reduction: GovernanceReduction,

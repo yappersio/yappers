@@ -26,6 +26,7 @@ pub(super) fn reduce_semantic_governance_with_work<F: Family>(
     record_reduction();
     reduce_dag::<F>(nodes, &mut statuses)?;
     validate_device_activations::<F>(nodes, &mut statuses, max_steps, ancestry_steps)?;
+    validate_ignorable_device_signers::<F>(nodes, &mut statuses, max_steps, ancestry_steps)?;
 
     let accepted_ids = ordered_ids::<F>(nodes)
         .into_iter()

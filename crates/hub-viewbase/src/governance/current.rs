@@ -27,6 +27,10 @@ pub enum MailboxAuthorityError {
     /// The complete source did not include every causal parent.
     #[error("mailbox governance has missing causal evidence")]
     Incomplete,
+    /// An operation holds an action or signer this build cannot read and may not ignore: the
+    /// account needs a newer app, and its authority stays at what this build last accepted.
+    #[error("mailbox governance needs a newer app")]
+    NeedsNewerApp,
     /// Some supplied operation failed signature, signer or causal authority validation.
     #[error("mailbox governance contains a rejected operation")]
     Rejected,
@@ -92,6 +96,12 @@ impl ValidatedMailboxAuthority {
         let mut bytes = 0_usize;
         let mut fingerprint = blake3::Hasher::new();
         fingerprint.update(account.as_bytes());
+        if operations
+            .iter()
+            .any(|operation| operation.semantics() == GovernanceSemantics::NeedsNewerApp)
+        {
+            return Err(MailboxAuthorityError::NeedsNewerApp);
+        }
         for operation in &operations {
             let id = operation.unsigned.governance_op_id;
             if previous == Some(id) {

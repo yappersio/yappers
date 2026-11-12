@@ -12,7 +12,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceEnvelope,
+        GovernanceEnvelope, GovernanceSemantics,
     },
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
@@ -41,6 +41,8 @@ mod engine;
 mod family;
 #[path = "governance/history.rs"]
 mod history;
+#[path = "governance/ignorable.rs"]
+mod ignorable;
 #[path = "governance/input.rs"]
 mod input;
 #[path = "governance/manifest.rs"]
@@ -55,6 +57,7 @@ use devices::*;
 use engine::*;
 use family::*;
 pub use history::{MAX_DERIVED_MANIFESTS, historical_manifests};
+use ignorable::*;
 pub(crate) use input::complete_governance_envelope_digest;
 use input::*;
 use manifest::*;
