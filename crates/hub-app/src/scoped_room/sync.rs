@@ -10285,7 +10285,7 @@ fn drive_ranged_history_store(
                     .is_none_or(|cursor| cursor.done);
                 book.settled(room, id, request.nonce, done);
                 if done {
-                    book.finished_pass(app, room, request.channel, id)?;
+                    book.finished_pass(app, room, request.channel, id, request.since)?;
                 }
                 #[cfg(feature = "swarm-hooks")]
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");
