@@ -240,7 +240,6 @@
       grid-template-columns: var(--hub-message-avatar) minmax(0, 1fr);
     }
 
-
     .hub-scope-message-row.hub-part-gutter {
       justify-content: center;
       margin-inline-start: -22px;

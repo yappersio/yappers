@@ -98,7 +98,5 @@ export function WorkspaceCallActions({ source, accountId }: {
   switch (source.kind) {
     case "dm": return <DmCallActions peerId={source.peerId} />;
     case "group": return <GroupCallActions groupId={source.groupId} accountId={accountId} />;
-    case "channel": return null;
   }
 }
-
