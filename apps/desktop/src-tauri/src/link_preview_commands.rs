@@ -10,13 +10,22 @@ use crate::commands::CommandError;
 use crate::link_image::{LinkImage, LinkImageError, link_image_fetcher};
 use crate::state::{DesktopState, ScopedJoinPreviewResponse};
 
+/// M-06: `user_asked` is true when the user asked for the preview (a "Load
+/// preview" click on a card that read `needsClick`); a card showing itself
+/// leaves it out.
 #[tauri::command]
 pub async fn scoped_preview_join(
     link_or_code: String,
+    user_asked: Option<bool>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedJoinPreviewResponse, CommandError> {
+    let dial = if user_asked.unwrap_or(false) {
+        hub_app::ScopedPreviewDial::UserAsked
+    } else {
+        hub_app::ScopedPreviewDial::Unasked
+    };
     state
-        .scoped_preview_join(link_or_code)
+        .scoped_preview_join(link_or_code, dial)
         .await
         .map_err(Into::into)
 }

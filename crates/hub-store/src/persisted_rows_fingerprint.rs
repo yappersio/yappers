@@ -171,6 +171,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_history_window",
     "room_scoped_index_meta",
     "room_scoped_join_denials",
+    "room_scoped_join_refusals",
     "room_scoped_join_requests",
     "room_scoped_key_bundles",
     "room_scoped_key_grants",

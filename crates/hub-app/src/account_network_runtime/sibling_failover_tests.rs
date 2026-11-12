@@ -431,7 +431,11 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
         .catalog()
         .validated_manifest(current.manifest().manifest_id)
         .unwrap();
-    let verified = hub_crypto::verify_hub_card(&published, current.manifest()).unwrap();
+    let verified = hub_crypto::verify_hub_card(
+        &published,
+        &hub_crypto::TestValidatedManifest(current.manifest()),
+    )
+    .unwrap();
     peer.app
         .store()
         .hub_cards()

@@ -3,6 +3,7 @@
 //! Endpoint construction and ALPN handlers live behind typed Hub protocol
 //! registration. Product authorization and state remain outside this crate.
 
+mod address_policy;
 mod authenticated_peer;
 mod blob_gc;
 mod blob_protocol;
@@ -57,6 +58,7 @@ pub type HubRouter = iroh::protocol::Router;
 pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
+pub use address_policy::{is_public_address, may_dial_unasked, without_private_addresses};
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use blob_protocol::BlobProtocol;
 pub use blobs::providers::{
@@ -130,9 +132,10 @@ pub use relays::{
     AttemptRelayTrust, BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, LastResortTask,
     LastResortTimings, MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask, RelayFallbackTimings,
     RelayProbeError, RelayRouteStatus, RelayStatusPublisher, RelayStatusUpdate,
-    avoid_dead_custom_relays, avoid_dead_relays, default_relay_map, last_resort_allowed,
-    last_resort_relay_map, names_only_untrusted_relays, probe_relay, spawn_last_resort,
-    spawn_relay_fallback, trust_own_device_relays, trust_relay_choice, trust_relays_for_attempt,
+    avoid_dead_custom_relays, avoid_dead_relays, default_relay_map, is_chosen_relay,
+    last_resort_allowed, last_resort_relay_map, names_only_untrusted_relays, probe_relay,
+    spawn_last_resort, spawn_relay_fallback, trust_own_device_relays, trust_relay_choice,
+    trust_relays_for_attempt,
 };
 pub use request_work::solve_request_work;
 pub use resources::{

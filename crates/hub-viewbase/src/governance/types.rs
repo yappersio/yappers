@@ -123,7 +123,24 @@ impl CompleteGovernance {
     }
 }
 
+/// M-07: the manifest complete validated governance produced.
+impl hub_crypto::GovernanceValidatedManifest for GovernanceAuthoritySnapshot {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
 impl GovernanceAuthoritySnapshot {
+    /// The manifest `reduction` produced, which its caller checked accepted the whole
+    /// closure: none rejected or buffered (`crate::validate_hub_card_governance_bootstrap`).
+    pub(crate) fn from_complete_reduction(
+        reduction: &GovernanceReduction,
+    ) -> Result<Self, ManifestError> {
+        Ok(Self {
+            manifest: reduction.manifest.clone()?,
+        })
+    }
+
     #[must_use]
     pub fn manifest(&self) -> &DeviceManifest {
         &self.manifest

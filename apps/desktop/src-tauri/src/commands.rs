@@ -2285,6 +2285,7 @@ mod tests {
             ScopedErrorKind::SendPaced.code(),
             ScopedErrorKind::NewcomerProbation.code(),
             ScopedErrorKind::MirrorNotPermitted.code(),
+            ScopedErrorKind::JoinRequestsFull.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

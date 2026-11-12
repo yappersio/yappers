@@ -147,7 +147,9 @@ impl Fixture {
                 inline_manifest_proof: None,
             })
             .unwrap();
-        let verified = hub_crypto::verify_hub_card(&published, &manifest).unwrap();
+        let verified =
+            hub_crypto::verify_hub_card(&published, &hub_crypto::TestValidatedManifest(&manifest))
+                .unwrap();
         app.store()
             .hub_cards()
             .put_current_local_route_with_route(&validated, &verified, now)

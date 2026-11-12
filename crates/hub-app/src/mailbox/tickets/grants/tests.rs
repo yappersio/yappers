@@ -199,3 +199,36 @@ fn conflicting_service_pins_or_a_self_request_cannot_create_reply_grants() {
     );
     assert_eq!(f.store.persisted_rows_fingerprint().unwrap(), before);
 }
+
+/// US-02: a new contact grant takes an eighth of the store's allocation (1,250 items and 2 MiB
+/// of the default 10,000 and 16 MiB), so it takes eight contacts to fill it while every device
+/// is offline.
+#[test]
+fn a_new_contact_grant_takes_an_eighth_of_the_allocation() {
+    let plan = Plan::DEFAULT_CERTIFICATE;
+    assert_eq!(contact_grant_share(&plan), Some((1_250, 2 * 1024 * 1024)));
+    let (items, bytes) = contact_grant_share(&plan).unwrap();
+    assert!(u64::from(items) * CONTACT_GRANT_SHARE <= u64::from(plan.max_items));
+    assert!(u64::from(bytes) * CONTACT_GRANT_SHARE <= plan.max_bytes);
+    assert!(u64::from(items) * (CONTACT_GRANT_SHARE - 1) < u64::from(plan.max_items));
+
+    let f = fixture();
+    for source in prepare(&f) {
+        let ticket = f
+            .store
+            .mailbox()
+            .owned_contact_ticket(f.local.account(), f.peer.account(), source)
+            .unwrap();
+        let exact = f
+            .store
+            .mailbox()
+            .own_grant_decision(f.local.account(), source, GrantKind::WRITE, ticket.grant_id)
+            .unwrap()
+            .unwrap();
+        let grant = hub_core::codec::decode_canonical_body::<Grant>(
+            exact.decode().unwrap().payload.as_slice(),
+        )
+        .unwrap();
+        assert_eq!((grant.max_items, grant.max_bytes), (1_250, 2 * 1024 * 1024));
+    }
+}

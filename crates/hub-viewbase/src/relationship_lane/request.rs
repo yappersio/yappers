@@ -234,7 +234,7 @@ fn validate(
                     manifest_id: ManifestId::from_bytes(anchor),
                 },
             ))?;
-        hub_crypto::verify_hub_card(&card, manifest)
+        hub_crypto::check_hub_card(&card, manifest)
             .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
     }
     let generation = generation.ok_or(RelationshipRequestStatus::Buffered(

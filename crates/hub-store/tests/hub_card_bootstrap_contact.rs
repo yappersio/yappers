@@ -78,7 +78,8 @@ impl PeerFixture {
                 inline_manifest_proof: None,
             })
             .unwrap();
-        let verified_card = verify_hub_card(&card, &manifest).unwrap();
+        let verified_card =
+            verify_hub_card(&card, &hub_crypto::TestValidatedManifest(&manifest)).unwrap();
         let mut catalog = ManifestCatalog::new();
         catalog.validate_and_insert(&manifest, &governance).unwrap();
         let validated = catalog.validated_manifest(manifest.manifest_id).unwrap();

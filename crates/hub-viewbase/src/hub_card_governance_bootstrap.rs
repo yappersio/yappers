@@ -184,7 +184,9 @@ pub fn validate_hub_card_governance_bootstrap(
             .map_err(|_| HubCardGovernanceBootstrapAuthorityError::InvalidPageSignature)?;
     }
 
-    let verified_card = verify_hub_card(evidence.card(), &manifest)
+    // M-07: the closure was accepted whole above, so its reduction's manifest is validated.
+    let authority = crate::GovernanceAuthoritySnapshot::from_complete_reduction(&reduction)?;
+    let verified_card = verify_hub_card(evidence.card(), &authority)
         .map_err(|_| HubCardGovernanceBootstrapAuthorityError::InvalidHubCard)?;
     Ok(ValidatedHubCardGovernanceBootstrap {
         verified_card,

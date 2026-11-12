@@ -70,7 +70,7 @@ impl FriendRequestAuthoring<'_> {
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         validate_local_device(&local, device)?;
         let account = local.manifest.id_body.account_id;
-        let verified = verify_hub_card(local_hub_card, &local.manifest)?;
+        let verified = verify_hub_card(local_hub_card, &local)?;
         if verified.card().unsigned.account_id != account {
             return Err(AcceptFriendRequestError::LocalHubCardMismatch);
         }

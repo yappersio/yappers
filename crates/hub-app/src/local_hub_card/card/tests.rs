@@ -59,7 +59,11 @@ fn route_renewal_preserves_rotation_and_future_ignorable_card_fields() {
     assert_eq!(second.unsigned.ext, future.unsigned.ext);
     assert_ne!(second.device_signature, future.device_signature);
     assert!(second.unsigned.inline_manifest_proof.is_some());
-    hub_crypto::verify_hub_card(&second, f.local.manifest()).unwrap();
+    hub_crypto::verify_hub_card(
+        &second,
+        &hub_crypto::TestValidatedManifest(f.local.manifest()),
+    )
+    .unwrap();
     let repeat = build(
         identity,
         &f.local.device,
@@ -189,5 +193,9 @@ fn a_large_valid_governance_closure_uses_public_pages_and_keeps_a_small_card() {
     .unwrap();
     assert!(card.unsigned.inline_manifest_proof.is_none());
     assert!(encode_canonical_body(&card).unwrap().len() < 2048);
-    hub_crypto::verify_hub_card(&card, complete.manifest().unwrap()).unwrap();
+    hub_crypto::verify_hub_card(
+        &card,
+        &hub_crypto::TestValidatedManifest(complete.manifest().unwrap()),
+    )
+    .unwrap();
 }
