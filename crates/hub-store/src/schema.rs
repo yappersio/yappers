@@ -41,6 +41,10 @@ pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
 // The join denials a book holds, by room, requester and link (`room_scoped_join_request`).
 pub(crate) const ROOM_SCOPED_JOIN_DENIALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_denials");
+// US-08: how many new join requests each room's full book refused, by room
+// (`room_scoped_join_request`).
+pub(crate) const ROOM_SCOPED_JOIN_REFUSALS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_join_refusals");
 // ADR 0055 plan slice S44c, owner decision 79: each member account's
 // last-seen evidence, by room and account (schema 69).
 pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =

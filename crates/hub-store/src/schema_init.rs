@@ -183,6 +183,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
+    write.open_table(schema::ROOM_SCOPED_JOIN_REFUSALS)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;

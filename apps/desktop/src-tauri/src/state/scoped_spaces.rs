@@ -57,6 +57,9 @@ pub(crate) enum ScopedErrorKind {
     SpaceFull,
     SpaceLimitReached,
     JoinLinksFull,
+    /// US-08: the Space's join-request list on the device the link reached is
+    /// full; the request was not taken, and asking again later may succeed.
+    JoinRequestsFull,
     ActionChanged,
     NetworkUnavailable,
     StorageUnavailable,
@@ -136,6 +139,7 @@ impl ScopedErrorKind {
             Self::SpaceFull => "scoped_space_full",
             Self::SpaceLimitReached => "scoped_space_limit_reached",
             Self::JoinLinksFull => "scoped_join_links_full",
+            Self::JoinRequestsFull => "scoped_join_requests_full",
             Self::ActionChanged => "scoped_action_changed",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
