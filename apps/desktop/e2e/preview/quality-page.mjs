@@ -115,8 +115,14 @@ export function probeQuality({ state, look }) {
     const x = (area.left + area.right) / 2, y = (area.top + area.bottom) / 2;
     const hit = document.elementFromPoint(x, y);
     const outside = box.width > innerWidth + 1 || box.height > innerHeight + 1;
+    // A card-wide open target can sit over an inline picture's own open button when the timeline
+    // clips the picture to its band; both press the same viewer. That is not a covered control.
+    const sameOpen = hit !== null && !node.contains(hit) && hit !== node &&
+      node.matches('[data-scope="inline-attachment"][data-part="image-open"]') &&
+      hit.closest('[data-scope="space-attachment"][data-part="open"]') !== null &&
+      hit.getAttribute('aria-label') === node.getAttribute('aria-label');
     controls.push({ target: target(node), outside,
-      covered: hit && !node.contains(hit) && hit !== node ? target(hit) : null });
+      covered: hit && !node.contains(hit) && hit !== node && !sameOpen ? target(hit) : null });
   }
   const text = [];
   const nodes = document.querySelectorAll('[data-type]');
