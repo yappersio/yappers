@@ -77,10 +77,8 @@
 //   exactly the ambient-hold bit 1024 (`ambientPolicy.ts`'s `holdAmbient()`
 //   pausing an ambient loop for a portal or an experience switch, benign only
 //   while `installAnimationWatch`'s live-animation watch never saw that element
-//   reach `"running"` during the whole measured window), or with exactly the
-//   invalid-compositing-state bit 32 (the outgoing hidden timeline traced as
-//   `hub-timeline-fade` during a channel switch). Any other combination, and
-//   every `unsupportedProperties` failure, still fails;
+//   reach `"running"` during the whole measured window). Any other combination,
+//   and every `unsupportedProperties` failure, still fails;
 //   `node motion.mjs --self-test` checks the grading against fixed trace
 //   fixtures, no browser. The reported reason is `unsupportedProperties`
 //   joined, or the raw bitmask if that array is empty.
@@ -1073,13 +1071,6 @@ const VISIBILITY_HIDDEN_COMPOSITE_BIT = 131_072;
  * the same bitmask is a real compositing fallback and still fails the run.
  */
 const AMBIENT_HOLD_COMPOSITE_BIT = 1_024;
-/**
- * `kTargetHasInvalidCompositingState`: the target was not in a compositable state when the
- * animation started. On its own it is a real fallback; combined with the no-visible-change bit
- * below it is the hidden timeline an outgoing channel leaves during a switch, which paints
- * nothing either way.
- */
-const INVALID_COMPOSITING_STATE_BIT = 32;
 /** The exact prefix `gradeWindow` recognises to exempt a reason from failing, alongside its existing "long-animation-frame not supported" one. */
 const BENIGN_COMPOSITING_PREFIX = "compositing note (hidden target, not gated)";
 
@@ -1087,21 +1078,16 @@ const BENIGN_COMPOSITING_PREFIX = "compositing note (hidden target, not gated)";
  * Whether a compositing failure of `bitmask` is benign given whether that
  * animation's target was ever seen `"running"` during the measured window
  * (`wasAdvancing`) and the trace's own `unsupportedProperties`. Only the
- * visibility-hidden reason alone (or with the verified ambient hold) is benign,
- * and any named unsupported property is always a real fallback.
+ * visibility-hidden reason alone is a blanket benign; the ambient-hold bit is
+ * benign only while the target was never seen running. Any named unsupported
+ * property is always a real fallback.
  */
 function isBenignCompositingFailure(bitmask, wasAdvancing, unsupportedProperties = []) {
   if (unsupportedProperties.length > 0) return false;
-  // The hidden target on its own paints nothing. The same bit with an ambient
-  // hold was verified on a portal/experience pause; any other combination is
-  // outside that proof and fails.
+  // The hidden target on its own paints nothing.
   if (bitmask === VISIBILITY_HIDDEN_COMPOSITE_BIT) return true;
-  if (bitmask === (VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT)) return true;
-  // The traced `hub-timeline-fade` on an outgoing, hidden timeline: no visible change plus an
-  // invalid compositing state at start. It cannot paint a frame; the explicit pair (and the same
-  // pair with the ambient hold) is the only extra combination accepted.
-  if (bitmask === (VISIBILITY_HIDDEN_COMPOSITE_BIT | INVALID_COMPOSITING_STATE_BIT)) return true;
-  if (bitmask === (VISIBILITY_HIDDEN_COMPOSITE_BIT | INVALID_COMPOSITING_STATE_BIT | AMBIENT_HOLD_COMPOSITE_BIT)) return true;
+  // A hold released early is a real fallback; benign only when the element never ran.
+  if (bitmask === (VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT)) return !wasAdvancing;
   if (bitmask === AMBIENT_HOLD_COMPOSITE_BIT) return !wasAdvancing;
   return false;
 }
@@ -1151,9 +1137,10 @@ function compositingFailureReasons(traceEvents, advancingNodeIds) {
  * Marks every element whose animation is seen `"running"` with `data-motion-seen-running`: the
  * one page-side signal `compositingFailureReasons` needs to tell a `holdAmbient()` pause from an
  * animation that composited fine the whole time. Starts are recorded from the document's
- * `animationstart`/`transitionrun` events, so a brief loop cannot fall between samples, and the
- * only `getAnimations()` pass is the initial one (no per-frame style flush in the measured
- * window). Stopped by the returned function; `collectAdvancingNodeIds` reads the marks.
+ * `animationstart`/`transitionrun` events, and WAAPI loops resumed through `play()` are caught by
+ * patching `Animation.prototype.play`, since that fires no event; the initial `getAnimations()`
+ * scan covers animations already running at install time. Stopped by the returned function;
+ * `collectAdvancingNodeIds` reads the marks.
  */
 async function installAnimationWatch(page) {
   await page.evaluate(() => {
@@ -1162,6 +1149,13 @@ async function installAnimationWatch(page) {
       if (!(target instanceof Element) || seen.has(target)) return;
       seen.add(target);
       target.setAttribute("data-motion-seen-running", "");
+    };
+    // `ambientPolicy.ts`'s resume calls `play()`: no animationstart or transition event follows.
+    const nativePlay = Animation.prototype.play;
+    Animation.prototype.play = function patchedPlay(...args) {
+      const result = nativePlay.apply(this, args);
+      mark(this.effect?.target);
+      return result;
     };
     const onStart = (event) => mark(event.target);
     // Existing animations at install time; CSS starts arrive as events from here on.
@@ -1175,6 +1169,7 @@ async function installAnimationWatch(page) {
       document.removeEventListener("animationstart", onStart, true);
       document.removeEventListener("transitionrun", onStart, true);
       document.removeEventListener("transitionstart", onStart, true);
+      Animation.prototype.play = nativePlay;
     };
   });
   return async () => {
@@ -1241,10 +1236,11 @@ async function collectAdvancingNodeIds(page, client) {
 function selfTestCompositingGrade() {
   assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, false), true, "a hidden target alone is benign");
   assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, true), true, "a hidden target alone stays benign even if it were somehow seen running");
-  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT, true), true, "the verified hidden + ambient-hold combination is benign");
-  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | INVALID_COMPOSITING_STATE_BIT, true), true, "the verified hidden + invalid-state combination is benign");
-  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | INVALID_COMPOSITING_STATE_BIT | AMBIENT_HOLD_COMPOSITE_BIT, true), true, "the traced hidden timeline combination is benign");
-  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | INVALID_COMPOSITING_STATE_BIT | 256, true), false, "an unverified reason combined with hidden is not benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT, false), true, "hidden + a held ambient loop, never seen running: benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT, true), false, "hidden + a held loop seen running: a real fallback");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | 32, true), false, "hidden + invalid-state is not proven benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | 32 | AMBIENT_HOLD_COMPOSITE_BIT, true), false, "hidden + invalid-state + hold is not proven benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | 256, true), false, "an unverified reason combined with hidden is not benign");
   assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, false, ["width"]), false, "a named unsupported property is never benign");
   assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, false), true, "held the whole window: benign");
   assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, true), false, "seen running: a real fallback, not just the hold");
@@ -1299,17 +1295,24 @@ function selfTest() {
 
 /**
  * The channel switch ends on the product's settled frame, not when a placeholder first appears.
- * Wait for every finite animation already running on the page (entrances, crossfades, route
- * transitions); ambient loops are infinite and are left to `waitForQuiet`.
+ * Sample `document.getAnimations()` once per frame and close the window after two consecutive
+ * frames with no running finite animation (entrances, crossfades, route transitions); ambient
+ * loops are infinite and are left to `waitForQuiet`.
  */
 async function waitForFiniteAnimations(page) {
   await page.evaluate(async () => {
-    const running = document.getAnimations().filter((animation) => {
+    const finite = (animation) => {
       const end = animation.effect?.getComputedTiming?.().endTime;
-      return typeof end === "number" && Number.isFinite(end) && end > 0 &&
-        (animation.playState === "running" || animation.playState === "pending");
-    });
-    await Promise.all(running.map((animation) => animation.finished.catch(() => undefined)));
+      return typeof end === "number" && Number.isFinite(end) && end > 0;
+    };
+    let quietFrames = 0;
+    while (quietFrames < 2) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const running = document.getAnimations().some(
+        (animation) => finite(animation) && animation.playState === "running",
+      );
+      quietFrames = running ? 0 : quietFrames + 1;
+    }
   });
 }
 

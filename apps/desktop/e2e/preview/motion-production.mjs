@@ -17,8 +17,12 @@ const desktop = fileURLToPath(new URL("../../", import.meta.url));
 const vite = fileURLToPath(new URL("../../node_modules/vite/bin/vite.js", import.meta.url));
 const motion = fileURLToPath(new URL("./motion.mjs", import.meta.url));
 const port = "1432";
-/** Keep the harness bundle out of Tauri's `frontendDist` (`dist`); this is a temporary preview. */
-const outDir = "target/motion-preview";
+/**
+ * Keep the harness bundle out of Tauri's `frontendDist` (`dist`) and out of the unignored
+ * `apps/desktop/target`; the repository's `/target/` is git-ignored. Vite resolves this
+ * relative to the desktop package, so `../../target` is the repo root.
+ */
+const outDir = "../../target/motion-preview";
 
 function npmCommand() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
