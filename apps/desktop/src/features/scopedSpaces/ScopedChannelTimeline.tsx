@@ -35,7 +35,6 @@ import {
   scopedDayFormat,
   scopedDayLabel,
   scopedGroupKeyOf,
-  scopedKeyPendingRunStarts,
   scopedMemberIndex,
   scopedMemberNames,
   scopedRoleLabel,
@@ -178,10 +177,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   }, [blockedAuthors, newestFirst, newDividerId, rowKeys]);
   // Read while rendering rows (the groups change whenever these do).
   const pendingIds = useMemo(() => new Set(pending.map((message) => message.messageId)), [pending]);
-  // One (?) per run of locked messages: only the run's first message carries it (#168).
-  const keyPendingStarts = useMemo(() => scopedKeyPendingRunStarts(newestFirst), [newestFirst]);
-  const rows = useRef({ pendingIds, rowKeys, keyPendingStarts });
-  rows.current = { pendingIds, rowKeys, keyPendingStarts };
+  const rows = useRef({ pendingIds, rowKeys });
+  rows.current = { pendingIds, rowKeys };
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
   const dayFormat = useMemo(() => scopedDayFormat(localeTag), [localeTag]);
   const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
@@ -260,7 +257,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
                 key={rows.current.rowKeys.get(message.messageId) ?? message.messageId}
                 editingStore={editing}
                 pendingId={rows.current.pendingIds.has(message.messageId) ? message.messageId : null}
-                keyPendingTip={rows.current.keyPendingStarts.has(message.messageId)}
+                keyPendingTip={group.keyPendingStarts?.has(message.messageId) ?? false}
                 spaceId={spaceId}
                 channelId={channelId}
                 channelName={channelName}
@@ -302,7 +299,6 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       roles,
       spaceId,
       timeFormat,
-      keyPendingStarts,
     ],
   );
 

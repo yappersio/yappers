@@ -508,6 +508,43 @@ describe("reuseScopedGroups", () => {
     expect(reuseScopedGroups(first, again)).toBe(first);
   });
 
+  it("keeps an unchanged older group when a new message arrives at the newest end", () => {
+    const locked = (id: string, atMs: number) =>
+      message(id, PEER, atMs, { content: { kind: "keyPending" } });
+    const m2 = locked("m2", BASE + MINUTE);
+    const m1 = locked("m1", BASE);
+    const first = groupScopedMessages([m2, m1], null, NONE_BLOCKED);
+    const m4 = message("m4", LOCAL, BASE + 20 * MINUTE);
+    const next = reuseScopedGroups(first, groupScopedMessages([m4, m2, m1], null, NONE_BLOCKED));
+    expect(next[0]).toBe(first[0]);
+    expect([...(next[0].keyPendingStarts ?? [])]).toEqual(["m1"]);
+    expect(next[1].messages[0]).toBe(m4);
+  });
+
+  it("re-renders exactly the groups whose run start an unlock moves", () => {
+    const locked = (id: string, atMs: number) =>
+      message(id, PEER, atMs, { content: { kind: "keyPending" } });
+    const m5 = message("m5", LOCAL, BASE + 30 * MINUTE);
+    const m3 = locked("m3", BASE + 3 * MINUTE);
+    const m2 = locked("m2", BASE + 2 * MINUTE);
+    const m1 = locked("m1", BASE + MINUTE);
+    const m0 = locked("m0", BASE - 10 * MINUTE);
+    const first = groupScopedMessages([m5, m3, m2, m1, m0], null, NONE_BLOCKED);
+    expect(ids(first)).toEqual([["m0"], ["m1", "m2", "m3"], ["m5"]]);
+    const next = reuseScopedGroups(first, groupScopedMessages([
+      m5,
+      m3,
+      // m2 unlocked: the run now starts at m3, while m0 keeps its run.
+      message("m2", PEER, BASE + 2 * MINUTE),
+      m1,
+      m0,
+    ], null, NONE_BLOCKED));
+    expect(next[0]).toBe(first[0]);
+    expect(next[1]).not.toBe(first[1]);
+    expect([...(next[1].keyPendingStarts ?? [])]).toEqual(["m3"]);
+    expect(next[2]).toBe(first[2]);
+  });
+
   it("replaces only the groups a new or edited message touched", () => {
     const first = groupScopedMessages([m3, m2, m1], null, NONE_BLOCKED);
     const edited = message("m3", LOCAL, BASE + 3 * MINUTE, {
