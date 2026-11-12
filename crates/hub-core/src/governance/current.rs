@@ -164,6 +164,19 @@ impl GovernanceEnvelope {
         }
         Ok(())
     }
+
+    /// The canonical bytes of this operation's identity: the envelope with its signature
+    /// zeroed, so the signed body and the signer count but not the signature. Two verified
+    /// copies of one operation (a re-signed copy, security finding #5) have the same identity
+    /// bytes; evidence digests that siblings and friends compare hash these, so devices that
+    /// keep different copies still agree.
+    pub fn identity_bytes(&self) -> Result<Vec<u8>, CanonicalWireError> {
+        encode_canonical_body(&Self {
+            signer: self.signer,
+            unsigned: self.unsigned.clone(),
+            signature: Ed25519Signature::from_bytes([0; 64]),
+        })
+    }
 }
 
 /// Hashes the exact current canonical operation body using the existing domain.
