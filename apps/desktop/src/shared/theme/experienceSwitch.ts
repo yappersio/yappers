@@ -596,10 +596,14 @@ async function applyReadyRequest(request: SwitchRequest, afterApply?: () => void
         afterApply?.();
       });
     } finally {
-      // Keep the attribute through the style pass the swap triggers. Deleting it in the same
-      // task let the browser coalesce the attribute and the new tokens, so the suppression was
-      // a no-op and colour/shadow transitions could still start.
-      window.requestAnimationFrame(restoreTransitions);
+      // Force a style pass now, while the attribute still applies, so the swap's new
+      // tokens are committed under `transition: none`. Then keep the attribute through
+      // one full rendered frame: removing it in the swap's own task let the browser
+      // coalesce both updates, and a single rAF removal could still land before any
+      // style pass had seen it. Deleting it after that frame changes no transitioning
+      // value, so no colour or shadow transition starts.
+      void getComputedStyle(document.documentElement).color;
+      window.requestAnimationFrame(() => window.requestAnimationFrame(restoreTransitions));
     }
   }
 }

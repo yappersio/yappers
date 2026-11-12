@@ -328,6 +328,10 @@ describe("theme swap transitions", () => {
     };
     await switchLook(fixed("relay-dark"), { commit: true });
     expect(duringApply).toBe("");
+    // The attribute survives the frame the swapped tokens render in; the next frame
+    // removes it, so no token transition can start from the swap.
+    runFrame();
+    expect(document.documentElement.dataset.hubSwitching).toBe("");
     runFrame();
     expect(document.documentElement.dataset.hubSwitching).toBeUndefined();
     onClassChange = null;

@@ -148,6 +148,14 @@ const SWITCH_MARKS = {
 };
 
 /**
+ * The token-driving transitions a look swap must never start (design-system 2.10):
+ * `motion-suppression.css` holds every transition while the new tokens are applied, and
+ * these are the paint-work fades the compositor cannot run. A run that still sees one is
+ * a failed suppression, not a slow frame.
+ */
+const TOKEN_TRANSITION_PROPERTIES = ["color", "box-shadow"];
+
+/**
  * Every CDP trace this file starts uses the same categories: the frame and
  * timeline categories the dropped-frame and long-frame signals need, plus
  * `blink.animations` for the compositing-failure `Animation` events (see the
@@ -1174,6 +1182,36 @@ async function installAnimationWatch(page) {
   };
 }
 
+/**
+ * Records `transitionrun` events for the token-driving properties while a look switch runs.
+ * Installed only around `experience-switch`; the returned stop function hands back every
+ * event with its page-clock time, so runOnce keeps only the span between the switch's own
+ * start and settled marks. A transition that still starts shows up here even when the trace
+ * names no compositing bit for it.
+ */
+async function installTokenTransitionWatch(page) {
+  await page.evaluate((properties) => {
+    const events = [];
+    const describe = (target) => {
+      if (!(target instanceof Element)) return "";
+      const classes = typeof target.className === "string"
+        ? target.className.trim().split(/\s+/).filter(Boolean)
+        : [];
+      return `${target.tagName.toLowerCase()}${target.id === "" ? "" : `#${target.id}`}${classes.length === 0 ? "" : `.${classes.join(".")}`}`;
+    };
+    const onRun = (event) => {
+      if (!properties.includes(event.propertyName)) return;
+      events.push({ property: event.propertyName, at: performance.now(), target: describe(event.target) });
+    };
+    document.addEventListener("transitionrun", onRun, true);
+    window.__motionTokenTransitionsStop__ = () => {
+      document.removeEventListener("transitionrun", onRun, true);
+      return events;
+    };
+  }, TOKEN_TRANSITION_PROPERTIES);
+  return async () => page.evaluate(() => window.__motionTokenTransitionsStop__?.() ?? []);
+}
+
 /** The backend node ids `installAnimationWatch` marked, then clears the marks so they never leak into the next sample. */
 async function collectAdvancingNodeIds(page, client) {
   const { root } = await client.send("DOM.getDocument", { depth: -1 });
@@ -1293,6 +1331,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   });
   await installRecorder(page);
   const stopAnimationWatch = await installAnimationWatch(page);
+  const stopTokenWatch = name === "experience-switch" ? await installTokenTransitionWatch(page) : null;
 
   const traceEvents = [];
   const onData = (params) => {
@@ -1329,6 +1368,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   client.off("Tracing.dataCollected", onData);
   await client.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   await stopAnimationWatch();
+  const rawTokenTransitions = stopTokenWatch === null ? [] : await stopTokenWatch();
 
   const recorded = await teardownRecorder(page);
   const allDropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
@@ -1388,6 +1428,11 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
       });
   const compositingFailures = compositingFailureReasons(compositingTrace, advancingNodeIds);
   const portalEntry = await readLatestPortalEntry(page);
+  const tokenTransitions =
+    name === "experience-switch" && switchMarks !== null &&
+    switchMarks.start !== null && switchMarks.settled !== null
+      ? rawTokenTransitions.filter((event) => event.at >= switchMarks.start && event.at <= switchMarks.settled)
+      : [];
 
   return {
     longFrames: recorded.loFrames,
@@ -1400,6 +1445,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     rawPartialDroppedFrames,
     presentedDroppedFrames,
     compositingFailures,
+    tokenTransitions,
     windowMs,
     dropWindowMs,
     switchMarks,
@@ -1514,8 +1560,17 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
     cpuMultiple,
   );
   reasons.push(...readyToSettled.reasons.map((reason) => `ready-to-settled: ${reason}`));
+  const tokenTransitions = samples.flatMap((sample) => sample.tokenTransitions ?? []);
+  if (tokenTransitions.length > 0) {
+    const details = [...new Set(tokenTransitions.map((entry) =>
+      entry.target === "" ? entry.property : `${entry.property} on ${entry.target}`))];
+    reasons.push(`token transition(s) ran during the switch: ${details.join("; ")}`);
+  }
   const failed = reasons.some(
-    (reason) => reason.includes("over the") || (reason.startsWith("ready-to-settled:") && readyToSettled.status === "fail"),
+    (reason) =>
+      reason.includes("over the") ||
+      reason.startsWith("token transition") ||
+      (reason.startsWith("ready-to-settled:") && readyToSettled.status === "fail"),
   );
   return {
     status: failed ? "fail" : "pass",
@@ -1524,6 +1579,7 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
       ...readyToSettled.numbers,
       captureFrameMs: Number(maxCaptureMs.toFixed(1)),
       captureFramesMs: captureMs.map((ms) => Number(ms.toFixed(1))),
+      tokenTransitions: tokenTransitions.length,
     },
   };
 }
