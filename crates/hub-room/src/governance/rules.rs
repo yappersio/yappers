@@ -2818,7 +2818,8 @@ impl<'a> Ctx<'a> {
         // the future-dated slack: a backdated record cannot name what came
         // after its claimed time.
         // The author's own previous operation is exempt (H4): a clock that
-        // stepped back never wedges its own chain.
+        // stepped back never wedges its own chain. A pruned parent's stub
+        // keeps its time, so a device that pruned it judges alike.
         let floor = record.body().created_at_ms.saturating_add(FUTURE_DATED_MS);
         if record
             .body()
@@ -2827,8 +2828,11 @@ impl<'a> Ctx<'a> {
             .iter()
             .copied()
             .any(|parent| {
-                self.lookup(parent)
-                    .is_some_and(|parent| self.record(parent).body().created_at_ms > floor)
+                let signed_at = match self.lookup(parent) {
+                    Some(parent) => Some(self.record(parent).body().created_at_ms),
+                    None => self.graph.stubs.get(&parent).map(|stub| stub.created_at_ms),
+                };
+                signed_at.is_some_and(|signed_at| signed_at > floor)
             })
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));

@@ -207,6 +207,7 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
         seq: stub.seq,
         depth: stub.depth,
         body_bytes: stub.body_bytes,
+        created_at_ms: stub.created_at_ms,
         newest_losses: stub.newest_losses.clone(),
     })
 }
