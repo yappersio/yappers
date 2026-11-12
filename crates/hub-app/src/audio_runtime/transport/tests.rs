@@ -2,11 +2,13 @@ use hub_audio::ReceiverReport;
 use hub_core::{
     audio::{AudioCodecProfile, AudioParticipant, AudioScope, AudioScopeKind, AudioSessionContext},
     audio_session::{AudioSessionParameters, AudioSessionParticipantBinding},
+    codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, AudioSessionId, DeviceId, IrohEndpointId, ManifestId, PacketId},
     limits::{
         AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MAX_DURATION_MS,
         AUDIO_MIN_BITRATE_BPS, AUDIO_SAMPLE_RATE_HZ,
     },
+    video_media::{StreamControl, StreamInfo, StreamInfoExtensions},
     wire::{AudioAdmissionSecret, derive_audio_admission_capability_id},
 };
 
@@ -43,6 +45,38 @@ fn receiver_report_bridge_keeps_wire_observations_and_local_sender_feedback_sepa
     assert_eq!(engine.jitter_ms, 17);
     assert_eq!(engine.received_frames, 22);
     assert_eq!(engine.lost_frames, 3);
+}
+
+#[test]
+fn a_newer_peers_control_is_skipped_and_a_malformed_one_ends_the_link() {
+    let read = |bytes: &[u8]| {
+        decode_canonical_body::<MediaControlMessage>(bytes).map_err(FrameIoError::Canonical)
+    };
+    let mut critical = encode_canonical_body(&MediaControlMessage::Stream(StreamControl::Info(
+        StreamInfo {
+            generation: 1,
+            codec: AudioCodecProfile::VP8,
+            width: 640,
+            height: 360,
+            fps: 15,
+            audio: false,
+            ext: StreamInfoExtensions::default(),
+        },
+    )))
+    .unwrap();
+    critical.extend_from_slice(&[3, 5, 1, 0]);
+    // An unknown kind, a screen-share control of an unknown tag, a critical
+    // field: each is skipped.
+    for bytes in [vec![3, 0x2a], vec![2, 15, 0x2a], critical] {
+        assert!(unreadable_control(&read(&bytes)), "{bytes:?}");
+    }
+    // A known kind cut short, a read failure and a control this build reads
+    // are not.
+    for bytes in [vec![0], vec![2, 1]] {
+        assert!(!unreadable_control(&read(&bytes)), "{bytes:?}");
+    }
+    assert!(!unreadable_control(&Err(FrameIoError::ReadTimeout)));
+    assert!(!unreadable_control(&read(&[2, 2])));
 }
 
 #[test]

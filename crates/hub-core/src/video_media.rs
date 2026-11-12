@@ -44,7 +44,7 @@ use serde::{
 use crate::{
     audio_media::SignedMediaKeyGrant,
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, UnknownPart,
         decode_canonical_body, encode_canonical_body, extensions, private,
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
@@ -149,7 +149,8 @@ closed_u8_registry!(
     }
 );
 
-/// A video frame's closed flag set, one byte on the wire.
+/// A video frame's flags, one byte on the wire. A bit this build does not
+/// know is kept, as the sharer signed it, and means nothing here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VideoFrameFlags(u8);
 
@@ -158,18 +159,15 @@ impl VideoFrameFlags {
     /// The frame decodes on its own; a joining or catching-up viewer starts
     /// at one.
     pub const KEYFRAME: Self = Self(1);
-    const KNOWN_BITS: u8 = Self::KEYFRAME.0;
 
     #[must_use]
     pub const fn bits(self) -> u8 {
         self.0
     }
 
-    pub const fn from_bits(bits: u8) -> Result<Self, VideoShapeError> {
-        if bits & !Self::KNOWN_BITS != 0 {
-            return Err(VideoShapeError::UnknownFlags);
-        }
-        Ok(Self(bits))
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
     }
 
     #[must_use]
@@ -186,11 +184,13 @@ impl Serialize for VideoFrameFlags {
 
 impl<'de> Deserialize<'de> for VideoFrameFlags {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_bits(u8::deserialize(deserializer)?).map_err(de::Error::custom)
+        Ok(Self::from_bits(u8::deserialize(deserializer)?))
     }
 }
 
-/// The video codecs one viewer device decodes, a closed bit set.
+/// The video codecs one viewer device decodes, a bit set. A bit this build
+/// does not know is a newer viewer's codec: it is kept, so the watch keeps
+/// its canonical encoding, and no codec this build sends matches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VideoDecoders(u8);
 
@@ -198,21 +198,19 @@ impl VideoDecoders {
     pub const NONE: Self = Self(0);
     pub const H264_ANNEXB: Self = Self(1);
     pub const VP8: Self = Self(1 << 1);
-    const KNOWN_BITS: u8 = Self::H264_ANNEXB.0 | Self::VP8.0;
 
     #[must_use]
     pub const fn bits(self) -> u8 {
         self.0
     }
 
-    pub const fn from_bits(bits: u8) -> Result<Self, VideoShapeError> {
-        if bits & !Self::KNOWN_BITS != 0 {
-            return Err(VideoShapeError::UnknownDecoders);
-        }
-        Ok(Self(bits))
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
     }
 
-    /// Whether `codec` is one of these; never for an audio profile.
+    /// Whether `codec` is one of these; never for an audio profile or a
+    /// codec this build does not know.
     #[must_use]
     pub const fn decodes(self, codec: AudioCodecProfile) -> bool {
         let bit = match codec.code() {
@@ -240,7 +238,7 @@ impl Serialize for VideoDecoders {
 
 impl<'de> Deserialize<'de> for VideoDecoders {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_bits(u8::deserialize(deserializer)?).map_err(de::Error::custom)
+        Ok(Self::from_bits(u8::deserialize(deserializer)?))
     }
 }
 
@@ -328,11 +326,13 @@ impl StreamInfo {
         self.ext.source = (source != StreamSource::SCREEN).then_some(source);
     }
 
+    /// A codec this build does not know is a newer sharer's video codec:
+    /// the info stands, and a viewer that decodes none of it cannot watch.
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
         if self.generation == 0 {
             return Err(VideoShapeError::ZeroGeneration);
         }
-        if !self.codec.is_video() {
+        if self.codec.is_known() && !self.codec.is_video() {
             return Err(VideoShapeError::NotAVideoCodec);
         }
         if !(1..=VIDEO_MAX_DIMENSION).contains(&self.width)
@@ -419,9 +419,11 @@ pub struct StreamProgress {
     pub sequence: u64,
 }
 
-/// One screen-share control frame (see the module doc). Closed tags; every
-/// kind encodes as a (tag, body) pair, a kind without a body carrying a
-/// zero-byte unit.
+/// One screen-share control frame (see the module doc). Every kind encodes
+/// as a (tag, body) pair, a kind without a body carrying a zero-byte unit.
+/// The tag is open (P-FORWARD-COMPAT D3): a control of a tag this build does
+/// not know decodes as `CanonicalWireError::Unknown`, and so does every body
+/// that carries it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // Control frames keep key grants inline rather than allocating on the reliable stream.
 #[allow(clippy::large_enum_variant)]
@@ -456,6 +458,11 @@ pub enum StreamControl {
     CatchingUp { generation: u64 },
     /// Tag 14, sharer to viewer, about once a second while frames flow.
     Progress(StreamProgress),
+    /// A tag this build does not know. Only decoding produces it, and the
+    /// codec reports such a control as `CanonicalWireError::Unknown` without
+    /// reading past the tag, so no decoded control carries it and no build
+    /// sends it.
+    Unknown { tag: u8 },
 }
 
 impl StreamControl {
@@ -502,6 +509,7 @@ impl StreamControl {
                 reparent.parent.validate_shape()
             }
             Self::Progress(progress) => nonzero_generation(progress.generation),
+            Self::Unknown { .. } => Err(VideoShapeError::UnknownCode),
         }
     }
 
@@ -519,7 +527,11 @@ impl StreamControl {
     #[must_use]
     pub const fn generation(&self) -> Option<u64> {
         match self {
-            Self::Watch(_) | Self::Stop | Self::Refused(_) | Self::KeyGrant(_) => None,
+            Self::Watch(_)
+            | Self::Stop
+            | Self::Refused(_)
+            | Self::KeyGrant(_)
+            | Self::Unknown { .. } => None,
             Self::Info(info) => Some(info.generation),
             Self::Ended { generation }
             | Self::KeyframeRequest { generation }
@@ -601,6 +613,10 @@ impl Serialize for StreamControl {
                 tuple.serialize_element(&14_u8)?;
                 tuple.serialize_element(progress)?;
             }
+            Self::Unknown { tag } => {
+                tuple.serialize_element(tag)?;
+                tuple.serialize_element(&())?;
+            }
         }
         tuple.end()
     }
@@ -657,7 +673,9 @@ impl<'de> Deserialize<'de> for StreamControl {
                         generation: body(&mut sequence, &self)?,
                     },
                     14 => StreamControl::Progress(body(&mut sequence, &self)?),
-                    _ => return Err(de::Error::custom("unknown stream control tag")),
+                    // Not this build's to read past: the control stops here,
+                    // and the codec reports it unknown.
+                    tag => StreamControl::Unknown { tag },
                 };
                 Ok(control)
             }
@@ -854,11 +872,10 @@ impl VideoFrameHeader {
             return Err(VideoFrameError::Version(version));
         }
         let codec = AudioCodecProfile::from_code(u16::from_le_bytes([bytes[6], bytes[7]]))
-            .map_err(|_| VideoFrameError::Header(VideoShapeError::NotAShareCodec))?;
-        let flags = VideoFrameFlags::from_bits(bytes[8]).map_err(VideoFrameError::Header)?;
+            .ok_or(VideoFrameError::Header(VideoShapeError::NotAShareCodec))?;
         let header = Self {
             codec,
-            flags,
+            flags: VideoFrameFlags::from_bits(bytes[8]),
             generation: u64::from_le_bytes(array(&bytes[9..17])),
             key_epoch: u32::from_le_bytes(array(&bytes[17..21])),
             sequence: u64::from_le_bytes(array(&bytes[21..29])),
@@ -909,12 +926,16 @@ fn all_zero(bytes: &[u8]) -> bool {
 
 impl private::Sealed for StreamControl {}
 impl CanonicalBody for StreamControl {
-    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
-        let value = self;
-        if let Self::KeyGrant(nested_field_0) = value {
-            crate::codec::validate_nested_body(nested_field_0)?;
+    /// A control of a tag this build does not know is reported here, so
+    /// every body carrying one is unknown alike, whatever follows it.
+    fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
+        match self {
+            Self::KeyGrant(grant) => crate::codec::validate_nested_body(grant),
+            Self::Unknown { tag } => Err(CanonicalWireError::Unknown(UnknownPart::Kind(
+                u16::from(*tag),
+            ))),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     const BODY_NAME: &'static str = "stream-control-v1";
@@ -926,6 +947,9 @@ impl CanonicalBody for StreamControl {
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if let Self::Unknown { tag } = self {
+            return Err(CanonicalShapeError::unknown(u16::from(*tag)));
+        }
         StreamControl::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid stream control"))
     }
@@ -953,10 +977,6 @@ pub enum VideoShapeError {
     VersionMismatch,
     #[error("stream control code is unknown")]
     UnknownCode,
-    #[error("video frame flags carry an unknown bit")]
-    UnknownFlags,
-    #[error("video decoder set carries an unknown bit")]
-    UnknownDecoders,
     #[error("share generation must be nonzero")]
     ZeroGeneration,
     #[error("stream identifiers must not be zero")]
