@@ -109,6 +109,100 @@ impl AcceptedRoomAccountAuthority {
         })
     }
 
+    /// #210: whether this authority holds every governance operation `held` holds, for the same
+    /// room and account. Both reduce with nothing rejected, so this one keeps every removal
+    /// `held` has, at no later instant: judging by it in place of `held` accepts nothing `held`
+    /// refuses for a removal.
+    #[must_use]
+    pub fn extends(&self, held: &Self) -> bool {
+        (self.room_id, self.account_id) == (held.room_id, held.account_id)
+            && held.governance_envelopes.iter().all(|envelope| {
+                self.governance_envelopes
+                    .binary_search_by_key(&envelope.unsigned.governance_op_id, |own| {
+                        own.unsigned.governance_op_id
+                    })
+                    .is_ok_and(|at| self.governance_envelopes.get(at) == Some(envelope))
+            })
+    }
+
+    /// #210: this authority extended by `newer`, another accepted authority of the same room and
+    /// account -- what a member holding this one adopts once a peer relays the account's
+    /// current authority. The result rests on the union of both governance closures, so it
+    /// keeps every root-signed operation this one holds: a relayed authority older than this
+    /// one, or missing a removal it holds, changes nothing, and every manifest an operation
+    /// verified under here still verifies after it. Only root-signed governance of the same
+    /// account is ever added; a closure of another account, or a union that does not reduce
+    /// cleanly, is refused.
+    pub fn extended_by(&self, newer: &Self) -> Result<Self, RoomAccountAuthorityError> {
+        if (newer.room_id, newer.account_id) != (self.room_id, self.account_id) {
+            return Err(RoomAccountAuthorityError::AccountMismatch);
+        }
+        let mut union = BTreeMap::new();
+        for envelope in self
+            .governance_envelopes
+            .iter()
+            .chain(&newer.governance_envelopes)
+        {
+            match union.entry(envelope.unsigned.governance_op_id) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(envelope.clone());
+                }
+                std::collections::btree_map::Entry::Occupied(entry) if entry.get() != envelope => {
+                    return Err(RoomAccountAuthorityError::InvalidGovernance);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
+        }
+        let envelopes: Vec<GovernanceEnvelope> = union.into_values().collect();
+        let governance = validate_complete_governance(self.account_id, &envelopes)
+            .map_err(|_| RoomAccountAuthorityError::InvalidGovernance)?;
+        let current = governance
+            .authority_snapshot()
+            .map_err(|_| RoomAccountAuthorityError::InvalidGovernance)?
+            .manifest()
+            .clone();
+        let commitment =
+            ManifestAuthorityCommitment::from_manifest_and_envelopes(&current, &envelopes)
+                .map_err(|_| RoomAccountAuthorityError::InvalidCommitment)?;
+        // Every manifest either side verifies under, then the ones the union's history shows.
+        let mut historical = Vec::new();
+        let mut seen = std::collections::BTreeSet::from([current.manifest_id]);
+        for manifest in [self, newer]
+            .into_iter()
+            .flat_map(|side| {
+                std::iter::once(&side.current_manifest).chain(&side.historical_manifests)
+            })
+            .cloned()
+            .chain(hub_viewbase::historical_manifests(&governance, &envelopes))
+        {
+            if seen.insert(manifest.manifest_id) {
+                historical.push(manifest);
+            }
+        }
+        historical.truncate(MAX_TRUSTED_MANIFESTS - 1);
+        let extended = Self::new(
+            self.room_id,
+            self.account_id,
+            commitment,
+            envelopes,
+            historical,
+        )?;
+        // Never a downgrade: every removal held stays, at no later instant.
+        let keeps_removals = self.removals.iter().all(|(device, at)| {
+            extended
+                .removals
+                .get(device)
+                .is_some_and(|extended_at| extended_at <= at)
+        });
+        let keeps_manifests = std::iter::once(&self.current_manifest)
+            .chain(&self.historical_manifests)
+            .all(|manifest| extended.manifests.manifest(manifest.manifest_id).is_some());
+        if !keeps_removals || !keeps_manifests {
+            return Err(RoomAccountAuthorityError::NotAnExtension);
+        }
+        Ok(extended)
+    }
+
     /// ADR 0062: when the account removed `device_id` at `device_generation`, if it did -- the
     /// earliest `revoked_at_ms` of its accepted removals, 0 for one that names no instant.
     #[must_use]
@@ -219,6 +313,9 @@ pub enum RoomAccountAuthorityError {
     HistoricalManifestLimitExceeded { actual: usize, limit: usize },
     #[error("room account authority historical manifest is invalid")]
     InvalidHistoricalManifest,
+    /// #210: an extended authority lost a removal or a manifest the held one has.
+    #[error("room account authority does not extend the held one")]
+    NotAnExtension,
 }
 
 fn is_zero(bytes: &[u8]) -> bool {

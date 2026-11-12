@@ -3826,6 +3826,7 @@ async fn member_keeps_a_deleted_space_until_it_leaves() {
     assert!(!lists_space(&member, room_id));
 }
 
+mod authority_refresh_tests;
 mod departure_hint_tests;
 mod own_read_through_tests;
 mod restored_space_tests;

@@ -4460,23 +4460,33 @@ impl ScopedRoomUseCases {
             self.app.scoped_room_runtime.note_removal_head(&authority);
             return Ok(authority);
         }
-        if let Some(authority) =
-            self.durable_peer_account_authority(room_id, local_account_id, account_id)?
-        {
-            self.app.scoped_room_runtime.note_removal_head(&authority);
-            return Ok(authority);
-        }
-        self.app
-            .scoped_room_runtime
-            .registered(room_id, account_id)
-            .or_else(|| {
-                self.admission_peer_authorities
-                    .iter()
-                    .find(|authority| {
-                        (authority.room_id(), authority.account_id()) == (room_id, account_id)
+        let stored =
+            match self.durable_peer_account_authority(room_id, local_account_id, account_id)? {
+                Some(authority) => {
+                    self.app.scoped_room_runtime.note_removal_head(&authority);
+                    Some(authority)
+                }
+                None => self.app.scoped_room_runtime.registered(room_id, account_id),
+            };
+        // #183/#210: a catch-up's handed authority -- the handshake's, or one it fetched of its
+        // peer and extended over the held one -- is judged by in place of the stored one only
+        // when it holds all of it and more: a newer device verifies, a removal held is never
+        // lost, and an equal one changes nothing.
+        let handed = self
+            .admission_peer_authorities
+            .iter()
+            .filter(|authority| {
+                (authority.room_id(), authority.account_id()) == (room_id, account_id)
+                    && stored.as_ref().is_none_or(|held| {
+                        authority.extends(held)
+                            && authority.governance_envelopes().len()
+                                > held.governance_envelopes().len()
                     })
-                    .map(Arc::clone)
             })
+            .max_by_key(|authority| authority.governance_envelopes().len())
+            .map(Arc::clone);
+        handed
+            .or(stored)
             .ok_or(ScopedRoomError::AuthorityUnavailable {
                 room_id,
                 account_id,
