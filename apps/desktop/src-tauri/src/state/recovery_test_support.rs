@@ -41,6 +41,9 @@ const SENDER_MNEMONIC: &str =
 
 pub struct MissingGovernanceCase {
     pub local_account: AccountId,
+    pub packet_id: hub_core::ids::PacketId,
+    pub sender_account: AccountId,
+    pub sender_governance: Vec<GovernanceEnvelope>,
 }
 
 struct PatternEntropy(u8);
@@ -334,5 +337,8 @@ pub async fn stage_missing_peer_governance(
     local_device.lock();
     MissingGovernanceCase {
         local_account: identity.account_id(),
+        packet_id: envelope.packet_id,
+        sender_account: sender.account_id(),
+        sender_governance,
     }
 }

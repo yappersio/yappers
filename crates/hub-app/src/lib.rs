@@ -1237,7 +1237,10 @@ impl HubApp {
         );
     }
 
-    pub(crate) fn signal_relationship_publication_failure(
+    /// Records `error` as this account's unowned relationship-publication failure, which the
+    /// next publication runtime reports as its own degraded state; the host reads it back with
+    /// [`Self::pending_relationship_publication_error`].
+    pub fn signal_relationship_publication_failure(
         &self,
         account_id: hub_core::ids::AccountId,
         error: String,

@@ -149,9 +149,9 @@ impl RelationshipPublicationRuntime {
         Self::spawn_with(app, local_account, config, false)
     }
 
-    /// [`Self::spawn`] for recovery before the account activates, when no network runs: a
-    /// marker that only a network refresh of its peer's governance could complete ends with a
-    /// hold instead of keeping the account recovering for good (AP-4,
+    /// [`Self::spawn`] for recovery before the account activates, when no network runs: a marker
+    /// waiting on its peer's governance cannot complete here, so it stays for the full network
+    /// instead of ending with a hold (AP-4, T8,
     /// `RelationshipPublicationRecovery::reconcile_one_disposition_offline`).
     pub fn spawn_without_network(
         app: Arc<HubApp>,
@@ -550,6 +550,13 @@ async fn sweep(
                     state.fatal_markers.remove(&packet_id);
                     report.terminal += 1;
                 }
+                // AP-4: only the full network can complete this marker; it is not a retry of
+                // this runtime and does not degrade it.
+                WorkResult::Waiting => {
+                    state.retries.remove(&packet_id);
+                    state.fatal_markers.remove(&packet_id);
+                    report.deferred += 1;
+                }
                 WorkResult::Retryable(error) => {
                     let retry = RetryState::next(
                         state.retries.get(&packet_id).copied(),
@@ -777,6 +784,8 @@ struct WorkPage {
 enum WorkResult {
     Completed,
     Terminal,
+    /// Left for the full network (AP-4).
+    Waiting,
     Retryable(String),
     Fatal(String),
 }
@@ -861,6 +870,7 @@ impl RecoveryWorker for StoreRecoveryWorker {
         match disposition {
             RelationshipPublicationRecoveryDisposition::Completed(_) => WorkResult::Completed,
             RelationshipPublicationRecoveryDisposition::Terminal(_) => WorkResult::Terminal,
+            RelationshipPublicationRecoveryDisposition::Waiting => WorkResult::Waiting,
             RelationshipPublicationRecoveryDisposition::Retryable(error) => {
                 WorkResult::Retryable(error.to_string())
             }
@@ -1237,7 +1247,7 @@ impl HubApp {
         &self,
         local_account: AccountId,
     ) -> Result<(), crate::RelationshipPublicationActivationRecoveryError> {
-        let Some(packet_id) = crate::relationship_publication::first_pending_for_activation(
+        let Some(packet_id) = crate::relationship_publication::first_blocking_for_activation(
             self.store(),
             local_account,
         )?

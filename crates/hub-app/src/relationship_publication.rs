@@ -34,6 +34,8 @@ pub struct RelationshipPublicationActivationRecoveryReport {
     pub markers: usize,
     pub completed: usize,
     pub terminal: usize,
+    /// Markers left for the full network: only it can bring their peer's governance (AP-4).
+    pub deferred: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,7 +103,7 @@ pub(crate) fn recover_pending_for_activation(
                 .checked_add(1)
                 .filter(|count| *count <= MAX_ACTIVATION_RECOVERY_MARKERS)
                 .ok_or(RelationshipPublicationActivationRecoveryError::WorkLimitExceeded)?;
-            match recovery.reconcile_one_disposition(local_account, record.packet_id) {
+            match recovery.reconcile_one_disposition_offline(local_account, record.packet_id) {
                 RelationshipPublicationRecoveryDisposition::Completed(_) => {
                     report.completed += 1;
                 }
@@ -113,6 +115,11 @@ pub(crate) fn recover_pending_for_activation(
                         packet_id: record.packet_id,
                         error: error.to_string(),
                     });
+                }
+                // AP-4: only the full network can bring this peer's governance. The marker
+                // stays with the publication runtime instead of holding the account.
+                RelationshipPublicationRecoveryDisposition::Waiting => {
+                    report.deferred += 1;
                 }
                 // Startup goes on: the marker stays with the publication runtime, and the
                 // check below reports it as unresolved, which a start recovers from.
@@ -126,7 +133,7 @@ pub(crate) fn recover_pending_for_activation(
             }
         }
         let Some(next_cursor) = page.next_cursor else {
-            if let Some(packet_id) = first_pending_for_activation(store, local_account)? {
+            if let Some(packet_id) = first_blocking_for_activation(store, local_account)? {
                 return Err(
                     RelationshipPublicationActivationRecoveryError::UnresolvedMarker { packet_id },
                 );
@@ -148,6 +155,59 @@ pub(crate) fn first_pending_for_activation(
         .map_err(|error| RelationshipPublicationActivationRecoveryError::Page(Box::new(error)))
 }
 
+/// The first marker that activation cannot leave for the network: a staged marker whose peer
+/// governance is missing waits there instead (AP-4).
+pub(crate) fn first_blocking_for_activation(
+    store: &Store,
+    local_account: AccountId,
+) -> Result<Option<PacketId>, RelationshipPublicationActivationRecoveryError> {
+    let mut cursor = None;
+    loop {
+        let page = store
+            .relationships()
+            .page_publications(local_account, cursor, ACTIVATION_RECOVERY_PAGE_LIMIT)
+            .map_err(|error| {
+                RelationshipPublicationActivationRecoveryError::Page(Box::new(error))
+            })?;
+        for record in &page.records {
+            if !waits_for_peer_governance(store, local_account, record.packet_id)? {
+                return Ok(Some(record.packet_id));
+            }
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return Ok(None),
+        }
+    }
+}
+
+/// Whether `packet_id`'s staged marker waits on its peer's governance, which only the full
+/// network can bring (AP-4): activation leaves it instead of holding the account.
+pub(crate) fn waits_for_peer_governance(
+    store: &Store,
+    local_account: AccountId,
+    packet_id: PacketId,
+) -> Result<bool, RelationshipPublicationActivationRecoveryError> {
+    let staged = store
+        .relationships()
+        .load_staged_publication(local_account, packet_id)
+        .map_err(|error| RelationshipPublicationActivationRecoveryError::Page(Box::new(error)))?;
+    let Some(staged) = staged else {
+        return Ok(false);
+    };
+    let peer = staged.staging.relationship_descriptor.peer_account;
+    let snapshot = store
+        .peer_governance()
+        .snapshot(local_account, peer)
+        .map_err(
+            |error| RelationshipPublicationActivationRecoveryError::Retryable {
+                packet_id,
+                error: error.to_string(),
+            },
+        )?;
+    Ok(snapshot.is_none_or(|snapshot| snapshot.frontier.refresh_required))
+}
+
 pub(crate) struct RelationshipPublicationRecovery<'app> {
     app: &'app crate::HubApp,
 }
@@ -166,6 +226,9 @@ pub(crate) enum RelationshipPublicationRecoveryDisposition {
     Retryable(RelationshipPublicationError),
     Terminal(RelationshipPublicationRecoveryOutcome),
     Fatal(RelationshipPublicationError),
+    /// Only the full network can complete this marker: its peer's governance is not stored.
+    /// Activation leaves it in place (AP-4).
+    Waiting,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -234,11 +297,11 @@ impl<'app> RelationshipPublicationRecovery<'app> {
     }
 
     /// [`Self::reconcile_one_disposition`] where no network runs: the desktop's recovery
-    /// before the account activates (AP-4). A marker waiting on its peer's governance waits
-    /// for a refresh only the network brings, so it would keep the account recovering for
-    /// good. An interrupted refresh of that peer is local and is aborted, which reopens the
-    /// governance it held, and the marker is tried again; when the governance is still
-    /// unavailable, the marker ends with a hold, as one that can never complete does.
+    /// before the account activates (AP-4, T8). A marker waiting on its peer's governance waits
+    /// for a refresh only the network brings, so it is left in place and activation goes on; it
+    /// completes when the full network has brought the governance, and only a marker the online
+    /// path rejects ends with a hold. An interrupted refresh of that peer is local and is
+    /// aborted, which reopens the governance it held, and the marker is tried again.
     pub(crate) fn reconcile_one_disposition_offline(
         &self,
         local_account: AccountId,
@@ -256,28 +319,19 @@ impl<'app> RelationshipPublicationRecovery<'app> {
         if !waits_on_peer(&disposition) {
             return disposition;
         }
-        let disposition = match self.abort_peer_refresh(local_account, packet_id) {
-            Ok(true) => self.reconcile_one_disposition(local_account, packet_id),
-            Ok(false) => disposition,
-            Err(error) => return RelationshipPublicationRecoveryDisposition::Fatal(error),
-        };
-        if !waits_on_peer(&disposition) {
-            return disposition;
-        }
-        match self.end_with_hold(local_account, packet_id) {
-            Ok(Some(outcome @ RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled)) => {
-                tracing::warn!(
-                    ?packet_id,
-                    "relationship publication: the peer's governance cannot come without the network; the marker ended with a hold"
-                );
-                RelationshipPublicationRecoveryDisposition::Terminal(outcome)
+        match self.abort_peer_refresh(local_account, packet_id) {
+            Ok(true) => {
+                let disposition = self.reconcile_one_disposition(local_account, packet_id);
+                if !waits_on_peer(&disposition) {
+                    return disposition;
+                }
             }
-            Ok(Some(outcome)) => RelationshipPublicationRecoveryDisposition::Completed(outcome),
-            Ok(None) => RelationshipPublicationRecoveryDisposition::Completed(
-                RelationshipPublicationRecoveryOutcome::AlreadyReconciled,
-            ),
-            Err(error) => RelationshipPublicationRecoveryDisposition::Fatal(error),
+            Ok(false) => {}
+            Err(error) => return RelationshipPublicationRecoveryDisposition::Fatal(error),
         }
+        // T8: no network runs, so the peer's governance cannot come now. The marker stays
+        // for the full network; holding it here would lose the interrupted friend action.
+        RelationshipPublicationRecoveryDisposition::Waiting
     }
 
     /// Aborts an interrupted governance refresh of `packet_id`'s staged peer; whether one was.

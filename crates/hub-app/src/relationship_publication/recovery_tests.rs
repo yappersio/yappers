@@ -687,8 +687,10 @@ fn published_activation_restart_recovers_before_account_rebuild() {
     );
 }
 
+/// AP-4/T8: activation leaves a marker whose peer governance is missing for the full network,
+/// so it activates instead of failing closed until a refresh that activation never runs.
 #[test]
-fn missing_governance_activation_fails_closed_with_marker() {
+fn missing_governance_activation_leaves_marker_for_the_network() {
     let directory = tempfile::tempdir().unwrap();
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 12);
     let password = VaultPassword::new("missing-governance-activation");
@@ -698,18 +700,14 @@ fn missing_governance_activation_fails_closed_with_marker() {
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
-    let error = reopened.activate_local_account().unwrap_err();
-    assert!(matches!(
-        error,
-        crate::LocalAccountActivationError::RelationshipPublicationRecovery(error)
-            if matches!(
-                *error,
-                crate::RelationshipPublicationActivationRecoveryError::Retryable {
-                    packet_id,
-                    ..
-                } if packet_id == staged.packet_id
-            )
-    ));
+    assert_eq!(
+        reopened
+            .activate_local_account()
+            .unwrap()
+            .unwrap()
+            .account_id(),
+        pair.local.account_id()
+    );
     let persisted = reopened
         .store()
         .relationships()
@@ -1119,7 +1117,16 @@ fn failed_activation_preserves_stale_unowned_publication_error() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     pair.install_local_identity(&app, &password, 27);
     let local_account = pair.local.account_id();
-    pair.stage_then_lose_governance(app.store(), 28);
+    // T8: a marker whose peer governance is missing no longer fails activation, so this test
+    // uses one that appears after the preflight, which still fails closed.
+    set_after_relationship_publication_preflight_hook(
+        &app,
+        local_account,
+        Box::new(move |app| {
+            pair.import_sender_governance(app.store());
+            pair.stage(app.store(), 29);
+        }),
+    );
     let expected = "preserved publication failure";
     assert!(!app.signal_relationship_publication_failure(local_account, expected.to_owned()));
 
@@ -1442,11 +1449,10 @@ fn retryable_missing_governance_leaves_marker_untouched() {
     );
 }
 
-/// AP-4: without a network, a staged marker whose peer governance is gone cannot wait for a
-/// refresh: it ends with a hold, so the account leaves recovery; with a network the same
-/// marker keeps waiting (`retryable_missing_governance_leaves_marker_untouched`).
+/// AP-4/T8: without a network, a staged marker whose peer governance is gone is left for the
+/// full network instead of ending with a hold, and it completes once that governance arrives.
 #[test]
-fn offline_recovery_ends_a_marker_waiting_on_peer_governance_with_a_hold() {
+fn offline_recovery_leaves_a_marker_waiting_for_peer_governance_then_it_completes() {
     let directory = tempfile::tempdir().unwrap();
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 62);
     let app = HubApp::open(Some(directory.path())).unwrap();
@@ -1457,18 +1463,32 @@ fn offline_recovery_ends_a_marker_waiting_on_peer_governance_with_a_hold() {
         .reconcile_one_disposition_offline(pair.local.account_id(), staged.packet_id);
     assert!(matches!(
         disposition,
-        RelationshipPublicationRecoveryDisposition::Terminal(
-            RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
-        )
+        RelationshipPublicationRecoveryDisposition::Waiting
     ));
+    assert!(
+        app.store()
+            .relationships()
+            .load_staged_publication(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .is_some(),
+        "the marker stays for the full network"
+    );
+
+    pair.import_sender_governance(app.store());
+    let completed = RelationshipPublicationRecovery::new(&app)
+        .reconcile_one(pair.local.account_id(), staged.packet_id)
+        .unwrap();
+    assert_eq!(
+        completed,
+        RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
     assert!(
         app.store()
             .relationships()
             .page_publications(pair.local.account_id(), None, 128)
             .unwrap()
             .records
-            .is_empty(),
-        "no marker keeps the account recovering"
+            .is_empty()
     );
 }
 
