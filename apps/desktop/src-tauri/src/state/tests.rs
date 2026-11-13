@@ -1,6 +1,25 @@
 use super::*;
 use std::path::PathBuf;
 
+/// #180: a removal that answered `pending` before the quit is still there after the restart,
+/// and it reports failed, never a normal active device.
+#[test]
+fn a_pending_device_removal_is_not_forgotten_by_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = ("11".repeat(32), 2_u32);
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .device_book
+        .set_removal(std::slice::from_ref(&target), Some(DeviceRemoval::Removing));
+    drop(state);
+
+    let reopened = DesktopState::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened.device_book.removal(&target.0, target.1),
+        Some(DeviceRemoval::Failed)
+    );
+}
+
 #[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 

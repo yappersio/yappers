@@ -162,6 +162,13 @@ pub fn ready_account_snapshot(
                     seen.unused && !device_book.kept(&device_id, device.device_generation, now_ms);
                 details.inactive = seen.inactive;
             }
+            // A removal that failed, or was interrupted before it signed, is cleared once the
+            // account's records show the device revoked: the removal did happen.
+            if device.status == DeviceAuthorityStatus::Revoked
+                && details.removal == Some(DeviceRemoval::Failed)
+            {
+                details.removal = None;
+            }
             details
         })
         .collect();
