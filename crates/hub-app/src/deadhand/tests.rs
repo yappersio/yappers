@@ -1520,9 +1520,9 @@ fn the_old_mobile_root_never_follows_links() {
     );
 }
 
-/// D9b: once the keys are gone, an entry the wipe cannot delete is logged and the wipe finishes;
-/// it never dead-ends every later start as unfinished. A handle that refuses share-delete keeps
-/// the file undeletable while the wipe runs.
+/// D9b/S7: once the keys are gone, an entry the wipe cannot delete never dead-ends every later
+/// start as unfinished: the wipe finishes, keeps an incomplete marker, and the next start retries.
+/// A handle that refuses share-delete keeps the file undeletable while the wipe runs.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_wipe_finishes_past_an_entry_it_cannot_delete_once_the_keys_are_gone() {
@@ -1546,6 +1546,74 @@ async fn a_wipe_finishes_past_an_entry_it_cannot_delete_once_the_keys_are_gone()
         DeadhandStart::FinishedWipe
     );
     assert!(!data_dir.join(WIPE_MARKER_FILE).exists());
+    assert!(data_dir.join(WIPE_INCOMPLETE_FILE).exists());
     assert!(stuck.exists(), "the entry that could not be deleted stays");
     drop(held);
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!data_dir.join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(entries(&data_dir).is_empty());
+}
+
+/// S7: a `hub.redb` the first wipe pass could not delete is moved among the leftovers and deleted
+/// at the next start, so the app starts empty instead of opening data whose keys are gone.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_incomplete_wipe_retries_a_locked_store_at_the_next_start_and_starts_empty() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("yappers");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(data_dir.join("hub.redb"), b"old store").unwrap();
+    // No FILE_SHARE_DELETE: neither DeleteFile nor a rename may move it.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(data_dir.join("hub.redb"))
+        .unwrap();
+    write_wipe_marker(&data_dir).unwrap();
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(data_dir.join("hub.redb").exists());
+    assert!(data_dir.join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(!data_dir.join(WIPE_MARKER_FILE).exists());
+    drop(held);
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!data_dir.join("hub.redb").exists());
+    assert!(!data_dir.join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(entries(&data_dir).is_empty());
+    let app = HubApp::open(Some(&data_dir)).unwrap();
+    assert!(app.store().local_identity().unwrap().is_none());
+}
+
+/// S7: the incomplete marker clears once the leftovers delete.
+#[tokio::test]
+async fn an_incomplete_wipe_marker_clears_once_the_leftover_is_gone() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory
+            .path()
+            .join(format!("{WIPE_LEFTOVER_PREFIX}hub.redb")),
+        b"old store",
+    )
+    .unwrap();
+    write_wipe_incomplete(directory.path()).unwrap();
+
+    assert_eq!(
+        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!directory.path().join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(entries(directory.path()).is_empty());
 }
