@@ -683,6 +683,10 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     relationship_publication_settlement:
         relationship_publication_settlement::RelationshipPublicationSettlement,
+    /// F8: markers the publication runtime left waiting for peer governance, per account. In
+    /// memory only; the runtime clears a marker's entry when it completes or ends.
+    network_waiting_publications:
+        Mutex<BTreeMap<hub_core::ids::AccountId, BTreeSet<hub_core::ids::PacketId>>>,
     /// Test round #32/#43: the relationship documents account sync skips, and when it retries.
     relationship_sync_failures: account_sync::RelationshipSyncFailures,
     /// Each sibling route's last clean catalog adoption: its catalog and the local evidence
@@ -914,6 +918,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             relationship_publication_settlement: Default::default(),
+            network_waiting_publications: Mutex::new(BTreeMap::new()),
             relationship_sync_failures: Default::default(),
             catalog_adoptions: Mutex::new(BTreeMap::new()),
             unverified_copy_wake: Mutex::new(None),
@@ -1234,7 +1239,130 @@ impl HubApp {
         );
     }
 
-    pub(crate) fn signal_relationship_publication_failure(
+    /// Records `error` as this account's unowned relationship-publication failure, which the
+    /// next publication runtime reports as its own degraded state; the host reads it back with
+    /// [`Self::pending_relationship_publication_error`].
+    /// F8: replaces the account's set of markers the publication runtime reported waiting for
+    /// the network. In memory only.
+    pub(crate) fn set_network_waiting_publications(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        packet_ids: BTreeSet<hub_core::ids::PacketId>,
+    ) {
+        let mut waiting = self
+            .network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if packet_ids.is_empty() {
+            waiting.remove(&account_id);
+        } else {
+            waiting.insert(account_id, packet_ids);
+        }
+    }
+
+    /// F8: adds or removes one marker from the account's waiting set under one lock.
+    pub(crate) fn note_network_waiting_publication(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        packet_id: hub_core::ids::PacketId,
+        waiting: bool,
+    ) {
+        let mut waiting_map = self
+            .network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let set = waiting_map.entry(account_id).or_default();
+        if waiting {
+            set.insert(packet_id);
+        } else {
+            set.remove(&packet_id);
+        }
+        if set.is_empty() {
+            waiting_map.remove(&account_id);
+        }
+    }
+
+    /// F8: the account's markers currently waiting for the network.
+    pub(crate) fn network_waiting_publications(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> BTreeSet<hub_core::ids::PacketId> {
+        self.network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&account_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// F9: one online governance refresh attempt for `peer_account` finished, successfully or
+    /// not. A counted attempt bumps the durable completed-attempt count of every waiting marker
+    /// for that peer, once per UTC day; on success the publication runtime is woken so a marker
+    /// that can now proceed completes normally. The store work runs on the blocking pool.
+    pub(crate) async fn note_peer_governance_refresh_attempt_finished(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        completed: bool,
+        counted: bool,
+    ) {
+        if counted {
+            let utc_day = hub_core::time::utc_day_number(hub_core::time::unix_now_ms_saturating());
+            let store = self.shared_store();
+            let recorded = tokio::task::spawn_blocking(move || {
+                Self::record_peer_refresh_attempt(&store, account_id, peer_account, utc_day);
+            })
+            .await;
+            if let Err(error) = recorded {
+                tracing::warn!(
+                    ?error,
+                    "relationship publication: the blocking refresh-attempt task failed"
+                );
+            }
+        }
+        if completed {
+            let _ = self.relationship_publication_wakes.signal_wake(account_id);
+        }
+    }
+
+    /// F9: [`Self::note_peer_governance_refresh_attempt_finished`]'s store work, the fallback
+    /// when a cancelled attempt is dropped rather than awaited.
+    pub(crate) fn note_peer_governance_refresh_attempt_finished_now(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        completed: bool,
+        counted: bool,
+    ) {
+        if counted {
+            let utc_day = hub_core::time::utc_day_number(hub_core::time::unix_now_ms_saturating());
+            Self::record_peer_refresh_attempt(self.store(), account_id, peer_account, utc_day);
+        }
+        if completed {
+            let _ = self.relationship_publication_wakes.signal_wake(account_id);
+        }
+    }
+
+    fn record_peer_refresh_attempt(
+        store: &Store,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        utc_day: u32,
+    ) {
+        if let Err(error) =
+            store
+                .relationships()
+                .record_peer_refresh_completed(account_id, peer_account, utc_day)
+        {
+            tracing::warn!(
+                ?peer_account,
+                ?error,
+                "relationship publication: a finished refresh could not bump a waiting marker"
+            );
+        }
+    }
+
+    pub fn signal_relationship_publication_failure(
         &self,
         account_id: hub_core::ids::AccountId,
         error: String,

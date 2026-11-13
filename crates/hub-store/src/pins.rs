@@ -235,7 +235,6 @@ impl<'store> ContentPinRepository<'store> {
         let marker = read_quarantine_marker_in_write(&write, content_id)?;
         let mut record = match (current, marker) {
             (Some(record), Some(marker_hash)) if marker_hash == hash => {
-                require_monotonic_time(&record, now_ms)?;
                 require_binding(&record, hash, ciphertext_bytes)?;
                 if !record.references.is_empty() {
                     return Err(ContentPinStoreError::BindingConflict);
@@ -260,6 +259,7 @@ impl<'store> ContentPinRepository<'store> {
                 }
             }
         };
+        let now_ms = use_time(&record, now_ms);
         if record.eligible_after_ms.is_none() {
             record.revision = next_revision(record.revision)?;
             record.last_used_at_ms = now_ms;
@@ -360,7 +360,7 @@ impl<'store> ContentPinRepository<'store> {
             {
                 let record = read_pin_in_write(&write, content_id)?
                     .ok_or(ContentPinStoreError::InvalidRecord)?;
-                let now_ms = lease_use_time(&record, now_ms);
+                let now_ms = use_time(&record, now_ms);
                 require_binding(&record, hash, ciphertext_bytes)?;
                 ensure_physical_content_owner(&write, content_id, hash, ciphertext_bytes, now_ms)?;
                 if existing.kind == ContentLeaseKind::Serve {
@@ -384,7 +384,7 @@ impl<'store> ContentPinRepository<'store> {
         let held = current.is_some();
         let now_ms = current
             .as_ref()
-            .map_or(now_ms, |record| lease_use_time(record, now_ms));
+            .map_or(now_ms, |record| use_time(record, now_ms));
         let active = active_leases_in_write(&write, content_id, lease_now_ms)?;
         if active.len() >= MAX_CONTENT_LEASES_PER_CONTENT
             || match kind {
@@ -458,7 +458,7 @@ impl<'store> ContentPinRepository<'store> {
         }
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
-        let now_ms = lease_use_time(&record, now_ms);
+        let now_ms = use_time(&record, now_ms);
         if physical_claim_exists_in_write(&write, record.hash)? {
             return Err(ContentPinStoreError::GcClaimConflict);
         }
@@ -505,7 +505,7 @@ impl<'store> ContentPinRepository<'store> {
         remove_lease(&write, token)?;
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
-        let now_ms = lease_use_time(&record, now_ms);
+        let now_ms = use_time(&record, now_ms);
         let claimed = physical_claim_exists_in_write(&write, record.hash)?;
         if !claimed {
             record.revision = next_revision(record.revision)?;
@@ -576,8 +576,10 @@ pub(crate) fn add_reference_in_write(
         return Err(ContentPinStoreError::InvalidReference);
     }
     let current = read_pin_in_write(write, content_id)?;
+    let now_ms = current
+        .as_ref()
+        .map_or(now_ms, |record| use_time(record, now_ms));
     if let Some(record) = current.as_ref() {
-        require_monotonic_time(record, now_ms)?;
         if physical_claim_exists_in_write(write, record.hash)? {
             return Err(ContentPinStoreError::GcClaimConflict);
         }
@@ -654,7 +656,7 @@ pub(crate) fn remove_reference_in_write(
     let Some(mut record) = read_pin_in_write(write, content_id)? else {
         return Ok(None);
     };
-    require_monotonic_time(&record, now_ms)?;
+    let now_ms = use_time(&record, now_ms);
     if physical_claim_exists_in_write(write, record.hash)? {
         return Err(ContentPinStoreError::GcClaimConflict);
     }
@@ -804,8 +806,6 @@ pub enum ContentPinStoreError {
     RevisionOverflow,
     #[error("content time arithmetic overflowed")]
     TimeOverflow,
-    #[error("content operation time regressed behind durable state")]
-    TimeRegression,
     #[error(transparent)]
     PhysicalBlob(#[from] PhysicalBlobStoreError),
     #[error(transparent)]

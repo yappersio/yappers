@@ -188,19 +188,21 @@ async fn stale_recovery_monitor_cannot_replace_newer_account_state() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generation_change_between_check_and_wait_cannot_be_lost() {
     let config = DesktopNetworkConfig::local();
-    let account_directory = tempfile::tempdir().unwrap();
-    let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
-    initial.create_account().await.unwrap();
-    let staged = stage_missing_peer_governance(&initial, 139).await;
-    drop(initial);
-    let state = Arc::new(
-        DesktopState::open_with_network(Some(account_directory.path()), Some(config)).unwrap(),
-    );
+    let (_directory, state, identity) = ready_state(Some(config)).await;
+    let account_id = identity.account_id();
+    *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
+    // Keep the recovery runtime pending so the monitor reaches its wait, as a marker waiting
+    // for the network no longer does (AP-4/T8).
+    assert!(!state.app.signal_relationship_publication_failure(
+        account_id,
+        "recovery must stay pending".to_owned()
+    ));
+    let state = Arc::new(state);
     let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     set_before_generation_wait_hook(
-        staged.local_account,
+        account_id,
         session,
         Box::new(move || {
             entered_tx.send(()).unwrap();
@@ -222,7 +224,7 @@ async fn generation_change_between_check_and_wait_cannot_be_lost() {
 
     assert!(matches!(
         *state.account.lock().unwrap(),
-        StartupAccount::Recovering(identity) if identity.account_id() == staged.local_account
+        StartupAccount::Recovering(identity) if identity.account_id() == account_id
     ));
     assert_eq!(state.network.lock().await.owner_kind(), Some("recovery"));
     state.shutdown_network().await;
@@ -248,7 +250,9 @@ async fn full_and_recovery_owners_cannot_coexist() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn persisted_missing_governance_recovers_same_process_then_starts_full_once() {
+/// AP-4/T8: a staged marker whose peer governance is missing no longer holds the account:
+/// activation leaves it for the full network, which then starts once.
+async fn persisted_missing_governance_activates_and_starts_full_once() {
     let account_directory = tempfile::tempdir().unwrap();
     let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
     initial.create_account().await.unwrap();
@@ -261,8 +265,18 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
     );
     assert!(matches!(
         *state.account.lock().unwrap(),
-        StartupAccount::Recovering(identity) if identity.account_id() == staged.local_account
+        StartupAccount::Ready(identity) if identity.account_id() == staged.local_account
     ));
+    assert!(
+        state
+            .app
+            .store()
+            .relationships()
+            .load_staged_publication(staged.local_account, staged.packet_id)
+            .unwrap()
+            .is_some(),
+        "the marker stays for the full network"
+    );
     let starts = Arc::new(AtomicUsize::new(0));
     let hook_starts = Arc::clone(&starts);
     let session = state.network_generation_value.load(Ordering::Acquire) + 1;
@@ -277,38 +291,14 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
 
     let monitor_state = Arc::clone(&state);
     let monitor = tokio::spawn(async move { monitor_state.start_network().await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if state.network.lock().await.owner_kind() == Some("recovery") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("recovery-only runtime must start");
-    assert!(!state.network.lock().await.is_running());
-    state
-        .app
-        .store()
-        .peer_governance()
-        .merge_verified_closure(
-            staged.local_account,
-            staged.sender_account,
-            &staged.sender_governance,
-        )
-        .unwrap();
-    state
-        .network
-        .lock()
-        .await
-        .wake_recovery(staged.local_account)
-        .unwrap();
-
-    tokio::time::timeout(Duration::from_secs(20), monitor)
-        .await
-        .expect("recovery monitor must finish after governance arrives")
-        .unwrap();
+    match tokio::time::timeout(Duration::from_secs(60), monitor).await {
+        Ok(joined) => joined.unwrap(),
+        Err(_) => panic!(
+            "the account activates without the peer's governance: condition {:?}, owner {:?}",
+            state.network_failure_code(),
+            state.network.lock().await.owner_kind()
+        ),
+    };
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     assert!(matches!(
         *state.account.lock().unwrap(),
@@ -322,6 +312,63 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
     }
     state.shutdown_network().await;
     assert_eq!(state.network.lock().await.owner_kind(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// AP-4/T8: the marker left at activation completes once the peer's governance arrives, and
+/// its account view is published then.
+async fn persisted_missing_governance_completes_once_governance_arrives() {
+    let account_directory = tempfile::tempdir().unwrap();
+    let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
+    initial.create_account().await.unwrap();
+    let staged = stage_missing_peer_governance(&initial, 143).await;
+    drop(initial);
+
+    let state = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Ready(_)
+    ));
+    state
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            staged.local_account,
+            staged.sender_account,
+            &staged.sender_governance,
+        )
+        .unwrap();
+
+    let mut runtime = RelationshipPublicationRuntime::spawn(
+        Arc::clone(&state.app),
+        staged.local_account,
+        RelationshipPublicationRuntimeConfig::default(),
+    )
+    .unwrap();
+    let startup = runtime.wait_startup().await.unwrap();
+    assert_eq!(startup.report.completed, 1);
+    assert!(
+        state
+            .app
+            .store()
+            .relationships()
+            .page_publications(staged.local_account, None, 128)
+            .unwrap()
+            .records
+            .is_empty()
+    );
+    assert!(
+        state
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(staged.local_account)
+            .unwrap()
+            .is_some()
+    );
+    runtime.shutdown().await.unwrap();
+    state.shutdown_network().await;
 }
 
 #[test]

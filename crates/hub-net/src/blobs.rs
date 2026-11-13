@@ -59,6 +59,9 @@ const COLLECTION_EXCLUSIVE_POLL: Duration = Duration::from_millis(10);
 #[derive(Clone, Debug)]
 pub struct FilesystemBlobStore {
     inner: FsStore,
+    /// E1: where iroh-blobs keeps each blob's data and outboard, so an import can be synced
+    /// before its owner row names it.
+    paths: iroh_blobs::store::fs::options::PathOptions,
     gc: BlobGcController,
     /// Shared by every store operation and held by every lease for its whole
     /// life (a serve, an open reader, a fetch's transfer); exclusive only to a
@@ -71,6 +74,9 @@ pub struct FilesystemBlobStore {
     pin_journal: Arc<journal::PinJournal>,
     #[cfg(any(test, feature = "test-support"))]
     reconciliation_metrics: Arc<journal::ReconciliationMetrics>,
+    /// E1: imports whose data and outboard this session synced before naming them.
+    #[cfg(any(test, feature = "test-support"))]
+    import_syncs: Arc<std::sync::atomic::AtomicUsize>,
     pin_observer: Arc<std::sync::OnceLock<Arc<dyn ContentPinMutationObserver>>>,
     stream_capacity: Arc<tokio::sync::Semaphore>,
     connection_capacity: Arc<tokio::sync::Semaphore>,
@@ -89,7 +95,8 @@ impl FilesystemBlobStore {
         let inner = FsStore::load_with_opts(root.join("blobs.db"), options)
             .await
             .map_err(|error| BlobStoreError::upstream("load", error))?;
-        Ok(Self {
+        let store = Self {
+            paths: iroh_blobs::store::fs::options::PathOptions::new(root),
             inner,
             gc,
             operations: Arc::new(tokio::sync::RwLock::new(())),
@@ -97,12 +104,28 @@ impl FilesystemBlobStore {
             pin_journal,
             #[cfg(any(test, feature = "test-support"))]
             reconciliation_metrics: Arc::new(Default::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            import_syncs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             pin_observer: Arc::new(std::sync::OnceLock::new()),
             stream_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOB_STREAMS)),
             connection_capacity: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_BLOB_CONNECTIONS,
             )),
-        })
+        };
+        // E1: a session that did not close cleanly may have recorded an import whose bytes
+        // never reached the disk. Verify what it left unacknowledged before anything names it.
+        if !store.pin_journal.was_clean
+            && let Err(error) = store.verify_unclean_imports().await
+        {
+            tracing::warn!(
+                ?error,
+                "content store: the unclean-start hash check did not finish"
+            );
+        }
+        // F7: condemned bytes are collected by the content reconciliation worker on every
+        // start, clean or unclean. A collection that cannot finish now keeps its row and is
+        // retried at the next start; nothing may name the hash meanwhile.
+        Ok(store)
     }
 
     #[must_use]
@@ -262,6 +285,8 @@ impl FilesystemBlobStore {
             return Err(BlobStoreError::UnexpectedBlobFormat);
         }
         let hash = imported.hash();
+        // E1: the data and outboard are durable before the owner row names the blob.
+        self.sync_imported_blob(hash).await?;
         self.pin_hash(content_id, hash).await?;
         Ok(StoredCiphertextBlob {
             hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
@@ -297,6 +322,8 @@ impl FilesystemBlobStore {
                     return Err(BlobStoreError::IncompleteDownload);
                 }
             };
+        // E1: a downloaded file is durable before its owner row names it.
+        self.sync_imported_blob(hash).await?;
         self.pin_hash(content_id, hash).await?;
         self.finish_download(CiphertextBlobHash::from_bytes(*hash.as_bytes()))
             .await?;
@@ -588,6 +615,7 @@ impl FilesystemBlobStore {
         if content_id.as_bytes() == &[0; 32] || expected_bytes == 0 {
             return Err(BlobStoreError::InvalidScopedAttachmentPin);
         }
+        self.refuse_condemned(expected_hash).await?;
         // Shared: an import names no pin, and a collection cannot run while
         // this holds its share.
         let _operation = self.operations.read().await;
@@ -631,6 +659,8 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::IncompleteScopedAttachment);
             }
         }
+        // E1: the staged bytes are durable before the caller's owner row or message commits.
+        self.sync_imported_blob(hash).await?;
         self.pin_journal.record_blob(expected_hash).await?;
         self.finish_download(expected_hash).await?;
         Ok(VerifiedSpaceBlobDownload {
@@ -666,6 +696,7 @@ impl FilesystemBlobStore {
         if pin.content_id.as_bytes() == &[0; 32] || pin.hash != stored.hash {
             return Err(BlobStoreError::InvalidScopedAttachmentPin);
         }
+        self.refuse_condemned(pin.hash).await?;
         // A share of `operations` (no collection runs meanwhile) and the pin
         // lock: an install never waits for a serve or a transfer to end.
         let _operation = self.operations.read().await;
@@ -1135,6 +1166,7 @@ impl FilesystemBlobStore {
         expected_hash: CiphertextBlobHash,
         expected_bytes: u64,
     ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
+        self.refuse_condemned(expected_hash).await?;
         let hash = Hash::from_bytes(expected_hash.into_bytes());
         match self
             .inner
@@ -1160,6 +1192,8 @@ impl FilesystemBlobStore {
             .temp_tag(HashAndFormat::raw(hash))
             .await
             .map_err(|error| BlobStoreError::upstream("tag verified Space attachment", error))?;
+        // E1: a downloaded DM or Space file is durable before its pin and owner row.
+        self.sync_imported_blob(hash).await?;
         self.pin_journal.record_blob(expected_hash).await?;
         Ok(VerifiedSpaceBlobDownload {
             stored: StoredCiphertextBlob {
@@ -1170,8 +1204,211 @@ impl FilesystemBlobStore {
         })
     }
 
+    /// E1: flushes an imported blob's data file and outboard to disk. Iroh Blobs writes them
+    /// through its own actor and does not sync them, so a crash can leave a durable owner row
+    /// naming bytes the disk never received. Small blobs are inlined in the store's own
+    /// database and have no file, which is already durable by the time import returns.
+    async fn sync_imported_blob(&self, hash: Hash) -> Result<(), BlobStoreError> {
+        let data = self.paths.data_path(&hash);
+        let outboard = self.paths.outboard_path(&hash);
+        let synced = tokio::task::spawn_blocking(move || sync_files(&[data, outboard]))
+            .await
+            .map_err(|error| BlobStoreError::upstream("sync imported blob task", error))?
+            .map_err(|error| BlobStoreError::upstream("sync imported blob", error))?;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = synced;
+        #[cfg(any(test, feature = "test-support"))]
+        self.import_syncs
+            .fetch_add(synced, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// F7: refuses to name a blob the unclean-start check condemned.
+    async fn refuse_condemned(&self, hash: CiphertextBlobHash) -> Result<(), BlobStoreError> {
+        if self.pin_journal.is_bad(hash).await? {
+            return Err(BlobStoreError::CorruptStoredBlob(hash));
+        }
+        Ok(())
+    }
+
+    /// E1/F7: after an unclean start, verifies every blob the last session left unacknowledged
+    /// against its stored bytes, condemns the ones that fail and collects them. One hash's
+    /// read or status failure never stops the rest; its rows stay for the next start.
+    async fn verify_unclean_imports(&self) -> Result<(), BlobStoreError> {
+        for hash in self.pin_journal.unacknowledged_hashes().await? {
+            let verdict = match self.unclean_import_verdict(hash).await {
+                Ok(verdict) => verdict,
+                Err(error) => {
+                    tracing::warn!(
+                        ?hash,
+                        ?error,
+                        "content store: an unacknowledged import could not be checked"
+                    );
+                    continue;
+                }
+            };
+            match verdict {
+                UncleanImportVerdict::Verified | UncleanImportVerdict::Partial => continue,
+                UncleanImportVerdict::Failed => {
+                    if let Err(error) = self.drop_unclean_import(hash, true).await {
+                        tracing::warn!(
+                            ?hash,
+                            ?error,
+                            "content store: a failed unacknowledged import could not be dropped"
+                        );
+                        continue;
+                    }
+                    tracing::warn!(
+                        hash = ?hash,
+                        "content store: an unacknowledged import failed its hash check and is condemned"
+                    );
+                }
+                // F7: a download that never stored a byte has nothing to condemn. Drop its
+                // pins and rows so the hash can be downloaded cleanly later.
+                UncleanImportVerdict::Absent => {
+                    if let Err(error) = self.drop_unclean_import(hash, false).await {
+                        tracing::warn!(
+                            ?hash,
+                            ?error,
+                            "content store: an absent unacknowledged import could not be dropped"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn unclean_import_verdict(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<UncleanImportVerdict, BlobStoreError> {
+        let raw = Hash::from_bytes(hash.into_bytes());
+        match self
+            .inner
+            .blobs()
+            .status(raw)
+            .await
+            .map_err(|error| BlobStoreError::upstream("check unclean import", error))?
+        {
+            BlobStatus::Complete { .. } => {
+                if self.stored_blob_matches(raw).await? {
+                    Ok(UncleanImportVerdict::Verified)
+                } else {
+                    Ok(UncleanImportVerdict::Failed)
+                }
+            }
+            // A partial download is a resume, not an import that failed.
+            BlobStatus::Partial { .. } => Ok(UncleanImportVerdict::Partial),
+            // A download that never stored a byte is absent, not corrupt.
+            BlobStatus::NotFound => Ok(UncleanImportVerdict::Absent),
+        }
+    }
+
+    async fn drop_unclean_import(
+        &self,
+        hash: CiphertextBlobHash,
+        condemn: bool,
+    ) -> Result<(), BlobStoreError> {
+        // F7: read the pins from the blob store's tags as well as the journal index, so a
+        // stray tag a crash left out of the journal is dropped too.
+        let mut content_ids: HashSet<ContentId> = self
+            .pin_journal
+            .content_ids_for_hash(hash)
+            .await?
+            .into_iter()
+            .collect();
+        for pin in self.list_content_pins_for_hash_owned(hash).await? {
+            content_ids.insert(pin.content_id);
+        }
+        for content_id in content_ids {
+            match self
+                .remove_content_pin_if_hash(ContentPin { content_id, hash })
+                .await
+            {
+                Ok(_) | Err(BlobStoreError::ContentPinChanged(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        for pin in self.list_scoped_attachment_pins_owned().await? {
+            if pin.hash == hash {
+                match self.remove_scoped_attachment_pin_if_hash(pin).await {
+                    Ok(_) | Err(BlobStoreError::ScopedAttachmentPinChanged(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        self.pin_journal
+            .forget_unacknowledged_blob(hash, condemn)
+            .await
+    }
+
+    /// F7: whether any condemned hash still waits for collection.
+    pub async fn has_condemned_blobs(&self) -> Result<bool, BlobStoreError> {
+        Ok(!self.pin_journal.bad_page(None).await?.0.is_empty())
+    }
+
+    /// F7: collects every condemned hash, a page at a time. A hash is cleared only when its
+    /// bytes are really gone; any collection error keeps the row and is retried by the
+    /// content reconciliation worker every ten minutes while a row remains.
+    pub async fn collect_condemned_blobs(&self) -> Result<(), BlobStoreError> {
+        let mut after = None;
+        loop {
+            let (page, next) = self.pin_journal.bad_page(after).await?;
+            for hash in page {
+                let exclusive = Arc::clone(&self.operations).write_owned().await;
+                match self.collect_exact_owned(hash, None, exclusive).await {
+                    Ok(_) => {
+                        self.pin_journal.clear_bad(hash).await?;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            ?hash,
+                            ?error,
+                            "content store: a condemned blob is kept until a later start"
+                        );
+                    }
+                }
+            }
+            match next {
+                Some(next) => after = Some(next),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// Whether the bytes this store holds for `hash` still hash to it. File-backed blobs are
+    /// read from their data file; an inlined one is read through the store.
+    async fn stored_blob_matches(&self, hash: Hash) -> Result<bool, BlobStoreError> {
+        let data = self.paths.data_path(&hash);
+        if data.exists() {
+            let expected = *hash.as_bytes();
+            return tokio::task::spawn_blocking(move || {
+                hash_file(&data).map(|found| found == expected)
+            })
+            .await
+            .map_err(|error| BlobStoreError::upstream("hash unclean import task", error))?
+            .map_err(|error| BlobStoreError::upstream("hash unclean import", error));
+        }
+        let mut reader = self.inner.blobs().reader(hash);
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            let read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer)
+                .await
+                .map_err(|error| BlobStoreError::upstream("read unclean import", error))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(hasher.finalize().as_bytes() == hash.as_bytes())
+    }
+
     /// Callers hold a share of `operations`.
     async fn pin_hash(&self, content_id: ContentId, hash: Hash) -> Result<(), BlobStoreError> {
+        self.refuse_condemned(CiphertextBlobHash::from_bytes(*hash.as_bytes()))
+            .await?;
         let _pins = self.pin_writes.lock().await;
         let pin_name = content_pin_name(content_id);
         if let Some(existing) = self
@@ -1231,6 +1468,7 @@ impl FilesystemBlobStore {
         if content_id.as_bytes() == &[0; 32] {
             return Err(BlobStoreError::InvalidContentPin);
         }
+        self.refuse_condemned(hash).await?;
         let _operation = self.operations.read().await;
         self.pin_hash(content_id, Hash::from_bytes(hash.into_bytes()))
             .await
@@ -1309,6 +1547,43 @@ impl FilesystemBlobStore {
         Ok(pins)
     }
 
+    /// E1/F7: every content pin tag naming `hash`, read from the blob store itself rather
+    /// than trusting only the journal's `hash_pins` index.
+    async fn list_content_pins_for_hash_owned(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<Vec<ContentPin>, BlobStoreError> {
+        let stream = self
+            .inner
+            .tags()
+            .list_prefix(CONTENT_PIN_PREFIX)
+            .await
+            .map_err(|error| BlobStoreError::upstream("list content pins", error))?;
+        tokio::pin!(stream);
+        let mut pins = Vec::new();
+        while let Some(item) = stream.next().await {
+            let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
+            if item.format != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedBlobFormat);
+            }
+            if CiphertextBlobHash::from_bytes(*item.hash.as_bytes()) != hash {
+                continue;
+            }
+            let content_id: [u8; 32] = item
+                .name
+                .as_ref()
+                .strip_prefix(CONTENT_PIN_PREFIX)
+                .and_then(|suffix| suffix.try_into().ok())
+                .ok_or(BlobStoreError::InvalidContentPin)?;
+            pins.push(ContentPin {
+                content_id: ContentId::from_bytes(content_id),
+                hash,
+            });
+        }
+        pins.sort_unstable_by_key(|pin| pin.content_id);
+        Ok(pins)
+    }
+
     async fn list_content_pins_owned(&self) -> Result<Vec<ContentPin>, BlobStoreError> {
         let mut pins = Vec::new();
         let mut cursor = None;
@@ -1322,6 +1597,63 @@ impl FilesystemBlobStore {
         }
         Ok(pins)
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FilesystemBlobStore {
+    /// E1: imports whose data and outboard were synced before their owner row.
+    pub fn import_sync_count_for_test(&self) -> usize {
+        self.import_syncs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// E1: fsync each file that exists, returning how many were flushed. A small blob's data or
+/// outboard is inlined in iroh-blobs' own database, so its file is absent and already covered
+/// by that database's commit. On Unix the parent directory is flushed too, so a newly created
+/// file's entry is durable as well.
+fn sync_files(paths: &[std::path::PathBuf]) -> std::io::Result<usize> {
+    let mut synced = 0_usize;
+    for path in paths {
+        // Windows refuses `sync_all` on a read-only handle: flush needs write access.
+        match std::fs::OpenOptions::new().write(true).open(path) {
+            Ok(file) => {
+                file.sync_all()?;
+                synced += 1;
+                #[cfg(not(windows))]
+                if let Some(parent) = path.parent() {
+                    std::fs::File::open(parent)?.sync_all()?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(synced)
+}
+
+/// F7: what the unclean-start check found for one unacknowledged blob.
+enum UncleanImportVerdict {
+    Verified,
+    Partial,
+    Failed,
+    /// The journal names a hash whose download never stored a byte.
+    Absent,
+}
+
+/// The blake3 hash of a file's bytes, streamed so a large attachment is not held in memory.
+fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(*hasher.finalize().as_bytes())
 }
 
 async fn await_space_blob_get(
@@ -1572,6 +1904,10 @@ pub enum BlobStoreError {
     ContentPinConflict(ContentId),
     #[error("content pin changed during reconciliation: {0:?}")]
     ContentPinChanged(ContentId),
+    /// F7: the stored bytes failed the unclean-start hash check and have not been collected
+    /// yet; nothing may name this ciphertext again meanwhile.
+    #[error("stored ciphertext failed its unclean-start hash check: {0:?}")]
+    CorruptStoredBlob(CiphertextBlobHash),
     #[error("content pin name is malformed")]
     InvalidContentPin,
     #[error("physical blob expected pin set contains duplicates")]
@@ -1621,7 +1957,7 @@ pub enum BlobStoreError {
     GcContentInUse,
     #[error("content GC controller is poisoned")]
     GcPoisoned,
-    #[error("content GC completion became indeterminate; content operations remain blocked")]
+    #[error("content GC did not end; collections stop until the next start")]
     GcIndeterminate,
     #[error("content GC target remains protected or present")]
     GcTargetStillPresent,

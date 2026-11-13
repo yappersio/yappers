@@ -146,9 +146,31 @@ impl RelationshipPublicationRuntime {
         local_account: AccountId,
         config: RelationshipPublicationRuntimeConfig,
     ) -> Result<Self, RelationshipPublicationRuntimeError> {
+        Self::spawn_with(app, local_account, config, false)
+    }
+
+    /// [`Self::spawn`] for recovery before the account activates, when no network runs: a marker
+    /// waiting on its peer's governance cannot complete here, so it stays for the full network
+    /// instead of ending with a hold (AP-4, T8,
+    /// `RelationshipPublicationRecovery::reconcile_one_disposition_offline`).
+    pub fn spawn_without_network(
+        app: Arc<HubApp>,
+        local_account: AccountId,
+        config: RelationshipPublicationRuntimeConfig,
+    ) -> Result<Self, RelationshipPublicationRuntimeError> {
+        Self::spawn_with(app, local_account, config, true)
+    }
+
+    fn spawn_with(
+        app: Arc<HubApp>,
+        local_account: AccountId,
+        config: RelationshipPublicationRuntimeConfig,
+        offline: bool,
+    ) -> Result<Self, RelationshipPublicationRuntimeError> {
         let owner = app.relationship_publication_owners.claim(local_account)?;
         let worker: Arc<dyn RecoveryWorker> = Arc::new(StoreRecoveryWorker {
             app: Arc::clone(&app),
+            offline,
         });
         Ok(Self::spawn_owned(
             app.relationship_publication_wakes.clone(),
@@ -519,14 +541,24 @@ async fn sweep(
             }
             match run_one(Arc::clone(worker), local_account, packet_id).await {
                 WorkResult::Completed => {
+                    worker.note_waiting(local_account, packet_id, false);
                     state.retries.remove(&packet_id);
                     state.fatal_markers.remove(&packet_id);
                     report.completed += 1;
                 }
                 WorkResult::Terminal => {
+                    worker.note_waiting(local_account, packet_id, false);
                     state.retries.remove(&packet_id);
                     state.fatal_markers.remove(&packet_id);
                     report.terminal += 1;
+                }
+                // AP-4: only the full network can complete this marker; it is not a retry of
+                // this runtime and does not degrade it.
+                WorkResult::Waiting => {
+                    worker.note_waiting(local_account, packet_id, true);
+                    state.retries.remove(&packet_id);
+                    state.fatal_markers.remove(&packet_id);
+                    report.deferred += 1;
                 }
                 WorkResult::Retryable(error) => {
                     let retry = RetryState::next(
@@ -755,6 +787,8 @@ struct WorkPage {
 enum WorkResult {
     Completed,
     Terminal,
+    /// Left for the full network (AP-4).
+    Waiting,
     Retryable(String),
     Fatal(String),
 }
@@ -789,10 +823,14 @@ trait RecoveryWorker: Send + Sync {
         limit: usize,
     ) -> Result<WorkPage, WorkError>;
     fn reconcile(&self, local_account: AccountId, packet_id: PacketId) -> WorkResult;
+    /// F8: records whether `packet_id` is waiting for the network in this runtime.
+    fn note_waiting(&self, _local_account: AccountId, _packet_id: PacketId, _waiting: bool) {}
 }
 
 struct StoreRecoveryWorker {
     app: Arc<HubApp>,
+    /// No network runs: see [`RelationshipPublicationRuntime::spawn_without_network`].
+    offline: bool,
 }
 
 impl RecoveryWorker for StoreRecoveryWorker {
@@ -828,17 +866,40 @@ impl RecoveryWorker for StoreRecoveryWorker {
     }
 
     fn reconcile(&self, local_account: AccountId, packet_id: PacketId) -> WorkResult {
-        match RelationshipPublicationRecovery::new(&self.app)
-            .reconcile_one_disposition(local_account, packet_id)
-        {
+        let recovery = RelationshipPublicationRecovery::new(&self.app);
+        let disposition = if self.offline {
+            recovery.reconcile_one_disposition_offline(local_account, packet_id)
+        } else {
+            recovery.reconcile_one_disposition(local_account, packet_id)
+        };
+        match disposition {
             RelationshipPublicationRecoveryDisposition::Completed(_) => WorkResult::Completed,
             RelationshipPublicationRecoveryDisposition::Terminal(_) => WorkResult::Terminal,
+            RelationshipPublicationRecoveryDisposition::Waiting => WorkResult::Waiting,
             RelationshipPublicationRecoveryDisposition::Retryable(error) => {
                 WorkResult::Retryable(error.to_string())
             }
             RelationshipPublicationRecoveryDisposition::Fatal(error) => {
                 WorkResult::Fatal(error.to_string())
             }
+        }
+    }
+
+    fn note_waiting(&self, local_account: AccountId, packet_id: PacketId, waiting: bool) {
+        self.app
+            .note_network_waiting_publication(local_account, packet_id, waiting);
+        if waiting
+            && let Err(error) = self.app.store().relationships().mark_publication_waiting(
+                local_account,
+                packet_id,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+        {
+            tracing::warn!(
+                ?packet_id,
+                %error,
+                "relationship publication: the first wait could not be recorded"
+            );
         }
     }
 }
@@ -1186,6 +1247,7 @@ impl HubApp {
             local_account,
         )?
         else {
+            self.set_network_waiting_publications(local_account, std::collections::BTreeSet::new());
             return Ok(crate::RelationshipPublicationActivationRecoveryReport::default());
         };
         let _owner = self
@@ -1209,10 +1271,8 @@ impl HubApp {
         &self,
         local_account: AccountId,
     ) -> Result<(), crate::RelationshipPublicationActivationRecoveryError> {
-        let Some(packet_id) = crate::relationship_publication::first_pending_for_activation(
-            self.store(),
-            local_account,
-        )?
+        let Some(packet_id) =
+            crate::relationship_publication::first_blocking_for_activation(self, local_account)?
         else {
             return Ok(());
         };

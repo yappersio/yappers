@@ -335,23 +335,13 @@ pub(crate) fn has_live_reference(record: &ContentPinRecord, now_ms: u64) -> bool
         .any(|reference| reference.expires_at_ms.is_none_or(|expiry| expiry > now_ms))
 }
 
-pub(crate) fn require_monotonic_time(
-    record: &ContentPinRecord,
-    now_ms: u64,
-) -> Result<(), ContentPinStoreError> {
-    if now_ms < record.last_used_at_ms {
-        return Err(ContentPinStoreError::TimeRegression);
-    }
-    Ok(())
-}
-
-/// The wall time a lease write stamps on `record`: `now_ms`, or the record's
-/// last use when a concurrent write already committed a later reading. Lease
-/// callers read the clock before redb orders their write (a serve's release
-/// and heartbeat run outside the admission lock), so a strict check would
-/// refuse a lease write that merely lost that race; recency still only moves
-/// forward, as the pruned-lease re-arm keeps it.
-pub(crate) fn lease_use_time(record: &ContentPinRecord, now_ms: u64) -> u64 {
+/// The wall time a write stamps on `record`: `now_ms`, or the record's last use when that is
+/// later. A lease write can lose the race for redb's order to a later reading (a serve's
+/// release and heartbeat read the clock outside the admission lock); and a device whose clock
+/// once ran ahead stamped a last use the clock reaches only later (D5). Refusing either would
+/// stop content GC and every re-download of the content for good; recency still only moves
+/// forward.
+pub(crate) fn use_time(record: &ContentPinRecord, now_ms: u64) -> u64 {
     now_ms.max(record.last_used_at_ms)
 }
 
