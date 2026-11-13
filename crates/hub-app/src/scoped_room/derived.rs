@@ -395,9 +395,15 @@ pub(super) fn forget_references(
 /// Derived-row writes planned against a batch's rows and written only once
 /// every read they rest on succeeded, so a failure leaves no partial rows.
 #[derive(Default)]
-pub(super) struct PlannedRows(Vec<(Table, Vec<u8>, Option<Vec<u8>>)>);
+pub(super) struct PlannedRows(Vec<(Table, Vec<u8>, Option<Vec<u8>>)>, bool);
 
 impl PlannedRows {
+    /// B5: the plan notes a new mention of the local account, which the channel's invalidation
+    /// then says (`StateInvalidationScope::SpaceChannelMention`).
+    pub(super) fn mentions_reader(&self) -> bool {
+        self.1
+    }
+
     fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
         self.0.push((table, key.to_vec(), Some(value)));
     }
@@ -431,6 +437,7 @@ fn plan_mention(
     let held = rows.get(Table::Mentions, &key)?.is_some();
     if mentions && !held {
         planned.put(Table::Mentions, &key, Vec::new());
+        planned.1 = true;
     } else if !mentions && held {
         planned.delete(Table::Mentions, &key);
     }
@@ -570,6 +577,8 @@ struct Worker<'a> {
     keys: BTreeMap<ChannelKeyEpochId, Option<Arc<ChannelEpochKey>>>,
     items: usize,
     channels: BTreeSet<RoomChannelId>,
+    /// B5: the channels in which it found a new mention of the local account.
+    mentioned: BTreeSet<RoomChannelId>,
     governance: Option<Arc<GovernanceState>>,
 }
 
@@ -891,14 +900,17 @@ impl Worker<'_> {
                         None => edit,
                     });
                 }
-                plan_revision(
+                let planned = plan_revision(
                     &self.uses.app,
                     self.room_id,
                     &mut self.batch,
                     &item,
                     body.as_ref(),
-                )?
-                .apply(self.batch.rows());
+                )?;
+                if planned.mentions_reader() {
+                    self.mentioned.insert(item.channel_id);
+                }
+                planned.apply(self.batch.rows());
                 self.channels.insert(item.channel_id);
             }
         }
@@ -1299,6 +1311,7 @@ impl ScopedRoomUseCases {
             return Ok(DecryptChunk {
                 emptied: false,
                 channels: BTreeSet::new(),
+                mentioned: BTreeSet::new(),
                 permissions_settled: false,
             });
         }
@@ -1307,6 +1320,7 @@ impl ScopedRoomUseCases {
             return Ok(DecryptChunk {
                 emptied: false,
                 channels: permissions.channels,
+                mentioned: BTreeSet::new(),
                 permissions_settled: false,
             });
         }
@@ -1321,6 +1335,7 @@ impl ScopedRoomUseCases {
             keys: BTreeMap::new(),
             items: 0,
             channels: BTreeSet::new(),
+            mentioned: BTreeSet::new(),
             governance: None,
         };
         let emptied = worker.run(derive_chunk_items(&self.app))?;
@@ -1330,6 +1345,7 @@ impl ScopedRoomUseCases {
             .index_knobs()
             .note_derive(worker.items);
         let mut channels = std::mem::take(&mut worker.channels);
+        let mentioned = std::mem::take(&mut worker.mentioned);
         channels.extend(permissions.channels);
         // PERF1: derived rows do not wait for the disk, as a relayed
         // admission does not: a crash that loses this commit brings back
@@ -1339,6 +1355,7 @@ impl ScopedRoomUseCases {
         Ok(DecryptChunk {
             emptied,
             channels,
+            mentioned,
             permissions_settled,
         })
     }
@@ -1353,6 +1370,8 @@ pub(super) struct DecryptChunk {
     pub(super) emptied: bool,
     /// The channels it derived a reaction state or a message's references in.
     pub(super) channels: BTreeSet<RoomChannelId>,
+    /// B5: those of them in which it found a new mention of the local account.
+    pub(super) mentioned: BTreeSet<RoomChannelId>,
     /// It cleared the room's last permission marker: the pending buffer is
     /// judged again at once.
     pub(super) permissions_settled: bool,
@@ -1361,9 +1380,16 @@ pub(super) struct DecryptChunk {
 /// Publishes an invalidation of each of `channels` of `room_id` (ADR 0055
 /// plan slice S18's scopes): what this device derived, or the objects it
 /// stored, changed what those channels show -- content only, so the Space
-/// scope is never named (MC3 F1-d). Best-effort, as every publish is:
+/// scope is never named (MC3 F1-d). Each of `mentioned` (B5) also names its
+/// channel as mentioning the local account, in the same invalidation, so a
+/// notification watcher reads only those. Best-effort, as every publish is:
 /// nothing listening is no error.
-pub(super) fn publish_channels(app: &HubApp, room_id: RoomId, channels: &BTreeSet<RoomChannelId>) {
+pub(super) fn publish_channels(
+    app: &HubApp,
+    room_id: RoomId,
+    channels: &BTreeSet<RoomChannelId>,
+    mentioned: &BTreeSet<RoomChannelId>,
+) {
     if channels.is_empty() {
         return;
     }
@@ -1380,15 +1406,24 @@ pub(super) fn publish_channels(app: &HubApp, room_id: RoomId, channels: &BTreeSe
     let Ok(local_account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return;
     };
-    let channels: Vec<RoomChannelId> = channels.iter().copied().collect();
-    for chunk in channels.chunks(MAX_STATE_INVALIDATION_SCOPES) {
-        let scopes = chunk
-            .iter()
-            .map(|channel_id| StateInvalidationScope::SpaceChannel {
+    let scopes: Vec<StateInvalidationScope> = channels
+        .iter()
+        .flat_map(|channel_id| {
+            let channel = StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id: *channel_id,
-            });
-        let _ = app.publish_state_invalidation(local_account_id, scopes);
+            };
+            let mention = mentioned.contains(channel_id).then_some(
+                StateInvalidationScope::SpaceChannelMention {
+                    room_id,
+                    channel_id: *channel_id,
+                },
+            );
+            std::iter::once(channel).chain(mention)
+        })
+        .collect();
+    for chunk in scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+        let _ = app.publish_state_invalidation(local_account_id, chunk.iter().copied());
     }
 }
 
@@ -1519,7 +1554,7 @@ async fn work_room(
                     // More to derive: the next chunk runs at once, unless a
                     // wake defers it.
                     Ok(Ok(Some(chunk))) => {
-                        publish_channels(&app, room_id, &chunk.channels);
+                        publish_channels(&app, room_id, &chunk.channels, &chunk.mentioned);
                         if chunk.permissions_settled {
                             super::admission::arm_trailing_sweep(&app, room_id);
                         }

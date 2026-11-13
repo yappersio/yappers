@@ -2080,13 +2080,17 @@ impl ScopedRoomUseCases {
         // commits or the store holds, rather than in a worker transaction of
         // their own; their channels are invalidated once it commits, as the
         // worker's would be.
-        let folded_channels = index_batch.derive_folded(|digest| {
-            committed_digests
-                .contains(&digest)
-                .then(|| carried_objects.get(&digest))
-                .flatten()
-                .map(|object| object.ciphertext.as_slice())
-        })?;
+        let mut mentioned_channels = BTreeSet::new();
+        let folded_channels = index_batch.derive_folded(
+            |digest| {
+                committed_digests
+                    .contains(&digest)
+                    .then(|| carried_objects.get(&digest))
+                    .flatten()
+                    .map(|object| object.ciphertext.as_slice())
+            },
+            &mut mentioned_channels,
+        )?;
         arriving_channels.extend(folded_channels);
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _fallout_timer = super::metrics::Timer::start(super::metrics::Phase::IndexFallout);
@@ -2394,7 +2398,7 @@ impl ScopedRoomUseCases {
             // a batch that turns out to be entirely duplicates or entirely
             // rejected publishes nothing (see the callee's own doc).
             self.publish_admission_invalidations(room_id, &newly_admitted);
-            derived::publish_channels(&self.app, room_id, &arriving_channels);
+            derived::publish_channels(&self.app, room_id, &arriving_channels, &mentioned_channels);
             // ADR 0055 plan slice S37d: the local account's membership
             // admitted here for the first time records how this device came
             // to hold the Space.

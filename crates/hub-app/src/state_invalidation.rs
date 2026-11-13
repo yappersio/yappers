@@ -46,6 +46,13 @@ pub enum StateInvalidationScope {
         room_id: RoomId,
         channel_id: RoomChannelId,
     },
+    /// B5: beside the channel's `SpaceChannel` in the same invalidation: what changed there
+    /// includes a new mention of the local account, so a notification watcher reads only those
+    /// channels.
+    SpaceChannelMention {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
     /// Plan slice S44e: who of the Space's members is online, or an offline
     /// member's last seen, changed; at most once per second per Space.
     SpacePresence {

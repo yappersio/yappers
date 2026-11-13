@@ -613,3 +613,60 @@ fn a_far_ahead_stamp_lifts_the_next_one_only_to_the_cap() {
         now + hub_core::message_clock::FLOOR_AHEAD_MS
     );
 }
+
+/// B5: an after-read returns only the messages newer than the reader's newest, and none when
+/// more are newer than it may return.
+#[test]
+fn messages_after_reads_only_what_is_newer() {
+    let owner = TestAccount::create("b5-after-owner");
+    let member = TestAccount::create("b5-after-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 4_000);
+    for index in 1..=7_u64 {
+        let text = format!("message {index}");
+        send(&owner, room_id, channel_id, &text, None, 4_100 + index * 10);
+    }
+    let scoped = owner.app.scoped_rooms();
+    let texts = |views: &[ScopedMessageView]| {
+        views
+            .iter()
+            .map(|view| match &view.content {
+                ScopedMessageContent::Available { text, .. } => text.clone().unwrap_or_default(),
+                other => panic!("unexpected content {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let page = |limit| {
+        scoped
+            .messages(
+                owner.device(),
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit,
+                },
+            )
+            .expect("read the newest page")
+    };
+    // The newest three show; the cursor stands at the oldest of them, message 5.
+    let shown = page(3).next_cursor.expect("older messages remain");
+    let newer = scoped
+        .messages_after(owner.device(), room_id, channel_id, shown, 10)
+        .expect("read after")
+        .expect("within the limit");
+    assert_eq!(texts(&newer.messages), ["message 7", "message 6"]);
+    assert!(newer.next_cursor.is_none());
+    assert!(
+        scoped
+            .messages_after(owner.device(), room_id, channel_id, shown, 1)
+            .expect("read after")
+            .is_none(),
+        "more newer messages than the limit: the reader loads the newest page"
+    );
+    let newest = page(1).next_cursor.expect("older messages remain");
+    let none = scoped
+        .messages_after(owner.device(), room_id, channel_id, newest, 10)
+        .expect("read after")
+        .expect("within the limit");
+    assert!(none.messages.is_empty());
+}

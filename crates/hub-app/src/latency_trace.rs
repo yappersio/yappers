@@ -109,6 +109,9 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::SpaceChannel { channel_id, .. } => {
                     write!(formatter, "spaceChannel:{}", Short(channel_id.as_bytes()))?;
                 }
+                StateInvalidationScope::SpaceChannelMention { channel_id, .. } => {
+                    write!(formatter, "mention:{}", Short(channel_id.as_bytes()))?;
+                }
                 StateInvalidationScope::SpacePresence { room_id } => {
                     write!(formatter, "spacePresence:{}", Short(room_id.as_bytes()))?;
                 }

@@ -1912,6 +1912,53 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// B5: only the messages of `channel_id` newer than `after` -- the newest
+    /// one a reader already shows -- newest first, opened and marked as a
+    /// page's are, so a channel invalidation reads and decrypts what is new
+    /// instead of the whole newest page again. `Ok(None)` when more than
+    /// `limit` are newer: the reader loads the newest page instead. Refused
+    /// exactly as [`Self::messages`] is. Cost: one short forward range read,
+    /// then a page read of only what it found.
+    pub fn messages_after(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        after: ScopedMessageCursor,
+        limit: usize,
+    ) -> Result<Option<ScopedMessagePage>, ScopedProjectionError> {
+        let (local_account_id, state, history) = self.message_reading(room_id, channel_id)?;
+        let limit = limit.clamp(1, MAX_SCOPED_MESSAGE_PAGE_MESSAGES);
+        let after_position = (after.created_at_ms, after.operation_id);
+        let newer = self.timeline_scan_newer(room_id, channel_id, after_position, limit + 1)?;
+        if newer.len() > limit {
+            return Ok(None);
+        }
+        if newer.is_empty() {
+            return Ok(Some(ScopedMessagePage {
+                room_id,
+                channel_id,
+                messages: Vec::new(),
+                next_cursor: None,
+            }));
+        }
+        let mut page = self.message_page(
+            device,
+            room_id,
+            channel_id,
+            local_account_id,
+            &state,
+            history,
+            None,
+            newer.len(),
+        )?;
+        page.messages.retain(|message| {
+            (message.created_at_ms, message.create_operation_id) > after_position
+        });
+        page.next_cursor = None;
+        Ok(Some(page))
+    }
+
     /// The newest-first page of `channel_id` that holds the message
     /// `create_operation_id` creates (test round 1, T20), for jumping to a
     /// replied-to message that is not loaded yet: at most half of `limit`

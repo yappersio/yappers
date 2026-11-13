@@ -187,6 +187,29 @@ export async function scopedChannelMessages(
 }
 
 /**
+ * B5: only the messages of a channel newer than `after`, the newest one the reader shows,
+ * newest first; `gap` when more than `limit` are newer, and the reader loads the newest page.
+ */
+export async function scopedChannelMessagesAfter(
+  spaceId: string,
+  channelId: string,
+  after: string,
+  limit: number,
+): Promise<{ messages: ScopedMessage[]; gap: boolean }> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedCursor(after, "after");
+  const value = await invoke<unknown>("scoped_channel_messages", { spaceId, channelId, after, limit });
+  const response = record(value, "Scoped messages after response");
+  const gap = Object.hasOwn(response, "gap");
+  exactKeys(response, gap ? ["messages", "nextCursor", "gap"] : ["messages", "nextCursor"], "Scoped messages after response");
+  if ((gap && response.gap !== true) || response.nextCursor !== null) {
+    throw new BridgeValidationError("Scoped messages after response is invalid");
+  }
+  return { messages: parseScopedMessageArray(response.messages, "Scoped messages after"), gap };
+}
+
+/**
  * The page of a channel that holds the message `createOperationId` creates
  * (test round 1, T20), for jumping to a replied-to message: at most half of
  * `limit` newer messages, then it and older ones. `scoped_not_found` when

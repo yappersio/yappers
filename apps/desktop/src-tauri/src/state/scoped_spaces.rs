@@ -238,6 +238,10 @@ pub struct ScopedCreateChannelResponse {
 pub struct ScopedMessagePageResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
+    /// B5: an after-read found more new messages than it may return; the reader loads the
+    /// newest page instead. Sent only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gap: bool,
 }
 
 impl ScopedMessagePageResponse {
@@ -1469,6 +1473,33 @@ impl DesktopState {
         before: Option<String>,
         limit: usize,
     ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
+        self.channel_page(space_id, channel_id, before, None, limit)
+            .await
+    }
+
+    /// B5: only the messages newer than `after` (the newest one the reader
+    /// shows), with `gap` set when more than `limit` are newer and the reader
+    /// should load the newest page instead. Unlocks the device, as a page read
+    /// does.
+    pub async fn scoped_channel_messages_after(
+        &self,
+        space_id: String,
+        channel_id: String,
+        after: String,
+        limit: usize,
+    ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
+        self.channel_page(space_id, channel_id, None, Some(after), limit)
+            .await
+    }
+
+    async fn channel_page(
+        &self,
+        space_id: String,
+        channel_id: String,
+        before: Option<String>,
+        after: Option<String>,
+        limit: usize,
+    ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("channel_messages");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
@@ -1476,6 +1507,11 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_message_cursor)
             .transpose()?;
+        let after = after
+            .as_deref()
+            .map(parse_scoped_message_cursor)
+            .transpose()?;
+
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -1487,22 +1523,40 @@ impl DesktopState {
             return Err(scoped_stale_binding());
         }
         // R-DESK-1: a page reads and decrypts channel history on the store.
-        let result = hub_app::run_store_work(|| {
-            self.app.scoped_rooms().messages(
+        let result = hub_app::run_store_work(|| match after {
+            Some(after) => self.app.scoped_rooms().messages_after(
                 device.signing_device(),
                 room_id,
                 channel_id,
-                ScopedMessagePageRequest { before, limit },
-            )
+                after,
+                limit,
+            ),
+            None => self
+                .app
+                .scoped_rooms()
+                .messages(
+                    device.signing_device(),
+                    room_id,
+                    channel_id,
+                    ScopedMessagePageRequest { before, limit },
+                )
+                .map(Some),
         });
         device.lock();
-        let page = result.map_err(map_scoped_projection_error)?;
+        let Some(page) = result.map_err(map_scoped_projection_error)? else {
+            return Ok(ScopedMessagePageResponse {
+                messages: Vec::new(),
+                next_cursor: None,
+                gap: true,
+            });
+        };
         if let Some(newest) = page.messages.first() {
             trace.operation(newest.create_operation_id.as_bytes());
         }
         Ok(ScopedMessagePageResponse {
             messages: page.messages.into_iter().map(scoped_message_dto).collect(),
             next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
+            gap: false,
         })
     }
 

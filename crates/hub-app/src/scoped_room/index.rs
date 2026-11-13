@@ -5919,6 +5919,7 @@ impl<'a> IndexBatch<'a> {
     pub(super) fn derive_folded<'o>(
         &mut self,
         objects: impl Fn(ChannelObjectCommitmentDigest) -> Option<&'o [u8]>,
+        mentioned: &mut BTreeSet<RoomChannelId>,
     ) -> Result<BTreeSet<RoomChannelId>, ScopedRoomError> {
         let mut channels = BTreeSet::new();
         let Some(folds) = self.folds.take() else {
@@ -5928,6 +5929,9 @@ impl<'a> IndexBatch<'a> {
         for (operation_id, epoch) in folds {
             match self.fold(operation_id, &objects, &mut keys) {
                 Ok(Some((channel_id, planned))) => {
+                    if planned.mentions_reader() {
+                        mentioned.insert(channel_id);
+                    }
                     planned.apply(&mut self.rows);
                     channels.insert(channel_id);
                 }
@@ -7332,7 +7336,7 @@ pub(super) fn release_due_held(app: &HubApp, room_id: RoomId) -> Result<(), Scop
         .set_content_due(room_id, next_due(app.store(), room_id)?);
     if !channels.is_empty() {
         drain(app, room_id)?;
-        derived::publish_channels(app, room_id, &channels);
+        derived::publish_channels(app, room_id, &channels, &BTreeSet::new());
     }
     Ok(())
 }
@@ -7462,7 +7466,7 @@ pub(super) fn settle_permissions_held(
             continue;
         }
         let chunk = reconcile_permission_chunk(app, room_id)?;
-        derived::publish_channels(app, room_id, &chunk.channels);
+        derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
         settled |= chunk.settled;
     }
     Ok(settled)
@@ -8891,7 +8895,7 @@ pub(super) fn ensure_index_ready_held(
         .history_backfill()
         .index_room_ready(app, room_id);
     let chunk = reconcile_permission_chunk(app, room_id)?;
-    derived::publish_channels(app, room_id, &chunk.channels);
+    derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
     // R6-I-02: whoever clears the room's last marker -- this read, the
     // worker or a write -- has the pending buffer swept at once, since
     // nothing else comes back for it. One task a room; the room lock before
