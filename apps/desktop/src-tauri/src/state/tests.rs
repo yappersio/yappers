@@ -4794,3 +4794,82 @@ async fn swarm_start_owner_retries_a_settings_failure_without_another_action() {
     .await
     .expect("the settings restart is bounded");
 }
+
+/// S1: a keystore that refused three starts comes back as a persistent refusal on the fourth,
+/// which offers Start fresh.
+#[test]
+fn the_fourth_keystore_refusal_offers_a_fresh_start() {
+    let root = tempfile::tempdir().unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            classify_keystore_refusal(root.path()),
+            DesktopStartupFailure::KeystoreUnavailable
+        );
+    }
+    let persistent = classify_keystore_refusal(root.path());
+    assert_eq!(
+        persistent,
+        DesktopStartupFailure::KeystoreUnavailablePersistent
+    );
+    assert_eq!(persistent.code(), "keystore_unavailable_persistent");
+    assert!(persistent.allows_fresh_start());
+}
+
+/// S1: a keystore that opens the vault again clears the earlier refusals.
+#[test]
+fn a_successful_unlock_clears_the_keystore_refusals() {
+    let root = tempfile::tempdir().unwrap();
+    for _ in 0..4 {
+        classify_keystore_refusal(root.path());
+    }
+    clear_keystore_refusals(root.path());
+    assert_eq!(
+        classify_keystore_refusal(root.path()),
+        DesktopStartupFailure::KeystoreUnavailable
+    );
+}
+
+/// S1: a protector mismatch cannot be retried away, so it is unreadable data.
+#[test]
+fn a_protector_mismatch_is_unreadable_data() {
+    let error = hub_app::LocalDeviceUnlockError::Vault(hub_store::VaultAccessError::Vault(
+        hub_crypto::VaultError::ProtectorMismatch,
+    ));
+    assert_eq!(
+        device_vault_failure(&error),
+        Some(DesktopStartupFailure::StoreCorrupt)
+    );
+}
+
+/// S3/S1: a managed state accepts the marker-and-restart path only for a failure that holds
+/// store handles; a keystore refusal still being retried does not offer it.
+#[test]
+fn a_managed_state_offers_a_fresh_start_only_for_vault_failures() {
+    use crate::state::DesktopStartupFailure as Failure;
+    for failure in [
+        Failure::StoreCorrupt,
+        Failure::KeystoreUnavailablePersistent,
+    ] {
+        assert!(crate::startup_recovery::fresh_start_allowed(
+            true,
+            Some(failure)
+        ));
+    }
+    assert!(!crate::startup_recovery::fresh_start_allowed(
+        true,
+        Some(Failure::StoreVersionUnreadable)
+    ));
+    assert!(!crate::startup_recovery::fresh_start_allowed(
+        true,
+        Some(Failure::KeystoreUnavailable)
+    ));
+    assert!(!crate::startup_recovery::fresh_start_allowed(
+        true,
+        Some(Failure::StoreIo)
+    ));
+    assert!(!crate::startup_recovery::fresh_start_allowed(true, None));
+    assert!(crate::startup_recovery::fresh_start_allowed(
+        false,
+        Some(Failure::StoreIo)
+    ));
+}

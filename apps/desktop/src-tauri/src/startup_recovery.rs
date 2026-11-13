@@ -247,18 +247,14 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
 }
 
 /// Moves the data folder aside and restarts the app (see the module doc). Refused unless the
-/// failure allows a fresh start. An authenticated unreadable vault restarts before the move,
+/// failure allows a fresh start. A failure found after the store opened restarts before the move,
 /// so the next process has no managed database handles. Nothing is deleted.
 #[tauri::command]
 pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
     let _busy = startup.busy.lock().await;
     let managed = app.try_state::<DesktopState>().is_some();
-    if (managed && startup.failure() != Some(DesktopStartupFailure::StoreCorrupt))
-        || !startup
-            .failure()
-            .is_some_and(DesktopStartupFailure::allows_fresh_start)
-    {
+    if !fresh_start_allowed(managed, startup.failure()) {
         return Err(StartupCommandError::new("startup_fresh_start_unavailable"));
     }
     let data_dir = startup
@@ -302,6 +298,16 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
             Err(StartupCommandError::new("startup_fresh_start_failed"))
         }
     }
+}
+
+/// S3/S1: whether the startup screen may offer Start fresh for `failure`. A failure found before
+/// the store opened moves the folder at once. One found after it opened needs the marker-and-
+/// restart path, so only a failure that holds store handles (a damaged or unreadable vault, a
+/// keystore that stayed away) may go ahead while the state is managed.
+pub(crate) fn fresh_start_allowed(managed: bool, failure: Option<DesktopStartupFailure>) -> bool {
+    failure.is_some_and(|failure| {
+        failure.allows_fresh_start() && (!managed || failure.allows_managed_restart())
+    })
 }
 
 pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {

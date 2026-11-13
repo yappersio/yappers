@@ -1111,8 +1111,9 @@ pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, 
 /// M5/T1: what a ready account's device-vault unlock means for the start.
 ///
 /// Only an error that proves the vault can never open again fails the start with Start fresh: an
-/// identity mismatch, a payload the released key does not authenticate, damaged record bytes, or
-/// a Windows DPAPI refusal. A keystore that refuses or is missing right now (a dismissed Linux
+/// identity mismatch, a payload the released key does not authenticate (including one sealed for
+/// another protector), damaged record bytes, a version field this build does not read, or a
+/// Windows DPAPI refusal. A keystore that refuses or is missing right now (a dismissed Linux
 /// keyring, an Android keystore plugin that is not up yet) gets its own code and Retry first.
 /// Anything else leaves the start alone: the network's own unlock retries it.
 fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<DesktopStartupFailure> {
@@ -1133,7 +1134,10 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
             VaultError::InvalidPayload
             | VaultError::InvalidRecord
             | VaultError::WrongRecordKind
-            | VaultError::RecordTooLarge,
+            | VaultError::RecordTooLarge
+            // S1: the record is sealed for a protector this device does not have; no retry can
+            // bring that protector back.
+            | VaultError::ProtectorMismatch,
         )) => Some(DesktopStartupFailure::StoreCorrupt),
         Unlock::Store(error) | Unlock::Vault(Access::Store(error))
             if error.failure_kind() == StoreFailureKind::Corrupt =>
@@ -1147,10 +1151,52 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
         Unlock::Vault(Access::Vault(
             VaultError::ProtectorUnavailable
             | VaultError::ProtectionFailed
-            | VaultError::ProtectorMismatch
             | VaultError::UnlockThrottled { .. },
         )) => Some(DesktopStartupFailure::KeystoreUnavailable),
         _ => None,
+    }
+}
+
+/// S1: consecutive keystore refusals remembered across starts before Start fresh is offered.
+const KEYSTORE_RETRY_LIMIT: u32 = 3;
+/// S1: the failure count beside the data files, so a Start fresh moves it away with them and a new
+/// empty folder counts from zero.
+const KEYSTORE_RETRY_FILE: &str = "keystore-retry";
+
+fn keystore_retry_count(data_dir: &Path) -> u32 {
+    std::fs::read_to_string(data_dir.join(KEYSTORE_RETRY_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Records one more failed keystore unlock and answers the new count. Best effort: a folder that
+/// cannot be written leaves the count as it was, so this start stays retryable.
+fn record_keystore_refusal(data_dir: &Path) -> u32 {
+    let next = keystore_retry_count(data_dir).saturating_add(1);
+    if let Err(error) = std::fs::write(data_dir.join(KEYSTORE_RETRY_FILE), next.to_string()) {
+        tracing::warn!(%error, "the keystore retry count could not be saved");
+    }
+    next
+}
+
+/// A keystore that released the vault again: the earlier refusals were not permanent.
+fn clear_keystore_refusals(data_dir: &Path) {
+    match std::fs::remove_file(data_dir.join(KEYSTORE_RETRY_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(%error, "the keystore retry count could not be cleared"),
+    }
+}
+
+/// S1: one keystore refusal, counted durably. Past [`KEYSTORE_RETRY_LIMIT`] failed starts the
+/// refusal is persistent, so the screen offers Start fresh with stronger copy instead of only
+/// Retry.
+fn classify_keystore_refusal(data_dir: &Path) -> DesktopStartupFailure {
+    if record_keystore_refusal(data_dir) > KEYSTORE_RETRY_LIMIT {
+        DesktopStartupFailure::KeystoreUnavailablePersistent
+    } else {
+        DesktopStartupFailure::KeystoreUnavailable
     }
 }
 
@@ -1173,6 +1219,10 @@ pub(crate) enum DesktopStartupFailure {
     /// The OS keystore refused the device vault or is unavailable right now: Retry first, with
     /// copy about the keystore; Start fresh is not offered (T1).
     KeystoreUnavailable,
+    /// S1: the OS keystore refused the device vault on [`KEYSTORE_RETRY_LIMIT`] earlier starts
+    /// too, so waiting for it to come back is no longer the only way forward: Start fresh is
+    /// offered with stronger copy.
+    KeystoreUnavailablePersistent,
     /// A stored format-version field names a level this build does not read. That is a newer
     /// app or a damaged field; Start fresh is offered behind a second confirmation (D9a).
     StoreVersionUnreadable,
@@ -1223,6 +1273,7 @@ impl DesktopStartupFailure {
             Self::StoreIo => "store_io_failed",
             Self::StoreCorrupt => "store_corrupt",
             Self::KeystoreUnavailable => "keystore_unavailable",
+            Self::KeystoreUnavailablePersistent => "keystore_unavailable_persistent",
             Self::StoreVersionUnreadable => "store_version_unreadable",
             Self::PairingJournal => "pairing_journal_failed",
             Self::StoreOpen => "store_open_failed",
@@ -1234,7 +1285,8 @@ impl DesktopStartupFailure {
     /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
     /// Data a newer app wrote is never moved aside: updating the app opens it. A version field
     /// past this build's level is either such data or damage, so Start fresh is offered there
-    /// behind the UI's second confirmation (D9a). A keystore that refused is retried first (T1).
+    /// behind the UI's second confirmation (D9a). A keystore that refused is retried first (T1);
+    /// one that refused on several earlier starts offers Start fresh too (S1).
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
@@ -1244,6 +1296,18 @@ impl DesktopStartupFailure {
                 | Self::StoreVersionUnreadable
                 | Self::PairingJournal
                 | Self::StoreOpen
+                | Self::KeystoreUnavailablePersistent
+        )
+    }
+
+    /// S1: whether the fresh start may wait for the next process (a marker and a restart)
+    /// rather than moving the folder now. Only a failure found after the store opened while the
+    /// state is managed needs that wait: a damaged vault and a keystore that stayed away all hold
+    /// store handles.
+    pub(crate) const fn allows_managed_restart(self) -> bool {
+        matches!(
+            self,
+            Self::StoreCorrupt | Self::KeystoreUnavailablePersistent
         )
     }
 }
@@ -1560,16 +1624,24 @@ impl DesktopState {
                 None
             }
             Some(Ok(device)) => {
+                clear_keystore_refusals(self.app.store().data_dir());
                 device.lock();
                 None
             }
             Some(Err(hub_app::LocalDeviceUnlockError::AppPasswordLocked)) => None,
             Some(Err(error)) => {
-                let failure = device_vault_failure(&error);
+                let mut failure = device_vault_failure(&error);
+                if failure == Some(DesktopStartupFailure::KeystoreUnavailable) {
+                    failure = Some(classify_keystore_refusal(self.app.store().data_dir()));
+                }
                 match failure {
                     Some(DesktopStartupFailure::StoreCorrupt) => {
                         tracing::warn!(%error, "the device vault is unreadable")
                     }
+                    Some(DesktopStartupFailure::KeystoreUnavailablePersistent) => tracing::warn!(
+                        %error,
+                        "the OS keystore has refused the device vault on several starts; Start fresh is offered"
+                    ),
                     Some(_) => tracing::warn!(
                         %error,
                         "the OS keystore did not release the device vault; Retry first"
