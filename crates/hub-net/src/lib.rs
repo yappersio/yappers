@@ -75,9 +75,10 @@ pub use blobs::{
     BlobStoreError, CheckedCiphertext, CiphertextBlobLease, CiphertextBlobReader,
     CiphertextBlobStatus, CiphertextGcGuard, CiphertextInventory, ContentPin,
     ContentPinMutationObserver, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
-    PreparedSpaceBlobFetch, PreparedSpaceBlobRange, SPACE_BLOB_GET_IDLE_TIMEOUT,
-    ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
-    SpaceBlobRangesPreparation, StoredCiphertextBlob, VerifiedSpaceBlobDownload,
+    PlannedSpaceBlobSpan, PreparedSpaceBlobFetch, PreparedSpaceBlobRange,
+    SPACE_BLOB_GET_IDLE_TIMEOUT, ScopedAttachmentPin, SpaceAttachmentPinInstall,
+    SpaceBlobFetchPreparation, SpaceBlobRangesPreparation, SpaceBlobSpanPreparation,
+    StoredCiphertextBlob, VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
     ConnectedEndpointObservation, EndpointConnectionSnapshot, direct_live_connections,

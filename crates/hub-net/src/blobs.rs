@@ -457,6 +457,76 @@ impl FilesystemBlobStore {
         ))
     }
 
+    /// Plans the next span of a Space file (P7 5.1): at most `span_bytes` and
+    /// 64 intervals in file order, skipping the byte ranges `in_flight` so
+    /// no two GETs fetch the same bytes. A complete local ciphertext is
+    /// [`SpaceBlobSpanPreparation::Local`]; a partial blob whose every
+    /// missing byte is in flight is [`SpaceBlobSpanPreparation::Waiting`].
+    pub async fn prepare_space_blob_span(
+        &self,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+        span_bytes: u64,
+        in_flight: &[std::ops::Range<u64>],
+    ) -> Result<SpaceBlobSpanPreparation, BlobStoreError> {
+        validate_space_blob_fetch(expected_hash, expected_bytes)?;
+        let _operation = self.operations.read().await;
+        let hash = Hash::from_bytes(expected_hash.into_bytes());
+        let local = self
+            .inner
+            .remote()
+            .local(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("plan Space attachment span", error))?;
+        if local.is_complete() {
+            return self
+                .verified_space_blob_download_owned(expected_hash, expected_bytes)
+                .await
+                .map(SpaceBlobSpanPreparation::Local);
+        }
+        let missing = local.missing();
+        let (_, ranges) = missing
+            .ranges
+            .as_single()
+            .ok_or(BlobStoreError::UnexpectedBlobFormat)?;
+        let bounded = ranges
+            & &iroh_blobs::protocol::ChunkRanges::chunks(
+                0..expected_bytes.div_ceil(BLAKE3_CHUNK_BYTES),
+            );
+        let mut excluded = iroh_blobs::protocol::ChunkRanges::empty();
+        for range in in_flight {
+            if range.end <= range.start {
+                continue;
+            }
+            excluded |= iroh_blobs::protocol::ChunkRanges::chunks(
+                range.start / BLAKE3_CHUNK_BYTES
+                    ..range
+                        .end
+                        .div_ceil(BLAKE3_CHUNK_BYTES)
+                        .min(expected_bytes.div_ceil(BLAKE3_CHUNK_BYTES)),
+            );
+        }
+        let available = bounded - &excluded;
+        let Some((selected, ranges)) = crate::space_blob_request::select_space_blob_span(
+            &available,
+            expected_bytes,
+            span_bytes,
+        ) else {
+            return Ok(SpaceBlobSpanPreparation::Waiting);
+        };
+        let get = prepare_space_blob_get(iroh_blobs::protocol::GetRequest::blob_ranges(
+            hash, selected,
+        ))
+        .map_err(|error| BlobStoreError::upstream("bound Space attachment span", error))?;
+        Ok(SpaceBlobSpanPreparation::Remote(PlannedSpaceBlobSpan {
+            range: PreparedSpaceBlobRange {
+                get,
+                expected_bytes,
+            },
+            ranges,
+        }))
+    }
+
     /// Executes exactly one part planned by [`Self::prepare_space_blob_ranges`].
     /// Iroh verifies every chunk group against the blob's root hash as it
     /// arrives; whether the whole blob is complete is checked once every part
@@ -1745,6 +1815,24 @@ impl std::fmt::Debug for PreparedSpaceBlobRange {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("PreparedSpaceBlobRange([REDACTED])")
     }
+}
+
+/// One planned span and the exact byte ranges it covers, so the fetch engine
+/// can keep them out of any other GET.
+#[derive(Debug)]
+pub struct PlannedSpaceBlobSpan {
+    pub range: PreparedSpaceBlobRange,
+    pub ranges: Vec<std::ops::Range<u64>>,
+}
+
+/// What one span plan found.
+pub enum SpaceBlobSpanPreparation {
+    /// The ciphertext is complete here.
+    Local(VerifiedSpaceBlobDownload),
+    /// Missing bytes remain, but every one is in flight.
+    Waiting,
+    /// The next span in file order.
+    Remote(PlannedSpaceBlobSpan),
 }
 
 /// A complete local ciphertext, or the parts still to fetch.

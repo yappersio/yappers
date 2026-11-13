@@ -55,6 +55,7 @@ mod attachment_downloads;
 mod attachment_fetch_deadline;
 mod attachment_fetch_intent;
 mod attachment_safety;
+mod attachment_swarm;
 mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
