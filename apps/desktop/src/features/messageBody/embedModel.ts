@@ -154,6 +154,8 @@ export function imageFailure(code: string): ImageFailure | null {
     case "link_image_not_an_image":
     case "link_image_private_address":
     case "link_image_invalid_url":
+    case "link_previews_off":
+    case "link_preview_rate_limited":
       return null;
     case "link_image_too_large":
       return { note: "tooLarge", retry: false };

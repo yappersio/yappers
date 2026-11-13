@@ -35,8 +35,8 @@ function memoryStorage(initial: Record<string, string> = {}): Storage & { refuse
 }
 
 describe("the link policy document", () => {
-  it("starts with previews on and no trusted site", () => {
-    expect(DEFAULT_LINK_POLICY).toEqual({ version: 1, previews: true, previewChoice: null, trusted: {} });
+  it("starts with no trusted site and no preview choice", () => {
+    expect(DEFAULT_LINK_POLICY).toEqual({ version: 2, trusted: {} });
     expect(readLinkPolicy(null)).toBe(DEFAULT_LINK_POLICY);
     expect(readLinkPolicy(memoryStorage())).toBe(DEFAULT_LINK_POLICY);
   });
@@ -44,30 +44,43 @@ describe("the link policy document", () => {
   it("reads back what it wrote", () => {
     const storage = memoryStorage();
     const store = createLinkPolicyStore(() => storage);
-    store.getState().setPreviews(false);
     store.getState().trustHost(ALICE, "example.com");
     const again = createLinkPolicyStore(() => storage);
     expect(again.getState().policy).toEqual({
-      version: 1,
-      previews: false,
-      previewChoice: false,
+      version: 2,
+      trusted: { [ALICE]: ["example.com"] },
+    });
+  });
+
+  it("drops the old preview fields from a version 1 document", () => {
+    const storage = memoryStorage({
+      [LINK_POLICY_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        previews: false,
+        previewChoice: false,
+        trusted: { [ALICE]: ["example.com"] },
+      }),
+    });
+    expect(readLinkPolicy(storage)).toEqual({
+      version: 2,
+      trusted: { [ALICE]: ["example.com"] },
+    });
+    expect(JSON.parse(storage.getItem(LINK_POLICY_STORAGE_KEY)!)).toEqual({
+      version: 2,
       trusted: { [ALICE]: ["example.com"] },
     });
   });
 
   it("is strict: an unknown key, a wrong type or a bad host spoils the whole document", () => {
-    const good = { version: 1, previews: true, previewChoice: null, trusted: { [ALICE]: ["example.com"] } };
+    const good = { version: 2, trusted: { [ALICE]: ["example.com"] } };
     expect(parseLinkPolicy(good)).not.toBeNull();
     for (const bad of [
       null,
       [],
       { ...good, extra: 1 },
-      { version: 1, previews: true },
-      { version: 1, previews: true, trusted: {} },
-      { ...good, previewChoice: "yes" },
-      { ...good, version: 2 },
-      { ...good, previews: "yes" },
-      { ...good, trusted: [] },
+      { version: 2 },
+      { version: 2, trusted: [] },
+      { ...good, version: 3 },
       { ...good, trusted: { [ALICE]: "example.com" } },
       { ...good, trusted: { [ALICE]: [""] } },
       { ...good, trusted: { [ALICE]: ["Example.com"] } },
@@ -86,7 +99,7 @@ describe("the link policy document", () => {
       expect(read, stored).toBe(DEFAULT_LINK_POLICY);
     }
     const pad = "x".repeat(200_000);
-    const big = JSON.stringify({ version: 1, previews: true, previewChoice: null, trusted: {}, pad });
+    const big = JSON.stringify({ version: 2, trusted: {}, pad });
     const read = readLinkPolicy(memoryStorage({ [LINK_POLICY_STORAGE_KEY]: big }));
     expect(read).toBe(DEFAULT_LINK_POLICY);
     const throwing = { getItem: () => { throw new Error("blocked"); } } as unknown as Storage;
@@ -148,25 +161,21 @@ describe("trusting a site", () => {
 });
 
 describe("saving", () => {
-  it("keeps the choice in memory and says so when storage refuses it", () => {
+  it("keeps the change in memory and says so when storage refuses it", () => {
     const storage = memoryStorage();
     const store = createLinkPolicyStore(() => storage);
     storage.refuse = true;
-    store.getState().setPreviews(false);
-    expect(store.getState().policy.previews).toBe(false);
+    store.getState().trustHost(ALICE, "example.com");
+    expect(store.getState().policy.trusted[ALICE]).toEqual(["example.com"]);
     expect(store.getState().saveFailed).toBe(true);
     storage.refuse = false;
-    store.getState().setPreviews(true);
+    store.getState().trustHost(ALICE, "docs.example.com");
     expect(store.getState().saveFailed).toBe(false);
   });
 
-  it("does not call a missing storage a failure, and saves an explicit choice even at the default", () => {
+  it("does not call a missing storage a failure", () => {
     const withoutStorage = createLinkPolicyStore(() => null);
-    withoutStorage.getState().setPreviews(false);
+    withoutStorage.getState().trustHost(ALICE, "example.com");
     expect(withoutStorage.getState().saveFailed).toBe(false);
-    const storage = memoryStorage();
-    const store = createLinkPolicyStore(() => storage);
-    store.getState().setPreviews(true);
-    expect(JSON.parse(storage.getItem(LINK_POLICY_STORAGE_KEY)!)).toMatchObject({ previewChoice: true });
   });
 });

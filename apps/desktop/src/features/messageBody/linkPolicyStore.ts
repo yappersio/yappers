@@ -1,21 +1,19 @@
-// What this device lets a message's links do (test round 1, wave 4, T6 and T16): the sites the
-// reader trusts, so a link to one opens without the question, and whether link previews (Space
-// invitation cards, image and video embeds) load at all. Device-local, like the notification
-// preferences: one strict JSON document in `hub.linkPolicy.v1`, read when this module loads and
-// written on every change. Trust is kept per account, since one device can hold more than one:
-// a site trusted by one account is still asked about by another.
+// The sites this device's reader trusts, so a link to one opens without the question (test
+// round 1, wave 4, T6 and T16). Device-local, like the notification preferences: one strict JSON
+// document in `hub.linkPolicy.v1`, read when this module loads and written on every change. Trust
+// is kept per account, since one device can hold more than one: a site trusted by one account is
+// still asked about by another. The host owns whether previews load at all (M10,
+// `linkPreviewsSettingsStore.ts`), so no preview choice is stored here any more; version 1
+// documents are read for their trusted hosts and rewritten without the old preview fields.
 //
 // A site is trusted by its host as the platform parses it (ASCII, `xn--` labels for a non-ASCII
 // name), without port or credentials, so "example.com" never trusts "evil.example.com" nor
-// "example.com.evil.example", and a look-alike name is a different host. Previews load a page's
-// or a peer's answer the moment a message scrolls into view, which tells that site the IP address:
-// Standard defaults on and Private defaults off. A saved explicit choice wins in either mode.
-// The singleton starts with previews held off until the device setting has been read.
+// "example.com.evil.example", and a look-alike name is a different host.
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-const LINK_POLICY_VERSION = 1;
+const LINK_POLICY_VERSION = 2;
 export const LINK_POLICY_STORAGE_KEY = "hub.linkPolicy.v1";
 const LINK_POLICY_MAX_BYTES = 131_072;
 /** At most this many trusted sites per account; one past the cap is not kept. */
@@ -25,23 +23,19 @@ export const MAX_TRUSTING_ACCOUNTS = 16;
 const MAX_HOST_LENGTH = 253;
 
 export interface LinkPolicy {
-  version: 1;
-  /** Automatic image, player metadata and Space invitation fetches are allowed. */
-  previews: boolean;
-  /** The reader's explicit choice; null follows this device. */
-  previewChoice: boolean | null;
+  version: 2;
   /** The trusted hosts of each account, in the order they were trusted. */
   trusted: Readonly<Record<string, readonly string[]>>;
 }
 
 export const DEFAULT_LINK_POLICY: LinkPolicy = {
   version: LINK_POLICY_VERSION,
-  previews: true,
-  previewChoice: null,
   trusted: {},
 };
 
-const DOCUMENT_KEYS = ["version", "previews", "previewChoice", "trusted"] as const;
+const DOCUMENT_KEYS = ["version", "trusted"] as const;
+/** Version 1 kept the preview choice here; read it only to migrate the trusted hosts. */
+const LEGACY_DOCUMENT_KEYS = ["version", "previews", "previewChoice", "trusted"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -57,20 +51,8 @@ function validHost(host: unknown): host is string {
   );
 }
 
-/**
- * Strict parse: an unknown key, a wrong type, a host that is not one, a repeat or a list past its
- * bound makes the whole document invalid (`null`); the caller uses the defaults.
- */
-export function parseLinkPolicy(input: unknown): LinkPolicy | null {
-  if (!isRecord(input)) return null;
-  const keys = Object.keys(input);
-  if (!DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
-      keys.some((key) => !(DOCUMENT_KEYS as readonly string[]).includes(key))) {
-    return null;
-  }
-  if (input.version !== LINK_POLICY_VERSION || typeof input.previews !== "boolean") return null;
-  if (input.previewChoice !== null && typeof input.previewChoice !== "boolean") return null;
-  if (!isRecord(input.trusted)) return null;
+function parseTrusted(input: unknown): LinkPolicy | null {
+  if (!isRecord(input) || !isRecord(input.trusted)) return null;
   const accounts = Object.entries(input.trusted);
   if (accounts.length > MAX_TRUSTING_ACCOUNTS) return null;
   const trusted: Record<string, readonly string[]> = {};
@@ -81,7 +63,32 @@ export function parseLinkPolicy(input: unknown): LinkPolicy | null {
     if (!hosts.every(validHost) || new Set(hosts).size !== hosts.length) return null;
     trusted[accountId] = hosts;
   }
-  return { version: LINK_POLICY_VERSION, previews: input.previews, previewChoice: input.previewChoice, trusted };
+  return { version: LINK_POLICY_VERSION, trusted };
+}
+
+/**
+ * Strict parse: an unknown key, a wrong type, a host that is not one, a repeat or a list past its
+ * bound makes the whole document invalid (`null`); the caller uses the defaults. A version 1
+ * document is accepted only for its trusted hosts.
+ */
+export function parseLinkPolicy(input: unknown): LinkPolicy | null {
+  if (!isRecord(input)) return null;
+  const keys = Object.keys(input);
+  if (input.version === LINK_POLICY_VERSION) {
+    if (!DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
+        keys.some((key) => !(DOCUMENT_KEYS as readonly string[]).includes(key))) {
+      return null;
+    }
+    return parseTrusted(input);
+  }
+  if (input.version !== 1) return null;
+  if (!LEGACY_DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
+      keys.some((key) => !(LEGACY_DOCUMENT_KEYS as readonly string[]).includes(key))) {
+    return null;
+  }
+  if (typeof input.previews !== "boolean") return null;
+  if (input.previewChoice !== null && typeof input.previewChoice !== "boolean") return null;
+  return parseTrusted(input);
 }
 
 function byteLength(value: string): number {
@@ -96,7 +103,12 @@ export function readLinkPolicy(storage: Storage | null): LinkPolicy {
     if (serialized === null || byteLength(serialized) > LINK_POLICY_MAX_BYTES) {
       return DEFAULT_LINK_POLICY;
     }
-    return parseLinkPolicy(JSON.parse(serialized)) ?? DEFAULT_LINK_POLICY;
+    const parsed: unknown = JSON.parse(serialized);
+    const policy = parseLinkPolicy(parsed);
+    if (policy === null) return DEFAULT_LINK_POLICY;
+    // Drop the old preview fields from this device once, keeping its trusted hosts.
+    if (isRecord(parsed) && parsed.version === 1) writeLinkPolicy(policy, storage);
+    return policy;
   } catch {
     return DEFAULT_LINK_POLICY;
   }
@@ -127,8 +139,6 @@ export interface LinkPolicyState {
    * there nothing is expected to persist, so nothing failed.
    */
   saveFailed: boolean;
-  setPreviews(previews: boolean): void;
-  setPreviewDefault(enabled: boolean): void;
   /** Trusts `host` for `accountId`; a host already trusted or past a bound changes nothing. */
   trustHost(accountId: string, host: string): void;
   untrustHost(accountId: string, host: string): void;
@@ -136,7 +146,7 @@ export interface LinkPolicyState {
 
 export type LinkPolicyStore = StoreApi<LinkPolicyState>;
 
-export function createLinkPolicyStore(getStorage: () => Storage | null, previewDefault = true): LinkPolicyStore {
+export function createLinkPolicyStore(getStorage: () => Storage | null): LinkPolicyStore {
   return createStore<LinkPolicyState>()((set, get) => {
     const commit = (policy: LinkPolicy) => {
       const storage = getStorage();
@@ -144,17 +154,8 @@ export function createLinkPolicyStore(getStorage: () => Storage | null, previewD
       set({ policy, saveFailed: storage !== null && !saved });
     };
     return {
-      policy: withPreviewDefault(readLinkPolicy(getStorage()), previewDefault),
+      policy: readLinkPolicy(getStorage()),
       saveFailed: false,
-      setPreviews(previews) {
-        const { policy } = get();
-        if (policy.previews !== previews || policy.previewChoice === null) {
-          commit({ ...policy, previews, previewChoice: previews });
-        }
-      },
-      setPreviewDefault(enabled) {
-        set({ policy: withPreviewDefault(get().policy, enabled) });
-      },
       trustHost(accountId, host) {
         const { policy } = get();
         if (!validHost(host) || accountId.length === 0) return;
@@ -177,27 +178,16 @@ export function createLinkPolicyStore(getStorage: () => Storage | null, previewD
   });
 }
 
-/** An explicit choice stands; with none, previews follow the device. */
-export function withPreviewDefault(policy: LinkPolicy, enabled: boolean): LinkPolicy {
-  const previews = policy.previewChoice ?? enabled;
-  return previews === policy.previews ? policy : { ...policy, previews };
-}
-
 export const linkPolicyStore = createLinkPolicyStore(() => {
   try {
     return typeof window === "undefined" ? null : window.localStorage;
   } catch {
     return null;
   }
-}, false);
+});
 
 function useLinkPolicy<Selected>(selector: (state: LinkPolicyState) => Selected): Selected {
   return useStore(linkPolicyStore, selector);
-}
-
-/** Whether automatic previews load after applying the device default and explicit choice. */
-export function usePreviewsEnabled(): boolean {
-  return useLinkPolicy((state) => state.policy.previews);
 }
 
 const NO_HOSTS: readonly string[] = [];

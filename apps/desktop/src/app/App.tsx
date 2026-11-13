@@ -19,6 +19,7 @@ import {
   revealWindow,
 } from "../bridge/windowChromeBridge";
 import { DeadhandOwner } from "../features/deadhand/DeadhandOwner";
+import { linkPreviewsStore } from "../features/messageBody/linkPreviewsSettingsStore";
 import { AccountBackupOwner } from "../features/settings/AccountBackupOwner";
 import { AppLockOwner } from "../features/lock/AppLockOwner";
 import { useAppLockCovers } from "../features/lock/appLockStore";
@@ -128,6 +129,7 @@ export function App() {
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
   const locked = useAppLockCovers();
   useEffect(() => { void loadConnectionPrivacy(); }, []);
+  useEffect(() => { void linkPreviewsStore.getState().load(); }, []);
   useRevealWindow();
   useWindowBackground();
 

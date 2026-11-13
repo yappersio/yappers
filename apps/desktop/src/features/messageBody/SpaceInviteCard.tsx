@@ -39,7 +39,7 @@ import {
 } from "./inviteCardModel";
 import { useInvitePreviewSession } from "./invitePreviewSession";
 import { createInvitePreviewCache } from "./invitePreviewCache";
-import { usePreviewsEnabled } from "./linkPolicyStore";
+import { usePreviewsEnabled } from "./linkPreviewsSettingsStore";
 import { useSeen } from "./useSeen";
 
 type InviteText = MessageCatalog["messageBody"]["invite"];
