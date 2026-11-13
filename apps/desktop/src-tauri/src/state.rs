@@ -1140,6 +1140,11 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
             | VaultError::ProtectorMismatch,
         )) => Some(DesktopStartupFailure::StoreCorrupt),
         Unlock::Store(error) | Unlock::Vault(Access::Store(error))
+            if error.failure_kind() == StoreFailureKind::VersionUnreadable =>
+        {
+            Some(DesktopStartupFailure::StoreVersionUnreadable)
+        }
+        Unlock::Store(error) | Unlock::Vault(Access::Store(error))
             if error.failure_kind() == StoreFailureKind::Corrupt =>
         {
             Some(DesktopStartupFailure::StoreCorrupt)
@@ -1300,14 +1305,14 @@ impl DesktopStartupFailure {
         )
     }
 
-    /// S1: whether the fresh start may wait for the next process (a marker and a restart)
+    /// S3/S1: whether the fresh start may wait for the next process (a marker and a restart)
     /// rather than moving the folder now. Only a failure found after the store opened while the
-    /// state is managed needs that wait: a damaged vault and a keystore that stayed away all hold
-    /// store handles.
+    /// state is managed needs that wait: a damaged vault, an unreadable version field and a
+    /// keystore that stayed away all hold store handles.
     pub(crate) const fn allows_managed_restart(self) -> bool {
         matches!(
             self,
-            Self::StoreCorrupt | Self::KeystoreUnavailablePersistent
+            Self::StoreCorrupt | Self::StoreVersionUnreadable | Self::KeystoreUnavailablePersistent
         )
     }
 }
