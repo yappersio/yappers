@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use automerge::{
     ActorId, AutoCommit, Change, ROOT, ReadDoc, ScalarValue,
-    legacy::{Key, ObjectId, OpType},
     sync::{Message, State, SyncDoc},
     transaction::Transactable,
 };
@@ -670,18 +669,17 @@ fn incoming_record(
     if change.len() != 1 {
         return Err(RelationshipDocumentError::InvalidChange);
     }
-    let expanded = change.decode();
-    if expanded.operations.len() != 1 {
+    let operations = crate::change_ops::operations(change);
+    if operations.len() != 1 {
         return Err(RelationshipDocumentError::InvalidChange);
     }
-    let operation = &expanded.operations[0];
-    let key = match &operation.key {
-        Key::Map(key) => key.as_str(),
-        Key::Seq(_) => return Err(RelationshipDocumentError::InvalidChange),
+    let operation = &operations[0];
+    let Some(key) = operation.key.as_deref() else {
+        return Err(RelationshipDocumentError::InvalidChange);
     };
     let identity = parse_key(key)?;
     let bytes = match &operation.action {
-        OpType::Put(ScalarValue::Bytes(bytes)) => bytes.as_slice(),
+        crate::change_ops::RootAction::PutBytes(bytes) => bytes.as_slice(),
         _ => return Err(RelationshipDocumentError::InvalidChange),
     };
     validate_change(change, identity, key, bytes)?;
@@ -698,7 +696,7 @@ fn validate_change(
     expected_key: &str,
     expected_value: &[u8],
 ) -> Result<(), RelationshipDocumentError> {
-    let expanded = change.decode();
+    let operations = crate::change_ops::operations(change);
     if change.actor_id() != &identity.actor()
         || change.seq() != 1
         || change.start_op().get() != 1
@@ -708,16 +706,16 @@ fn validate_change(
         || !change.other_actor_ids().is_empty()
         || !change.extra_bytes().is_empty()
         || change.len() != 1
-        || expanded.operations.len() != 1
+        || operations.len() != 1
     {
         return Err(RelationshipDocumentError::InvalidChange);
     }
-    let operation = &expanded.operations[0];
-    if operation.obj != ObjectId::Root
+    let operation = &operations[0];
+    if !operation.at_root
         || operation.insert
-        || !operation.pred.is_empty()
-        || !matches!(&operation.key, Key::Map(key) if key.as_str() == expected_key)
-        || !matches!(&operation.action, OpType::Put(ScalarValue::Bytes(bytes)) if bytes.as_slice() == expected_value)
+        || operation.overwrites
+        || operation.key.as_deref() != Some(expected_key)
+        || !matches!(&operation.action, crate::change_ops::RootAction::PutBytes(bytes) if bytes.as_slice() == expected_value)
     {
         return Err(RelationshipDocumentError::InvalidChange);
     }

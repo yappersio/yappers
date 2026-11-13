@@ -1,6 +1,5 @@
 use automerge::{
     ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc, ScalarValue,
-    legacy::{Key, ObjectId, OpType},
     sync::{Message, State, SyncDoc},
     transaction::Transactable,
 };
@@ -677,14 +676,20 @@ fn initial_key_dependencies(
     expected_key: &str,
 ) -> Result<Option<Vec<ChangeHash>>, DocumentError> {
     for change in document.get_changes(&[]) {
-        let expanded = change.decode();
-        if expanded.operations.iter().any(|operation| {
-            operation.obj == ObjectId::Root
-                && !operation.insert
-                && operation.pred.is_empty()
-                && matches!(&operation.key, Key::Map(key) if key.as_str() == expected_key)
-                && matches!(operation.action, OpType::Put(_))
-        }) {
+        if hub_viewbase::change_ops::operations(&change)
+            .iter()
+            .any(|op| {
+                op.at_root
+                    && !op.insert
+                    && !op.overwrites
+                    && op.key.as_deref() == Some(expected_key)
+                    && matches!(
+                        &op.action,
+                        hub_viewbase::change_ops::RootAction::PutBytes(_)
+                            | hub_viewbase::change_ops::RootAction::PutOther
+                    )
+            })
+        {
             return Ok(Some(change.deps().to_vec()));
         }
     }
