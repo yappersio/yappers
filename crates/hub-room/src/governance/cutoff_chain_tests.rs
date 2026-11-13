@@ -75,11 +75,13 @@ fn a_thousand_forked_leaves_stay_near_linear() {
             evaluator.causal_tests()
         );
         for leaf in &made {
-            assert!(
-                verdict(&evaluator, *leaf).is_admitted(),
-                "a self-loss is admitted"
+            assert_eq!(
+                verdict(&evaluator, *leaf),
+                GovernanceVerdict::Effective,
+                "every concurrent self-leave stands"
             );
         }
+        assert!(!evaluator.state().is_member(MEMBER));
     }
     eprintln!("OWN-7 forked leaves, 500 and 1000: {timings:?}");
     assert!(

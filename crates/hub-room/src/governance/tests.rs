@@ -8182,10 +8182,13 @@ mod incarnation_tests;
 
 #[path = "cutoff_chain_tests.rs"]
 mod cutoff_chain_tests;
+
 #[path = "ownership_handover_tests.rs"]
 mod ownership_handover_tests;
 #[path = "ownership_loop_tests.rs"]
 mod ownership_loop_tests;
+#[path = "self_leave_tests.rs"]
+mod self_leave_tests;
 
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking

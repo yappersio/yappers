@@ -2704,10 +2704,22 @@ impl<'a> Ctx<'a> {
         default: RoomPermissions,
     ) -> Standing {
         let author = self.record(node).author();
-        let lost = self
-            .takers(author, incarnation)
-            .into_iter()
-            .any(|denial| self.takes_at(node, at, denial));
+        let self_leave = self.graph.self_loss_key(node).is_some_and(|key| key.0 == 0);
+        let lost = self.takers(author, incarnation).into_iter().any(|denial| {
+            let other_self_leave = self
+                .graph
+                .self_loss_key(denial)
+                .is_some_and(|key| key.0 == 0);
+            if self_leave
+                && other_self_leave
+                && denial != node
+                && self.record(denial).author() == author
+                && !self.graph.reaches(node, denial)
+            {
+                return false;
+            }
+            self.takes_at(node, at, denial)
+        });
         let (default, everyone_had, losses) = self.named_everyone(named, default);
         let mut kept = default;
         let mut had = everyone_had;
@@ -3447,18 +3459,6 @@ impl<'a> Ctx<'a> {
         // OWN-7: one subject's self-losses are one contender, the least
         // operation id; a fork of it has no effect without reading or
         // re-judging the whole subject bucket.
-        if let Some(key) = self.graph.self_loss_key(node)
-            && key.0 == 0
-        {
-            if self.graph.least_self_loss(key) == Some(node) {
-                // Only the least member needs to hear of a newer, lower one;
-                // a non-least member reads the removal watch alone.
-                self.read(Watch::SelfLoss(key.0, key.1, key.2));
-            } else {
-                self.read(Watch::SelfLossRemoval(key.0, key.1, key.2));
-                return Ok(no_effect(Reason::AfterDenialCutoff));
-            }
-        }
         if !matches!(record.action, Action::SpaceCreated(_)) {
             let (genesis, _, _) = self.space()?;
             if let Action::SpaceCreated(created) = &self.record(genesis).action

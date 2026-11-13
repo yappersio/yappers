@@ -745,7 +745,7 @@ impl GovernanceEvaluator {
             let record = &self.graph.nodes[*node];
             let mut watches = vec![Watch::Id(record.id())];
             if record.is_present() {
-                watches.extend(self.graph.removal_watches(*node));
+                watches.extend(self.graph.touched(*node));
             }
             for watch in &watches {
                 for reader in self.readers.get(watch).into_iter().flatten() {

@@ -145,12 +145,9 @@ pub(super) struct Cuts {
     standers: BTreeMap<SourceKey, BTreeSet<NodeId>>,
     /// Each loss's keys in `takers` and `standers`, to take it out again.
     keys: BTreeMap<NodeId, (Vec<SourceKey>, Vec<SourceKey>)>,
-    /// A subject's self-losses grouped by (kind, subject, incarnation):
-    /// leaves of itself, or cutoffs naming its own leave. They share one
-    /// rank key, so their cut edges form a star around the least id instead
-    /// of a clique (OWN-7).
-    self_groups: BTreeMap<(u8, AccountId, RoomOperationId), Vec<NodeId>>,
-    /// Each self-loss to its group key.
+    /// Each self-loss to its group key: one subject's leaves of one
+    /// incarnation, or its cutoffs naming one leave. No edge is ever added
+    /// between two members.
     self_group_of: BTreeMap<NodeId, (u8, AccountId, RoomOperationId)>,
     /// Every pair of losses checked for a cut, for tests that bound the work.
     #[cfg(test)]
@@ -264,12 +261,9 @@ impl Cuts {
             }));
         }
         self.losses.extend(new.iter().copied());
-        let mut groups_changed = BTreeSet::new();
         for node in &new {
             if let Some(key) = self_loss_key(graph, *node) {
-                self.self_groups.entry(key).or_default().push(*node);
                 self.self_group_of.insert(*node, key);
-                groups_changed.insert(key);
             }
         }
         for node in &new {
@@ -298,8 +292,8 @@ impl Cuts {
                 if other == *node || (touched.contains(&other) && other < *node) {
                     continue;
                 }
-                // One subject's self-losses share one key; their star is
-                // built once below instead of a clique here (OWN-7).
+                // One subject's self-losses of one incarnation never cut
+                // each other (ADR 0063 R2).
                 if let (Some(ours), Some(theirs)) =
                     (self.self_group_of.get(node), self.self_group_of.get(&other))
                     && ours == theirs
@@ -317,9 +311,6 @@ impl Cuts {
                     self.connect(other, *node);
                 }
             }
-        }
-        for key in groups_changed {
-            self.connect_self_group(graph, key);
         }
         for node in &new {
             if rankable(graph, *node) {
@@ -383,22 +374,12 @@ impl Cuts {
     /// record naming one leaves with it.
     pub(super) fn remove(&mut self, graph: &Graph, removed: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
         let mut seeds = BTreeSet::new();
-        let mut groups_changed = BTreeSet::new();
         for node in removed {
             if !self.losses.remove(node) {
                 continue;
             }
             self.rankable.remove(node);
-            if let Some(key) = self.self_group_of.remove(node)
-                && let Some(members) = self.self_groups.get_mut(&key)
-            {
-                members.retain(|member| *member != *node);
-                if members.is_empty() {
-                    self.self_groups.remove(&key);
-                } else {
-                    groups_changed.insert(key);
-                }
-            }
+            self.self_group_of.remove(node);
             if let Some((taken, offered)) = self.keys.remove(node) {
                 for key in taken {
                     if let Some(losses) = self.takers.get_mut(&key) {
@@ -431,9 +412,6 @@ impl Cuts {
             self.suppressed.remove(node);
         }
         seeds.retain(|node| !removed.contains(node));
-        for key in groups_changed {
-            self.connect_self_group(graph, key);
-        }
         let emptied: Vec<usize> = self
             .components
             .iter()
@@ -495,10 +473,6 @@ impl Cuts {
             .iter()
             .filter_map(|(node, key)| Some((new(node)?, *key)))
             .collect();
-        for members in self.self_groups.values_mut() {
-            *members = members.iter().filter_map(new).collect();
-        }
-        self.self_groups.retain(|_, members| !members.is_empty());
     }
 
     /// Finds the components around `seeds` again: every loss the cut graph
@@ -616,35 +590,6 @@ impl Cuts {
             .cloned()
             .unwrap_or_default();
         (members, self.suppressed(node))
-    }
-
-    /// Connects one self-loss group as a star around its least operation id:
-    /// every member cuts and is cut by that one when the pair is concurrent,
-    /// so ranking keeps the same outcome without a clique of edges.
-    fn connect_self_group(&mut self, graph: &Graph, key: (u8, AccountId, RoomOperationId)) {
-        let members = self.self_groups.get(&key).cloned().unwrap_or_default();
-        let Some(least) = members
-            .iter()
-            .copied()
-            .min_by_key(|member| graph.nodes[*member].id())
-        else {
-            return;
-        };
-        for member in members {
-            if member == least {
-                continue;
-            }
-            #[cfg(test)]
-            {
-                self.checks += 1;
-            }
-            if cuts(graph, least, member) {
-                self.connect(least, member);
-            }
-            if cuts(graph, member, least) {
-                self.connect(member, least);
-            }
-        }
     }
 
     fn connect(&mut self, cutter: NodeId, cut: NodeId) {

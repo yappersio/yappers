@@ -63,11 +63,6 @@ pub(super) enum Watch {
     OwnershipLink(RoomOperationId),
     /// Every acceptance or close of one ownership offer.
     OwnershipOffer(RoomOperationId),
-    /// One subject incarnation's self-losses (OWN-7).
-    SelfLoss(u8, AccountId, RoomOperationId),
-    /// A self-loss group whose member was removed: its non-least members
-    /// judge again to see whether one of them is now the least.
-    SelfLossRemoval(u8, AccountId, RoomOperationId),
     /// Every record this build cannot apply whose unknown part is critical
     /// (P-FORWARD-COMPAT slice 4).
     CriticalUnknown,
@@ -445,18 +440,6 @@ impl Graph {
             }
             _ => None,
         }
-    }
-
-    /// The least operation id among a self-loss group's present records
-    /// (OWN-7), the group's one contender.
-    pub(super) fn least_self_loss(&self, key: (u8, AccountId, RoomOperationId)) -> Option<NodeId> {
-        self.self_losses_by_key
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|node| self.nodes[*node].is_present())
-            .min_by_key(|node| self.nodes[*node].id())
     }
 
     /// A bucket's present records.
@@ -1302,25 +1285,12 @@ impl Graph {
             }
             _ => {}
         }
-        if let Some((kind, subject, incarnation)) = self.self_loss_key(node) {
-            touched.push(Watch::SelfLoss(kind, subject, incarnation));
-        }
         if let DecodedRoomScopedControlAction::Unknown(unknown) = record.action
             && unknown.is_critical()
         {
             touched.push(Watch::CriticalUnknown);
         }
         touched
-    }
-
-    /// What a removed record changes besides [`Graph::touched`]: its
-    /// self-loss group judges again, since another member may now be least.
-    pub(super) fn removal_watches(&self, node: NodeId) -> Vec<Watch> {
-        let mut watches = self.touched(node);
-        if let Some((kind, subject, incarnation)) = self.self_loss_key(node) {
-            watches.push(Watch::SelfLossRemoval(kind, subject, incarnation));
-        }
-        watches
     }
 
     /// The records a record's causal past continues through in its own
