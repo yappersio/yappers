@@ -29,6 +29,27 @@ pub(crate) fn place_in_background(window: &mut WindowConfig) {
     window.y = Some(OFFSCREEN);
 }
 
+/// The path the next backup export/import/stage command answers for its native dialog, set by
+/// the runtime harness over CDP. One path is consumed per command, so a run can import several
+/// files without a dialog ever opening; a product build does not compile this module.
+static BACKUP_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// Sets (or clears, with `None`) the path the next backup dialog would pick.
+#[tauri::command]
+pub(crate) fn runtime_e2e_set_backup_path(path: Option<String>) {
+    *BACKUP_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = path.map(std::path::PathBuf::from);
+}
+
+/// Takes the queued dialog path, if the harness set one.
+pub(crate) fn take_backup_path() -> Option<std::path::PathBuf> {
+    BACKUP_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
 /// Drops `paths` on the window at `x`,`y` (physical pixels of the window) as Explorer would. A
 /// harness cannot move the owner's mouse to drag a real file, so on Windows the shell's own data
 /// object for the files is handed to the drop target registered on the webview's window, on the
@@ -45,12 +66,12 @@ pub(crate) fn runtime_e2e_drop_files(
     {
         let origin = window.inner_position().map_err(|error| error.to_string())?;
         let hwnd = window.hwnd().map_err(|error| error.to_string())?;
-        return ole_drop::drop_files(
+        ole_drop::drop_files(
             hwnd.0 as isize,
             &paths,
             origin.x + x as i32,
             origin.y + y as i32,
-        );
+        )
     }
     #[cfg(not(windows))]
     emit_drop(window, paths, x, y)
@@ -350,6 +371,19 @@ pub(crate) fn capture_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_path_is_consumed_once_and_can_be_cleared() {
+        runtime_e2e_set_backup_path(Some("first.yabk".into()));
+        assert_eq!(
+            take_backup_path(),
+            Some(std::path::PathBuf::from("first.yabk"))
+        );
+        assert_eq!(take_backup_path(), None);
+        runtime_e2e_set_backup_path(Some("second.yabk".into()));
+        runtime_e2e_set_backup_path(None);
+        assert_eq!(take_backup_path(), None);
+    }
 
     #[test]
     fn captures_complete_json_lines_with_the_feature_marker() {

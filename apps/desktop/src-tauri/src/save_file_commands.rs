@@ -469,6 +469,22 @@ pub mod android;
 
 /// Only the native dialog supplies a destination. Webview sends bounded typed
 /// preferences, never plaintext account carry, root material or a filesystem path.
+///
+/// A runtime-e2e build also accepts a destination queued by the harness
+/// (`runtime_e2e_set_backup_path`): the regression run imports and exports real files without
+/// a native dialog. A product build compiles the queued path out.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn injected_backup_path() -> Option<PathBuf> {
+    #[cfg(feature = "runtime-e2e")]
+    {
+        crate::runtime_e2e::take_backup_path()
+    }
+    #[cfg(not(feature = "runtime-e2e"))]
+    {
+        None
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub async fn export_account_backup(
@@ -482,26 +498,32 @@ pub async fn export_account_backup(
     use tauri_plugin_dialog::DialogExt;
     let password = root_password.map(Zeroizing::new);
     let prepared = state.prepare_desktop_account_export(input).await?;
-    let _dialog = DialogGuard::take().map_err(|_| E {
-        code: "save_file_busy",
-    })?;
-    let picked = tokio::task::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_file_name(ACCOUNT_BACKUP_FILE_NAME)
-            .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
-            .blocking_save_file()
-    })
-    .await
-    .map_err(|_| E {
-        code: "save_file_unavailable",
-    })?;
-    let Some(picked) = picked else {
+    let picked = if let Some(path) = injected_backup_path() {
+        Some(path)
+    } else {
+        let _dialog = DialogGuard::take().map_err(|_| E {
+            code: "save_file_busy",
+        })?;
+        tokio::task::spawn_blocking(move || {
+            app.dialog()
+                .file()
+                .set_file_name(ACCOUNT_BACKUP_FILE_NAME)
+                .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
+                .blocking_save_file()
+        })
+        .await
+        .map_err(|_| E {
+            code: "save_file_unavailable",
+        })?
+        .map(|picked| picked.into_path().map_err(|_| ()))
+        .transpose()
+        .map_err(|()| E {
+            code: "save_file_unavailable",
+        })?
+    };
+    let Some(path) = picked else {
         return Ok(None);
     };
-    let path = picked.into_path().map_err(|_| E {
-        code: "save_file_unavailable",
-    })?;
     let Some(outcome) = state
         .save_desktop_account_export(prepared, Some(&path), password)
         .await?
@@ -539,8 +561,10 @@ pub async fn import_account_backup(
     use tauri_plugin_dialog::DialogExt;
     let password = root_password.map(Zeroizing::new);
     let prepared = state.prepare_account_backup_action(account_id).await?;
-    let dialog_app = app.clone();
-    let picked = {
+    let picked = if let Some(path) = injected_backup_path() {
+        Some(path)
+    } else {
+        let dialog_app = app.clone();
         let _dialog = DialogGuard::take().map_err(|_| E {
             code: "save_file_busy",
         })?;
@@ -555,13 +579,15 @@ pub async fn import_account_backup(
         .map_err(|_| E {
             code: "save_file_unavailable",
         })?
+        .map(|picked| picked.into_path().map_err(|_| ()))
+        .transpose()
+        .map_err(|()| E {
+            code: "save_file_unavailable",
+        })?
     };
-    let Some(picked) = picked else {
+    let Some(path) = picked else {
         return Ok(None);
     };
-    let path = picked.into_path().map_err(|_| E {
-        code: "save_file_unavailable",
-    })?;
     let result = state
         .import_backup(
             prepared,
@@ -588,7 +614,9 @@ pub async fn stage_restore_account_backup(
     use crate::state::account_state_export::AccountExportCommandError as E;
     use tauri_plugin_dialog::DialogExt;
     let binding = state.prepare_restore_backup(account_id).await?;
-    let picked = {
+    let picked = if let Some(path) = injected_backup_path() {
+        Some(path)
+    } else {
         let _dialog = DialogGuard::take().map_err(|_| E {
             code: "save_file_busy",
         })?;
@@ -602,13 +630,15 @@ pub async fn stage_restore_account_backup(
         .map_err(|_| E {
             code: "save_file_unavailable",
         })?
+        .map(|picked| picked.into_path().map_err(|_| ()))
+        .transpose()
+        .map_err(|()| E {
+            code: "save_file_unavailable",
+        })?
     };
-    let Some(picked) = picked else {
+    let Some(path) = picked else {
         return Ok(None);
     };
-    let path = picked.into_path().map_err(|_| E {
-        code: "save_file_unavailable",
-    })?;
     state.stage_restore_backup(binding, &path).await.map(Some)
 }
 
