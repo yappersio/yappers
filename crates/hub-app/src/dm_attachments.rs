@@ -540,6 +540,9 @@ pub(crate) async fn fetch_direct_message_attachment(
     // most an orphan pin the reconciliation reclaims.
     let persist = async {
         let _blob_operation = app.acquire_physical_blob_operation().await;
+        // E1/G-08: durability and the journal record belong to persist, not the
+        // plan that found the copy complete.
+        blobs.finish_verified_space_blob(&verified).await?;
         // Re-resolve after all transport waits; no changed archive, serving device,
         // block, known loss or local device can acquire the downloaded-copy reference.
         crate::run_store_work(|| {

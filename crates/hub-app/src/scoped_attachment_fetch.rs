@@ -68,10 +68,7 @@ use crate::{
     scoped_room::{ContentAuthorDevices, ScopedAttachmentProvider, ScopedRoomSessionClient},
 };
 
-use swarm::{
-    SWARM_RANGE_BYTES, SWARM_RANGE_DEADLINE, SwarmFailure, SwarmFuture, SwarmOutcome, SwarmPlan,
-    SwarmSource,
-};
+use swarm::{SWARM_RANGE_BYTES, SwarmFailure, SwarmFuture, SwarmOutcome, SwarmPlan, SwarmSource};
 
 /// How long a fetch waits for a targeted dial to its holder: the session
 /// runtime's own establish deadline (20 s), and a margin for its answer.
@@ -286,10 +283,6 @@ pub enum ScopedAttachmentTransferError {
     PeerLacksProtocol,
     #[error(transparent)]
     Blob(#[from] BlobStoreError),
-    /// The holder took longer than its deadline for one range
-    /// (P-ATTACHMENT-SWARM), permit included.
-    #[error("the provider did not deliver its range within {0:?}")]
-    Slow(std::time::Duration),
 }
 
 /// The Space-avatar counterpart of [`ScopedAttachmentFetchOutcome`] (ADR
@@ -1526,9 +1519,6 @@ fn exhausted_error(failures: Vec<SwarmFailure<HolderFailure>>) -> ScopedCipherte
         match failure {
             SwarmFailure::Source(HolderFailure::Refused(error)) => last_refusal = Some(error),
             SwarmFailure::Source(HolderFailure::Transfer(error)) => last_transfer = Some(error),
-            SwarmFailure::Slow => {
-                last_transfer = Some(ScopedAttachmentTransferError::Slow(SWARM_RANGE_DEADLINE));
-            }
         }
     }
     match (last_transfer, last_refusal) {
@@ -1843,6 +1833,9 @@ async fn install_custody(
     // record as an unowned orphan stamped with its own clock, and an owner
     // stamped earlier than that is refused as a time regression.
     let blob_operation = app.acquire_physical_blob_operation().await;
+    // E1/G-08: durability and the journal record belong to persist, not the
+    // plan that found the copy complete.
+    blobs.finish_verified_space_blob(verified).await?;
     let pin_install = blobs
         .install_verified_scoped_attachment_pin(verified, pin)
         .await?;

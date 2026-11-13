@@ -1192,9 +1192,9 @@ impl FilesystemBlobStore {
             .temp_tag(HashAndFormat::raw(hash))
             .await
             .map_err(|error| BlobStoreError::upstream("tag verified Space attachment", error))?;
-        // E1: a downloaded DM or Space file is durable before its pin and owner row.
-        self.sync_imported_blob(hash).await?;
-        self.pin_journal.record_blob(expected_hash).await?;
+        // E1: the durability sync and the journal record wait for the
+        // persist step ([`Self::finish_verified_space_blob`]), outside the
+        // plan deadline (G-08).
         Ok(VerifiedSpaceBlobDownload {
             stored: StoredCiphertextBlob {
                 hash: expected_hash,
@@ -1202,6 +1202,20 @@ impl FilesystemBlobStore {
             },
             _temp_tag: temp_tag,
         })
+    }
+
+    /// E1/G-08: makes one complete, verified Space or DM download durable and
+    /// journals it before an owner row or message names it. A caller runs this
+    /// at its persist step, outside the plan deadline; a command that outlives
+    /// the persist deadline ends before any owner is committed.
+    pub async fn finish_verified_space_blob(
+        &self,
+        verified: &VerifiedSpaceBlobDownload,
+    ) -> Result<(), BlobStoreError> {
+        let hash = Hash::from_bytes(verified.stored.hash.into_bytes());
+        self.sync_imported_blob(hash).await?;
+        self.pin_journal.record_blob(verified.stored.hash).await?;
+        Ok(())
     }
 
     /// E1: flushes an imported blob's data file and outboard to disk. Iroh Blobs writes them

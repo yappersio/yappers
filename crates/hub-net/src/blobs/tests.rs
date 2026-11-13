@@ -9,6 +9,26 @@ async fn stalled_space_blob_get_hits_idle_deadline() {
     assert!(matches!(error, BlobStoreError::SpaceBlobFetchIdleTimeout));
 }
 
+/// G-08: the only deadline is the 30 s no-progress one. A GET that advances
+/// every 20 s for a minute is slower than the old fixed range deadline and
+/// still finishes.
+#[tokio::test(start_paused = true)]
+async fn a_slow_space_blob_get_that_keeps_progressing_is_not_dropped() {
+    let items = std::collections::VecDeque::from([
+        GetProgressItem::Progress(100),
+        GetProgressItem::Progress(200),
+        GetProgressItem::Progress(300),
+        GetProgressItem::Done(Default::default()),
+    ]);
+    let progress = n0_future::stream::unfold(items, |mut items| async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        items.pop_front().map(|item| (item, items))
+    });
+    await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT)
+        .await
+        .expect("a GET that keeps making progress is never dropped");
+}
+
 #[tokio::test]
 async fn load_rejects_non_directory_root_without_hanging() {
     let directory = tempfile::tempdir().unwrap();
