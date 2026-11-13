@@ -6,10 +6,10 @@
 //! A grant of channel access, a role assignment, an Admin appointment and a
 //! loss each carry, in their own batch, the keys and records of every channel
 //! their author reads ([`ScopedRoomUseCases::grant_channel_access`],
-//! `super::roles`, `super::denial`). A loss carries no rotation: the send path
-//! and this sweep rotate every channel it leaves exposed, the sweep also for
-//! the loss's own author ([`sweep_trigger`]). A channel its author does not
-//! read, or
+//! `super::roles`, `super::denial`). A loss also rotates the channels it
+//! leaves exposed when its line epoch is old enough; otherwise the send path
+//! and this sweep rotate them, the sweep also for the loss's own author
+//! ([`sweep_trigger`]). A channel its author does not read, or
 //! whose keys its author cannot open, is left behind: a new reader there
 //! holds no key, the subject of a loss keeps its content there waiting for a
 //! record, and a reader that lost access still holds the current key. So a

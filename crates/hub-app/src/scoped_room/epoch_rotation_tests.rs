@@ -512,6 +512,84 @@ fn a_kick_rotates_at_the_kickers_next_send() {
     );
 }
 
+/// F3: a single kick whose line epoch is older than ten minutes rotates in
+/// the kick's own batch.
+#[test]
+fn a_single_kick_rotates_in_its_own_batch() {
+    let owner = TestAccount::create("f3-single-kick-owner");
+    let bob = TestAccount::create("f3-single-kick-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("owner kicks bob");
+
+    let rotated = current_epoch(&owner, room_id, channel_id);
+    assert_ne!(rotated, channel_before, "the kick rotates its channel");
+    assert_ne!(
+        current_epoch(&owner, room_id, line),
+        root_before,
+        "and the Space root, in the same batch"
+    );
+    assert_eq!(
+        sealed_accounts(&owner, &space_state(&owner, room_id), rotated.epoch_id),
+        BTreeSet::from([owner.account_id()])
+    );
+}
+
+/// F3: a second kick within ten minutes of the first rotates nothing
+/// in-batch; the manager's next send makes the rotation.
+#[test]
+fn a_second_kick_within_ten_minutes_stays_lazy() {
+    let owner = TestAccount::create("f3-second-kick-owner");
+    let bob = TestAccount::create("f3-second-kick-bob");
+    let carol = TestAccount::create("f3-second-kick-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let line = space_state(&owner, room_id).space_line();
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("owner kicks bob");
+    let channel_after_first = current_epoch(&owner, room_id, channel_id);
+    let root_after_first = current_epoch(&owner, room_id, line);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), 700_010)
+        .expect("owner kicks carol");
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        channel_after_first,
+        "a second kick inside the window stays lazy"
+    );
+    assert_eq!(
+        current_epoch(&owner, room_id, line),
+        root_after_first,
+        "nor does it rotate the Space root"
+    );
+
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "after the second kick",
+        700_020,
+    );
+    assert_ne!(
+        current_epoch(&owner, room_id, channel_id),
+        channel_after_first,
+        "the manager's send makes the lazy rotation"
+    );
+    assert_ne!(current_epoch(&owner, room_id, line), root_after_first);
+}
+
 /// A run of kicks carries no rotation; one send by the manager rotates the
 /// channel once for all of them.
 #[test]

@@ -22,15 +22,16 @@
 //! device of such an account ([`epoch_refresh`]). Only a `manage_channels`
 //! holder announces an epoch, and one rotates in three places:
 //!
-//! - **A loss carries no rotation.** A device authoring a kick, a ban, an
-//!   unassignment, a role deletion, an Admin removal or a channel access
-//!   revocation (`super::denial`, `super::roles`) commits the revocation and
-//!   its channel cutoff records alone. The sweep (also for the loss's own
-//!   author) and the send path make every rotation instead.
+//! - **A loss.** A loss batch authored by a `manage_channels` holder rotates
+//!   every channel it reads that the loss leaves exposed -- and any an
+//!   earlier, unrotated loss left exposed -- in the same atomic batch as the
+//!   revocation and its channel cutoff records, each channel's rotation
+//!   chained right after its record when it has one, but only when the
+//!   line's current epoch is older than ten minutes (`super::denial`). A
+//!   later loss within that window stays lazy.
 //! - **The sweep.** A device that admits a loss -- including one it authored
-//!   itself, whose rotation its own batch no longer carries -- sweeps the
-//!   channels it touches a while later (`super::sweep`), rotating each one
-//!   still exposed when it holds `manage_channels` there.
+//!   itself -- sweeps the channels it touches a while later (`super::sweep`),
+//!   rotating each one still exposed when it holds `manage_channels` there.
 //! - **The send path, lazily.** A leave is authored by the leaver, which
 //!   holds no `manage_channels` (the owner cannot leave), so nothing rotates
 //!   with it, and neither does a kick or ban by a moderator whose roles give
@@ -1088,6 +1089,32 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)
+    }
+
+    /// The rotation a loss carries for one channel (see the module doc):
+    /// `channel_id`'s next epoch when, with `context` -- every record of the
+    /// batch, uncommitted, the loss and its cutoff records there among them,
+    /// which the room's governance already holds -- the channel's current
+    /// epoch reached an account without effective access, else `None` --
+    /// always for a deleted channel or Space.
+    pub(super) fn rotate_exposed_channel(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        context: &[SignedRoomScopedOperation],
+        now_ms: u64,
+    ) -> Result<Option<AuthoredChannelEpoch>, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        let deleted = state.is_archived() || state.is_channel_archived(channel_id);
+        if deleted
+            || epoch_refresh_with_bundles(&self.app, &state, channel_id)? != EpochRefresh::Rotate
+        {
+            return Ok(None);
+        }
+        self.author_channel_epoch(device, author, &state, channel_id, context, now_ms)
+            .map(Some)
     }
 }
 
