@@ -39,8 +39,10 @@ import {
   ContextSlot,
   NavSlot,
   StageHeaderSlot,
+  StageNoticeSlot,
   useContextColumn,
 } from "../../app/shell/RegionSlots";
+import { useStageNotices } from "../../app/shell/StageFrame";
 import { registerShortcut } from "../../app/shell/shortcuts";
 import { useSpaceHeaderFacts } from "../../app/shell/spacePresence";
 import { spaceArrivalKey, useSpaceTravel, useTravelArrival } from "../../app/shell/spaceTravel";
@@ -84,6 +86,7 @@ import { ScopedCreateCategoryPrompt } from "./ScopedCreateCategoryPrompt";
 import { ScopedCreateChannelDialog } from "./ScopedCreateChannelDialog";
 import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
+import { ScopedOwnershipOfferNotice } from "./ScopedOwnershipOfferNotice";
 import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
 import { ScopedMemberLooksProvider } from "./ScopedRoleName";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
@@ -134,7 +137,7 @@ import { writeLastTextChannel } from "./lastTextChannel";
 import { callChatChannel, landingChannel, rememberChannel,
   rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
-import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { scopedAuthor, scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
 import type { SceneRegion } from "./sceneParking";
@@ -307,6 +310,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     () => ({ localAccountId: accountId, localName, youLabel: text.authorYou, contacts, memberNames }),
     [accountId, contacts, localName, memberNames, text.authorYou],
   );
+  const ownershipOffer = rolesEntry?.kind === "roles"
+    ? (rolesEntry.offers.find((offer) => offer.mine) ?? null)
+    : null;
+  const ownershipOwnerName =
+    ownershipOffer === null || space?.ownerAccountId == null
+      ? ""
+      : scopedAuthor(space.ownerAccountId, naming).name;
+  useStageNotices(ownershipOffer !== null);
 
   // A Space the account joined but this device holds nothing of yet still has a name from the
   // list or the invite; its channel list is not evidence of an empty Space (#186). A summary
@@ -1185,6 +1196,15 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     active && resolved === "voice" && channel !== null ? (
       <ScopedVoiceSession accountId={accountId} spaceId={spaceId} channelId={channel.channelId} />
     ) : null;
+  const ownershipNotice =
+    ownershipOffer !== null && space?.ownerAccountId != null ? (
+      <ScopedOwnershipOfferNotice
+        spaceId={spaceId}
+        spaceName={name}
+        ownerName={ownershipOwnerName}
+        offer={ownershipOffer}
+      />
+    ) : null;
 
   if (hosts === null) {
     // No shell (tests, galleries): the slots' inline fallbacks.
@@ -1198,6 +1218,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           {nav}
         </NavSlot>
         <StageHeaderSlot>{stageHeader}</StageHeaderSlot>
+        <StageNoticeSlot>{ownershipNotice}</StageNoticeSlot>
         {stage}
         {context !== null && <ContextSlot title={context.title} titleName={context.titleName}>{context.node}</ContextSlot>}
         {voiceSession}
@@ -1219,6 +1240,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           <StageHeaderSlot>
             <Adopt region="stageHeader" />
           </StageHeaderSlot>
+          <StageNoticeSlot>{ownershipNotice}</StageNoticeSlot>
           {sceneOwner?.stage !== null && sceneOwner?.stage !== undefined &&
             createPortal(<Adopt region="stage" />, sceneOwner.stage)}
           {context !== null && (
