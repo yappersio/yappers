@@ -363,6 +363,20 @@ export function messageHandlers(context) {
       channel.unreadCount = 0;
       return { spaceId: space.spaceId, channelId: channel.channelId };
     },
+    scoped_mark_space_read(args) {
+      const space = context.memberSpace(args.spaceId);
+      const channelIds = [];
+      for (const channel of space.channels) {
+        if (channel.channelType !== "text" ||
+            channelModeFor(space, channel, context.localAccountId()) === null) continue;
+        channel.unreadCount = 0;
+        const newest = [...channel.messages].sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+        if (newest) channel.readMarker = newest.createdAtMs.toString(16).padStart(16, "0")
+          + newest.createOperationId;
+        channelIds.push(channel.channelId);
+      }
+      return { spaceId: space.spaceId, channelIds };
+    },
     // Preview only (a scenario's steps, the console): another member writes in a channel this
     // device reads. It counts as unread until the channel is marked read, and the app is told with
     // the channel's invalidation, as a peer's message would tell it. A voice channel keeps no

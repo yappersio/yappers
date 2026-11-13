@@ -6,6 +6,24 @@
 import { channelId, spaceId } from "../ids.mjs";
 
 export const SPACES_SCENARIOS = [
+  { id: "space-context-menu", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("tokyo")}"] [data-part="space-link"]` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
+  { id: "space-context-menu-read", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("night-owls")}"] [data-part="space-link"]` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
+  { id: "space-context-menu-marked", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("tokyo")}"] [data-part="space-link"]` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+    { kind: "click", role: "menuitem", nameKey: "scopedSpaces.markAllRead" },
+    { kind: "wait", ms: 800 },
+  ] },
+  { id: "space-context-menu-mobile", world: "default", route: "/spaces", steps: [
+    { kind: "context-menu", selector: `[data-space-id="${spaceId("tokyo")}"] .mobile-list-row` },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
   { id: "desktop-navigation-menu", world: "voice-connected", route: "/spaces", steps: [
     { kind: "click-target", selector: '[data-destination="overflow"] button' },
     { kind: "wait-for", selector: '[role="menu"]' },

@@ -664,6 +664,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   channelMissingDescription: "Silindi ya da artık erişimin yok.",
   spaceDepartedTitle: "Artık üye değilsin",
   invitePeople: "Kişi davet et",
+  markAllRead: "Tümünü okundu işaretle",
+  markAllReadFailed: "Space okundu olarak işaretlenemedi.",
   spaceMenu: (name: string) => `${name} menüsü`,
   changeBackdrop: "Arka planı değiştir…",
   backdropTitle: (name: string) => `${name} arka planı`,

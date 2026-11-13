@@ -691,6 +691,8 @@ export const scopedSpacesMessages = {
   channelMissingDescription: "It was deleted, or you no longer have access to it.",
   spaceDepartedTitle: "No longer a member",
   invitePeople: "Invite people",
+  markAllRead: "Mark all as read",
+  markAllReadFailed: "Couldn't mark the Space as read.",
   spaceMenu: (name: string) => `${name} menu`,
   changeBackdrop: "Change backdrop…",
   backdropTitle: (name: string) => `Backdrop for ${name}`,
