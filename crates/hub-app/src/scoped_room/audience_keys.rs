@@ -330,6 +330,7 @@ impl ScopedRoomUseCases {
                 pending,
             )?,
             previous_root_id: previous_root,
+            history_link: None,
         };
         let binding = AudienceChannelBinding {
             root_id,
