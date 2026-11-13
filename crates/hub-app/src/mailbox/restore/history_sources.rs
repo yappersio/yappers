@@ -57,6 +57,9 @@ pub fn select_restore_history(
             Err(error) => tracing::info!(?error, "restore: an invalid friend history was left out"),
         }
     }
+    if sources.mailbox.is_empty() && gathered.is_empty() {
+        return Err(RestoreError::Sources);
+    }
     let authority = if sources.mailbox.is_empty() {
         let mut authority = store
             .mailbox()
