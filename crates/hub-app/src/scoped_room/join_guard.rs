@@ -114,6 +114,8 @@ struct GuardState {
     rooms: BTreeMap<RoomId, RoomGuard>,
     /// Verifications started this minute, all Spaces together.
     verifications: Window,
+    /// Of those, the starts beyond their Space's reserved share.
+    shared_used: usize,
     /// Requesters whose proof failed this minute; their next request is
     /// refused until it ends.
     failed_requesters: BTreeMap<AccountId, u64>,
@@ -288,22 +290,30 @@ impl JoinGuard {
         if state.refuses(requester, source) {
             return Ok(WorkCheck::Busy);
         }
-        state.verifications.roll(now_ms);
+        if state.verifications.roll(now_ms) {
+            state.shared_used = 0;
+        }
         if state.verifications.count >= VERIFICATIONS_PER_WINDOW {
             return Ok(WorkCheck::Busy);
         }
-        // F2: the Space may spend its own reservation plus the capacity left
-        // beyond every active Space's.
+        // F2: the Space may spend its own reservation, then only the global
+        // leftover capacity beyond every active Space's reservation -- never
+        // another Space's reserved share.
         let active = state.active_spaces(now_ms).max(1);
         let reserve = space_reserve(active);
         let shared = VERIFICATIONS_PER_WINDOW.saturating_sub(reserve.saturating_mul(active));
+        let shared_used = state.shared_used;
         let room = state.room(room_id, now_ms);
         room.verifications.roll(now_ms);
-        if room.verifications.window.count >= reserve.saturating_add(shared) {
+        let within_reserve = room.verifications.window.count < reserve;
+        if !within_reserve && shared_used >= shared {
             return Ok(WorkCheck::Busy);
         }
         if !room.verifications.take(requester, now_ms) {
             return Ok(WorkCheck::Busy);
+        }
+        if !within_reserve {
+            state.shared_used += 1;
         }
         state.verifications.count += 1;
         Ok(WorkCheck::Verify {
