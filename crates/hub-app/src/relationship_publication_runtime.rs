@@ -146,9 +146,31 @@ impl RelationshipPublicationRuntime {
         local_account: AccountId,
         config: RelationshipPublicationRuntimeConfig,
     ) -> Result<Self, RelationshipPublicationRuntimeError> {
+        Self::spawn_with(app, local_account, config, false)
+    }
+
+    /// [`Self::spawn`] for recovery before the account activates, when no network runs: a
+    /// marker that only a network refresh of its peer's governance could complete ends with a
+    /// hold instead of keeping the account recovering for good (AP-4,
+    /// `RelationshipPublicationRecovery::reconcile_one_disposition_offline`).
+    pub fn spawn_without_network(
+        app: Arc<HubApp>,
+        local_account: AccountId,
+        config: RelationshipPublicationRuntimeConfig,
+    ) -> Result<Self, RelationshipPublicationRuntimeError> {
+        Self::spawn_with(app, local_account, config, true)
+    }
+
+    fn spawn_with(
+        app: Arc<HubApp>,
+        local_account: AccountId,
+        config: RelationshipPublicationRuntimeConfig,
+        offline: bool,
+    ) -> Result<Self, RelationshipPublicationRuntimeError> {
         let owner = app.relationship_publication_owners.claim(local_account)?;
         let worker: Arc<dyn RecoveryWorker> = Arc::new(StoreRecoveryWorker {
             app: Arc::clone(&app),
+            offline,
         });
         Ok(Self::spawn_owned(
             app.relationship_publication_wakes.clone(),
@@ -793,6 +815,8 @@ trait RecoveryWorker: Send + Sync {
 
 struct StoreRecoveryWorker {
     app: Arc<HubApp>,
+    /// No network runs: see [`RelationshipPublicationRuntime::spawn_without_network`].
+    offline: bool,
 }
 
 impl RecoveryWorker for StoreRecoveryWorker {
@@ -828,9 +852,13 @@ impl RecoveryWorker for StoreRecoveryWorker {
     }
 
     fn reconcile(&self, local_account: AccountId, packet_id: PacketId) -> WorkResult {
-        match RelationshipPublicationRecovery::new(&self.app)
-            .reconcile_one_disposition(local_account, packet_id)
-        {
+        let recovery = RelationshipPublicationRecovery::new(&self.app);
+        let disposition = if self.offline {
+            recovery.reconcile_one_disposition_offline(local_account, packet_id)
+        } else {
+            recovery.reconcile_one_disposition(local_account, packet_id)
+        };
+        match disposition {
             RelationshipPublicationRecoveryDisposition::Completed(_) => WorkResult::Completed,
             RelationshipPublicationRecoveryDisposition::Terminal(_) => WorkResult::Terminal,
             RelationshipPublicationRecoveryDisposition::Retryable(error) => {
