@@ -201,8 +201,10 @@ mod tests {
 
     #[test]
     fn a_contact_profiles_event_clears_the_dashboard_cache() {
-        let mut cache = DashboardCache::default();
-        cache.bytes = 7;
+        let mut cache = DashboardCache {
+            bytes: 7,
+            ..DashboardCache::default()
+        };
         cache.invalidate(&[Scope::ContactProfiles]);
         assert_eq!(cache.bytes, 0);
         assert!(cache.entries.is_empty());
