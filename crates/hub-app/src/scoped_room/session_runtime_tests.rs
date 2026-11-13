@@ -2362,6 +2362,21 @@ async fn private_channel_cover_dials_fellow_readers_before_the_owner() {
     );
 }
 
+/// B8: the rotation period doubles with each quiet rotation, from a minute
+/// up to 32 minutes and no further, its jitter on top.
+#[test]
+fn rotation_backs_off_while_quiet() {
+    let minute = Duration::from_secs(60);
+    for (quiet, period) in [(0, 1), (1, 2), (2, 4), (5, 32), (9, 32)] {
+        let delay = session_runtime::rotation_delay(quiet);
+        assert!(delay >= minute * period, "{quiet}: {delay:?}");
+        assert!(
+            delay <= minute * period + Duration::from_secs(30),
+            "{quiet}: {delay:?}"
+        );
+    }
+}
+
 /// ADR 0055 plan slice M11h: rotation closes the oldest outbound session no
 /// private channel's cover needs, never one that would take a channel below
 /// its two sessions -- none at all when every outbound session is needed --

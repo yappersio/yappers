@@ -61,6 +61,10 @@
 //!   [`rotation_delay`] each room whose outbound dials are all in use swaps
 //!   its oldest outbound session no private channel needs for a random member
 //!   it holds no session with (ADR 0055 plan slice M11h, [`rotate_sessions`]).
+//!   B8: the delay doubles with each rotation, from a minute up to about half
+//!   an hour, so a quiet device stops churning sessions, and starts over at a
+//!   minute when this account's network routes change -- what a split
+//!   healing, or this device moving, shows.
 //! - For every candidate pair selected this pass -- current member, no
 //!   active session, no attempt already in flight, and no still-cooling-down
 //!   retry, now also within this room's own remaining fan-out budget -- it
@@ -656,6 +660,10 @@ const SESSION_ROTATION_PERIOD: Duration = Duration::from_secs(60);
 /// ([`rotation_delay`]), so devices that started together do not rotate in
 /// lockstep.
 const SESSION_ROTATION_JITTER: Duration = Duration::from_secs(30);
+
+/// B8: how many times the rotation period doubles while nothing signals a
+/// change: 60 s up to 32 min.
+const SESSION_ROTATION_DOUBLINGS: u32 = 5;
 
 /// ADR 0055 plan slice M11h: a room holding fewer live sessions than this on
 /// this device rotates none. Closing one of so few could leave a gossip
@@ -3011,6 +3019,8 @@ async fn run(
     // whether the reconcile pass below runs one.
     let mut rotate_at = None;
     let mut rotation_due = false;
+    // B8: how many rotations ran since the routes last changed.
+    let mut rotations_quiet = 0_u32;
 
     loop {
         if reconcile_needed {
@@ -3436,7 +3446,7 @@ async fn run(
         if sessions.values().all(|entry| entry.handle.is_finished()) {
             rotate_at = None;
         } else if rotate_at.is_none() {
-            rotate_at = Some(Instant::now() + rotation_delay());
+            rotate_at = Some(Instant::now() + rotation_delay(rotations_quiet));
         }
         tokio::select! {
             biased;
@@ -3514,6 +3524,13 @@ async fn run(
                                     // Contact/bootstrap refreshes announce root-authority changes
                                     // through the account routes as well as the room broadcast.
                                     inbound_endpoints.invalidate_all();
+                                    // B8: a route change may be a split healing; rotation
+                                    // starts over at its shortest period.
+                                    if rotations_quiet > 0 {
+                                        rotations_quiet = 0;
+                                        rotate_at = rotate_at
+                                            .map(|_| Instant::now() + rotation_delay(0));
+                                    }
                                     // Accepted route updates wake only previously failed rooms.
                                     // Successful and unrelated rooms keep the separate audit cadence.
                                     for room in retries.route_changed_rooms(){room_work.mark(room);}
@@ -4323,7 +4340,10 @@ async fn run(
             () = retry_due(rotate_at) => {
                 rotation_due = true;
                 reconcile_needed = true;
-                rotate_at = Some(Instant::now() + rotation_delay());
+                rotations_quiet = rotations_quiet
+                    .saturating_add(1)
+                    .min(SESSION_ROTATION_DOUBLINGS);
+                rotate_at = Some(Instant::now() + rotation_delay(rotations_quiet));
             }
         }
     }
@@ -6307,17 +6327,20 @@ fn peers_of(sessions: &[RoomSession]) -> usize {
 }
 
 /// ADR 0055 plan slice M11h: the wait until this device's next session
-/// rotation: [`SESSION_ROTATION_PERIOD`] plus a uniformly random share of
+/// rotation: [`SESSION_ROTATION_PERIOD`], doubled for each of `quiet`
+/// rotations since the routes last changed, at most
+/// [`SESSION_ROTATION_DOUBLINGS`] times (B8), plus a uniformly random share of
 /// [`SESSION_ROTATION_JITTER`], drawn from OS entropy; none of it should
 /// that fail, as [`schedule_retry`]'s own jitter falls back.
-fn rotation_delay() -> Duration {
+pub(super) fn rotation_delay(quiet: u32) -> Duration {
+    let period = SESSION_ROTATION_PERIOD * (1 << quiet.min(SESSION_ROTATION_DOUBLINGS));
     let mut entropy = OsEntropy;
     let mut bytes = [0_u8; 8];
     if entropy.fill(&mut bytes).is_err() {
-        return SESSION_ROTATION_PERIOD;
+        return period;
     }
     let share = u64::from_le_bytes(bytes) as f64 / u64::MAX as f64;
-    SESSION_ROTATION_PERIOD + SESSION_ROTATION_JITTER.mul_f64(share)
+    period + SESSION_ROTATION_JITTER.mul_f64(share)
 }
 
 /// Shuffles `items` into a fresh, uniformly random order using OS entropy
