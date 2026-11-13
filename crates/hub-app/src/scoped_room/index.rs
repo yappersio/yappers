@@ -2673,7 +2673,7 @@ impl<'a> IndexBatch<'a> {
             chain_state.fork_floor.is_some() && retained.len() >= HOSTILE_RETAINED_ROWS,
             chain_state.fork_floor.is_none() && retained.len() >= HOSTILE_RETAINED_ROWS,
             forks_here,
-            false,
+            chain_state.fork_floor.is_none() && forks_here,
         ))
     }
 
