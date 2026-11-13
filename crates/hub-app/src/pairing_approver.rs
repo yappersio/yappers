@@ -10,9 +10,10 @@ use hub_net::{
 };
 
 use crate::{
-    DeviceCatalogError, DeviceCatalogIngress, HubApp, LocalAccountActivationError,
-    LocalDeviceBindError, LocalDeviceUnlockError, LocalRootUnlockError, PairingApprovalError,
-    PairingBootstrapReport, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
+    AuthorizedPairingDevice, DeviceCatalogError, DeviceCatalogIngress, HubApp,
+    LocalAccountActivationError, LocalDeviceBindError, LocalDeviceUnlockError,
+    LocalRootUnlockError, PairingApprovalError, PairingBootstrapReport, PairingRuntimeError,
+    PeerGovernanceError, PeerGovernanceIngress,
     sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
 };
 
@@ -34,6 +35,13 @@ impl PairingApproverServer {
             // Attended, with no fallback task: the default relays stand beside custom ones.
             .bind_with_local_port(mode, &relays.with_default_relays(), None)
             .await?;
+        if app
+            .pairing_approval()
+            .offer_was_approved(node.identity().account_id(), &qr.offer)?
+        {
+            node.shutdown().await;
+            return Err(PairingApprovalError::CodeAlreadyUsed.into());
+        }
         // #12: every failure from the bind on shuts the node down; it has no Drop that would.
         let mut entropy = OsEntropy;
         let authorizing = async {
@@ -97,24 +105,34 @@ impl PairingApproverServer {
                 .prepare_root_authorization(received)?;
             let root = app.unlock_local_root_platform_user().await?;
             let authorizing_app = Arc::clone(&app);
-            let approver_device = node.shared_signing_device();
-            let (authorized, prepared_bootstrap) = tokio::task::spawn_blocking(move || {
+            let authorized = tokio::task::spawn_blocking(move || {
                 let approval = authorizing_app.pairing_approval();
                 let authorized = approval.authorize_with_root(root, prepared_authorization)?;
                 authorizing_app
                     .activate_local_account()?
                     .ok_or(PairingApproverError::AccountNotInitialized)?;
-                let prepared_bootstrap =
-                    approval.prepare_bootstrap(approver_device, &authorized)?;
-                Ok::<_, PairingApproverError>((authorized, prepared_bootstrap))
+                Ok::<_, PairingApproverError>(authorized)
             })
             .await
             .map_err(|_| PairingApproverError::BlockingTask)??;
-            Ok::<_, PairingApproverError>((destination, authorized, prepared_bootstrap))
+            Ok::<_, PairingApproverError>((destination, authorized))
         };
-        let (destination, authorized, prepared_bootstrap) = match authorizing.await {
+        let (destination, authorized) = match authorizing.await {
             Ok(authorized) => authorized,
             Err(error) => {
+                node.shutdown().await;
+                return Err(error);
+            }
+        };
+
+        let approver_device = node.shared_signing_device();
+        let prepared_bootstrap = match app
+            .pairing_approval()
+            .prepare_bootstrap(approver_device, &authorized)
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let error = withdraw_after_pairing_error(&app, &authorized, error.into()).await;
                 node.shutdown().await;
                 return Err(error);
             }
@@ -183,6 +201,7 @@ impl PairingApproverServer {
         let report = match report_result {
             Ok(report) => report,
             Err(error) => {
+                let error = withdraw_after_pairing_error(&app, &authorized, error).await;
                 let _ = router.shutdown().await;
                 return Err(error);
             }
@@ -215,6 +234,24 @@ impl fmt::Debug for PairingApproverServer {
             .field("report", &self.report)
             .field("endpoint_id", &self.router.endpoint().id())
             .finish()
+    }
+}
+
+async fn withdraw_after_pairing_error(
+    app: &HubApp,
+    authorized: &AuthorizedPairingDevice,
+    pairing: PairingApproverError,
+) -> PairingApproverError {
+    match app
+        .pairing_approval()
+        .withdraw_abandoned_pairing(authorized)
+        .await
+    {
+        Ok(()) => pairing,
+        Err(withdrawal) => PairingApproverError::PairingAndWithdrawal {
+            pairing: Box::new(pairing),
+            withdrawal: Box::new(withdrawal),
+        },
     }
 }
 
@@ -265,6 +302,13 @@ pub enum PairingApproverError {
     RouterBuild(#[from] HubRouterBuildError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+    #[error(
+        "pairing failed ({pairing}) and its abandoned device could not be withdrawn ({withdrawal})"
+    )]
+    PairingAndWithdrawal {
+        pairing: Box<PairingApproverError>,
+        withdrawal: Box<PairingApprovalError>,
+    },
 }
 
 impl From<PairingApprovalError> for PairingApproverError {

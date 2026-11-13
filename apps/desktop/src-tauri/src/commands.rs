@@ -184,6 +184,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::PairingCodeUsed => "pairing_code_used",
             DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",

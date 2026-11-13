@@ -43,6 +43,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["pairing_device_limit", "This account has reached its device limit. Remove a device first.", "Bu hesap cihaz sınırına ulaştı. Önce bir cihaz kaldır."],
   ["pairing_in_progress", "A device pairing is already running. Finish or cancel it first.", "Zaten bir eşleştirme sürüyor. Önce onu bitir ya da iptal et."],
   ["pairing_not_active", "That pairing session is no longer active. Start a new one.", "Bu eşleştirme artık geçerli değil. Yenisini başlat."],
+  ["pairing_code_used", "This pairing code was already used. On the new device, choose Resume.", "Bu eşleştirme kodu daha önce kullanıldı. Yeni cihazda Devam et'i seç."],
   ["pairing_recovery_required", "Pairing needs recovery. Resume pairing from the recovery screen.", "Eşleştirme yarıda kaldı. Kurtarma ekranından devam et."],
   ["pairing_network_not_ready", "Waiting for the network. Try again in a moment.", "Ağ bekleniyor. Birazdan tekrar dene."],
   ["device_generation_unknown device_generation_not_active", "That device is no longer available in this view. Refresh Devices before trying again.", "Bu cihaz artık burada yok. Cihazlar'ı yenileyip tekrar dene."],

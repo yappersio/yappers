@@ -1360,9 +1360,8 @@ fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDi
                 CleanupDisposition::Ambiguous
             }
         }
-        AccountPairingApprovalError::BlockingTaskRefreshFailed { .. } => {
-            CleanupDisposition::Ambiguous
-        }
+        AccountPairingApprovalError::BlockingTaskRefreshFailed { .. }
+        | AccountPairingApprovalError::PairingAndWithdrawal { .. } => CleanupDisposition::Ambiguous,
     }
 }
 

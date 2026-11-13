@@ -20,7 +20,7 @@ use crate::{
     pairing_authorization::{
         PairingRootAuthorizationError, PreparedPairingAuthorizationCeremony,
         QuarantinedDeviceAuthorization, authorize_prepared_pairing_device_with_outcome,
-        prepare_pairing_authorization,
+        load_current_governance, prepare_pairing_authorization,
     },
     pairing_bootstrap_source::{PairingBootstrapSource, PairingBootstrapSourceError},
 };
@@ -70,11 +70,15 @@ pub struct PreparedPairingAuthorization {
 }
 
 /// Root-authorized device admission. Contains no root or QR secret material.
+#[derive(Clone)]
 pub struct AuthorizedPairingDevice {
     transcript: PairingPreAuthorizationTranscript,
     authorization: QuarantinedDeviceAuthorization,
     clock: Arc<dyn PairingClock>,
     view_refresh_degraded: bool,
+    /// Whether this ceremony appended a new pending authorization; an already authorized
+    /// offer is not rolled back.
+    created: bool,
 }
 
 /// Exact root-free bundle, governance closure, and approver key reused by retries.
@@ -182,6 +186,16 @@ impl<'app> PairingApprovalUseCases<'app> {
         }
     }
 
+    /// Whether `account_id` already consumed this offer's pairing code.
+    pub(crate) fn offer_was_approved(
+        &self,
+        account_id: AccountId,
+        offer: &hub_core::pairing::PairingSessionOffer,
+    ) -> Result<bool, PairingApprovalError> {
+        crate::pairing_authorization::offer_was_approved(self.app.store(), account_id, offer)
+            .map_err(PairingApprovalError::from)
+    }
+
     /// Fetches and verifies the new device's proposal over authenticated Iroh.
     pub async fn request_authorization(
         &self,
@@ -274,7 +288,52 @@ impl<'app> PairingApprovalUseCases<'app> {
             authorization: outcome.authorization,
             clock: prepared.clock,
             view_refresh_degraded,
+            created: outcome.changed,
         })
+    }
+
+    /// Rolls back a pending authorization whose joiner never acknowledged the bootstrap.
+    /// The device never completed the final transcript, so the approval leaves no active or
+    /// pending device; a joiner that activated first wins and is left alone.
+    pub(crate) async fn withdraw_abandoned_pairing(
+        &self,
+        authorized: &AuthorizedPairingDevice,
+    ) -> Result<(), PairingApprovalError> {
+        if !authorized.created() {
+            return Ok(());
+        }
+        let account_id = authorized.account_id();
+        let device_id = authorized.device_id();
+        let device_generation = authorized.device_generation();
+        if !authorized_pending(self.app.store(), account_id, device_id, device_generation)? {
+            return Ok(());
+        }
+        let root = self
+            .app
+            .unlock_local_root_platform_user()
+            .await
+            .map_err(PairingApprovalError::WithdrawRoot)?;
+        let prepared = self
+            .app
+            .devices()
+            .prepare_revoke(device_id, device_generation)
+            .map_err(PairingApprovalError::Withdraw)?;
+        match self.app.devices().commit_revoke(root, prepared) {
+            Ok(_) => Ok(()),
+            // The joiner's activation committed while the removal was prepared: it completed
+            // the handover and the removal no longer applies.
+            Err(crate::DeviceManagementError::StaleRevokeCeremony)
+                if !authorized_pending(
+                    self.app.store(),
+                    account_id,
+                    device_id,
+                    device_generation,
+                )? =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(PairingApprovalError::Withdraw(error)),
+        }
     }
 
     /// Freezes one exact root-free source before the first delivery attempt.
@@ -342,6 +401,10 @@ impl<'app> PairingApprovalUseCases<'app> {
         entropy: &mut E,
     ) -> Result<PairingBootstrapReport, PairingApprovalError> {
         let source = &prepared.source;
+        #[cfg(test)]
+        if take_failed_bootstrap_for_test(source.transcript().offer.session_id) {
+            return Err(PairingClientError::BootstrapBundleMismatch.into());
+        }
         let bundle = source.bundle();
         let manifest = source.manifest()?;
         let report = PairingBootstrapReport {
@@ -412,6 +475,12 @@ impl AuthorizedPairingDevice {
         self.authorization.manifest()
     }
 
+    /// Whether this ceremony added the pending authorization, rather than finding it.
+    #[must_use]
+    pub(crate) const fn created(&self) -> bool {
+        self.created
+    }
+
     #[must_use]
     pub fn account_id(&self) -> AccountId {
         self.authorization.manifest().id_body.account_id
@@ -474,6 +543,58 @@ impl fmt::Debug for PreparedPairingBootstrapDelivery {
     }
 }
 
+/// Whether the exact device generation is still a pending authorization: not activated by the
+/// joiner and not yet revoked by an abandoned-approval rollback.
+fn authorized_pending(
+    store: &hub_store::Store,
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> Result<bool, PairingApprovalError> {
+    let governance = load_current_governance(store, account_id)?;
+    Ok(governance
+        .complete()
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == device_id)
+        .and_then(|device| {
+            device
+                .generations
+                .iter()
+                .find(|generation| generation.device_generation == device_generation)
+        })
+        .is_some_and(|generation| generation.pending && !generation.active))
+}
+
+/// Test-only failpoint: the next bootstrap for `session_id` fails before it dials the joiner.
+#[cfg(test)]
+pub(crate) fn fail_bootstrap_for_test(session_id: hub_core::ids::PairingSessionId) {
+    failed_bootstraps()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(session_id);
+}
+
+#[cfg(test)]
+fn take_failed_bootstrap_for_test(session_id: hub_core::ids::PairingSessionId) -> bool {
+    let mut failed = failed_bootstraps()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(index) = failed.iter().position(|session| *session == session_id) {
+        failed.remove(index);
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+fn failed_bootstraps() -> &'static std::sync::Mutex<Vec<hub_core::ids::PairingSessionId>> {
+    static FAILED: std::sync::OnceLock<std::sync::Mutex<Vec<hub_core::ids::PairingSessionId>>> =
+        std::sync::OnceLock::new();
+    FAILED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
 fn deadline(now_ms: u64, ttl_ms: u64) -> Result<u64, PairingApprovalError> {
     now_ms
         .checked_add(ttl_ms)
@@ -489,6 +610,8 @@ fn require_before_deadline(now_ms: u64, deadline_ms: u64) -> Result<(), PairingA
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingApprovalError {
+    #[error("pairing code was already used")]
+    CodeAlreadyUsed,
     #[error("pairing approval stage expired")]
     Expired,
     #[error("pairing approval deadline overflowed")]
@@ -503,6 +626,10 @@ pub enum PairingApprovalError {
     CurrentAuthority(#[from] crate::CurrentAccountAuthorityError),
     #[error(transparent)]
     RebuildAccountView(#[from] crate::RebuildAccountViewError),
+    #[error("withdrawing an abandoned pairing could not unlock the root: {0}")]
+    WithdrawRoot(#[source] crate::LocalRootUnlockError),
+    #[error("withdrawing an abandoned pairing failed: {0}")]
+    Withdraw(#[source] crate::DeviceManagementError),
 }
 
 #[cfg(test)]

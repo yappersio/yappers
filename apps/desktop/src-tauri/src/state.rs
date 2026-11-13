@@ -806,6 +806,9 @@ pub enum DesktopStateError {
     PairingCodeTooLong,
     PairingUnavailable,
     PairingApproval,
+    /// The pairing code was consumed by an earlier approval on this device. The joiner
+    /// finishes through pairing recovery; the code is never accepted twice.
+    PairingCodeUsed,
     /// P-DEVICE-CAP: the account already has its most devices; the joiner
     /// was told so and stops.
     PairingDeviceLimit,
@@ -3375,6 +3378,11 @@ impl DesktopState {
                 DesktopPairingNetworkError::Approval(
                     AccountPairingApprovalError::NetworkNotReady(_),
                 ) => DesktopStateError::PairingNetworkNotReady,
+                DesktopPairingNetworkError::Approval(AccountPairingApprovalError::Approval(
+                    error,
+                )) if matches!(*error, hub_app::PairingApprovalError::CodeAlreadyUsed) => {
+                    DesktopStateError::PairingCodeUsed
+                }
                 DesktopPairingNetworkError::Approval(AccountPairingApprovalError::RootUnlock(
                     error,
                 )) => device::map_root_unlock_error(error),
