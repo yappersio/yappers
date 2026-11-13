@@ -190,6 +190,8 @@ pub struct RelationshipLaneReduction {
     verified_freeze_openings: Vec<RelationshipLaneFreezeOpening>,
     retained_freeze_openings: Vec<RelationshipLaneFreezeOpening>,
     overflow_witness: Option<RelationshipLaneOverflowWitnessBody>,
+    /// VB-4: the lane holds more events than a lane may; it is denied, every event refused.
+    overflowed: bool,
     verified_event_count: usize,
     selector_evidence_present: bool,
 }
@@ -217,6 +219,7 @@ impl RelationshipLaneReduction {
             verified_freeze_openings: Vec::new(),
             retained_freeze_openings: Vec::new(),
             overflow_witness: None,
+            overflowed: false,
             verified_event_count,
             selector_evidence_present,
         }
@@ -357,6 +360,14 @@ impl RelationshipLaneReduction {
     pub fn selector_evidence_present(&self) -> bool {
         self.selector_evidence_present
     }
+
+    /// VB-4: whether the lane holds more events than a lane may (65 valid, or more than 65 at
+    /// all). Such a lane is denied in reduction -- none of its events counts -- while the
+    /// document that carries it still commits, so siblings converge on it.
+    #[must_use]
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -365,8 +376,6 @@ pub enum RelationshipLaneReduceError {
     InvalidSelector,
     #[error("relationship governance account does not match lane event account")]
     GovernanceAccountMismatch,
-    #[error("relationship lane exceeds event limit: {actual} > {limit}")]
-    EventLimit { actual: usize, limit: usize },
     #[error("relationship event {index} exceeds raw byte limit: {actual} > {limit}")]
     EventBytes {
         index: usize,
@@ -408,11 +417,21 @@ pub fn reduce_relationship_lane(
     if input.governance.reduction().account_id != input.selector.event_account {
         return Err(RelationshipLaneReduceError::GovernanceAccountMismatch);
     }
+    // VB-4: a lane past its overflow size is denied, never refused: the union carrying it
+    // commits, and none of its events counts.
     if input.events.len() > RELATIONSHIP_LANE_OVERFLOW_EVENTS {
-        return Err(RelationshipLaneReduceError::EventLimit {
-            actual: input.events.len(),
-            limit: RELATIONSHIP_LANE_OVERFLOW_EVENTS,
-        });
+        let mut output = empty_output(input.selector, input.governance);
+        output.selector_evidence_present = true;
+        output.overflowed = true;
+        output.rejected = group_by_id(input.events)
+            .into_keys()
+            .map(|event_id| RejectedRelationshipEvent {
+                event_id,
+                reason: RelationshipLaneRejectionReason::OverflowCandidate,
+            })
+            .collect();
+        sort_output(&mut output);
+        return Ok(output);
     }
     let raw_event_bytes = preflight_events(input.events)?;
     let opening_bytes = preflight_openings(input.freeze_openings)?;
@@ -493,6 +512,7 @@ pub fn reduce_relationship_lane(
             )
             .expect("65 validated unique relationship events form an overflow witness"),
         );
+        output.overflowed = true;
         reject_all_valid(
             &mut output,
             valid,
@@ -608,6 +628,7 @@ fn empty_output(
         verified_freeze_openings: Vec::new(),
         retained_freeze_openings: Vec::new(),
         overflow_witness: None,
+        overflowed: false,
         verified_event_count: 0,
         selector_evidence_present: false,
     }

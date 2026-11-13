@@ -316,7 +316,7 @@ pub fn reduce_relationship_direction(
             device_id: node.author_device_id,
             device_generation: node.author_device_generation,
         };
-        if lanes.get(&selector).is_some_and(|lane| lane.overflow_witness().is_some()
+        if lanes.get(&selector).is_some_and(|lane| lane.overflowed()
             || lane.rejected().iter().any(|event| event.reason == crate::relationship_lane::RelationshipLaneRejectionReason::LaneOverflowQuarantine)) {
             continue;
         }

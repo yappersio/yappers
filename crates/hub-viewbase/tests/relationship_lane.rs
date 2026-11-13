@@ -136,19 +136,19 @@ fn active_fork_quarantine_permutations_and_count_limit() {
             .all(|item| { item.reason == RelationshipLaneRejectionReason::LaneOverflowQuarantine })
     );
 
+    // VB-4: more events than a lane may hold deny the lane instead of refusing the input.
     let too_many = vec![first; 66];
-    assert_eq!(
-        fixture.try_reduce(
+    let denied = fixture
+        .try_reduce(
             &too_many,
             &[],
             &fixture.governance,
             RelationshipLaneQuarantine::default(),
-        ),
-        Err(RelationshipLaneReduceError::EventLimit {
-            actual: 66,
-            limit: 65
-        })
-    );
+        )
+        .unwrap();
+    assert!(denied.overflowed());
+    assert!(denied.accepted().is_empty());
+    assert!(denied.selector_evidence_present());
 }
 
 #[test]

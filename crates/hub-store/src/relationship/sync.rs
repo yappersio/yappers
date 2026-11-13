@@ -467,10 +467,15 @@ fn validate_reduction_coverage(
     let stored = index_records(&lane_records(baseline))?;
     let mut expected_records = Vec::new();
     let mut previous_selector = None;
+    // VB-4: an overflowed lane is denied in reduction, never refused here: its events commit
+    // with the union, so siblings converge, and none of them counts.
+    let mut overflowed = std::collections::BTreeSet::new();
     for reduction in reductions {
         let selector = reduction.selector();
+        if reduction.overflowed() {
+            overflowed.insert(selector);
+        }
         if previous_selector.is_some_and(|previous| previous >= selector)
-            || reduction.overflow_witness().is_some()
             || !pair_matches(
                 descriptor.owner_account,
                 descriptor.peer_account,
@@ -508,7 +513,13 @@ fn validate_reduction_coverage(
             "verified reductions name records the document lacks",
         ));
     }
-    if !added_records_within(&actual.0, &stored.0, &expected.0)
+    let mut covered_events = expected.0;
+    for (id, record) in &actual.0 {
+        if record_selector(record).is_some_and(|selector| overflowed.contains(&selector)) {
+            covered_events.insert(*id, record.clone());
+        }
+    }
+    if !added_records_within(&actual.0, &stored.0, &covered_events)
         || !added_records_within(&actual.1, &stored.1, &expected.1)
     {
         return Err(RelationshipStoreError::SyncedDocumentRejected(
@@ -516,6 +527,26 @@ fn validate_reduction_coverage(
         ));
     }
     Ok(())
+}
+
+/// The lane of a relationship event record.
+fn record_selector(
+    record: &RelationshipDocumentRecord,
+) -> Option<hub_viewbase::RelationshipLaneSelector> {
+    if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        return None;
+    }
+    let event = hub_core::codec::decode_canonical_body::<
+        hub_core::relationship::SignedRelationshipEvent,
+    >(record.value.as_slice())
+    .ok()?;
+    let body = &event.unsigned.id_body;
+    Some(hub_viewbase::RelationshipLaneSelector {
+        event_account: body.account_id,
+        peer_account: body.peer_account,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+    })
 }
 
 /// Whether every record of `inner` is in `outer`, byte for byte.
