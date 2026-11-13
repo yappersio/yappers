@@ -351,7 +351,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         )?),
         "close_owner_offer" => Ok(to_json(
             &bot.state
-                .scoped_close_ownership_offer(a.str("spaceId")?, a.str("offerId")?)
+                .scoped_close_ownership_offer(
+                    a.str("spaceId")?,
+                    a.str("offerId")?,
+                    a.opt_str("rootPassword"),
+                )
                 .await?,
         )?),
         "report_submit" => {
