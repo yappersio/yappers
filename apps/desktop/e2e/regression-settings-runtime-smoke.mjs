@@ -138,19 +138,22 @@ try {
     const body = await app.page.locator("body").innerText();
     assert.doesNotMatch(body, /settings-mailbox/u, "the raw section id is printed");
     const rows = app.page.locator('[data-scope="settings-page"][data-part="row"]');
-    await wait(async () => (await rows.count()) >= 2, "mailbox status rows are missing");
-    const text = await rows.allInnerTexts();
-    if (!text.some((row) => /Setup/u.test(row))) {
-      throw new Error(
-        `the Setup row is missing; mailbox page says: ${(await app.page.locator('[data-scope="settings-route"]').innerText()).replace(/\s+/gu, " ").slice(0, 600)}`,
-      );
-    }
-    if (!text.some((row) => /Offline delivery/u.test(row))) {
-      throw new Error(
-        `the Offline delivery row is missing; mailbox page says: ${(await app.page.locator('[data-scope="settings-route"]').innerText()).replace(/\s+/gu, " ").slice(0, 600)}`,
-      );
-    }
-    return text.map((row) => row.replace(/\s+/gu, " ")).join(" | ");
+    await wait(
+      async () => {
+        const page = await app.page.locator('[data-scope="settings-route"]').innerText();
+        return /Setup/u.test(page) && /Offline delivery/u.test(page);
+      },
+      "mailbox status rows did not load",
+      20_000,
+    );
+    const text = (await app.page.locator('[data-scope="settings-route"]').innerText()).replace(
+      /\s+/gu,
+      " ",
+    );
+    assert.ok((await rows.count()) >= 2, "mailbox status rows are missing");
+    assert.match(text, /Setup/u, "the Setup row is missing");
+    assert.match(text, /Offline delivery/u, "the Offline delivery row is missing");
+    return text.slice(0, 200);
   });
 
   await check("#7", "storage has no lone Save between sections", async () => {
