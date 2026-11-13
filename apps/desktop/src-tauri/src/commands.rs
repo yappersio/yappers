@@ -2043,13 +2043,29 @@ pub(crate) fn emit_failed(app: &AppHandle, state: &DesktopState) {
     crate::invalidation::emit_full_if_moved(app, state.revision());
 }
 
+/// The bytes a JSON invoke body carries as standard base64 in its string field `field`,
+/// when the webview cannot send a raw body. `None` when the field is missing, is no
+/// string, is longer than `max_bytes` allows, or is not base64.
+pub(crate) fn json_body_bytes(
+    body: &serde_json::Value,
+    field: &str,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    let text = body.get(field)?.as_str()?;
+    if text.len() > max_bytes.div_ceil(3) * 4 {
+        return None;
+    }
+    data_encoding::BASE64.decode(text.as_bytes()).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU16;
 
     use super::{
         CommandError, DesktopStateError, FriendPacketRejectionDiagnostic, NetworkDiagnostic,
-        delivery_retry_diagnostic, get_desktop_build_provenance, network_route_diagnostic,
+        delivery_retry_diagnostic, get_desktop_build_provenance, json_body_bytes,
+        network_route_diagnostic,
     };
 
     #[test]
@@ -2536,6 +2552,33 @@ mod tests {
             }))
             .unwrap(),
             serde_json::json!({ "code": "relay_unreachable", "entry": 2 })
+        );
+    }
+
+    #[test]
+    fn json_body_bytes_reads_one_base64_string_and_refuses_anything_else() {
+        let encoded = data_encoding::BASE64.encode(b"frame bytes");
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": encoded }), "frame", 64),
+            Some(b"frame bytes".to_vec())
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "piece": encoded }), "frame", 64),
+            None
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": 7 }), "frame", 64),
+            None
+        );
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": "not base64!" }), "frame", 64),
+            None
+        );
+        // One byte over the limit: the text length check refuses before decoding.
+        let over = data_encoding::BASE64.encode(&[0_u8; 49]);
+        assert_eq!(
+            json_body_bytes(&serde_json::json!({ "frame": over }), "frame", 48),
+            None
         );
     }
 }

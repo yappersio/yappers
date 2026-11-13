@@ -12,8 +12,9 @@ import { BridgeValidationError } from "./commandErrors";
 //     can see (the LIVE badge).
 //   - `startScreenShare` opens a channel for the share's events (`onTargets`,
 //     `onKeyframeWanted`, ...) and returns a `ShareHandle`; `handle.pushFrame` sends one frame
-//     message (`screenShareFrame.ts`) as the raw body of an invoke. Push frames one at a time, in
-//     order; the answer is at once.
+//     message (`screenShareFrame.ts`) as the raw body of an invoke, or as one base64 string in
+//     `frame` on Android, whose webview has no raw body. Push frames one at a time, in order; the
+//     answer is at once.
 //   - `watchScreenShare` opens a channel for a stream: its info and notices as events, each frame
 //     as a `ViewerFrame` whose payload sits in the message's own buffer, ready to transfer to a
 //     decoder without a copy. The bridge counts the frames it received back to Rust, which holds
@@ -40,7 +41,9 @@ import { BridgeValidationError } from "./commandErrors";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
 import { commandErrorCode } from "./backend";
+import { encodeBase64 } from "./base64";
 import { readFrameMessage, SCREEN_SHARE_CODECS, type ScreenShareCodec } from "./screenShareFrame";
 import {
   array,
@@ -834,7 +837,10 @@ export async function startScreenShare(
     generation,
     async pushFrame(message) {
       if (channel.isOver()) return "stale";
-      const outcome = await invoke<unknown>("screen_share_push_frame", message);
+      const outcome = await invoke<unknown>(
+        "screen_share_push_frame",
+        isAndroidRuntime() ? { frame: encodeBase64(new Uint8Array(message)) } : message,
+      );
       assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
       return outcome;
     },

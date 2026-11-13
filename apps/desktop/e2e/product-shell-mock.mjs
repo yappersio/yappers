@@ -159,6 +159,13 @@ export function installTauriMock(initial) {
   const deliveryActionCalls = [];
   let contentSettingsCalls = 0;
   const contentPolicyCalls = [];
+  // Settings > Storage's last startup compaction and the request for the next start.
+  const storageCompaction = structuredClone(initial.storageCompaction ?? {
+    fileBytes: 734_003_200,
+    requested: false,
+    lastOutcome: "compacted",
+    lastCompactedAtMs: Date.now() - 2 * 86_400_000,
+  });
   let friendRequestCalls = 0;
   const relationshipCalls = [];
   const governanceCalls = [];
@@ -727,6 +734,11 @@ export function installTauriMock(initial) {
         case "get_content_resource_settings":
           contentSettingsCalls += 1;
           return { ...structuredClone(settings), binding: resourceBinding() };
+        case "storage_compaction_status":
+          return structuredClone(storageCompaction);
+        case "request_storage_compaction":
+          storageCompaction.requested = true;
+          return null;
         case "current_device_revocation":
           return { accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
             localDeviceGeneration: snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1",
@@ -983,6 +995,7 @@ export function installTauriMock(initial) {
     deliveryActionCalls: () => structuredClone(deliveryActionCalls),
     contentSettingsCalls: () => contentSettingsCalls,
     contentPolicyCalls: () => structuredClone(contentPolicyCalls),
+    storageCompaction: () => structuredClone(storageCompaction),
     listenerEventNames: () => [...listenerEvents.values()],
     resources: () => ({
       callbacks: Object.keys(callbacks).length,
