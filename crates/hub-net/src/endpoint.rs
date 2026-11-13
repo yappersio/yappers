@@ -515,6 +515,10 @@ impl<T: AddressLookup> AddressLookup for ReachableLookup<T> {
             answers,
             move |answer| {
                 answer.map(|item| {
+                    // The record counts as found before its relays are
+                    // filtered below. Accepted trade-off: a record whose every
+                    // relay is dead still keeps the DHT quiet for a minute; it
+                    // is better than naming the peer's id to strangers again.
                     found.note(endpoint_id, std::time::Instant::now());
                     reachable_item(local, &item)
                 })

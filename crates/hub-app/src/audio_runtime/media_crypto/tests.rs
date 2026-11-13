@@ -160,7 +160,7 @@ fn a_frame_sealed_for_another_device_does_not_open() {
         NOW_MS,
     )
     .unwrap();
-    let (_cipher_a_to_c, grant_a_to_c) = AudioMediaCipher::bootstrap(
+    let (mut cipher_a_to_c, grant_a_to_c) = AudioMediaCipher::bootstrap(
         Arc::clone(&device_a),
         account_a,
         peer_of(103, &device_c),
@@ -184,6 +184,13 @@ fn a_frame_sealed_for_another_device_does_not_open() {
 
     let envelope = cipher_a_to_b.seal_frame(b"for device b", NOW_MS).unwrap();
     assert!(cipher_c.open_frame(&envelope, NOW_MS).is_err());
+
+    // Positive control: C opens a frame A sealed for C.
+    let for_c = cipher_a_to_c.seal_frame(b"for device c", NOW_MS).unwrap();
+    assert_eq!(
+        cipher_c.open_frame(&for_c, NOW_MS).unwrap(),
+        b"for device c"
+    );
 }
 
 #[test]

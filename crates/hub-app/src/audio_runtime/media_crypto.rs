@@ -1,12 +1,12 @@
 //! Per-recipient live-audio media-frame encryption for one pairwise
 //! live-audio session (`docs/mvp-plan.md` section 3.7).
 //!
-//! [`AudioMediaCipher`] owns this session's outgoing [`MediaFrameSealer`]
-//! and the incoming [`MediaFrameOpener`]s for the session's one peer
-//! device, plus the media-frame key grants that install them. It is built
-//! once per session and outlives any transport-level reconnection within
-//! it: nothing here ever reconstructs the sealer, so a path change never
-//! resets its nonce counter or the opener's replay window. Key epochs
+//! [`AudioMediaCipher`] owns one link's outgoing [`MediaFrameSealer`] and the
+//! incoming [`MediaFrameOpener`]s for that link's one peer device, plus the
+//! media-frame key grants that install them. A link has one cipher for its
+//! whole life and never reuses it: nothing here ever reconstructs the sealer,
+//! so a path change never resets its nonce counter or the opener's replay
+//! window. Key epochs
 //! rotate through [`AudioMediaCipher::begin_rotation`]: the new sealer only
 //! becomes active once the peer's matching grant proves it is ready (an
 //! implicit acknowledgement carried by the ordinary reciprocal grant, not a

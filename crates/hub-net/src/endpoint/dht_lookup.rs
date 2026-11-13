@@ -6,9 +6,9 @@
 //!   [`DHT_REPUBLISH_EVERY`], within the two hours DHT nodes keep an item. A put that fails
 //!   is tried again after five seconds, twice as long each time up to a quarter of an hour:
 //!   a lost put must not keep a new home relay out of the DHT for long.
-//! - Resolving: the DHT is asked only after [`DHT_RESOLVE_DELAY`] and only for a peer no
-//!   pkarr relay returned a record for in the last minute (the fast path's answer, whether
-//!   found or not found there, keeps the peer's id off strangers' DHT nodes). A dial that
+//! - Resolving: the DHT is asked only after [`DHT_RESOLVE_DELAY`], and only when no pkarr
+//!   relay returned a record for the peer in the last minute. A pkarr relay that answered
+//!   with no record does not keep the DHT quiet; only a found record does. A dial that
 //!   succeeds meanwhile drops the lookup before it starts. A get that finds nothing is made
 //!   once more ([`DHT_RESOLVE_ATTEMPTS`]).
 
