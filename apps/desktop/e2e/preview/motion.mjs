@@ -1142,15 +1142,16 @@ function compositingFailureReasons(traceEvents, advancingNodeIds) {
  * frame, so an `Element.animate()` loop started in the window and a CSS `animation-play-state`
  * resume are both seen even though neither fires a start event; the initial scan covers
  * animations already running at install time. `play()` is patched too, as a cheap early mark.
- * Stopped by the returned function; `collectAdvancingNodeIds` reads the marks.
+ * The marks are written once when the watch stops, not per frame, so the watch adds no DOM
+ * writes to the transition it measures. Stopped by the returned function;
+ * `collectAdvancingNodeIds` reads the marks.
  */
 async function installAnimationWatch(page) {
   await page.evaluate(() => {
-    const seen = new WeakSet();
+    const marked = new Set();
     const mark = (target) => {
-      if (!(target instanceof Element) || seen.has(target)) return;
-      seen.add(target);
-      target.setAttribute("data-motion-seen-running", "");
+      if (!(target instanceof Element) || marked.has(target)) return;
+      marked.add(target);
     };
     const markRunning = () => {
       for (const animation of document.getAnimations()) {
@@ -1180,6 +1181,9 @@ async function installAnimationWatch(page) {
       document.removeEventListener("transitionstart", onStart, true);
       window.cancelAnimationFrame(frame);
       Animation.prototype.play = nativePlay;
+      // One DOM write per seen element, after the measured window: a per-frame attribute
+      // write on every target would add style work to the transition it is measuring.
+      for (const element of marked) element.setAttribute("data-motion-seen-running", "");
     };
   });
   return async () => {
@@ -1342,20 +1346,21 @@ async function selfTestAnimationWatch() {
   try {
     const fakePage = { evaluate: async (callback) => callback() };
     const stop = await installAnimationWatch(fakePage);
-    assert.equal(initial.marked, true, "a running Element.animate loop at install is seen");
     // A loop started by Element.animate() during the window.
     animations.push({ playState: "running", effect: { target: animated } });
     // A CSS animation resumed by animation-play-state.
     const resumed = { playState: "paused", effect: { target: resumedElement } };
     animations.push(resumed);
-    assert.equal(resumedElement.marked, false, "a paused CSS animation is not running yet");
     resumed.playState = "running";
     const frame = frames.shift();
     assert.equal(typeof frame, "function", "the watch scheduled a frame");
     frame();
+    assert.equal(animated.marked, false, "the watch writes no per-frame attribute");
+    assert.equal(resumedElement.marked, false, "the watch writes no per-frame attribute");
+    await stop();
+    assert.equal(initial.marked, true, "a running Element.animate loop at install is seen");
     assert.equal(animated.marked, true, "an Element.animate loop started in the window is seen");
     assert.equal(resumedElement.marked, true, "a CSS animation-play-state resume is seen");
-    await stop();
     assert.ok(cancelled.size > 0, "stopping cancels the frame loop");
   } finally {
     if (saved.window === undefined) delete globalThis.window; else globalThis.window = saved.window;
