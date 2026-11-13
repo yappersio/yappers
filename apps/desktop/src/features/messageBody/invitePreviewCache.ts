@@ -16,14 +16,18 @@ const UNREACHABLE_KEPT_MS = 4_000;
 const KEPT_ANSWERS = 64;
 
 export interface InvitePreviewCache {
-  /** The state of `link`; `fresh` skips the kept answer. A failed lookup is thrown. */
-  load(link: string, fresh?: boolean): Promise<ScopedJoinPreview>;
+  /**
+   * The state of `link`; `fresh` skips the kept answer. `userAsked` is true only for a preview
+   * the reader asked for ("Load preview" on a `needsClick` card), so the backend may dial it.
+   * A failed lookup is thrown.
+   */
+  load(link: string, fresh?: boolean, userAsked?: boolean): Promise<ScopedJoinPreview>;
   /** The answer kept for `link`, if it still counts. */
   peek(link: string): ScopedJoinPreview | null;
 }
 
 export interface InvitePreviewCacheDependencies {
-  preview(link: string): Promise<ScopedJoinPreview>;
+  preview(link: string, userAsked?: boolean): Promise<ScopedJoinPreview>;
   now(): number;
   /** False forever once this cache's owning session has ended. */
   current?(): boolean;
@@ -55,7 +59,7 @@ export function createInvitePreviewCache(
 
   return {
     peek,
-    load(link, fresh = false) {
+    load(link, fresh = false, userAsked = false) {
       if (dependencies.current?.() === false) return Promise.reject(new Error("Preview session ended"));
       if (!fresh) {
         const held = peek(link);
@@ -64,7 +68,7 @@ export function createInvitePreviewCache(
         if (shared !== undefined) return shared;
       }
       const looking = dependencies
-        .preview(link)
+        .preview(link, userAsked)
         .then((preview) => {
           if (dependencies.current?.() === false) throw new Error("Preview session ended");
           // A slower earlier request must not replace a later explicit refresh.

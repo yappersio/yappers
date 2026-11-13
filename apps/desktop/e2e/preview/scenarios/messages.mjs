@@ -24,6 +24,24 @@ const inboxMenu = [
 ];
 
 export const MESSAGES_SCENARIOS = [
+  {
+    id: "message-invite-load-preview",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="messages-invite"][data-tone="plain"]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "message-invite-loaded",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("A private one:")' },
+      { kind: "click-target", selector: '[data-scope="messages-invite"][data-tone="plain"] button' },
+      { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="open"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
   { id: "notifications-layout", world: "default", route: "/spaces", steps: [
     ...inboxOpen, ...inboxMenu,
     { kind: "hover-target", selector: "[data-inbox-item]" },

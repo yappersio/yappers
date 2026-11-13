@@ -46,6 +46,8 @@ export const messageBodyMessages = {
     join: "Join",
     open: "Open",
     retry: "Try again",
+    loadPreview: "Load preview",
+    loadHint: "Private link. Load its preview.",
     joinLabel: (name: string) => `Join ${name}`,
     openLabel: (name: string) => `Open ${name}`,
     member: "You're a member",

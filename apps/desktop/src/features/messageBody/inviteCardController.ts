@@ -37,6 +37,8 @@ export type InviteEffect =
 /** The effect of pressing `action` when a fresh look says `answer` (pure). */
 export function inviteEffect(action: InviteCardAction, answer: InviteAnswer): InviteEffect {
   if (answer === "failed") return { kind: "stay" };
+  // Load preview only asks the link for its details; the card then shows them and acts on none.
+  if (action === "load") return { kind: "stay" };
   if (answer.status === "alreadyMember" && answer.spaceId !== null) {
     return action === "retry" ? { kind: "stay" } : { kind: "openSpace", spaceId: answer.spaceId };
   }
@@ -100,7 +102,7 @@ export function createInviteCardController(
       const mine = watching;
       const ticket = ++request;
       store.setState({ busy: true });
-      const answer = await previews.load(link, true).then(
+      const answer = await previews.load(link, true, action === "load").then(
         (preview): InviteAnswer => preview,
         (): InviteAnswer => "failed",
       );
