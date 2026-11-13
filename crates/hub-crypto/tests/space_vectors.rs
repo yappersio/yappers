@@ -13,7 +13,7 @@ use hub_core::{
     },
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     channel_tombstone::ChannelMessageTombstone,
-    codec::encode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     content::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentFileName,
         ContentKind,
@@ -46,6 +46,11 @@ impl EntropySource for PatternEntropy {
 
 fn id(marker: u8) -> [u8; 32] {
     [marker; 32]
+}
+
+fn kind_from_u16(code: u16) -> RoomOperationKind {
+    let encoded = postcard::to_allocvec(&code).unwrap();
+    postcard::from_bytes(&encoded).unwrap()
 }
 
 fn room_scope() -> RoomScopeIdBody {
@@ -256,11 +261,48 @@ fn attachment() -> ChannelMessageAttachmentReference {
     }
 }
 
+fn message_body_values() -> [(&'static str, ChannelMessageBody); 4] {
+    [
+        (
+            "MESSAGE_BODY_PLAIN",
+            ChannelMessageBody {
+                payload: payload(Some("hello")),
+                reply_to: None,
+            },
+        ),
+        (
+            "MESSAGE_BODY_WITH_REGION",
+            ChannelMessageBody {
+                payload: with_region(payload(Some("hello"))),
+                reply_to: None,
+            },
+        ),
+        (
+            "MESSAGE_BODY_WITH_REPLY",
+            ChannelMessageBody {
+                payload: payload(Some("hello")),
+                reply_to: Some(reply()),
+            },
+        ),
+        (
+            "MESSAGE_BODY_WITH_REGION_AND_REPLY",
+            ChannelMessageBody {
+                payload: with_region(payload(Some("hello"))),
+                reply_to: Some(reply()),
+            },
+        ),
+    ]
+}
+
 fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(5)).unwrap();
     let mut out = Vec::new();
     let mut push = |name: &'static str, bytes: Vec<u8>| out.push((name, bytes));
 
+    push(
+        "SPACE_OP_SIGNER_PUBLIC_KEY",
+        device.signing_key().public_key().as_bytes().to_vec(),
+    );
     for (name, operation) in [
         (
             "SPACE_OP_GOVERNANCE_MIN",
@@ -287,6 +329,10 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             Box::leak(format!("{name}_SIGNATURE").into_boxed_str()),
             operation.device_signature.as_bytes().to_vec(),
         );
+        push(
+            Box::leak(format!("{name}_SIGNED").into_boxed_str()),
+            encode_canonical_body(&operation).unwrap(),
+        );
     }
 
     let parents = (1..=32)
@@ -307,6 +353,35 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "SPACE_OP_WRITER_LANE_MAX_PARENTS_SIGNATURE",
         operation.device_signature.as_bytes().to_vec(),
     );
+    push(
+        "SPACE_OP_WRITER_LANE_MAX_PARENTS_SIGNED",
+        encode_canonical_body(&operation).unwrap(),
+    );
+
+    for (name, code) in [
+        ("SPACE_OP_UNKNOWN_KIND_EVEN", 60_000_u16),
+        ("SPACE_OP_UNKNOWN_KIND_ODD", 60_001_u16),
+    ] {
+        let operation = space_operation(&device, kind_from_u16(code), Vec::new());
+        let unsigned = encode_canonical_body(&operation.unsigned).unwrap();
+        push(name, unsigned.clone());
+        push(
+            Box::leak(format!("{name}_ID").into_boxed_str()),
+            operation.unsigned.operation_id.as_bytes().to_vec(),
+        );
+        push(
+            Box::leak(format!("{name}_PREIMAGE").into_boxed_str()),
+            signature_preimage(SignatureDomain::RoomScopedOperation, &unsigned).unwrap(),
+        );
+        push(
+            Box::leak(format!("{name}_SIGNATURE").into_boxed_str()),
+            operation.device_signature.as_bytes().to_vec(),
+        );
+        push(
+            Box::leak(format!("{name}_SIGNED").into_boxed_str()),
+            encode_canonical_body(&operation).unwrap(),
+        );
+    }
 
     let body = message_body();
     push(
@@ -363,28 +438,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         encode_canonical_body(&tombstone).unwrap(),
     );
 
-    let plain = ChannelMessageBody {
-        payload: payload(Some("hello")),
-        reply_to: None,
-    };
-    let region = ChannelMessageBody {
-        payload: with_region(payload(Some("hello"))),
-        reply_to: None,
-    };
-    let reply_body = ChannelMessageBody {
-        payload: payload(Some("hello")),
-        reply_to: Some(reply()),
-    };
-    let both = ChannelMessageBody {
-        payload: with_region(payload(Some("hello"))),
-        reply_to: Some(reply()),
-    };
-    for (name, value) in [
-        ("MESSAGE_BODY_PLAIN", &plain),
-        ("MESSAGE_BODY_WITH_REGION", &region),
-        ("MESSAGE_BODY_WITH_REPLY", &reply_body),
-        ("MESSAGE_BODY_WITH_REGION_AND_REPLY", &both),
-    ] {
+    for (name, value) in message_body_values() {
         push(name, value.encode().unwrap());
     }
     let mut one_attachment = payload(None);
@@ -422,11 +476,25 @@ fn space_vectors_match_the_checked_in_file() {
     for (name, bytes) in actual {
         assert_eq!(expected.get(name).expect(name), &bytes, "{name}");
     }
-    // The four body shapes decode to what they encode, and the reply boundary is exact.
-    for (name, bytes) in parse_vectors(GOLDEN) {
-        if name.starts_with("MESSAGE_BODY_") {
-            assert!(ChannelMessageBody::decode(&bytes).is_ok(), "{name}");
-        }
+    // The four body shapes decode back to the exact value, and the reply boundary is exact.
+    for (name, value) in message_body_values() {
+        let bytes = expected.get(name).unwrap();
+        assert_eq!(ChannelMessageBody::decode(bytes).unwrap(), value, "{name}");
+    }
+    for (name, code) in [
+        ("SPACE_OP_UNKNOWN_KIND_EVEN", 60_000_u16),
+        ("SPACE_OP_UNKNOWN_KIND_ODD", 60_001_u16),
+    ] {
+        let signed_name = format!("{name}_SIGNED");
+        let operation = decode_canonical_body::<SignedRoomScopedOperation>(
+            expected.get(signed_name.as_str()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            operation.unsigned.id_body.operation_kind,
+            kind_from_u16(code)
+        );
+        assert_eq!(operation.unknown_part().unwrap(), None);
     }
     let mut reply = parse_vectors(GOLDEN)["MESSAGE_BODY_WITH_REPLY"].clone();
     reply.push(0);
