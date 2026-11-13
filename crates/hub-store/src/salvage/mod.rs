@@ -4,6 +4,7 @@
 //! refuses it, and counts every seed table row by row. [`seeds`] is the frozen seed list;
 //! [`report`] is what the recovery screen shows. Nothing in the old folder is written.
 
+pub mod account;
 pub mod decoder;
 pub mod keys;
 pub mod reader;

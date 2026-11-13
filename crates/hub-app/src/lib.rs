@@ -24,6 +24,8 @@ pub use account_state_import::{
 };
 mod account_checkpoint;
 mod account_core_recovery;
+mod salvage;
+pub use salvage::{SalvageAccountBody, SalvageAccountError, build_account_body};
 mod account_friendship;
 mod action_limits;
 pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};

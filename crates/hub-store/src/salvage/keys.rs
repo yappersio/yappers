@@ -194,6 +194,42 @@ impl SalvageKeys {
 }
 
 #[cfg(test)]
+mod account_tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use crate::{Store, schema};
+
+    use super::super::account::read_account_rows;
+
+    #[test]
+    fn the_fallback_body_keeps_the_signed_blocks_and_their_owner() {
+        let directory = tempdir().unwrap();
+        let source = directory.path().join("old");
+        fs::create_dir_all(&source).unwrap();
+        let store = Store::open(Some(&source)).unwrap();
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut blocks = write.open_table(schema::ACCOUNT_BLOCKS).unwrap();
+            let mut key = [0_u8; 64];
+            key[..32].copy_from_slice(&[4; 32]);
+            key[32..].copy_from_slice(&[5; 32]);
+            blocks
+                .insert(key.as_slice(), [6_u8; 32].as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        drop(store);
+
+        let rows = read_account_rows(&source.join("hub.redb")).expect("rows");
+        assert_eq!(rows.owner.as_bytes(), &[4; 32]);
+        assert_eq!(rows.blocks.len(), 1);
+        assert_eq!(rows.blocks[0].account_id.as_bytes(), &[5; 32]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 
