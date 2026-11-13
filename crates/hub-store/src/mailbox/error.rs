@@ -16,6 +16,9 @@ pub enum MailboxPool {
     Metadata,
     /// Missing-key/evidence quarantine, at most 64 MiB and 1,024 entries.
     Quarantine,
+    /// One peer's share of the receive metadata (MC-2): that peer's copies wait at the store,
+    /// every other peer's are received.
+    PeerShare,
     /// Bounded coalesced receipt obligations.
     Receipts,
     /// Authenticated peer ticket state.

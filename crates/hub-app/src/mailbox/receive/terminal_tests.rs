@@ -89,7 +89,7 @@ fn outbox_conflict_is_durable_integrity_custody() {
 }
 
 #[tokio::test]
-async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_download() {
+async fn unaccepted_contact_two_copies_are_rejected_and_their_confirmed_acks_freed() {
     let f = Fixture::new();
     install(&f);
     f.remove_peer_acceptance();
@@ -133,13 +133,15 @@ async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_do
             .mailbox()
             .acknowledge_entries(account, source, &plan.acknowledgements)
             .unwrap();
-        assert!(
+        // MC-2: a confirmed REJECTED ACK frees its row, so only a store relisting a copy it
+        // already dropped (a store fault) would bring it back for another rejection.
+        assert_eq!(
             app.store()
                 .mailbox()
                 .plan_receive(account, source, &[id])
                 .unwrap()
-                .missing
-                .is_empty()
+                .missing,
+            vec![id]
         );
     }
     assert!(
