@@ -607,6 +607,40 @@ fn t14_a_dispute_of_an_earlier_link_leaves_the_space_without_owner() {
     }
     assert_eq!(evaluator.owner(), Some(THIRD));
     assert!(evaluator.state().ownership_dispute().is_empty());
+
+    // The same history, with the later offer naming the other sibling.
+    let mut inputs = story.inputs();
+    let second_offer = inputs
+        .iter()
+        .find_map(|input| {
+            let operation = &input.operation;
+            (operation.unsigned.operation_id == second)
+                .then(|| {
+                    hub_core::room_scoped_governance::decode_governance_record_body(
+                        operation.unsigned.id_body.operation_body.as_slice(),
+                    )
+                    .ok()?
+                    .decode_action()
+                    .ok()
+                })
+                .flatten()
+                .and_then(|action| match action {
+                    Action::OwnershipAccepted(accepted) => Some(accepted.offer_operation_id),
+                    _ => None,
+                })
+        })
+        .expect("the second acceptance names its offer");
+    inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == second_offer)
+        .expect("the second offer")
+        .header
+        .authority = BoundedVec::new(vec![rival]).unwrap();
+    let evaluator = assert_order_independent_with(&story, inputs, 6341);
+    for acceptance in [first, rival, second] {
+        effective(&evaluator, acceptance);
+    }
+    assert_eq!(evaluator.owner(), Some(THIRD));
 }
 
 /// R1: a former heir's lower-id fork of its old acceptance, signed after a
@@ -645,39 +679,43 @@ fn r1_an_ex_owners_lower_id_fork_after_a_later_handover_changes_nothing() {
         let second = story.hand_over(2, 4, THIRD, third, vec![first]);
         let fork = story.accept_offer(3, offer, vec![offer]);
         assert_ne!(fork, first, "a different acceptance");
-        let mut inputs = story.inputs();
-        let second_offer = inputs
-            .iter()
-            .find_map(|input| {
-                let operation = &input.operation;
-                (operation.unsigned.operation_id == second)
-                    .then(|| {
-                        hub_core::room_scoped_governance::decode_governance_record_body(
-                            operation.unsigned.id_body.operation_body.as_slice(),
-                        )
-                        .ok()?
-                        .decode_action()
-                        .ok()
-                    })
-                    .flatten()
-                    .and_then(|action| match action {
-                        Action::OwnershipAccepted(accepted) => Some(accepted.offer_operation_id),
-                        _ => None,
-                    })
-            })
-            .expect("the second acceptance names its offer");
-        inputs
-            .iter_mut()
-            .find(|input| input.operation.unsigned.operation_id == second_offer)
-            .expect("the second offer")
-            .header
-            .authority = BoundedVec::new(vec![first]).unwrap();
-        let evaluator = assert_order_independent_with(&story, inputs, 6350);
-        effective(&evaluator, second);
-        assert_eq!(evaluator.owner(), Some(THIRD));
-        assert_ne!(evaluator.owner(), Some(MEMBER));
-        assert!(evaluator.state().ownership_dispute().is_empty());
-        assert!(verdict(&evaluator, fork).is_effective());
+        for named in [first, fork] {
+            let mut inputs = story.inputs();
+            let second_offer = inputs
+                .iter()
+                .find_map(|input| {
+                    let operation = &input.operation;
+                    (operation.unsigned.operation_id == second)
+                        .then(|| {
+                            hub_core::room_scoped_governance::decode_governance_record_body(
+                                operation.unsigned.id_body.operation_body.as_slice(),
+                            )
+                            .ok()?
+                            .decode_action()
+                            .ok()
+                        })
+                        .flatten()
+                        .and_then(|action| match action {
+                            Action::OwnershipAccepted(accepted) => {
+                                Some(accepted.offer_operation_id)
+                            }
+                            _ => None,
+                        })
+                })
+                .expect("the second acceptance names its offer");
+            inputs
+                .iter_mut()
+                .find(|input| input.operation.unsigned.operation_id == second_offer)
+                .expect("the second offer")
+                .header
+                .authority = BoundedVec::new(vec![named]).unwrap();
+            let evaluator = assert_order_independent_with(&story, inputs, 6350);
+            effective(&evaluator, second);
+            assert_eq!(evaluator.owner(), Some(THIRD));
+            assert_ne!(evaluator.owner(), Some(MEMBER));
+            assert!(evaluator.state().ownership_dispute().is_empty());
+            assert!(verdict(&evaluator, fork).is_effective());
+        }
     }
 }
 
