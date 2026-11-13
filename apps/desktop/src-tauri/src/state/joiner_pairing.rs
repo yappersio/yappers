@@ -1,4 +1,3 @@
-use hub_core::sync::LockExt;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -334,14 +333,20 @@ impl DesktopState {
                 return Err(DesktopStateError::PairingStart);
             }
             self.require_uninitialized_account()?;
-            let mut pairing = self.joiner_pairing.lock_unpoisoned();
+            let mut pairing = self
+                .joiner_pairing
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
             let JoinerPairingState::Active(active) = &mut *pairing else {
                 return Ok(false);
             };
             if active.stage != ActivePairingStage::Waiting {
                 return Err(DesktopStateError::PairingInProgress);
             }
-            let mut slot = self.joiner_pairing_task.lock_unpoisoned();
+            let mut slot = self
+                .joiner_pairing_task
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
             if let Some(JoinerPairingTaskSlot::Pending(receiver)) = &mut *slot {
                 let task = receiver
                     .try_recv()
@@ -467,7 +472,10 @@ impl DesktopState {
         self.reap_pairing_task().await?;
         let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut pairing = self.joiner_pairing.lock_unpoisoned();
+        let mut pairing = self
+            .joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         *pairing = JoinerPairingState::Starting(StartingPairing {
             attempt_id,
             kind: StartingKind::Fresh,
@@ -501,7 +509,10 @@ impl DesktopState {
         self.reap_pairing_task().await?;
         let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut pairing = self.joiner_pairing.lock_unpoisoned();
+        let mut pairing = self
+            .joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         let (stage, reason) = match &*pairing {
             JoinerPairingState::Recovery {
                 session_id,
@@ -709,7 +720,10 @@ impl DesktopState {
     ) -> Result<JoinerPairingAction, DesktopStateError> {
         let _operation = self.operations.write().await;
         let (stale, done) = {
-            let mut pairing = self.joiner_pairing.lock_unpoisoned();
+            let mut pairing = self
+                .joiner_pairing
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
             let JoinerPairingState::Starting(starting) = &*pairing else {
                 return Err(DesktopStateError::StateUnavailable);
             };
@@ -804,8 +818,14 @@ impl DesktopState {
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let (task_tx, task_rx) = oneshot::channel();
         {
-            let mut pairing = self.joiner_pairing.lock_unpoisoned();
-            let mut task_slot = self.joiner_pairing_task.lock_unpoisoned();
+            let mut pairing = self
+                .joiner_pairing
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let mut task_slot = self
+                .joiner_pairing_task
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::PairingStart);
             }
@@ -909,11 +929,18 @@ impl DesktopState {
     pub(super) fn joiner_pairing_snapshot(
         &self,
     ) -> Result<Option<JoinerPairingSnapshot>, DesktopStateError> {
-        Ok(self.joiner_pairing.lock_unpoisoned().snapshot())
+        self.joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)
+            .map(|pairing| pairing.snapshot())
     }
 
     pub(super) fn require_joiner_pairing_inactive(&self) -> Result<(), DesktopStateError> {
-        match *self.joiner_pairing.lock_unpoisoned() {
+        match *self
+            .joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+        {
             JoinerPairingState::Idle | JoinerPairingState::Failed { .. } => Ok(()),
             JoinerPairingState::Starting(_) | JoinerPairingState::Active(_) => {
                 Err(DesktopStateError::PairingInProgress)
@@ -934,7 +961,11 @@ impl DesktopState {
     }
 
     fn require_fresh_pairing_allowed(&self) -> Result<(), DesktopStateError> {
-        match *self.joiner_pairing.lock_unpoisoned() {
+        match *self
+            .joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+        {
             JoinerPairingState::Idle | JoinerPairingState::Failed { .. } => Ok(()),
             JoinerPairingState::Starting(_) | JoinerPairingState::Active(_) => {
                 Err(DesktopStateError::PairingInProgress)
@@ -946,7 +977,10 @@ impl DesktopState {
     }
 
     async fn reap_pairing_task(&self) -> Result<(), DesktopStateError> {
-        let mut slot = self.joiner_pairing_task.lock_unpoisoned();
+        let mut slot = self
+            .joiner_pairing_task
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         match slot.take() {
             Some(JoinerPairingTaskSlot::Pending(mut receiver)) => match receiver.try_recv() {
                 Ok(task) if task.is_finished() => Ok(()),

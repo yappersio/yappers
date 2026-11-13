@@ -3,13 +3,15 @@
 use super::settings_file::write_settings_file;
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 pub use hub_app::mailbox::configuration::catalog;
-use hub_core::sync::LockExt;
 use hub_net::{
     EndpointMode, RelayChoice,
     mailbox_probe::{ProbeError, ProbeRequest, probe_mailbox},
 };
 use serde::Serialize;
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::{PoisonError, atomic::Ordering},
+    time::Duration,
+};
 #[cfg(test)]
 #[path = "mailbox_settings/catalog/tests.rs"]
 pub(crate) mod catalog_tests;
@@ -273,8 +275,16 @@ impl DesktopState {
                 }
                 return Err(DesktopStateError::MailboxSettingsUnavailable);
             }
-            *self.mailbox_settings.choice.lock_unpoisoned() = setting;
-            *self.mailbox_settings.trusted.lock_unpoisoned() = trusted;
+            *self
+                .mailbox_settings
+                .choice
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = setting;
+            *self
+                .mailbox_settings
+                .trusted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = trusted;
             self.app
                 .configure_mailbox_providers(load.catalog, providers)
                 .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;

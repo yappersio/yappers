@@ -1,4 +1,3 @@
-use hub_core::sync::LockExt;
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
@@ -249,7 +248,10 @@ impl DesktopState {
             MessageHistoryError::InvalidCursor => DesktopStateError::InvalidArchiveSequence,
             _ => DesktopStateError::MessageHistory,
         })?;
-        let transfers = self.dm_attachment_transfers.lock_unpoisoned();
+        let transfers = self
+            .dm_attachment_transfers
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         Ok(ConversationPageResponse::new(
             self.revision(),
             page,
@@ -304,7 +306,10 @@ impl DesktopState {
         let around = around
             .map_err(|_| DesktopStateError::MessageHistory)?
             .ok_or(DesktopStateError::MessageHistory)?;
-        let transfers = self.dm_attachment_transfers.lock_unpoisoned();
+        let transfers = self
+            .dm_attachment_transfers
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         Ok(ConversationAroundResponse::new(
             self.revision(),
             around,

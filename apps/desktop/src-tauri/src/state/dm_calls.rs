@@ -47,11 +47,10 @@
 //! [`DesktopState::subscribe_dm_call_ended`]. `dm_call_commands.rs` turns
 //! them into the desktop's DM call events.
 
-use hub_core::sync::LockExt;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -330,7 +329,7 @@ impl CallLog {
         let notice = ended_dto(record);
         let entry = notice.entry.clone();
         {
-            let mut entries = self.entries.lock_unpoisoned();
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
             if entries.iter().any(|old| old.call_id == entry.call_id) {
                 return;
             }
@@ -350,7 +349,8 @@ impl CallLog {
     /// The calls with `peer_account_id`, oldest first.
     fn with_peer(&self, peer_account_id: &str) -> Vec<DmCallLogEntry> {
         self.entries
-            .lock_unpoisoned()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|entry| entry.peer_account_id == peer_account_id)
             .cloned()
@@ -1071,11 +1071,7 @@ impl DesktopState {
     async fn selected_dm_devices(&self) -> VoiceDeviceSelection {
         #[cfg(test)]
         {
-            let gate = self
-                .dm_calls
-                .device_selection_gate
-                .lock_unpoisoned()
-                .clone();
+            let gate = self.dm_calls.device_selection_gate.lock().unwrap().clone();
             if let Some(gate) = gate {
                 gate.enter().await;
             }

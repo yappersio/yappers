@@ -35,10 +35,9 @@
 //! `relay-status-changed` event (`relay_commands.rs`) follows every change.
 //! `test_relay` probes one URL from a throwaway endpoint.
 
-use hub_core::sync::LockExt;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, atomic::Ordering},
+    sync::{Mutex, PoisonError, atomic::Ordering},
     time::Duration,
 };
 
@@ -161,13 +160,19 @@ impl DesktopRelaySettings {
     /// Has every later probe answer, but of the relays in `silent`.
     #[cfg(test)]
     pub(super) fn stub_probes(&self, silent: &[&str]) {
-        *self.stubbed_silent.lock_unpoisoned() =
+        *self
+            .stubbed_silent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
             Some(silent.iter().map(|url| (*url).to_owned()).collect());
     }
 
     #[cfg(test)]
     fn stubbed_probe(&self, url: &str) -> Option<RelayTestResponse> {
-        let silent = self.stubbed_silent.lock_unpoisoned();
+        let silent = self
+            .stubbed_silent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         silent.as_ref().map(|silent| {
             if silent.iter().any(|entry| entry == url) {
                 RelayTestResponse::failed("unreachable")
@@ -178,14 +183,17 @@ impl DesktopRelaySettings {
     }
 
     pub(super) fn choice(&self) -> RelayChoice {
-        self.choice.lock_unpoisoned().clone()
+        self.choice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Persists `choice` and makes it current.
     fn save(&self, choice: RelayChoice) -> Result<(), DesktopStateError> {
         write_settings_file(&self.path, &RelaySetting::of(&choice))
             .map_err(|_| DesktopStateError::RelaySettingsUnavailable)?;
-        *self.choice.lock_unpoisoned() = choice;
+        *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
         Ok(())
     }
 

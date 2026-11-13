@@ -10,10 +10,9 @@
 //! (the app password's open root, or the platform key store), only for an account with a
 //! trusted buddy, and only when the account evidence or those settings changed since the last
 //! backup -- or a day passed. A locked root leaves the status "waiting for unlock".
-use hub_core::sync::LockExt;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -159,7 +158,8 @@ impl DesktopState {
         let due = self
             .backup_production
             .last
-            .lock_unpoisoned()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_none_or(|last| {
                 last.evidence_revision != evidence_revision
@@ -187,7 +187,11 @@ impl DesktopState {
         if produced.is_err() {
             return false;
         }
-        *self.backup_production.last.lock_unpoisoned() = Some(Produced {
+        *self
+            .backup_production
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Produced {
             evidence_revision,
             preferences,
             at: Instant::now(),

@@ -2,7 +2,6 @@
 use crate::push_commands::{NativePushAdapter, NativePushProvider};
 use hub_app::push_registration::{PushAttemptError, PushFuture, PushUnsupported};
 use hub_core::push::PushWakeClass;
-use hub_core::sync::LockExt;
 use serde::Deserialize;
 use std::{
     sync::{Arc, Mutex, OnceLock},
@@ -171,7 +170,9 @@ pub extern "system" fn Java_io_yappers_app_MainActivity_nativeAcceptColdCall(
     if token.len() != 36 || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return;
     }
-    *PENDING_ACCEPT.lock_unpoisoned() = Some(token);
+    *PENDING_ACCEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
     if let Some(app) = APP.get() {
         try_pending_accept(app);
     }
@@ -185,7 +186,11 @@ pub(crate) fn try_pending_accept(app: &AppHandle) {
     if !state.app_lock_status().is_ok_and(|status| !status.locked()) {
         return;
     }
-    let Some(token) = PENDING_ACCEPT.lock_unpoisoned().take() else {
+    let Some(token) = PENDING_ACCEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    else {
         return;
     };
     let Some(native) = NATIVE.get().cloned() else {

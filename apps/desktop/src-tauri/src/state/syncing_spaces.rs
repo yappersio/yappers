@@ -15,13 +15,12 @@ use super::encode_id;
 use super::scoped_spaces::parse_scoped_room_id;
 use super::settings_file::{read_settings_file, write_settings_file};
 use hub_app::ScopedSyncingState;
-use hub_core::sync::LockExt;
 use hub_core::{ids::RoomId, limits::ROOM_NAME_BYTES};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
 };
 
 /// The most Spaces the file and a backup's `space-names` document hold.
@@ -135,7 +134,7 @@ impl DesktopSyncingSpaces {
         arrived: impl IntoIterator<Item = RoomId>,
         now_ms: u64,
     ) -> Vec<SyncingSpaceFacts> {
-        let mut rooms = self.rooms.lock_unpoisoned();
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let mut changed = false;
         for room in arrived {
             changed |= rooms.remove(&room).is_some();
@@ -165,7 +164,7 @@ impl DesktopSyncingSpaces {
     pub(super) fn restore_names(&self, names: BTreeMap<String, String>) -> bool {
         let given = names.len();
         let names = parse_rooms(names, |name| valid_name(name));
-        let mut rooms = self.rooms.lock_unpoisoned();
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         for (room, name) in &names {
             if rooms.len() >= MAX_SPACES && !rooms.contains_key(room) {
                 break;
@@ -183,7 +182,7 @@ impl DesktopSyncingSpaces {
         &self,
         listed: impl IntoIterator<Item = (RoomId, String)>,
     ) -> BTreeMap<String, String> {
-        let rooms = self.rooms.lock_unpoisoned();
+        let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names: BTreeMap<RoomId, String> = rooms
             .iter()
             .filter_map(|(room, entry)| entry.name.clone().map(|name| (*room, name)))
@@ -198,7 +197,7 @@ impl DesktopSyncingSpaces {
 
     /// `room` was removed by hand: its entry goes.
     pub(super) fn forget(&self, room: RoomId) {
-        let mut rooms = self.rooms.lock_unpoisoned();
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if rooms.remove(&room).is_some() {
             self.save(&rooms);
         }

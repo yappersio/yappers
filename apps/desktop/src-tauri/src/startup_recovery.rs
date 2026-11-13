@@ -15,12 +15,11 @@
 //! The open runs on the blocking pool, never on the event loop's thread: opening the store reads
 //! and may repair the database, which can take long on a slow disk.
 
-use hub_core::sync::LockExt;
 use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
 };
 
 use serde::Serialize;
@@ -99,12 +98,16 @@ impl DesktopStartup {
 
     /// The open failure, or a managed vault proven unreadable by an authenticated unlock.
     pub(crate) fn failure(&self) -> Option<DesktopStartupFailure> {
-        self.vault_failure().or(*self.failure.lock_unpoisoned())
+        self.vault_failure()
+            .or(*self.failure.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The device-vault failure found after the state was managed, if any (T2).
     pub(crate) fn vault_failure(&self) -> Option<DesktopStartupFailure> {
-        *self.vault_failure.lock_unpoisoned()
+        *self
+            .vault_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn record_unlock_failure(&self, error: &crate::state::DesktopStateError) {
@@ -119,7 +122,7 @@ impl DesktopStartup {
     }
 
     pub(crate) fn set_failure(&self, failure: Option<DesktopStartupFailure>) {
-        *self.failure.lock_unpoisoned() = failure;
+        *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
     }
 
     /// T2: checks a managed state's device vault, with its own deadline (see
@@ -129,7 +132,10 @@ impl DesktopStartup {
         state: &DesktopState,
     ) -> Option<DesktopStartupFailure> {
         let failure = state.device_vault_check().await;
-        *self.vault_failure.lock_unpoisoned() = failure;
+        *self
+            .vault_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = failure;
         failure
     }
 
@@ -148,10 +154,18 @@ impl DesktopStartup {
 
     /// Opens the desktop state on the blocking pool; a failure is logged and recorded.
     pub(crate) async fn open(&self) -> Result<DesktopState, DesktopStartupFailure> {
-        let data_dir = self.data_dir.lock_unpoisoned().clone();
+        let data_dir = self
+            .data_dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let resource_dir = self.resource_dir.clone();
         #[cfg(test)]
-        let open_gate = self.open_gate.lock_unpoisoned().take();
+        let open_gate = self
+            .open_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let opened = tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             if let Some(gate) = open_gate {
@@ -243,7 +257,11 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
     if !fresh_start_allowed(managed, startup.failure()) {
         return Err(StartupCommandError::new("startup_fresh_start_unavailable"));
     }
-    let data_dir = startup.data_dir.lock_unpoisoned().clone();
+    let data_dir = startup
+        .data_dir
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let moved = tauri::async_runtime::spawn_blocking(move || {
         let data_dir = match data_dir {
             Some(data_dir) => data_dir,

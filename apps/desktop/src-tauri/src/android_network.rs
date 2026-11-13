@@ -2,7 +2,6 @@
 //! L2): the webview may be paused, and iroh's own Android monitor sees nothing. One worker
 //! tells each burst of callbacks to the endpoints once (`crate::state::network_change`).
 
-use hub_core::sync::LockExt;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use tauri::{
@@ -25,7 +24,7 @@ pub(crate) fn install(app: &AppHandle) {
 }
 
 fn burst() -> MutexGuard<'static, NetworkChangeBurst> {
-    BURST.lock_unpoisoned()
+    BURST.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn tell_bursts() {

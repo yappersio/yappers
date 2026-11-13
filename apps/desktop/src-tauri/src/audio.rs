@@ -1,5 +1,3 @@
-#[cfg(any(target_os = "android", test))]
-use hub_core::sync::LockExt;
 use std::sync::Arc;
 
 use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush, MeterReading, VoiceTuning};
@@ -48,7 +46,8 @@ fn android_idle(
     }
     let mut sessions = ANDROID_IDLE_SESSIONS
         .get_or_init(Default::default)
-        .lock_unpoisoned();
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     sessions.retain(|_, value| {
         value
             .media
@@ -86,7 +85,10 @@ fn android_idle(
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn end_android_idle(session: u64) {
     if let Some(sessions) = ANDROID_IDLE_SESSIONS.get() {
-        sessions.lock_unpoisoned().remove(&session);
+        sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&session);
     }
 }
 
@@ -117,7 +119,11 @@ struct HubDesktopAudioBridge {
 impl Drop for HubDesktopAudioBridge {
     fn drop(&mut self) {
         if self.media.is_stopped() {
-            let key = self.idle.lock_unpoisoned().session;
+            let key = self
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .session;
             crate::android_audio::ended(key);
         }
     }
@@ -127,7 +133,10 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
     fn platform_fault(&self) -> Option<AudioStreamFault> {
         #[cfg(target_os = "android")]
         {
-            let mut idle = self.idle.lock_unpoisoned();
+            let mut idle = self
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let elapsed = idle.started.elapsed();
             let reset = self.gate.idle_reset();
             let counter = self.media.voice_activity_counter();

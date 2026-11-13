@@ -17,7 +17,6 @@
 //! loud frames, the longest gap between loud frames), and when bursts began
 //! (sent) and were heard (played onsets), for the latency.
 
-use hub_core::sync::LockExt;
 use std::{
     io::Write,
     path::PathBuf,
@@ -364,7 +363,12 @@ fn write_line(
         return;
     };
     text.push('\n');
-    if let Some(file) = shared.stats.lock_unpoisoned().as_mut() {
+    if let Some(file) = shared
+        .stats
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
         let _ = file.write_all(text.as_bytes());
     }
 }

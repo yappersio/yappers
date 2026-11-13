@@ -10,10 +10,9 @@
 //!
 //! macOS captures natively (`native.rs`), so its webview never captures.
 
-use hub_core::sync::LockExt;
 use std::{
     sync::{
-        Mutex,
+        Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -37,13 +36,19 @@ impl CaptureGate {
     /// since `now` through.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn arm(&self, now: Instant) {
-        *self.armed_until.lock_unpoisoned() = Some(now + ARM_WINDOW);
+        *self
+            .armed_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(now + ARM_WINDOW);
     }
 
     /// The page's `getDisplayMedia` settled: no capture is expected.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn disarm(&self) {
-        *self.armed_until.lock_unpoisoned() = None;
+        *self
+            .armed_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Whether a capture that starts at `now` is one the host asked for. The
@@ -51,7 +56,8 @@ impl CaptureGate {
     #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn take(&self, now: Instant) -> bool {
         self.armed_until
-            .lock_unpoisoned()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .take()
             .is_some_and(|until| now <= until)
     }

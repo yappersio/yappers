@@ -7,11 +7,10 @@ use super::{
     DesktopState, DesktopStateError,
     settings_file::{read_settings_file, write_settings_file},
 };
-use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
 };
 
 const FILE: &str = "link-previews.json";
@@ -45,7 +44,7 @@ impl DesktopLinkPreviews {
     }
 
     fn choice(&self) -> Option<bool> {
-        *self.choice.lock_unpoisoned()
+        *self.choice.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn save(&self, enabled: bool) -> Result<(), DesktopStateError> {
@@ -56,7 +55,7 @@ impl DesktopLinkPreviews {
             },
         )
         .map_err(|_| DesktopStateError::LinkPreviewsUnavailable)?;
-        *self.choice.lock_unpoisoned() = Some(enabled);
+        *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = Some(enabled);
         Ok(())
     }
 }

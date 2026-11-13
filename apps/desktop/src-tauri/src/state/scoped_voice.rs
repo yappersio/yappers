@@ -64,10 +64,9 @@
 //! end -- moves [`DesktopState::subscribe_voice_changes`], which the desktop
 //! turns into its `scoped-voice-changed` event (`scoped_voice_commands.rs`).
 
-use hub_core::sync::LockExt;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -275,11 +274,11 @@ impl DesktopVoice {
 
     #[cfg(any(test, feature = "swarm-hooks"))]
     fn set_backend(&self, backend: Arc<dyn VoiceAudioBackend>) {
-        *self.backend.lock_unpoisoned() = backend;
+        *self.backend.lock().unwrap_or_else(PoisonError::into_inner) = backend;
     }
 
     fn backend(&self) -> Arc<dyn VoiceAudioBackend> {
-        Arc::clone(&self.backend.lock_unpoisoned())
+        Arc::clone(&self.backend.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn changed(&self) {

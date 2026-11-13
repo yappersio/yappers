@@ -23,10 +23,9 @@
 //! registry's round trips (R-DESK-2): it takes the short-code client under
 //! that lock and publishes or resolves after releasing it.
 
-use hub_core::sync::LockExt;
 use std::{
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -188,7 +187,10 @@ async fn previewed_or_resolved<T: Clone>(
     now: Instant,
     resolve: impl Future<Output = Result<(AccountId, T), DesktopStateError>>,
 ) -> Result<T, DesktopStateError> {
-    let previewed = previews.lock_unpoisoned().reuse(code, expected, now);
+    let previewed = previews
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .reuse(code, expected, now);
     if let Some(resolved) = previewed {
         return Ok(resolved);
     }
@@ -534,12 +536,10 @@ impl DesktopState {
                 request_work_bits,
             } => {
                 let account = friend_invite_account(&invite)?;
-                self.friend_code_previews.lock_unpoisoned().remember(
-                    &code,
-                    account,
-                    (invite, request_work_bits),
-                    Instant::now(),
-                );
+                self.friend_code_previews
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remember(&code, account, (invite, request_work_bits), Instant::now());
                 ResolvedShortCodeResponse::Friend {
                     account_id: encode_id(account.as_bytes()),
                     display_name,

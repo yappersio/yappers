@@ -1,4 +1,3 @@
-use hub_core::sync::LockExt;
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
@@ -273,7 +272,12 @@ impl DesktopState {
             friend_invite_preparation_error(&error)
         })?
         else {
-            let cleared = self.friend_invite.lock_unpoisoned().take().is_some();
+            let cleared = self
+                .friend_invite
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+                .take()
+                .is_some();
             if cleared {
                 let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
                 return self
@@ -283,7 +287,10 @@ impl DesktopState {
             return Ok(None);
         };
         let encoded = report.friend_invite.encode();
-        let mut cached = self.friend_invite.lock_unpoisoned();
+        let mut cached = self
+            .friend_invite
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         if !allow_network_start && cached.as_ref() == Some(&encoded) {
             return Ok(None);
         }
@@ -493,7 +500,10 @@ impl DesktopState {
     }
 
     pub(super) fn ready_account(&self) -> Result<StartupAccount, DesktopStateError> {
-        let account = *self.account.lock_unpoisoned();
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         if matches!(account, StartupAccount::Ready(_)) {
             Ok(account)
         } else {

@@ -41,7 +41,6 @@
 //! - The picker's observer lives while its pick is open: the picker holds
 //!   observers weakly.
 
-use hub_core::sync::LockExt;
 use std::{
     ptr::NonNull,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -73,7 +72,7 @@ mod encoder;
 mod stream;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock_unpoisoned()
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The native capture on this Mac: macOS 14 and later, whose system picker

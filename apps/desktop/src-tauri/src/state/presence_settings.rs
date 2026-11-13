@@ -33,10 +33,9 @@
 //! and `scoped_channel_typers` who types there now, for a view shown after
 //! the channel's last event.
 
-use hub_core::sync::LockExt;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, atomic::Ordering},
+    sync::{Mutex, PoisonError, atomic::Ordering},
 };
 
 use hub_app::{ScopedMemberPresence, ScopedPeerLink, ScopedTypingChange};
@@ -162,7 +161,7 @@ impl DesktopPresenceSettings {
     }
 
     fn stored(&self) -> StoredPresenceSettings {
-        *self.stored.lock_unpoisoned()
+        *self.stored.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn current(&self) -> PresenceSettings {
@@ -179,7 +178,7 @@ impl DesktopPresenceSettings {
     /// time. A write that fails still turns off, for this run, whatever
     /// `settings` turn off -- failing closed -- and changes nothing else.
     fn save(&self, settings: PresenceSettings, now_ms: u64) -> Result<(), DesktopStateError> {
-        let mut stored = self.stored.lock_unpoisoned();
+        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let next = StoredPresenceSettings::of(settings, stored.hidden_since_ms, now_ms);
         if let Err(error) = write_settings_file(&self.path, &next) {
             eprintln!("Hub desktop presence settings were not saved: {error}");

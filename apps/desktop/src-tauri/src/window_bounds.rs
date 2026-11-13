@@ -10,7 +10,6 @@
 //! sets its own position, so there only the sizes apply. `tauri.conf.json` keeps the floor as the
 //! window's static minimum, which stands wherever no monitor is known.
 
-use hub_core::sync::LockExt;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -224,7 +223,10 @@ fn fit_to_screen(window: &WebviewWindow, center: bool) {
     let _ = window.set_min_size(Some(min));
     let normal = normal_state(window);
     if let Some(state) = window.try_state::<WindowBounds>() {
-        let mut followed = state.followed.lock_unpoisoned();
+        let mut followed = state
+            .followed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         followed.min_for = Some(screen);
         followed.fitted_for = normal.then_some(screen);
     }
@@ -278,7 +280,10 @@ fn follow_screen(window: &WebviewWindow) {
     let normal =
         !window.is_maximized().unwrap_or(false) && !window.is_fullscreen().unwrap_or(false);
     let (set_min, fit) = {
-        let mut followed = state.followed.lock_unpoisoned();
+        let mut followed = state
+            .followed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let set_min = followed.min_for != Some(screen);
         let fit = normal && followed.fitted_for != Some(screen);
         if set_min {

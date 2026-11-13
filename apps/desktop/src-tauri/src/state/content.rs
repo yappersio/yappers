@@ -1,5 +1,3 @@
-#[cfg(test)]
-use hub_core::sync::LockExt;
 use std::sync::atomic::Ordering;
 
 use hub_app::{
@@ -357,7 +355,7 @@ impl DesktopState {
     async fn enter_content_custody_gate(&self) {
         #[cfg(test)]
         {
-            let gate = self.content_custody_gate.lock_unpoisoned().clone();
+            let gate = self.content_custody_gate.lock().unwrap().clone();
             if let Some(gate) = gate {
                 gate.enter().await;
             }

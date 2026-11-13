@@ -3,13 +3,12 @@ use super::{
     DesktopState, DesktopStateError,
     settings_file::{read_settings_file, write_settings_file},
 };
-use hub_core::sync::LockExt;
 use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -70,7 +69,10 @@ impl DesktopConnectionPrivacy {
     }
 
     fn choice(&self) -> ConnectionPrivacy {
-        self.choice.lock_unpoisoned().unwrap_or_default()
+        self.choice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_default()
     }
 
     pub(super) fn mode(&self) -> EndpointMode {
@@ -90,7 +92,7 @@ impl DesktopConnectionPrivacy {
             },
         )
         .map_err(|_| DesktopStateError::ConnectionPrivacyUnavailable)?;
-        let mut current = self.choice.lock_unpoisoned();
+        let mut current = self.choice.lock().unwrap_or_else(PoisonError::into_inner);
         *current = Some(choice);
         self.read_failed.store(false, Ordering::Release);
         Ok(())
@@ -110,7 +112,10 @@ pub struct ConnectionPrivacyResponse {
 impl DesktopState {
     pub fn connection_privacy_get(&self) -> ConnectionPrivacyResponse {
         let setting = &self.connection_privacy;
-        let choice = setting.choice.lock_unpoisoned();
+        let choice = setting
+            .choice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let read_failed = setting.read_failed.load(Ordering::Acquire);
         ConnectionPrivacyResponse {
             connection_privacy: choice.unwrap_or_default(),

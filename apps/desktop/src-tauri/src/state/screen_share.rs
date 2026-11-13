@@ -54,12 +54,11 @@
 //! On macOS the system picker, if one is open, closes as cancelled and the
 //! native capture stops before hub-app hears of the lock.
 
-use hub_core::sync::LockExt;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -338,7 +337,7 @@ pub(super) struct DesktopScreenShare {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock_unpoisoned()
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl DesktopScreenShare {

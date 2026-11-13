@@ -1,6 +1,5 @@
 use hub_app::{DeviceManagementError, LocalRootImportError, LocalRootUnlockError};
 use hub_core::ids::DeviceId;
-use hub_core::sync::LockExt;
 use hub_crypto::{CryptoError, RootVaultSession};
 use hub_store::{StoreError, VaultAccessError};
 use serde::Serialize;
@@ -213,7 +212,10 @@ impl DesktopState {
                 .devices()
                 .commit_revoke(root, prepared)
                 .map_err(map_commit_error)?;
-            *self.friend_invite.lock_unpoisoned() = None;
+            *self
+                .friend_invite
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)? = None;
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
             (report, mutation_revision)
         };
@@ -362,7 +364,12 @@ impl DesktopState {
         targets: &[(DeviceId, u32)],
     ) -> Vec<hub_core::ids::AccountId> {
         #[cfg(test)]
-        if let Some(resync) = self.removal_resync_override.lock_unpoisoned().clone() {
+        if let Some(resync) = self
+            .removal_resync_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
             return resync;
         }
         hub_app::run_store_work(|| self.app.friends_to_resync_before_removal(local, targets))
@@ -444,7 +451,10 @@ impl DesktopState {
         if reports.is_empty() {
             return Err(failure.map_or(DesktopStateError::DeviceRevoke, map_prepare_error));
         }
-        *self.friend_invite.lock_unpoisoned() = None;
+        *self
+            .friend_invite
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)? = None;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok((reports.len(), failure.is_some(), revision))
     }

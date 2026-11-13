@@ -1,5 +1,4 @@
 use hub_app::{ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate};
-use hub_core::sync::LockExt;
 use hub_core::{
     bounded::BoundedString,
     domain::{ProfileBannerKey, ProfileSmallAvatar},
@@ -82,7 +81,10 @@ impl DesktopState {
             .revision
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
             + 1;
-        let account = *self.account.lock_unpoisoned();
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         self.build_snapshot(account, revision)
     }
 
