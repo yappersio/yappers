@@ -13,8 +13,10 @@
 //!   locator secrets, never the root.
 //! - **Install.** A friend's hint is answered with the base `retrieve_backup_for_restore`; the
 //!   first verified copy waits [`INSTALL_GRACE`] for newer ones, then the base
-//!   `adopt_account_backup` installs the newest and the search closes. Its preferences wait for
-//!   the embedder ([`HubApp::restore_backup_preferences`]) until it finishes that adoption.
+//!   `adopt_account_backup` installs the newest. Its preferences wait for the embedder
+//!   ([`HubApp::restore_backup_preferences`]) until it finishes that adoption. RS-2: the search
+//!   stays open for its window after an install, and a later copy of a higher verified version
+//!   is adopted too (adoption merges), so the first answer never hides a newer copy.
 //! - **Skip.** "Continue without backup" only lets the person go on and drops the words' root:
 //!   the search keeps looking, since the person may add a trusted friend again later. A copy
 //!   found after that waits for the person ([`RestoreBackupSearchStatus::ConfirmInstall`],
@@ -295,10 +297,23 @@ impl HubApp {
             return Some(status);
         }
         let now_ms = unix_now_ms_saturating();
+        // RS-2: a search that installed a copy stays open, but no longer holds the person.
+        let adopted = self
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| {
+                self.store()
+                    .own_account_backup_versions()
+                    .state(identity.account_id())
+                    .is_ok_and(|state| state.adopted_floor.is_some())
+            });
         open_window(self, now_ms).map(|window| {
             journal_status(self, window.skipped).unwrap_or(RestoreBackupSearchStatus::Searching {
                 until_ms: window.until_ms,
-                foreground: !window.skipped
+                foreground: !adopted
+                    && !window.skipped
                     && !window.started_empty
                     && now_ms < window.opened_ms.saturating_add(FOREGROUND_MS),
             })
@@ -419,7 +434,9 @@ impl HubApp {
             .preferences
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = adoption.preferences;
-        self.close_restore_backup_search(RestoreBackupSearchStatus::Installed {
+        // RS-2: the search stays open for its window; a higher version found later installs too.
+        self.account_restore.clear_credentials();
+        self.set_search_status(Some(RestoreBackupSearchStatus::Installed {
             version: adoption.version.counter,
             contacts: adoption.contacts,
             contacts_waiting: adoption.contacts_waiting,
@@ -428,7 +445,7 @@ impl HubApp {
             records_left: adoption
                 .account_records_left
                 .saturating_add(adoption.lanes_left),
-        });
+        }));
     }
 
     /// Publishes the restore locator once more, if a search is open: the person just asked a
@@ -515,11 +532,11 @@ impl HubApp {
             && open_window(self, unix_now_ms_saturating()).is_some()
     }
 
-    /// #58/#59/#179: whether this restored device still holds its own backups back: its search
-    /// is open, or it entered before its restore reached Ready (a local handoff, or "Start
-    /// empty") and has adopted no copy yet, when the search has not opened. Its still empty
-    /// account is never sealed for the buddies, and no own copy raises the floor a friend's
-    /// richer copy is measured against. Once it adopted a copy, its backups build on that one.
+    /// #58/#59/#179: whether this restored device still holds its own backups back: it adopted
+    /// no copy yet, and its search is open or it entered before its restore reached Ready (a
+    /// local handoff, or "Start empty"). Its still empty account is never sealed for the
+    /// buddies, and no own copy raises the floor a friend's richer copy is measured against.
+    /// Once it adopted a copy, its backups build on that one.
     pub(crate) fn restore_holds_backups(&self, identity: LocalIdentity) -> bool {
         let account = identity.account_id();
         let restore_unfinished = || {
@@ -537,8 +554,8 @@ impl HubApp {
                 .is_ok_and(|state| state.adopted_floor.is_none())
         };
         identity.kind() == hub_store::LocalIdentityKind::Restored
-            && (open_window(self, unix_now_ms_saturating()).is_some()
-                || (restore_unfinished() && nothing_adopted()))
+            && nothing_adopted()
+            && (open_window(self, unix_now_ms_saturating()).is_some() || restore_unfinished())
     }
 }
 
@@ -768,6 +785,19 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
             let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
                 return Ok(None);
             };
+            // RS-2: after an install the search goes on; only a higher version adds anything.
+            if worker
+                .store()
+                .own_account_backup_versions()
+                .state(identity.account_id())
+                .is_ok_and(|state| {
+                    state
+                        .adopted_floor
+                        .is_some_and(|adopted| adopted >= pending.backup_version)
+                })
+            {
+                return Ok(None);
+            }
             worker
                 .adopt_account_backup(Some(&session), pending.blob())
                 .map(Some)
@@ -1050,6 +1080,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let mut retrieves = JoinSet::new();
     let mut grace = None;
     let mut found_from = None;
+    let mut installed = false;
     // #59: the account id is the identity. Every accepted friend is asked directly over its
     // known devices, at the start, on a poke and when the friends change (a re-friend), at
     // most every FRIEND_ASK_EVERY each; the locator above stays for friends this device does
@@ -1095,9 +1126,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             () = tokio::time::sleep_until(deadline) => {
                 if let Some(app) = app.upgrade() {
                     tracing::info!("restore: the backup search ended at its deadline");
-                    app.close_restore_backup_search(RestoreBackupSearchStatus::Ended {
-                        installed: false,
-                    });
+                    app.close_restore_backup_search(RestoreBackupSearchStatus::Ended { installed });
                 }
                 break;
             }
@@ -1166,7 +1195,12 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     continue;
                 }
                 match or_cancel(&cancel, install(&app, search.identity)).await {
-                    None | Some(Ok(true)) => break,
+                    None => break,
+                    // RS-2: keep looking for a higher version until the window ends.
+                    Some(Ok(true)) => {
+                        installed = true;
+                        found_from = None;
+                    }
                     Some(Ok(false)) => {}
                     Some(Err(())) => {
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));

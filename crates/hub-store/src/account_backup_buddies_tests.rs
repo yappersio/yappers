@@ -318,4 +318,15 @@ fn only_a_copy_that_builds_on_the_held_one_or_a_fresh_start_replaces_it() {
         ..Default::default()
     };
     assert!(fresh.may_replace(held));
+    // RS-2: the whole version counts. A copy built on another device's equal counter never
+    // saw the held copy; one built on a later device of the same counter did.
+    let other_device = |byte| AccountBackupExt {
+        based_on: Some(AccountBackupVersion {
+            counter: 5,
+            author_device_id: DeviceId::from_bytes([byte; 32]),
+        }),
+        ..Default::default()
+    };
+    assert!(!other_device(0).may_replace(held));
+    assert!(other_device(2).may_replace(held));
 }
