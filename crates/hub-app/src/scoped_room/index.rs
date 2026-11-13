@@ -9838,8 +9838,9 @@ const UNREAD_BADGE_SCAN_ROWS: usize = 1_024;
 
 /// The position a `RoomScopedIndexTable::Timeline` key names: its `created_at_ms` and operation
 /// id, after the leading topic.
-/// T4/P2: the change counter's key, one row per channel in `IndexMeta`.
-const CHANNEL_CHANGE_TAG: u8 = 0x77;
+/// T4/P2: the change counter's key, one row per channel in `IndexMeta`. 0x77 is the moderation
+/// deletion cursor and 0x78/0x79 the activity rows, so the counter takes 0x7a.
+const CHANNEL_CHANGE_TAG: u8 = 0x7a;
 
 fn channel_change_key(room_id: RoomId, channel_id: RoomChannelId) -> Vec<u8> {
     let mut key = room_id.as_bytes().to_vec();
