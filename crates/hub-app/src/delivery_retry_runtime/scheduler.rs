@@ -31,9 +31,6 @@ const MAX_MAILBOX_DELIVERIES_PER_FLUSH: usize = 16;
 /// per delivery: meanwhile its deliveries go to its mailbox.
 const PEER_DIRECT_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(10);
 const PEER_DIRECT_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-/// How many failed dials in a row keep the first wait, so a peer that just came online is
-/// reached within about a minute.
-const PEER_DIRECT_RETRY_FLAT_ATTEMPTS: u32 = 6;
 const MAX_PENDING_EXPLICIT_DELIVERIES: usize = 64;
 /// Report A: how many delivered fan-outs of one route may still finish (their grace, their
 /// mailbox copy) while the route takes its next deliveries. A route with this many waits for
@@ -340,7 +337,9 @@ fn observe_peer_flush(
             PEER_DIRECT_RETRY_FIRST,
             PEER_DIRECT_RETRY_CAP,
             failures
-                .saturating_sub(PEER_DIRECT_RETRY_FLAT_ATTEMPTS - 1)
+                .saturating_sub(
+                    crate::delivery_retry::unreachable_devices::DIRECT_RETRY_FLAT_ATTEMPTS - 1,
+                )
                 .max(1),
         );
         peer_backoff.insert(

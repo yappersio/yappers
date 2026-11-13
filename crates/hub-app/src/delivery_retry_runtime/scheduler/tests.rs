@@ -7,8 +7,8 @@ use super::super::{
 };
 use super::{
     MAX_CANDIDATES_PER_CLASS_QUANTUM, PEER_DIRECT_RETRY_CAP, PEER_DIRECT_RETRY_FIRST,
-    PEER_DIRECT_RETRY_FLAT_ATTEMPTS, PeerDirectBackoffs, PeerOwnerQueue, merge_report,
-    observe_peer_flush, publish_snapshot, run_cancellable_peer_work, skips_direct,
+    PeerDirectBackoffs, PeerOwnerQueue, merge_report, observe_peer_flush, publish_snapshot,
+    run_cancellable_peer_work, skips_direct,
 };
 
 #[test]
@@ -708,7 +708,7 @@ async fn the_first_six_failed_dials_keep_the_first_direct_wait() {
         direct_unreachable: 1,
         ..DeliveryRetryRuntimeReport::default()
     };
-    for _ in 1..=PEER_DIRECT_RETRY_FLAT_ATTEMPTS {
+    for _ in 1..=crate::delivery_retry::unreachable_devices::DIRECT_RETRY_FLAT_ATTEMPTS {
         observe_peer_flush(&mut backoffs, key, false, &unreachable);
         let wait = backoffs[&key].retry_at - tokio::time::Instant::now();
         assert!(
