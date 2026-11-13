@@ -54,34 +54,31 @@ fn top_of(story: &Story<'_>, record: RoomOperationId) -> RoomDevicePastTop {
     }
 }
 
-/// A removed owner device (device 1) signs, after its sibling fixed its
-/// past, an ownership offer resting only on what it held before: it has no
-/// effect in any arrival order, and the Space stays the owner's.
+/// ADR 0063 test T15: a removed owner device (device 1) signs, after its
+/// sibling fixed its past, an ownership offer; MEMBER accepts. A title
+/// record is its account's, root-signed (admission refuses one without a
+/// valid signature), so no fix takes it, nor the device's record below it
+/// on its chain: the offer and that record stand in any arrival order, and
+/// the ex-owner cannot take the Space back by "removing" the device that
+/// offered it. Its record after the offer, which no title record vouches
+/// for, has no effect.
 #[test]
-fn a_removed_owner_devices_offer_after_the_fix_has_no_effect() {
+fn a_removed_owner_devices_title_record_and_its_chain_below_stand() {
     let cast = sibling_cast();
     let mut story = Story::new(&cast, 71, member_bits());
     let (member, third) = join_both(&mut story);
     let fix = fix_past(&mut story, 0, 1, Vec::new(), vec![member, third]);
-    let transfer = story.offer(1, MEMBER, member, vec![member, third]);
-    // C1: a later fix -- another sibling that held the transfer -- keeps nothing the first
-    // fix did not.
-    let top = top_of(&story, transfer);
-    let later = fix_past(&mut story, 5, 1, vec![top], vec![fix, transfer]);
+    let below = story.appoint(1, THIRD, third, vec![member, third]);
+    let offer = story.offer(1, MEMBER, member, vec![below]);
+    let after = story.appoint(1, MEMBER, member, vec![offer]);
+    let accepted = story.accept_offer(2, offer, vec![offer]);
     let evaluator = assert_order_independent(&story, 71);
     assert_eq!(verdict(&evaluator, fix), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, later), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&evaluator, transfer),
-        no_effect(ScopedRejectReason::DeviceRevoked)
-    );
-    assert_eq!(evaluator.owner(), Some(OWNER));
-    let state = fold(&story);
-    assert_eq!(
-        state.ineffective_reason(transfer),
-        Some(&ScopedRejectReason::DeviceRevoked)
-    );
-    assert_eq!(state.owner_account_id(), Some(OWNER));
+    for kept in [below, offer, accepted] {
+        assert_eq!(verdict(&evaluator, kept), GovernanceVerdict::Effective);
+    }
+    assert!(!verdict(&evaluator, after).is_effective());
+    assert_eq!(evaluator.owner(), Some(MEMBER));
 }
 
 /// A removed member device (device 3) keeps the kick it signed before the

@@ -3104,6 +3104,12 @@ impl<'a> Ctx<'a> {
         let record = self.record(node);
         let body = record.body();
         let cut = no_effect(ScopedRejectReason::DeviceRevoked);
+        // ADR 0063 F7: a title record is its account's, root-signed
+        // (admission refuses one without a valid signature), and it vouches
+        // for its device chain below it: no removal takes either.
+        if self.under_title_record(node) {
+            return None;
+        }
         if matches!(record.action, Action::DevicePastFixed(_)) {
             let author = SubjectId::DevicePast(
                 body.author_account_id,
@@ -3153,6 +3159,31 @@ impl<'a> Ctx<'a> {
                 })
             });
         (!kept).then_some(cut)
+    }
+
+    /// Whether `node` is a title record (ADR 0063 F7), or lies on its device
+    /// chain below one in its own scope.
+    fn under_title_record(&self, node: NodeId) -> bool {
+        let is_title = |candidate: NodeId| {
+            matches!(
+                self.record(candidate).action,
+                Action::OwnershipOffered(_) | Action::OwnershipAccepted(_)
+            )
+        };
+        if is_title(node) {
+            return true;
+        }
+        let body = self.record(node).body();
+        self.subject(OWNER).iter().any(|title| {
+            let title_body = self.record(*title).body();
+            is_title(*title)
+                && title_body.scope == body.scope
+                && title_body.author_account_id == body.author_account_id
+                && title_body.author_device_id == body.author_device_id
+                && title_body.author_device_generation == body.author_device_generation
+                && title_body.author_seq > body.author_seq
+                && self.on_chain_below(self.record(*title).id(), node)
+        })
     }
 
     /// Whether `node` lies on the device chain below the record `top`,

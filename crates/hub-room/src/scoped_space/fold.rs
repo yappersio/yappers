@@ -3327,9 +3327,12 @@ fn device_past(
     operation: &SignedRoomScopedOperation,
 ) -> Option<ScopedAuthorization> {
     let body = &operation.unsigned.id_body;
+    // ADR 0063 F7: a title record is its account's, which no removal takes.
     if matches!(
         decode_room_scoped_control_action(operation),
-        Ok(DecodedRoomScopedControlAction::DevicePastFixed(_))
+        Ok(DecodedRoomScopedControlAction::DevicePastFixed(_)
+            | DecodedRoomScopedControlAction::OwnershipOffered(_)
+            | DecodedRoomScopedControlAction::OwnershipAccepted(_))
     ) {
         return None;
     }

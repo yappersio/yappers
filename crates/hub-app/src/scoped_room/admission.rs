@@ -883,6 +883,7 @@ fn signed_before_removal(
 fn removed_device_refusal(
     state: &GovernanceState,
     batch_tops: &BTreeSet<RoomOperationId>,
+    batch_titles: &BTreeMap<(AccountId, DeviceId, u32), u64>,
     authority: &AcceptedRoomAccountAuthority,
     operation: &SignedRoomScopedOperation,
 ) -> Result<Option<ScopedAdmissionRejectReason>, ScopedRoomError> {
@@ -894,6 +895,17 @@ fn removed_device_refusal(
         return Ok(None);
     }
     let (account, device, generation) = signer_of(operation);
+    // ADR 0063 F7: a root-signed title record vouches for its device chain
+    // at and below it in the Space scope -- stored, or in this batch -- so
+    // no removal refuses any of it.
+    let title_top = state
+        .title_top(account, device, generation)
+        .max(batch_titles.get(&(account, device, generation)).copied());
+    if body.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
+        && title_top.is_some_and(|top| body.author_seq <= top)
+    {
+        return Ok(None);
+    }
     if !signed_before_removal(authority, operation) {
         return Ok(Some(
             ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
@@ -932,6 +944,24 @@ fn device_past_fixes<'a>(
 }
 
 /// The chain tops the fixes among `operations` name (ADR 0062 H5).
+/// ADR 0063 F7: the highest Space-scope title record of each device chain
+/// among `operations`, by (account, device, generation).
+fn title_tops<'a>(
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
+) -> BTreeMap<(AccountId, DeviceId, u32), u64> {
+    let mut tops = BTreeMap::new();
+    for operation in operations {
+        if hub_core::room_scoped_control::SpaceTitleRecordSigned::of_operation(operation).is_none()
+        {
+            continue;
+        }
+        let body = &operation.unsigned.id_body;
+        let top = tops.entry(signer_of(operation)).or_insert(0);
+        *top = body.author_seq.max(*top);
+    }
+    tops
+}
+
 fn fix_tops<'a>(
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
 ) -> BTreeSet<RoomOperationId> {
@@ -967,7 +997,9 @@ impl ScopedRoomUseCases {
         let mut refused = Vec::new();
         for operation in std::mem::take(waiting) {
             let reason = match authorities.get(&operation.unsigned.id_body.author_account_id) {
-                Some(authority) => removed_device_refusal(&state, &none, authority, &operation)?,
+                Some(authority) => {
+                    removed_device_refusal(&state, &none, &BTreeMap::new(), authority, &operation)?
+                }
                 None => None,
             };
             match reason {
@@ -1532,6 +1564,7 @@ impl ScopedRoomUseCases {
                     hub_room::verify_scoped_support_signature(&record, &operation, authority)
                         .and_then(|verified| {
                             hub_room::verify_device_past_fix_provenance(&operation, authority)?;
+                            hub_room::verify_space_title_record_provenance(&operation)?;
                             Ok(verified.into_owned_token())
                         });
                 match verified {
@@ -1596,12 +1629,17 @@ impl ScopedRoomUseCases {
         // ADR 0062: a removed device's operations, judged once every candidate's signature is
         // checked, so the verified fixes of the batch count (H5).
         let batch_tops = fix_tops(signature_passed.values());
+        let batch_titles = title_tops(signature_passed.values());
         let mut removed = Vec::new();
         for (operation_id, operation) in &signature_passed {
             let authority = &resolved_authorities[&operation.unsigned.id_body.author_account_id];
-            if let Some(reason) =
-                removed_device_refusal(&removal_state, &batch_tops, authority, operation)?
-            {
+            if let Some(reason) = removed_device_refusal(
+                &removal_state,
+                &batch_tops,
+                &batch_titles,
+                authority,
+                operation,
+            )? {
                 removed.push((*operation_id, reason));
             }
         }
@@ -2675,8 +2713,14 @@ impl ScopedRoomUseCases {
                 },
             };
             let state = governance::state(&self.app, room_id)?;
-            if removed_device_refusal(&state, &BTreeSet::new(), &authority, &entry.operation)?
-                .is_some()
+            if removed_device_refusal(
+                &state,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &authority,
+                &entry.operation,
+            )?
+            .is_some()
             {
                 continue;
             }
