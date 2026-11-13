@@ -65,7 +65,7 @@ impl ReceiveWork for Work {
             stores_connected: 2,
             items: self.items.load(Ordering::SeqCst),
             bodies: 1,
-            acknowledged: 1,
+            acknowledged: 0,
             bounded_stop: self.full.load(Ordering::SeqCst),
             retry_after_ms: match self.retry_after_ms.swap(0, Ordering::SeqCst) {
                 0 => None,
@@ -341,6 +341,7 @@ struct ScriptedWork {
     calls: AtomicUsize,
     full_pages: usize,
     items_per_full: u16,
+    acknowledged_per_full: u16,
 }
 
 impl ReceiveWork for ScriptedWork {
@@ -357,6 +358,7 @@ impl ReceiveWork for ScriptedWork {
             stores_selected: 2,
             stores_connected: 2,
             items: if full { self.items_per_full } else { 0 },
+            acknowledged: if full { self.acknowledged_per_full } else { 0 },
             bounded_stop: full,
             ..Default::default()
         })
@@ -369,6 +371,7 @@ async fn a_full_page_that_made_progress_drains_a_backlog_until_it_is_empty() {
         calls: AtomicUsize::new(0),
         full_pages: 20,
         items_per_full: 64,
+        acknowledged_per_full: 64,
     });
     let mut runtime = MailboxPollRuntime::spawn_work(
         Arc::clone(&work),
@@ -396,6 +399,7 @@ async fn full_pages_that_made_no_progress_stop_after_eight_turns() {
         calls: AtomicUsize::new(0),
         full_pages: 100,
         items_per_full: 0,
+        acknowledged_per_full: 0,
     });
     let mut runtime = MailboxPollRuntime::spawn_work(
         Arc::clone(&work),
@@ -407,5 +411,33 @@ async fn full_pages_that_made_no_progress_stop_after_eight_turns() {
     runtime.wait_startup().await.unwrap();
     settle().await;
     assert_eq!(work.calls.load(Ordering::SeqCst), 8);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_pages_that_acknowledge_nothing_stop_after_max_turns() {
+    let work = Arc::new(ScriptedWork {
+        calls: AtomicUsize::new(0),
+        full_pages: 20,
+        items_per_full: 64,
+        acknowledged_per_full: 0,
+    });
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Desktop,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_millis(50)).await;
+        settle().await;
+    }
+    assert_eq!(
+        work.calls.load(Ordering::SeqCst),
+        8,
+        "copies that are examined but not acknowledged are not progress"
+    );
     runtime.shutdown().await.unwrap();
 }

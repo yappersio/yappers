@@ -96,7 +96,9 @@ pub(super) async fn run<W: ReceiveWork>(
                 }
                 let foreground = config.schedule == MailboxFetchSchedule::Desktop || work.foreground();
                 let full = foreground && outcome.as_ref().is_ok_and(|report| report.bounded_stop);
-                let progressed = outcome.as_ref().is_ok_and(|report| report.items > 0);
+                let progressed = outcome
+                    .as_ref()
+                    .is_ok_and(|report| report.acknowledged > 0);
                 let retry = if foreground {
                     match &outcome {
                         Ok(report) => report.network_retry_after_ms,
