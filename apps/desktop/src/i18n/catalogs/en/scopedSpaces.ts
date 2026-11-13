@@ -628,6 +628,12 @@ export const scopedSpacesMessages = {
   joinRequestsLoading: "Loading requests…",
   joinRequestsErrorTitle: "Requests unavailable",
   joinRequestsEmpty: "No pending requests.",
+  joinRequestsRefused: (count: number, when: string | null): string => {
+    const base = count === 1
+      ? "1 request was turned away because the list was full."
+      : `${count} requests were turned away because the list was full.`;
+    return when === null ? base : `${base} Last one ${when}.`;
+  },
   joinRequestUnnamed: "Someone",
   approveRequest: "Approve",
   denyRequest: "Deny",

@@ -82,6 +82,8 @@ const readyJoinRequests: ScopedQueryEntry = {
   spaceId: SPACE_ID,
   status: "ready",
   requests: [],
+  refusedCount: 0,
+  lastRefusedAtMs: null,
   requestGeneration: 1,
   errorCode: null,
 };

@@ -56,6 +56,28 @@ export const SPACES_ADMIN_SCENARIOS = [
     ],
   },
   {
+    id: "identity-join-requests-refused",
+    world: "default",
+    route: tokyo,
+    params: { joinRefused: "3", joinRefusedAt: "1784893700000" },
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-join-requests-refused-mobile",
+    world: "default",
+    route: tokyo,
+    params: { joinRefused: "3", joinRefusedAt: "1784893700000" },
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 700 },
+      { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
     id: "identity-member-card",
     world: "default",
     route: tokyo,

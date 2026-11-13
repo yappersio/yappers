@@ -63,14 +63,27 @@ export function ScopedJoinRequestsList({ spaceId, entry }: { spaceId: string; en
     );
   }
   if (phase === "empty") return <HubEmptyState description={text.joinRequestsEmpty} />;
-  return (
-    <ul data-scope="space-join-requests" data-part="list"
-      className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-list"
+  const refused = data !== null && data.refusedCount > 0 ? (
+    <p data-scope="space-join-requests" data-part="refused" role="status"
+      className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-refused"
     >
-      {requests.map((request) => (
-        <ScopedJoinRequestRow key={request.requesterAccountId} spaceId={spaceId} request={request} localeTag={localeTag} />
-      ))}
-    </ul>
+      {text.joinRequestsRefused(
+        data.refusedCount,
+        data.lastRefusedAtMs === null ? null : formatDateTime(data.lastRefusedAtMs, localeTag),
+      )}
+    </p>
+  ) : null;
+  return (
+    <>
+      {refused}
+      <ul data-scope="space-join-requests" data-part="list"
+        className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-list"
+      >
+        {requests.map((request) => (
+          <ScopedJoinRequestRow key={request.requesterAccountId} spaceId={spaceId} request={request} localeTag={localeTag} />
+        ))}
+      </ul>
+    </>
   );
 }
 

@@ -777,10 +777,14 @@ export function spaceHandlers(context) {
     },
     scoped_pending_join_requests(args) {
       const space = context.memberSpace(args.spaceId);
+      // A capture may seed the refusals a full list caused (`?joinRefused=&joinRefusedAt=`).
+      const search = new URLSearchParams(window.location.search);
+      const refused = Number.parseInt(search.get("joinRefused") ?? "", 10);
+      const lastRefused = Number.parseInt(search.get("joinRefusedAt") ?? "", 10);
       return {
         requests: space.joinRequests.map((request) => ({ ...request })),
-        refusedCount: 0,
-        lastRefusedAtMs: null,
+        refusedCount: Number.isSafeInteger(refused) && refused > 0 ? refused : 0,
+        lastRefusedAtMs: Number.isSafeInteger(lastRefused) && lastRefused > 0 ? lastRefused : null,
       };
     },
     scoped_approve_join_request(args) {

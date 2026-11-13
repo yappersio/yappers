@@ -344,11 +344,15 @@ export async function fetchScopedJoinRequests(
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
   const requests = current?.kind === "joinRequests" ? current.requests : [];
+  const refusedCount = current?.kind === "joinRequests" ? current.refusedCount : 0;
+  const lastRefusedAtMs = current?.kind === "joinRequests" ? current.lastRefusedAtMs : null;
   store.getState().replace(key, {
     kind: "joinRequests",
     spaceId,
     status: requests.length > 0 ? "refreshing" : "loading",
     requests,
+    refusedCount,
+    lastRefusedAtMs,
     requestGeneration: generation,
     errorCode: null,
   });
@@ -360,6 +364,8 @@ export async function fetchScopedJoinRequests(
       spaceId,
       status: "ready",
       requests: response.requests,
+      refusedCount: response.refusedCount,
+      lastRefusedAtMs: response.lastRefusedAtMs,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -370,6 +376,8 @@ export async function fetchScopedJoinRequests(
       spaceId,
       status: "error",
       requests,
+      refusedCount,
+      lastRefusedAtMs,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });

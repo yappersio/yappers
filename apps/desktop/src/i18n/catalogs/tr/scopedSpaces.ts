@@ -601,6 +601,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinRequestsLoading: "İstekler yükleniyor…",
   joinRequestsErrorTitle: "İstekler yüklenemedi",
   joinRequestsEmpty: "Bekleyen istek yok.",
+  joinRequestsRefused: (count: number, when: string | null): string => {
+    const base = count === 1
+      ? "1 istek liste dolu olduğu için geri çevrildi."
+      : `${count} istek liste dolu olduğu için geri çevrildi.`;
+    return when === null ? base : `${base} Son istek ${when}.`;
+  },
   joinRequestUnnamed: "Biri",
   approveRequest: "Onayla",
   denyRequest: "Reddet",

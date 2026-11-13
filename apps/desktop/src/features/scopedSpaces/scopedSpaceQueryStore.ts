@@ -84,6 +84,9 @@ export interface ScopedJoinRequestsEntry extends ScopedEntryBase {
   kind: "joinRequests";
   spaceId: string;
   requests: ScopedJoinRequestSummary[];
+  /** US-08: requests this device refused because the list was full, and when it last did. */
+  refusedCount: number;
+  lastRefusedAtMs: number | null;
 }
 
 export interface ScopedSpaceModerationEntry extends ScopedEntryBase {

@@ -472,6 +472,8 @@ it("broken storage deduplicates repeated contact and join snapshots in memory", 
         status: "ready",
         requestGeneration: i,
         errorCode: null,
+        refusedCount: 0,
+        lastRefusedAtMs: null,
         requests: [
           {
             requesterAccountId: BOB,
