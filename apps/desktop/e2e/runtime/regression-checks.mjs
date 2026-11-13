@@ -1,7 +1,7 @@
 // One JSON record per regression check, written under the ignored target directory.
 // The runner sets REGRESSION_SUMMARY to the file for this area; a direct run uses a
 // timestamped file. Records are appended as they happen so a crash keeps the evidence.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,12 +57,4 @@ export function createCheckLog(area) {
       return { file, checks };
     },
   };
-}
-
-export async function readSummary(file) {
-  try {
-    return JSON.parse(await readFile(file, "utf8"));
-  } catch {
-    return null;
-  }
 }

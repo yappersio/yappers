@@ -2,7 +2,7 @@
 // this run under the ignored target/regression-runtime/<run>/ directory.
 // Each smoke writes its own area file with {issue, step, observed, detail}.
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,6 +63,16 @@ for (const [area, file] of selected) {
   for (const check of areaChecks) {
     checks.push(check);
     if (check.observed === "fail") failures.push(check);
+  }
+  let aborted = true;
+  try {
+    await access(`${summaryFile}.abort`);
+  } catch {
+    aborted = false;
+  }
+  if (aborted) {
+    console.error(`A client took the owner's foreground during ${area}; stopping all runs.`);
+    break;
   }
 }
 const summary = {
