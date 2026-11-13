@@ -223,9 +223,7 @@ const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
 const MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES;
 
 /// One channel object to admit: an immutable commitment plus the exact
-/// ciphertext bytes it commits to. Mirrors
-/// `hub_room::RoomScopedWriterIndexSnapshot`'s own shape (a hub-core
-/// canonical body paired with the plain bytes it binds).
+/// ciphertext bytes it commits to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionObject {
     pub commitment: ChannelObjectCommitment,

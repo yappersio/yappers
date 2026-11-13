@@ -4,7 +4,7 @@
 //!
 //! A floor is a position of the chain, the operation there and that
 //! operation's previous one, which lies below the floor. It comes from a join
-//! window, a widened window, a purge or a prune, and moves down as that
+//! window or a widened window, and moves down as that
 //! previous operation is admitted, in the same commit: the hash link verifies
 //! it. Floors are local: nothing here travels, and no verdict reads one. A
 //! chain without a row is held from position 1, which is every chain a store
