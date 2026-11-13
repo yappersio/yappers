@@ -374,7 +374,7 @@ fn every_open_error_maps_to_a_startup_failure() {
         ),
         (
             DesktopOpenError::Store(StoreError::DataDirLocked(PathBuf::from("data"))),
-            DesktopStartupFailure::StoreIo,
+            DesktopStartupFailure::StoreBusy,
         ),
         (
             DesktopOpenError::Store(StoreError::Storage(redb::StorageError::Io(io()))),
@@ -385,6 +385,18 @@ fn every_open_error_maps_to_a_startup_failure() {
                 redb::StorageError::Io(io()),
             ))),
             DesktopStartupFailure::StoreIo,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::Storage(
+                redb::StorageError::Io(std::io::Error::from(std::io::ErrorKind::ResourceBusy)),
+            ))),
+            DesktopStartupFailure::StoreBusy,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::Storage(
+                redb::StorageError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            ))),
+            DesktopStartupFailure::StoreDiskFull,
         ),
         (
             DesktopOpenError::Store(StoreError::Corrupt("fixture")),
@@ -453,6 +465,33 @@ fn every_open_error_maps_to_a_startup_failure() {
             "{error}"
         );
     }
+}
+
+/// STA-02/STA-13: a store file held by another program and a full disk are their own startup
+/// codes, and neither offers Start fresh: the data is good and Retry is the way forward.
+#[cfg(windows)]
+#[test]
+fn a_held_store_file_and_a_full_disk_are_retry_only_codes() {
+    let failure = |code: i32| {
+        DesktopStartupFailure::from_open_error(&DesktopOpenError::Store(StoreError::DatabaseOpen {
+            path: PathBuf::from("hub.redb"),
+            source: redb::DatabaseError::Storage(redb::StorageError::Io(
+                std::io::Error::from_raw_os_error(code),
+            )),
+        }))
+    };
+    for code in [32, 33] {
+        let busy = failure(code);
+        assert_eq!(busy, DesktopStartupFailure::StoreBusy, "raw code {code}");
+        assert_eq!(busy.code(), "store_busy");
+        assert!(!busy.allows_fresh_start());
+        assert!(!busy.allows_managed_restart());
+    }
+    let full = failure(112);
+    assert_eq!(full, DesktopStartupFailure::StoreDiskFull);
+    assert_eq!(full.code(), "store_disk_full");
+    assert!(!full.allows_fresh_start());
+    assert!(!full.allows_managed_restart());
 }
 
 /// M5/T1: an account whose device vault the OS keystore no longer opens is a failed start that
@@ -579,6 +618,12 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_
             true,
         ),
         (DesktopStartupFailure::StoreIo, "store_io_failed", true),
+        (DesktopStartupFailure::StoreBusy, "store_busy", false),
+        (
+            DesktopStartupFailure::StoreDiskFull,
+            "store_disk_full",
+            false,
+        ),
         (DesktopStartupFailure::StoreCorrupt, "store_corrupt", true),
         (
             DesktopStartupFailure::PairingJournal,

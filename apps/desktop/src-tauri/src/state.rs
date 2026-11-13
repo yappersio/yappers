@@ -1301,9 +1301,14 @@ pub(crate) enum DesktopStartupFailure {
     /// A deadhand wipe could not finish before the store opens (test round 1,
     /// T44): nothing opens, and the next start tries again.
     WipeUnfinished,
-    /// The data folder could not be read or written: a full disk, a permission, another program
-    /// holding it.
+    /// The data folder could not be read or written: a permission or another unknown I/O error.
     StoreIo,
+    /// Another program holds the store file or the data folder: Retry after it closes; the data
+    /// is good, so Start fresh is not offered.
+    StoreBusy,
+    /// The disk has no space: free some and Retry; the data is good, so Start fresh is not
+    /// offered.
+    StoreDiskFull,
     /// The stored data failed a check at open.
     StoreCorrupt,
     /// The OS keystore refused the device vault or is unavailable right now: Retry first, with
@@ -1327,10 +1332,13 @@ impl DesktopStartupFailure {
         match error {
             DesktopOpenError::Store(error) => Self::from_store_error(error),
             // A disk that fails while the journal is read is the disk's failure, not the journal's.
-            DesktopOpenError::PairingRecovery(hub_app::PairingRecoveryError::Store(error))
-                if error.failure_kind() == StoreFailureKind::Io =>
-            {
-                Self::StoreIo
+            DesktopOpenError::PairingRecovery(hub_app::PairingRecoveryError::Store(error)) => {
+                match error.failure_kind() {
+                    StoreFailureKind::Io => Self::StoreIo,
+                    StoreFailureKind::Busy => Self::StoreBusy,
+                    StoreFailureKind::DiskFull => Self::StoreDiskFull,
+                    _ => Self::PairingJournal,
+                }
             }
             DesktopOpenError::PairingRecovery(_) => Self::PairingJournal,
             DesktopOpenError::Deadhand(_) => Self::WipeUnfinished,
@@ -1350,6 +1358,8 @@ impl DesktopStartupFailure {
             StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
             StoreFailureKind::VersionUnreadable => Self::StoreVersionUnreadable,
             StoreFailureKind::Io => Self::StoreIo,
+            StoreFailureKind::Busy => Self::StoreBusy,
+            StoreFailureKind::DiskFull => Self::StoreDiskFull,
             StoreFailureKind::Corrupt => Self::StoreCorrupt,
             StoreFailureKind::Other => Self::StoreOpen,
         }
@@ -1361,6 +1371,8 @@ impl DesktopStartupFailure {
             Self::NewerAppRequired => "store_needs_newer_app",
             Self::WipeUnfinished => "deadhand_wipe_unfinished",
             Self::StoreIo => "store_io_failed",
+            Self::StoreBusy => "store_busy",
+            Self::StoreDiskFull => "store_disk_full",
             Self::StoreCorrupt => "store_corrupt",
             Self::KeystoreUnavailable => "keystore_unavailable",
             Self::KeystoreUnavailablePersistent => "keystore_unavailable_persistent",
@@ -1376,7 +1388,8 @@ impl DesktopStartupFailure {
     /// Data a newer app wrote is never moved aside: updating the app opens it. A version field
     /// past this build's level is either such data or damage, so Start fresh is offered there
     /// behind the UI's second confirmation (D9a). A keystore that refused is retried first (T1);
-    /// one that refused on several earlier starts offers Start fresh too (S1).
+    /// one that refused on several earlier starts offers Start fresh too (S1). A store file
+    /// another program holds and a full disk are Retry-only: their data is good.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
