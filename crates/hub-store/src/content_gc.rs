@@ -13,8 +13,8 @@ use crate::{
 use crate::pins::persistence::{
     PIN_DUE_KEY_BYTES, active_lease_count_in_write, arm_eligibility_with_floor,
     content_ids_for_hash_in_write, content_leases, decode_pin_due_key, has_live_reference,
-    next_revision, pin_due_key, read_pin_in_write, remove_lease, remove_pin,
-    require_monotonic_time, unexpired_leases, write_pin,
+    next_revision, pin_due_key, read_pin_in_write, remove_lease, remove_pin, unexpired_leases,
+    use_time, write_pin,
 };
 use crate::pins::remove_physical_content_owner;
 
@@ -115,59 +115,92 @@ impl<'store> ContentGcRepository<'store> {
         let active = active_content_in_write(&write, self.store.content_lease_now_ms())?;
         let mut changed = 0_usize;
         for key in &due {
-            let (_, content_id) = decode_pin_due_key(key)?;
-            let Some(mut record) = read_pin_in_write(&write, content_id)? else {
-                // A row naming no pin is derived and stale: dropped.
-                write
-                    .open_table(schema::CONTENT_PIN_DUE)?
-                    .remove(key.as_slice())?;
-                continue;
+            // D5: one row that does not decode must not stop every later record's refresh.
+            let content_id = match decode_pin_due_key(key) {
+                Ok((_, content_id)) => content_id,
+                Err(error @ ContentPinStoreError::InvalidRecord) => {
+                    tracing::warn!(%error, "content gc: a due row did not decode; it is dropped");
+                    write
+                        .open_table(schema::CONTENT_PIN_DUE)?
+                        .remove(key.as_slice())?;
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
-            if crate::physical_blobs::transaction::read_claim_in_write(
-                &write,
-                PhysicalBlobKey::from_bytes(*record.hash.as_bytes()),
-            )?
-            .is_some()
-            {
-                continue;
-            }
-            require_monotonic_time(&record, now_ms)?;
-            let mut retain_floor_ms = record.retained_until_ms;
-            let before = record.references.len();
-            record.references.retain(|reference| {
-                let live = reference
-                    .expires_at_ms
-                    .is_none_or(|expires_at_ms| expires_at_ms > now_ms);
-                if !live {
-                    retain_floor_ms = retain_floor_ms.max(reference.retain_until_ms);
+            let row = (|| -> Result<bool, ContentPinStoreError> {
+                let Some(mut record) = read_pin_in_write(&write, content_id)? else {
+                    // A row naming no pin is derived and stale: dropped.
+                    write
+                        .open_table(schema::CONTENT_PIN_DUE)?
+                        .remove(key.as_slice())?;
+                    return Ok(false);
+                };
+                if crate::physical_blobs::transaction::read_claim_in_write(
+                    &write,
+                    PhysicalBlobKey::from_bytes(*record.hash.as_bytes()),
+                )?
+                .is_some()
+                {
+                    return Ok(false);
                 }
-                live
-            });
-            let pruned = record.references.len() != before;
-            record.retained_until_ms = retain_floor_ms;
-            let no_live_reference = !has_live_reference(&record, now_ms);
-            let should_arm = record.eligible_after_ms.is_none()
-                && no_live_reference
-                && !active.contains(&record.content_id);
-            if pruned || should_arm {
-                if no_live_reference && !active.contains(&record.content_id) {
-                    remove_physical_content_owner(
-                        &write,
-                        &record,
-                        now_ms,
-                        self.store.content_lease_now_ms(),
-                        pruned,
-                    )?;
+                // D5: a clock behind a last use the record stamped, once ahead, takes that use
+                // as now: the record waits for its own time, the page goes on.
+                let now_ms = use_time(&record, now_ms);
+                let mut retain_floor_ms = record.retained_until_ms;
+                let before = record.references.len();
+                record.references.retain(|reference| {
+                    let live = reference
+                        .expires_at_ms
+                        .is_none_or(|expires_at_ms| expires_at_ms > now_ms);
+                    if !live {
+                        retain_floor_ms = retain_floor_ms.max(reference.retain_until_ms);
+                    }
+                    live
+                });
+                let pruned = record.references.len() != before;
+                record.retained_until_ms = retain_floor_ms;
+                let no_live_reference = !has_live_reference(&record, now_ms);
+                let should_arm = record.eligible_after_ms.is_none()
+                    && no_live_reference
+                    && !active.contains(&record.content_id);
+                if pruned || should_arm {
+                    if no_live_reference && !active.contains(&record.content_id) {
+                        remove_physical_content_owner(
+                            &write,
+                            &record,
+                            now_ms,
+                            self.store.content_lease_now_ms(),
+                            pruned,
+                        )?;
+                    }
+                    record.revision = next_revision(record.revision)?;
+                    record.last_used_at_ms = now_ms;
+                    if should_arm {
+                        arm_eligibility_with_floor(&mut record, now_ms, retain_floor_ms)?;
+                    }
+                    write_pin(&write, &record)?;
+                    return Ok(true);
                 }
-                record.revision = next_revision(record.revision)?;
-                record.last_used_at_ms = now_ms;
-                if should_arm {
-                    arm_eligibility_with_floor(&mut record, now_ms, retain_floor_ms)?;
+                Ok(false)
+            })();
+            match row {
+                Ok(true) => {
+                    changed = changed
+                        .checked_add(1)
+                        .ok_or(ContentPinStoreError::RecordQuota)?;
                 }
-                write_pin(&write, &record)?;
-                changed = changed
-                    .checked_add(1)
-                    .ok_or(ContentPinStoreError::RecordQuota)?;
+                Ok(false) => {}
+                Err(error @ ContentPinStoreError::InvalidRecord) => {
+                    tracing::warn!(
+                        ?content_id,
+                        %error,
+                        "content gc: a pin row did not decode; its due row is dropped"
+                    );
+                    write
+                        .open_table(schema::CONTENT_PIN_DUE)?
+                        .remove(key.as_slice())?;
+                }
+                Err(error) => return Err(error),
             }
         }
         write.commit()?;
@@ -221,9 +254,7 @@ impl<'store> ContentGcRepository<'store> {
         if claim.token != token {
             return Err(ContentPinStoreError::GcClaimMismatch);
         }
-        if now_ms < claim.claimed_at_ms {
-            return Err(ContentPinStoreError::TimeRegression);
-        }
+        let now_ms = now_ms.max(claim.claimed_at_ms);
 
         // BE-02: the aliases come from the hash index, not from every pin.
         let hash = CiphertextBlobHash::from_bytes(*key.as_bytes());
@@ -237,7 +268,7 @@ impl<'store> ContentGcRepository<'store> {
             if record.ciphertext_bytes != claim.exact_bytes {
                 return Err(ContentPinStoreError::BindingConflict);
             }
-            require_monotonic_time(&record, now_ms)?;
+            let now_ms = use_time(&record, now_ms);
             if !record.references.is_empty()
                 || has_live_reference(&record, now_ms)
                 || record
@@ -356,6 +387,54 @@ mod tests {
         assert_eq!(
             record.eligible_after_ms,
             Some((20 + crate::CONTENT_GC_GRACE_MS).max(30))
+        );
+    }
+
+    #[test]
+    fn a_corrupt_pin_row_does_not_stop_the_refresh_page() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        for (content_byte, owner_byte) in [(1, 1), (3, 2)] {
+            store
+                .content_pins()
+                .add_reference(
+                    content(content_byte),
+                    hash(content_byte + 1),
+                    100,
+                    ContentPinReference {
+                        owner_id: ContentPinOwnerId::from_bytes([owner_byte; 16]),
+                        reason: ContentPinReason::Reseed,
+                        created_at_ms: 10,
+                        expires_at_ms: Some(20),
+                        retain_until_ms: 30,
+                    },
+                    10,
+                )
+                .unwrap();
+        }
+        {
+            let write = store.database().begin_write().unwrap();
+            let mut pins = write.open_table(schema::CONTENT_PINS).unwrap();
+            let content_id = content(1);
+            let key = content_id.as_bytes();
+            let mut value = pins.get(key.as_slice()).unwrap().unwrap().value().to_vec();
+            *value.last_mut().unwrap() ^= 0xff;
+            pins.insert(key.as_slice(), value.as_slice()).unwrap();
+            drop(pins);
+            write.commit().unwrap();
+        }
+
+        let gc = ContentGcRepository::new(&store);
+        assert_eq!(gc.refresh_eligibility(20).unwrap(), 1);
+        let behind = store.content_pins().get(content(3)).unwrap().unwrap();
+        assert!(
+            behind.references.is_empty(),
+            "the page went on past the corrupt pin row"
+        );
+        assert_eq!(
+            gc.refresh_eligibility(20).unwrap(),
+            0,
+            "its due row is dropped"
         );
     }
 
