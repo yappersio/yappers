@@ -16,7 +16,7 @@ pub(crate) use copied_history::{
     prepare_copied_history,
 };
 mod history;
-mod local_clear;
+pub(crate) mod local_clear;
 mod mailbox_source;
 pub(crate) use history::record_cursor_in_write;
 pub(crate) use mailbox_source::current_history_source;

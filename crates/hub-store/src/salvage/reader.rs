@@ -176,11 +176,16 @@ impl SalvageReader {
             Ok(database) => {
                 report.read_only = true;
                 match read_stamp(&database) {
-                    Ok(Some(version)) if version == crate::schema_init::CURRENT_SCHEMA_VERSION => {
+                    Ok(Some((version, min_reader)))
+                        if version == crate::schema_init::CURRENT_SCHEMA_VERSION
+                            && min_reader.is_none_or(|min| {
+                                min <= crate::schema_init::CURRENT_SCHEMA_VERSION
+                            }) =>
+                    {
                         report.schema_version = Some(version);
                         Some(OpenDatabase::ReadOnly(database))
                     }
-                    Ok(Some(version)) => {
+                    Ok(Some((version, _))) => {
                         report.schema_version = Some(version);
                         report.another_version = true;
                         None
@@ -211,11 +216,16 @@ impl SalvageReader {
             Ok(database) => {
                 report.repaired_copy = true;
                 match read_stamp(&database) {
-                    Ok(Some(version)) if version == crate::schema_init::CURRENT_SCHEMA_VERSION => {
+                    Ok(Some((version, min_reader)))
+                        if version == crate::schema_init::CURRENT_SCHEMA_VERSION
+                            && min_reader.is_none_or(|min| {
+                                min <= crate::schema_init::CURRENT_SCHEMA_VERSION
+                            }) =>
+                    {
                         report.schema_version = Some(version);
                         Some(OpenDatabase::Repaired(database))
                     }
-                    Ok(Some(version)) => {
+                    Ok(Some((version, _))) => {
                         report.schema_version = Some(version);
                         report.another_version = true;
                         None
@@ -239,7 +249,7 @@ impl SalvageReader {
 
 /// The schema stamp, when the meta table and its version key decode. A missing meta table or key
 /// is `None`, never an error.
-fn read_stamp(database: &impl ReadableDatabase) -> StoreResult<Option<u64>> {
+fn read_stamp(database: &impl ReadableDatabase) -> StoreResult<Option<(u64, Option<u64>)>> {
     let read = database.begin_read()?;
     let meta = match read.open_table(schema::META) {
         Ok(meta) => meta,
@@ -248,9 +258,14 @@ fn read_stamp(database: &impl ReadableDatabase) -> StoreResult<Option<u64>> {
         }
         Err(error) => return Err(StoreError::from(error)),
     };
-    Ok(meta
+    let Some(version) = meta
         .get(schema::SCHEMA_VERSION_KEY)?
-        .map(|value| value.value()))
+        .map(|value| value.value())
+    else {
+        return Ok(None);
+    };
+    let min_reader = meta.get(schema::MIN_READER_KEY)?.map(|value| value.value());
+    Ok(Some((version, min_reader)))
 }
 
 fn scan_table(

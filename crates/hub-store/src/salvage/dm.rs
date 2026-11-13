@@ -29,7 +29,7 @@ use crate::{
     message_archive::{
         changes, codec, copied_history,
         keys::{self, decode_conversation_key},
-        reactions,
+        local_clear, reactions,
     },
     schema,
 };
@@ -156,27 +156,45 @@ fn read_rows(database_path: &Path) -> Option<ArchivedRows> {
     })
 }
 
-/// Local clears by conversation, as the creation time already read through.
-fn clear_watermarks(
-    database_path: &Path,
-) -> std::collections::BTreeMap<(AccountId, AccountId), u64> {
-    let mut watermarks = std::collections::BTreeMap::new();
+/// Local clears by conversation: the creation time and the old archive sequence each clear
+/// already covers.
+#[derive(Default)]
+struct ClearWatermarks {
+    through_ms: std::collections::BTreeMap<(AccountId, AccountId), u64>,
+    through_seq: std::collections::BTreeMap<(AccountId, AccountId), u64>,
+}
+
+fn clear_watermarks(database_path: &Path) -> ClearWatermarks {
+    let mut watermarks = ClearWatermarks::default();
     let Ok(database) = redb::ReadOnlyDatabase::open(database_path) else {
         return watermarks;
     };
     let Ok(read) = database.begin_read() else {
         return watermarks;
     };
-    let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS) else {
-        return watermarks;
-    };
-    let Ok(rows) = table.iter() else {
-        return watermarks;
-    };
-    for row in rows.flatten().take(MAX_ROWS) {
-        let (key, value) = row;
-        if let Ok(conversation) = decode_conversation_key(key.value()) {
-            watermarks.insert(conversation, value.value());
+    if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+        && let Ok(rows) = table.iter()
+    {
+        for row in rows.flatten().take(MAX_ROWS) {
+            let (key, value) = row;
+            if let Ok(conversation) = decode_conversation_key(key.value()) {
+                watermarks.through_ms.insert(conversation, value.value());
+            }
+        }
+    }
+    if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)
+        && let Ok(rows) = table.iter()
+    {
+        for row in rows.flatten().take(MAX_ROWS) {
+            let (key, _) = row;
+            let Ok(conversation) = decode_conversation_key(key.value()) else {
+                continue;
+            };
+            if let Ok(boundary) = local_clear::boundary(&table, conversation.0, conversation.1) {
+                watermarks
+                    .through_seq
+                    .insert(conversation, boundary.through_seq);
+            }
         }
     }
     watermarks
@@ -206,9 +224,15 @@ pub fn import_dm_history(
     let mut entropy = OsEntropy;
 
     for message in &rows.messages {
+        let conversation = (rows.account, message.peer_account_id());
         let cleared = clears
-            .get(&(rows.account, message.peer_account_id()))
-            .is_some_and(|through| message.created_at_ms() <= *through);
+            .through_ms
+            .get(&conversation)
+            .is_some_and(|through| message.created_at_ms() <= *through)
+            || clears
+                .through_seq
+                .get(&conversation)
+                .is_some_and(|through| message.archive_seq() <= *through);
         if cleared || tombstoned.contains(&message.delivery_id()) {
             report.skipped += 1;
             continue;
