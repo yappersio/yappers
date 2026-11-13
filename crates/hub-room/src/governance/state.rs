@@ -143,6 +143,16 @@ pub struct GovernanceJoinLink {
     pub requires_approval: bool,
 }
 
+/// An open offer of the Space's ownership (ADR 0063): its id, the account
+/// that offered it, the heir and the heir's incarnation it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GovernanceOwnershipOffer {
+    pub operation_id: RoomOperationId,
+    pub offering_account_id: AccountId,
+    pub heir_account_id: AccountId,
+    pub heir_membership_operation_id: RoomOperationId,
+}
+
 /// One effective record of the Space's word filter (test round 1, T34): its
 /// id, when it was signed, and what it sets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,6 +269,12 @@ pub struct GovernanceState {
     group_pending:
         Sharded<RoomOperationId, Arc<hub_core::room_scoped_operation::SignedRoomScopedOperation>>,
     owner: Option<AccountId>,
+    /// The open offers of the Space's ownership (ADR 0063).
+    ownership_offers: Vec<GovernanceOwnershipOffer>,
+    /// The heirs contending for a disputed handover (ADR 0063 F4), whose
+    /// acceptances each stand and had seen no other: while two or more do,
+    /// the Space has no owner.
+    ownership_dispute: Vec<AccountId>,
     name: Option<RoomName>,
     description: Option<hub_core::room_scoped_control::RoomDescription>,
     archived: bool,
@@ -387,6 +403,8 @@ impl GovernanceState {
             group_pending_closed: Sharded::default(),
             group_pending: Sharded::default(),
             owner: None,
+            ownership_offers: Vec::new(),
+            ownership_dispute: Vec::new(),
             name: None,
             description: None,
             archived: false,
@@ -469,6 +487,8 @@ impl GovernanceState {
             group_pending_closed,
             group_pending,
             owner,
+            ownership_offers,
+            ownership_dispute,
             name,
             description,
             archived,
@@ -1129,11 +1149,26 @@ impl GovernanceState {
         self.room_id
     }
 
-    /// The Space's owner now: its founder, or the new owner the chain of
-    /// transfers ends with (plan slice S38). `None` before genesis.
+    /// The Space's owner now: its founder, or the heir the chain of
+    /// handovers ends with (ADR 0063). `None` before genesis and while a
+    /// handover is disputed or its heir was out.
     #[must_use]
     pub fn owner_account_id(&self) -> Option<AccountId> {
         self.owner
+    }
+
+    /// The open offers of the Space's ownership (ADR 0063): what the owner
+    /// can withdraw and the heir accept or decline.
+    #[must_use]
+    pub fn ownership_offers(&self) -> &[GovernanceOwnershipOffer] {
+        &self.ownership_offers
+    }
+
+    /// The heirs contending for a disputed handover (ADR 0063), empty when
+    /// none is: each can step back by closing its offer.
+    #[must_use]
+    pub fn ownership_dispute(&self) -> &[AccountId] {
+        &self.ownership_dispute
     }
 
     /// The Space's current name, its genesis name while no rename stands.

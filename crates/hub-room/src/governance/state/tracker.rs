@@ -48,9 +48,9 @@ use hub_core::{
 };
 
 use super::{
-    GovernanceDenial, GovernanceJoinLink, GovernanceState, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion, LiveGrant, LossRecords, Member, conflict_key, current,
-    effective_of,
+    GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer, GovernanceState,
+    GovernanceWordFilterPart, GovernanceWordFilterVersion, LiveGrant, LossRecords, Member,
+    conflict_key, current, effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
@@ -427,6 +427,27 @@ impl Book {
             }
             state.owner = owner;
         }
+        state.ownership_offers = ctx
+            .open_offers()
+            .into_iter()
+            .filter_map(|offer| {
+                let record = &graph.nodes[offer];
+                match &record.action {
+                    Action::OwnershipOffered(offered) => Some(GovernanceOwnershipOffer {
+                        operation_id: record.id(),
+                        offering_account_id: record.author(),
+                        heir_account_id: offered.new_owner_account_id,
+                        heir_membership_operation_id: offered.new_owner_membership_operation_id,
+                    }),
+                    _ => None,
+                }
+            })
+            .collect();
+        state.ownership_dispute = ctx
+            .disputed()
+            .into_iter()
+            .map(|acceptance| graph.nodes[acceptance].author())
+            .collect();
         state.archived = !effective_of(ctx, SubjectId::SpaceArchived).is_empty();
         state.update_required = ctx
             .bucket(Watch::CriticalUnknown)
@@ -519,8 +540,8 @@ impl Book {
         let view_owner = ctx
             .owner()
             .zip(ctx.owner_incarnation().map(|node| graph.nodes[node].id()));
-        let lost = lost_ownerships(graph, &chain);
-        let owner_record = chain.last().map(|link| graph.nodes[*link].id());
+        let lost = lost_ownerships(graph, &chain, &ctx.spent_by());
+        let owner_record = ctx.owned_link().map(|link| graph.nodes[link].id());
         if state.view.owner != view_owner
             || state.view.owner_record != owner_record
             || state.view.lost_ownerships != lost
@@ -1821,28 +1842,45 @@ fn grants_of(
     }
 }
 
-/// Every ownership a transfer took, as an Admin appointment of the
-/// incarnation it was held under that the transfer removed (plan slice
-/// S38): until a channel's record of the transfer cuts them, the old
-/// owner's lanes of that incarnation there hold everything, as they did.
-fn lost_ownerships(graph: &Graph, chain: &[NodeId]) -> BTreeMap<AccountId, Vec<GrantLosses>> {
+/// Every ownership a handover took, as an Admin appointment of the
+/// incarnation it was held under that the acceptance removed (ADR 0063):
+/// until a channel's record of the acceptance cuts them, the old owner's
+/// lanes of that incarnation there hold everything, as they did. The last
+/// link, when `spent_by` contenders took it without an effective handover,
+/// is lost to each of them.
+fn lost_ownerships(
+    graph: &Graph,
+    chain: &[NodeId],
+    spent_by: &[NodeId],
+) -> BTreeMap<AccountId, Vec<GrantLosses>> {
     let mut lost: BTreeMap<AccountId, Vec<GrantLosses>> = BTreeMap::new();
-    for pair in chain.windows(2) {
-        let Some((account, membership)) = ownership_of(graph, pair[0]) else {
-            continue;
+    let mut lose = |link: NodeId, takers: &[NodeId]| {
+        let Some((account, membership)) = ownership_of(graph, link) else {
+            return;
         };
         lost.entry(account).or_default().push(GrantLosses {
-            grant_operation_id: graph.nodes[pair[0]].id(),
+            grant_operation_id: graph.nodes[link].id(),
             role_id: None,
             membership_operation_id: membership,
             standing: RoomPermissions::ALL_ASSIGNABLE,
             had: RoomPermissions::ALL_ASSIGNABLE,
-            losses: vec![GrantLoss {
-                revocation_id: graph.nodes[pair[1]].id(),
-                bits: RoomPermissions::ALL_ASSIGNABLE,
-                reduction: false,
-            }],
+            losses: takers
+                .iter()
+                .map(|taker| GrantLoss {
+                    revocation_id: graph.nodes[*taker].id(),
+                    bits: RoomPermissions::ALL_ASSIGNABLE,
+                    reduction: false,
+                })
+                .collect(),
         });
+    };
+    for pair in chain.windows(2) {
+        lose(pair[0], &pair[1..]);
+    }
+    if let Some(last) = chain.last()
+        && !spent_by.is_empty()
+    {
+        lose(*last, spent_by);
     }
     lost
 }

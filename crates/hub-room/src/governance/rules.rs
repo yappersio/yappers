@@ -1678,9 +1678,51 @@ impl<'a> Ctx<'a> {
     /// unless it is spent (ADR 0063 F4) -- some acceptance of it stands and
     /// had seen no other, with no effective handover: then nobody owns the
     /// Space, and ownership never flows back to the link's old owner.
-    fn owned_link(&self) -> Option<NodeId> {
+    pub(super) fn owned_link(&self) -> Option<NodeId> {
         let last = *self.ownership_chain().last()?;
         self.contenders(last).is_empty().then_some(last)
+    }
+
+    /// The open ownership offers (ADR 0063): the effective offers of the
+    /// link the Space's owner owns it through that no close binds. An
+    /// acceptance of one that stood would have spent the link.
+    pub(super) fn open_offers(&self) -> Vec<NodeId> {
+        let Some(link) = self.owned_link() else {
+            return Vec::new();
+        };
+        self.subject(OWNER)
+            .iter()
+            .copied()
+            .filter(|offer| {
+                matches!(self.record(*offer).action, Action::OwnershipOffered(_))
+                    && self.link_of(*offer) == Some(link)
+                    && self.verdict(*offer).is_effective()
+                    && self.closes_of(*offer).next().is_none()
+            })
+            .collect()
+    }
+
+    /// The contenders of a disputed handover (ADR 0063 F4): the chain's last
+    /// link's, when it has two or more; else none.
+    pub(super) fn disputed(&self) -> Vec<NodeId> {
+        let Some(last) = self.ownership_chain().last().copied() else {
+            return Vec::new();
+        };
+        let contenders = self.contenders(last);
+        if contenders.len() < 2 {
+            return Vec::new();
+        }
+        contenders
+    }
+
+    /// The contenders that spent the chain's last link without an effective
+    /// handover -- a dispute, or one whose heir was out -- each taking the
+    /// link's owner's ownership.
+    pub(super) fn spent_by(&self) -> Vec<NodeId> {
+        let Some(last) = self.ownership_chain().last().copied() else {
+            return Vec::new();
+        };
+        self.contenders(last)
     }
 
     /// The Space's owner now: the one its latest unspent ownership record

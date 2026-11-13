@@ -302,7 +302,8 @@ pub use input::governance_chain_ref;
 pub use member_count_cache::{MEMBER_COUNT_CACHE_BYTES, MemberCountCache};
 pub use state::{
     BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceLossRecord,
-    GovernanceState, GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
+    GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;

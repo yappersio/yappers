@@ -5,6 +5,7 @@
 //! Every story runs through `assert_order_independent`. Cast: 0 and 1 are
 //! OWNER's devices, 2 and 3 MEMBER's, 4 THIRD's.
 use super::*;
+use crate::GovernanceOwnershipOffer;
 
 fn effective(evaluator: &GovernanceEvaluator, id: RoomOperationId) {
     assert_eq!(verdict(evaluator, id), GovernanceVerdict::Effective);
@@ -360,4 +361,49 @@ fn t14_a_dispute_of_an_earlier_link_leaves_the_space_without_owner() {
     }
     without_effect(&evaluator, second, ScopedRejectReason::IneffectiveReference);
     assert_eq!(evaluator.owner(), None);
+}
+
+/// The state the app reads (ADR 0063): an open offer until it is accepted
+/// or closed, the contending heirs of a dispute, and no owner record while
+/// nobody owns the Space.
+#[test]
+fn the_state_shows_open_offers_and_disputes() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6321, member_bits());
+    let (member, third) = join_both(&mut story);
+    let offer = story.offer(0, MEMBER, member, vec![member, third]);
+    let evaluator = assert_order_independent(&story, 6321);
+    assert_eq!(
+        evaluator.state().ownership_offers(),
+        &[GovernanceOwnershipOffer {
+            operation_id: offer,
+            offering_account_id: OWNER,
+            heir_account_id: MEMBER,
+            heir_membership_operation_id: member,
+        }]
+    );
+    assert!(evaluator.state().ownership_dispute().is_empty());
+    story.close_offer(2, offer, vec![offer]);
+    let evaluator = assert_order_independent(&story, 6322);
+    assert!(evaluator.state().ownership_offers().is_empty());
+    assert_eq!(evaluator.owner(), Some(OWNER));
+
+    let mut story = Story::new(&cast, 6323, member_bits());
+    let [_, _, by_member, by_third] = double_accept(&mut story);
+    let evaluator = assert_order_independent(&story, 6323);
+    let mut contending = evaluator.state().ownership_dispute().to_vec();
+    contending.sort_unstable();
+    let mut expected = vec![MEMBER, THIRD];
+    expected.sort_unstable();
+    assert_eq!(contending, expected);
+    assert!(evaluator.state().ownership_offers().is_empty());
+    assert_eq!(evaluator.state().owner_account_id(), None);
+    assert_eq!(evaluator.snapshot().owner(), None);
+    for acceptance in [by_member, by_third] {
+        without_effect(
+            &evaluator,
+            acceptance,
+            ScopedRejectReason::OwnershipDisputed,
+        );
+    }
 }
