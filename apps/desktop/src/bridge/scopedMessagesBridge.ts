@@ -98,10 +98,24 @@ export interface ScopedPinnedMessagesResponse {
 
 function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageResponse {
   const response = record(value, "Scoped message page response");
-  exactKeys(response, ["messages", "nextCursor", "afterCursor"], "Scoped message page response");
+  const hasAfterCursor = Object.hasOwn(response, "afterCursor");
+  const hasGap = Object.hasOwn(response, "gap");
+  exactKeys(
+    response,
+    [
+      "messages",
+      "nextCursor",
+      ...(hasAfterCursor ? ["afterCursor"] : []),
+      ...(hasGap ? ["gap"] : []),
+    ],
+    "Scoped message page response",
+  );
   const messages = parseScopedMessageArray(response.messages, "Scoped message page messages");
   if (response.nextCursor !== null) {
     assertScopedCursor(response.nextCursor, "nextCursor");
+  }
+  if (hasGap && response.gap !== true) {
+    throw new BridgeValidationError("Scoped message page response is invalid");
   }
   const afterCursor = response.afterCursor ?? null;
   if (afterCursor !== null) assertScopedCursor(afterCursor, "afterCursor");
@@ -218,9 +232,15 @@ export async function scopedChannelMessagesAfter(
   const value = await invoke<unknown>("scoped_channel_messages", { spaceId, channelId, after, limit });
   const response = record(value, "Scoped messages after response");
   const gap = Object.hasOwn(response, "gap");
+  const hasAfterCursor = Object.hasOwn(response, "afterCursor");
   exactKeys(
     response,
-    gap ? ["messages", "nextCursor", "afterCursor", "gap"] : ["messages", "nextCursor", "afterCursor"],
+    [
+      "messages",
+      "nextCursor",
+      ...(hasAfterCursor ? ["afterCursor"] : []),
+      ...(gap ? ["gap"] : []),
+    ],
     "Scoped messages after response",
   );
   if ((gap && response.gap !== true) || response.nextCursor !== null) {
