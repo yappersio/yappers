@@ -2115,7 +2115,9 @@ impl ScopedRoomUseCases {
             next.issuer_account_id = account_id;
             next.issuer_device_id = device.device_id();
             next.issuer_device_generation = device.generation();
-            if let Some(root) = self.prepare_audience_epoch(device, &state, &next, &[], now_ms)? {
+            if let Some(root) =
+                self.prepare_audience_epoch(device, &state, &next, &[], false, now_ms)?
+            {
                 prefix.extend(root.operations);
             }
         }

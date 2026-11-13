@@ -48,17 +48,17 @@
 //! channel's scope, naming that scope's heads alone -- a channel's operation
 //! never names one of the Space's -- and is checked by the room's governance
 //! as it is signed, after the revocations and the records before it
-//! ([`governance::sign`]). A kick, a ban or a role or Admin
-//! loss by a `manage_channels` holder also rotates the key of every channel
-//! it reads whose current epoch the loss leaves with a device that lost
-//! access -- a denied member, the holder of a role a channel grant names, a
-//! removed Admin in a private channel -- each rotation chained after that
-//! channel's records (ADR 0055 plan slices S32 and S34d; see
-//! `super::epoch_rotation`), so nothing written there from then on is
-//! readable to the subject. Any other loss leaves the rotation to a
-//! `manage_channels` holder's sweep or send path, as a leave does.
-//! Everything commits in one batch, so this device never holds a revocation
-//! without the records and rotations it wrote for it.
+//! ([`governance::sign`]). Every loss carries its records; a loss batch by a
+//! `manage_channels` holder also rotates every channel whose current epoch
+//! the loss leaves with a device that lost access -- a denied member, the
+//! holder of a role a channel grant names, a removed Admin in a private
+//! channel -- each rotation chained after that channel's records, but only
+//! when the line's current epoch is older than ten minutes. A later loss
+//! inside that window, and a loss by anyone else, waits for the send path or
+//! the sweep (ADR 0055 plan slices S32 and S34d; see `super::epoch_rotation`
+//! and `super::sweep`), so nothing written there from then on is readable to
+//! the subject. Everything commits in one batch, so this device never holds a
+//! revocation without the records and rotations it wrote for it.
 //!
 //! A role loss that takes only bits no channel judges -- kick, ban, unban,
 //! invite, role and Space management, voice -- from a role no access grant
@@ -180,6 +180,11 @@ type ChannelStateAndLanes = (Arc<GovernanceState>, BTreeSet<(AccountId, RoomOper
 /// rather than failing its commit after holding the room's lock for seconds.
 pub(super) const MAX_LOSS_BATCH_OPERATIONS: usize = 5_000;
 
+/// A loss by a `manage_channels` holder rotates in its own batch only when its
+/// line's current epoch was announced more than this long before the loss;
+/// later losses inside the window wait for a send or the sweep.
+const IN_BATCH_ROTATION_WINDOW_MS: u64 = 10 * 60 * 1_000;
+
 #[cfg(test)]
 thread_local! {
     /// Test-only: a bound this thread's loss batches use in place of
@@ -206,13 +211,34 @@ fn loss_batch_too_large(room_id: RoomId) -> ScopedRoomError {
     }
 }
 
+/// Whether `revocations`' line can rotate in this batch: its current epoch
+/// was announced more than [`IN_BATCH_ROTATION_WINDOW_MS`] before `now_ms`.
+/// The line is the Space's for a Space-scope loss and the channel's own for a
+/// channel-scope one.
+fn line_rotation_due(
+    state: &GovernanceState,
+    revocations: &[SignedRoomScopedOperation],
+    now_ms: u64,
+) -> bool {
+    let line = revocations
+        .last()
+        .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
+        .and_then(|channel| state.channel_line(channel))
+        .unwrap_or_else(|| state.space_line());
+    state
+        .channel_key_epoch(line)
+        .and_then(|current| state.created_at(current.operation_id))
+        .is_some_and(|created| now_ms.saturating_sub(created) > IN_BATCH_ROTATION_WINDOW_MS)
+}
+
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
     /// incarnation), with a cutoff record in every channel this device sees
-    /// where it holds a chain and a new key epoch in every channel it could
-    /// read -- see the module doc. Needs `kick`; the owner can never be
-    /// kicked, nor can an account that is not currently a member. Returns
-    /// the kick's own operation id.
+    /// where it holds a chain -- see the module doc. Needs `kick`; the owner
+    /// can never be kicked, nor can an account that is not currently a
+    /// member. A `manage_channels` holder's kick rotates in its own batch
+    /// when the line epoch is older than ten minutes; otherwise the send
+    /// path or the sweep rotates it. Returns the kick's own operation id.
     pub fn kick_member(
         &self,
         device: &DeviceKeyBundle,
@@ -220,7 +246,7 @@ impl ScopedRoomUseCases {
         subject_account_id: AccountId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        self.denial_and_rotations(
+        self.author_denial(
             device,
             room_id,
             RoomScopedDenialKind::GRANT_REVOKED,
@@ -232,17 +258,18 @@ impl ScopedRoomUseCases {
 
     /// Bans `subject_account_id` (`ACCOUNT_BANNED`): ends its current
     /// membership incarnation, if it has one, with a cutoff record in every
-    /// channel this device sees where it holds a chain and a new key epoch in
-    /// every channel it could read, and refuses it every join -- invite,
-    /// join link or approved request -- until an unban observes this ban.
-    /// Needs `ban`; the account need not be a member, but the owner can
-    /// never be banned and an account already banned is refused
+    /// channel this device sees where it holds a chain, and refuses it every
+    /// join -- invite, join link or approved request -- until an unban
+    /// observes this ban. Needs `ban`; the account need not be a member, but
+    /// the owner can never be banned and an account already banned is refused
     /// ([`ScopedRoomError::AccountBanned`]). With `purge`, the same batch
     /// also purges the account's messages within that window
     /// (P-MODERATION-SCALE, `super::purge`), which needs
     /// `delete_others_messages` as well and is refused before anything is
-    /// signed without it. Returns the ban's own operation id, the one an
-    /// unban names.
+    /// signed without it. A `manage_channels` holder's ban rotates in its own
+    /// batch when the line epoch is older than ten minutes; otherwise the
+    /// send path or the sweep rotates it. Returns the ban's own operation id,
+    /// the one an unban names.
     pub fn ban_member(
         &self,
         device: &DeviceKeyBundle,
@@ -251,7 +278,7 @@ impl ScopedRoomUseCases {
         purge: Option<ScopedPurgeWindow>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        self.denial_and_rotations(
+        self.author_denial(
             device,
             room_id,
             RoomScopedDenialKind::ACCOUNT_BANNED,
@@ -286,28 +313,6 @@ impl ScopedRoomUseCases {
             None,
             now_ms,
         )
-        .map(|(operation_id, _)| operation_id)
-    }
-
-    /// A kick or a ban ([`Self::author_denial`]), then -- once its batch,
-    /// with every rotation that fit, committed and the room's lock is free
-    /// -- each channel it left exposed past the batch's bound, in batches
-    /// of their own ([`Self::rotate_left_exposed`]).
-    fn denial_and_rotations(
-        &self,
-        device: &DeviceKeyBundle,
-        room_id: RoomId,
-        kind: RoomScopedDenialKind,
-        subject_account_id: AccountId,
-        purge: Option<ScopedPurgeWindow>,
-        now_ms: u64,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
-        let (operation_id, left_exposed) =
-            self.author_denial(device, room_id, kind, subject_account_id, purge, now_ms)?;
-        if left_exposed {
-            self.rotate_left_exposed(device, room_id, now_ms);
-        }
-        Ok(operation_id)
     }
 
     /// Cuts `subject_account_id`'s use of its latest statement-free loss
@@ -486,11 +491,9 @@ impl ScopedRoomUseCases {
     /// The shared body of [`Self::kick_member`], [`Self::ban_member`] and
     /// [`Self::leave_space`]: refuses per [`denial_incarnation`], authors the
     /// Space denial and commits it as a loss batch
-    /// ([`Self::author_loss_batch`]) that, for a kick or a ban by a
-    /// `manage_channels` holder, also rotates every channel it leaves
-    /// exposed.
-    /// Also returns whether channels were left exposed past the batch's
-    /// bound, which [`Self::denial_and_rotations`] then rotates.
+    /// ([`Self::author_loss_batch`]) with its channel records and, when its
+    /// line epoch is old enough, the rotations it leaves due. Returns the
+    /// denial's operation id.
     fn author_denial(
         &self,
         device: &DeviceKeyBundle,
@@ -499,7 +502,7 @@ impl ScopedRoomUseCases {
         subject_account_id: AccountId,
         purge: Option<ScopedPurgeWindow>,
         now_ms: u64,
-    ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
+    ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::All)?;
@@ -569,16 +572,11 @@ impl ScopedRoomUseCases {
         if purge.is_some() {
             invalidations.extend(super::purge::content_invalidations(&self.app, room_id)?);
         }
-        // ADR 0055 plan slice S32: a kick or ban by a `manage_channels`
-        // holder also rotates, in this same batch, every channel whose
-        // current epoch the denial leaves with a device that lost access
-        // (see `super::epoch_rotation`); a leave cannot, and a kick or ban
-        // by anyone else is rotated in a holder's send path.
         let manages_channels = state
             .permission_of(account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         let rotate = kind != RoomScopedDenialKind::MEMBER_LEFT && manages_channels;
-        let left_exposed = self.author_loss_batch(
+        self.author_loss_batch(
             device,
             local_authority,
             revocations,
@@ -604,7 +602,7 @@ impl ScopedRoomUseCases {
             self.app.scoped_room_runtime.membership_changes().publish();
         }
 
-        Ok((denial_operation_id, left_exposed))
+        Ok(denial_operation_id)
     }
 
     /// Commits `revocations` -- Space-scope operations `author`'s `device`
@@ -613,9 +611,10 @@ impl ScopedRoomUseCases {
     /// transfer (plan slice S38) the keys sealed ahead of it -- as one loss
     /// batch (see the module doc): with, in every channel this device can
     /// see, a record of each of their losses that the channel waits on
-    /// ([`Self::author_loss_records`]) and then, with `rotate`, the rotation
-    /// of every such channel whose current epoch they leave with a device
-    /// that lost access ([`Self::rotate_exposed_channel`]). A channel access
+    /// ([`Self::author_loss_records`]) and, with `rotate` and a line epoch
+    /// older than [`IN_BATCH_ROTATION_WINDOW_MS`], the rotation of every
+    /// such channel whose current epoch they leave with a device that lost
+    /// access ([`Self::rotate_exposed_channel`]). A channel access
     /// revocation is a loss in its own channel only, so that channel is the
     /// only one it visits; the last of `revocations` is always a loss. Whether a channel is seen is read from the
     /// governance before the batch ([`governance::state_before_authored`]), so
@@ -626,10 +625,8 @@ impl ScopedRoomUseCases {
     /// revocations' own; each channel a record changes is woken beside them.
     /// A batch of more than [`MAX_LOSS_BATCH_OPERATIONS`] operations is
     /// refused with [`ScopedRoomError::LossBatchTooLarge`] and commits
-    /// nothing (P-SPACE-AUTHZ decision D5). The rotations are counted before
-    /// they are sealed: those that would take the batch past the bound are
-    /// left out, and `true` says some were, for the caller to rotate after,
-    /// each in a batch of its own ([`Self::rotate_left_exposed`]).
+    /// nothing (P-SPACE-AUTHZ decision D5). Rotations that would take the
+    /// batch past that bound are left to the send path and the sweep.
     pub(super) fn author_loss_batch(
         &self,
         device: &DeviceKeyBundle,
@@ -638,7 +635,7 @@ impl ScopedRoomUseCases {
         rotate: bool,
         mut invalidations: Vec<StateInvalidationScope>,
         now_ms: u64,
-    ) -> Result<bool, ScopedRoomError> {
+    ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
         let account_id = author.account_id();
         let revocation_ids: BTreeSet<RoomOperationId> = revocations
@@ -646,6 +643,7 @@ impl ScopedRoomUseCases {
             .map(|revocation| revocation.unsigned.operation_id)
             .collect();
         let before = governance::state_before_authored(&self.app, room_id)?;
+        let rotate = rotate && line_rotation_due(&before, &revocations, now_ms);
         let channel_ids = match revocations
             .last()
             .and_then(|r| r.unsigned.id_body.scope.channel_id)
@@ -695,7 +693,6 @@ impl ScopedRoomUseCases {
         let mut context = revocations;
         let mut rotated_keys = Vec::new();
         let mut left_exposed = false;
-        // What the records leave of the bound, for the rotations.
         let mut rotation_budget = loss_batch_limit().saturating_sub(planned);
         let (channels, mut recorded) = (seen.len(), 0);
         for channel_id in seen {
@@ -738,8 +735,6 @@ impl ScopedRoomUseCases {
             recorded,
             "scoped rooms: a loss batch and the channel records it carries"
         );
-        // The rotations are not counted ahead; a batch they take past the
-        // bound is refused as well, the room's lock dropping what it signed.
         if context.len() > loss_batch_limit() {
             return Err(loss_batch_too_large(room_id));
         }
@@ -752,7 +747,7 @@ impl ScopedRoomUseCases {
                 .scoped_room_runtime
                 .cache_channel_epoch_key(epoch_id, epoch_key);
         }
-        Ok(left_exposed)
+        Ok(())
     }
 
     /// The most operations rotating `channel_id` now authors: its
@@ -773,39 +768,6 @@ impl ScopedRoomUseCases {
             2 + usize::from(state.channel_audience(channel_id).is_some())
                 + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS),
         )
-    }
-
-    /// Rotates, one channel per batch and each under the room lock of its
-    /// own, every channel of `room_id` a loss batch left exposed past its
-    /// bound ([`Self::author_loss_batch`]). Each batch rotates for every
-    /// loss pending when it starts, so a ban wave issued meanwhile shares
-    /// the next rotation of each channel left. A channel that fails is
-    /// logged and left to the send path and the sweep, which rotate it too.
-    pub(super) fn rotate_left_exposed(
-        &self,
-        device: &DeviceKeyBundle,
-        room_id: RoomId,
-        now_ms: u64,
-    ) {
-        let channel_ids = match projection::known_channel_ids(&self.app, room_id) {
-            Ok(channel_ids) => channel_ids,
-            Err(error) => {
-                tracing::warn!(room = ?room_id, ?error, "scoped loss: listing channels to rotate failed");
-                return;
-            }
-        };
-        for channel_id in channel_ids {
-            if let Err(error) =
-                self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)
-            {
-                tracing::warn!(
-                    room = ?room_id,
-                    channel = ?channel_id,
-                    ?error,
-                    "scoped loss: rotating a channel left exposed failed"
-                );
-            }
-        }
     }
 
     /// Completes, in `channel_id`, every loss whose author could not record
