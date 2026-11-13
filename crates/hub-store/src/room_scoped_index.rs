@@ -838,51 +838,6 @@ pub enum RoomScopedIndexTable {
 }
 
 impl RoomScopedIndexTable {
-    /// Every logical table, for the departed-room reclaimer (D6).
-    pub const ALL: &'static [Self] = &[
-        Self::ChainPositions,
-        Self::LaneAnchors,
-        Self::Content,
-        Self::Chains,
-        Self::HeldChains,
-        Self::Lanes,
-        Self::Timeline,
-        Self::Messages,
-        Self::Touches,
-        Self::ChainTouches,
-        Self::MessageIds,
-        Self::EpochContent,
-        Self::KeyGrants,
-        Self::SealRecipients,
-        Self::KeyHistoryGrants,
-        Self::SealHolders,
-        Self::Fingerprints,
-        Self::Fallout,
-        Self::IndexMeta,
-        Self::LossSnapshots,
-        Self::Refusals,
-        Self::LateUnread,
-        Self::DecryptQueue,
-        Self::ReactionStates,
-        Self::ReactionReactors,
-        Self::ReactionChips,
-        Self::AttachmentRefs,
-        Self::MessagePayloadRefs,
-        Self::Mentions,
-        Self::UnreadCounters,
-        Self::Objectless,
-        Self::GovRecords,
-        Self::GovPositions,
-        Self::GovSubjects,
-        Self::GovDependents,
-        Self::GovFrontiers,
-        Self::GovChains,
-        Self::GovCheckpoints,
-        Self::GovMemberCounts,
-        Self::GovAttestations,
-        Self::GovStubs,
-    ];
-
     /// Where this table's rows are stored (schema 131, see [`physical`]):
     /// its own physical table, or its tag in a consolidated one. Every read
     /// and write of its rows goes through the returned [`PhysicalTable`].

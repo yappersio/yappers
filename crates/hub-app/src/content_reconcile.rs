@@ -181,28 +181,11 @@ impl ContentPinReconciliationRuntime {
                     None
                 }
             };
-            let mut departed_rooms_at = tokio::time::Instant::now();
             let mut last_publish = tokio::time::Instant::now();
             let mut changed = false;
             loop {
                 if cancelled.is_cancelled() {
                     return;
-                }
-                // D6: once per start and then hourly, record departed Spaces, cancel rejoins
-                // and reclaim the ones past their window in bounded pages.
-                if tokio::time::Instant::now() >= departed_rooms_at {
-                    if let Ok(now_ms) = hub_core::time::unix_now_ms() {
-                        let app_for_rooms = Arc::clone(&app);
-                        if let Ok(report) = tokio::task::spawn_blocking(move || {
-                            crate::departed_rooms::reconcile_pass(&app_for_rooms, now_ms)
-                        })
-                        .await
-                        {
-                            changed |= report.reclaimed > 0;
-                        }
-                    }
-                    departed_rooms_at = tokio::time::Instant::now()
-                        + crate::departed_rooms::DEPARTED_ROOM_CHECK_INTERVAL;
                 }
                 // D8: one bounded repair page per turn, so content reconciliation always runs
                 // too. The request above already named the durable repair marker once.

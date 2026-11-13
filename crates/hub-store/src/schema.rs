@@ -13,12 +13,6 @@ pub(crate) const MIRROR_ROOM_INTERESTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MIRROR_CONTENT_INTERESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mirror_content_interests");
 
-/// D6: a Space this account left, was kicked or banned from, and the day it first showed
-/// departed here. A rejoin removes the row; after the retention window the room's rows are
-/// reclaimed in bounded pages.
-pub(crate) const DEPARTED_ROOMS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("departed_rooms");
-
 pub(crate) const ROOM_SCOPED_DURABLE_OPERATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_durable_operations");
 pub(crate) const ROOM_SCOPED_ADMISSION_SCOPES: TableDefinition<&[u8], &[u8]> =

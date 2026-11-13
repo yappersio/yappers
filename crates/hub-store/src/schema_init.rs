@@ -194,7 +194,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?;
     write.open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
-    write.open_table(schema::DEPARTED_ROOMS)?;
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;

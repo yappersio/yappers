@@ -72,8 +72,6 @@ mod content_staging;
 mod data_dir;
 mod database_handle;
 mod db;
-mod departed_rooms;
-pub use departed_rooms::{DEPARTED_ROOM_RETENTION_MS, DepartedRoom, DepartedRoomReclaim};
 mod device_route;
 mod document_recovery;
 mod documents;
