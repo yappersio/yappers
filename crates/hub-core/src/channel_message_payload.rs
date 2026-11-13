@@ -69,19 +69,28 @@ use crate::{
     wire::{ContentType, WireVersion},
 };
 
-/// One encoded [`ChannelMessageAttachmentReference`]'s exact worst case:
-/// `version` (1, a fixed `WireVersion`) + `origin_operation_id` (32, fixed
-/// array) + `content_id` (32, fixed array) + `ciphertext_blob_hash` (32,
-/// fixed array) + `ciphertext_bytes` (a `u64` Postcard varint, 6 bytes at
-/// its ceiling -- see `ChannelMessageAttachmentReference::validate_shape`,
-/// whose exact-arithmetic check ties it to `plaintext_bytes` and so to the
-/// same `crate::content` container ceiling) + `plaintext_bytes` (a `u64`
-/// varint, 6 bytes at `crate::content::CONTENT_MAX_PLAINTEXT_BYTES`) +
-/// `file_name` (`ContentFileName`: a 2-byte Postcard string-length varint at
-/// its own 255-byte ceiling, plus the 255 bytes themselves) + `media_type`
+/// One encoded [`ChannelMessageAttachmentReference`]'s exact worst case
+/// without its region: `version` (1, a fixed `WireVersion`) +
+/// `origin_operation_id` (32, fixed array) + `content_id` (32, fixed array) +
+/// `ciphertext_blob_hash` (32, fixed array) + `ciphertext_bytes` (a `u64`
+/// Postcard varint, 6 bytes at its ceiling -- see
+/// `ChannelMessageAttachmentReference::validate_shape`, whose
+/// exact-arithmetic check ties it to `plaintext_bytes` and so to the same
+/// `crate::content` container ceiling) + `plaintext_bytes` (a `u64` varint, 6
+/// bytes at `crate::content::CONTENT_MAX_PLAINTEXT_BYTES`) + `file_name`
+/// (`ContentFileName`: a 2-byte Postcard string-length varint at its own
+/// 255-byte ceiling, plus the 255 bytes themselves) + `media_type`
 /// (`ContentType`: a 1-byte length varint at its own 127-byte ceiling, plus
 /// the 127 bytes themselves). 1+32+32+32+6+6+(2+255)+(1+127) = 494.
-pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize = 494;
+pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_CORE_BYTES: usize = 494;
+
+/// The file's own extension region cap.
+pub const CHANNEL_MESSAGE_ATTACHMENT_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+
+/// One encoded [`ChannelMessageAttachmentReference`]'s exact worst case with
+/// its whole region: 494 + 256 = 750.
+pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize =
+    CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_CORE_BYTES + CHANNEL_MESSAGE_ATTACHMENT_EXTENSION_BYTES;
 
 /// Per-message attachment-reference count ceiling. Matches the pre-ADR-0055
 /// `limits::ROOM_ATTACHMENT_REFS` product choice -- a chat message
@@ -107,7 +116,7 @@ const _: () = assert!(
 /// varint and [`CHANNEL_MESSAGE_TEXT_BYTES`] + the `attachments` count (1,
 /// at most 8) + [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] references at
 /// [`CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES`] each. 1 + 1 + 2 + 16000 +
-/// 1 + 3952 = 19957, checked by the `payload.maximum` wire vector.
+/// 1 + 6000 = 22005, checked by the `payload.maximum` wire vector.
 pub const CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES: usize = 1
     + 1
     + 2
@@ -116,7 +125,7 @@ pub const CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES: usize = 1
     + CHANNEL_MESSAGE_ATTACHMENT_REFS * CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES;
 
 /// [`ChannelMessagePayload`]'s own ceiling: its core worst case plus its whole
-/// extension region ([`CHANNEL_MESSAGE_EXTENSION_BYTES`]), 24053.
+/// extension region ([`CHANNEL_MESSAGE_EXTENSION_BYTES`]), 22261.
 pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize =
     CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES + CHANNEL_MESSAGE_EXTENSION_BYTES;
 
@@ -127,7 +136,7 @@ pub const CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES: usize = 33;
 pub const CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
 /// [`ChannelMessageBody`]'s ceiling: a payload and a reply reference, each at
-/// its own worst case with a full region, 24342. Any message every body
+/// its own worst case with a full region, 22550. Any message every body
 /// bound admits therefore encodes; the channel object's plaintext
 /// ([`CHANNEL_OBJECT_PLAINTEXT_BYTES`], 32 KiB) holds it with room to spare.
 pub const CHANNEL_MESSAGE_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES
@@ -434,6 +443,8 @@ pub struct ChannelMessageAttachmentReference {
     pub plaintext_bytes: u64,
     pub file_name: ContentFileName,
     pub media_type: ContentType,
+    /// The file's own extension region (P-FORWARD-COMPAT): none known yet.
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 /// The message a reply answers (test round 1, T20): its `MESSAGE_CREATED`
@@ -601,6 +612,19 @@ impl CanonicalBody for ChannelMessagePayload {
         Some(&self.ext)
     }
 
+    /// Each file's region is held to its cap, and a critical field this build
+    /// does not know in any of them makes the message unknown.
+    fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
+        for attachment in self.attachments.as_slice() {
+            crate::codec::validate_nested_region(
+                &attachment.ext,
+                CHANNEL_MESSAGE_ATTACHMENT_EXTENSION_BYTES,
+                "channel-message-attachment-reference-v1",
+            )?;
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "channel-message-payload-v1";
     const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -611,6 +635,11 @@ impl CanonicalBody for ChannelMessagePayload {
 
 impl private::Sealed for ChannelMessageAttachmentReference {}
 impl CanonicalBody for ChannelMessageAttachmentReference {
+    const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_ATTACHMENT_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "channel-message-attachment-reference-v1";
     const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
