@@ -1500,3 +1500,156 @@ async fn catalog_trailing_request_rejects_before_service() {
     client.close().await;
     router.shutdown().await.unwrap();
 }
+
+#[derive(Debug)]
+struct ObservedDeviceCatalogHandler<S> {
+    inner: DeviceCatalogHandler<S>,
+    finished: Arc<Notify>,
+}
+
+impl<S: DeviceCatalogService> HubProtocolHandler for ObservedDeviceCatalogHandler<S> {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        let result = self.inner.accept(connection).await;
+        self.finished.notify_one();
+        result
+    }
+}
+
+async fn exchange_catalog_on(
+    connection: &HubConnection,
+    request: &CatalogRequest,
+) -> Vec<CatalogPage> {
+    let (authority, authority_page) = authority(request);
+    let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceCatalog);
+    let mut stream = connection.open_bi().await.unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &DeviceCatalogBody::from_request(request, authority).unwrap(),
+        limits.frame_write_timeout,
+    )
+    .await
+    .unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &DeviceCatalogBody::from_manifest_authority_page(&authority_page).unwrap(),
+        limits.frame_write_timeout,
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+    let profile_frame = read_frame(
+        stream.recv_mut(),
+        &[hub_core::message::MessageType::DeviceCatalog],
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let profile_page = profile_frame
+        .decode::<DeviceCatalogBody>()
+        .unwrap()
+        .decode_profile_card_page()
+        .unwrap();
+    assert!(profile_page.complete);
+    let mut pages = Vec::new();
+    loop {
+        let frame = read_frame(
+            stream.recv_mut(),
+            &[hub_core::message::MessageType::DeviceCatalog],
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let page = frame
+            .decode::<DeviceCatalogBody>()
+            .unwrap()
+            .decode_page()
+            .unwrap();
+        let complete = page.unsigned.complete;
+        pages.push(page);
+        if complete {
+            break;
+        }
+    }
+    stream
+        .require_response_end(Duration::from_secs(5))
+        .await
+        .unwrap();
+    pages
+}
+
+#[tokio::test]
+async fn two_exchanges_on_one_connection_both_complete() {
+    let server_key = SecretKey::from_bytes(&[81; 32]);
+    let client_key = SecretKey::from_bytes(&[82; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            ObservedDeviceCatalogHandler {
+                inner: DeviceCatalogHandler::new(OnePageService),
+                finished: Arc::new(Notify::new()),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::DeviceCatalog)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let request = request(&client_key, &server_key, 83);
+    let first = exchange_catalog_on(&connection, &request).await;
+    assert!(first.last().unwrap().unsigned.complete);
+    let second = exchange_catalog_on(&connection, &request).await;
+    assert_eq!(first, second);
+
+    connection.close(0u8.into(), b"two exchanges complete");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_handler_ends_when_the_client_closes() {
+    let server_key = SecretKey::from_bytes(&[91; 32]);
+    let client_key = SecretKey::from_bytes(&[92; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let finished = Arc::new(Notify::new());
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            ObservedDeviceCatalogHandler {
+                inner: DeviceCatalogHandler::new(OnePageService),
+                finished: Arc::clone(&finished),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::DeviceCatalog)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let request = request(&client_key, &server_key, 93);
+    exchange_catalog_on(&connection, &request).await;
+    connection.close(0u8.into(), b"client closed");
+    tokio::time::timeout(Duration::from_secs(5), finished.notified())
+        .await
+        .unwrap();
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}

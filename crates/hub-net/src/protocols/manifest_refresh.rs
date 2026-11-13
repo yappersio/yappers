@@ -30,11 +30,13 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::resources::{AUTHORITY_PAGE_FRAME_TIMEOUT, AUTHORITY_TRANSFER_HARD_MAX};
 use crate::{
     AuthenticatedTransportPeer, AuthorityExchangeDeadline, AuthorityExchangeFrameBudget,
-    AuthorityExchangePolicy, FrameIoError, HubConnectError, HubConnection, HubDialer, HubProtocol,
-    HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits,
-    ProtocolResourceError, read_frame_with_authority_exchange_budget, write_frame_until,
-    write_wire_body,
+    AuthorityExchangePolicy, FrameIoError, HubBiStream, HubConnectError, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    ProtocolLimits, ProtocolResourceError, read_frame_with_authority_exchange_budget,
+    write_frame_until, write_wire_body,
 };
+
+use super::connection_pool::CONNECTION_IDLE_TIMEOUT;
 
 use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 // A terminal route-only page may follow pages containing the maximum record count.
@@ -177,9 +179,7 @@ impl<S: ManifestRefreshService> HubProtocolHandler for ManifestRefreshHandler<S>
             .cumulative_deadline(0, MAX_MANIFEST_REFRESH_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let local_endpoint_id =
-            hub_core::ids::IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
-        let mut stream = timeout_at(first_request_deadline, connection.accept_bi())
+        let stream = timeout_at(first_request_deadline, connection.accept_bi())
             .await
             .map_err(|_| {
                 AcceptError::from_err(std::io::Error::new(
@@ -188,6 +188,44 @@ impl<S: ManifestRefreshService> HubProtocolHandler for ManifestRefreshHandler<S>
                 ))
             })?
             .map_err(AcceptError::from_err)?;
+        self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+            .await?;
+        loop {
+            match timeout(CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
+                Ok(Ok(stream)) => {
+                    let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
+                        .map_err(AcceptError::from_err)?;
+                    let first_request_deadline = deadline
+                        .cumulative_deadline(0, MAX_MANIFEST_REFRESH_EXCHANGE_BYTES)
+                        .map_err(AcceptError::from_err)?;
+                    self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+                        .await?;
+                }
+                // A stream past the limit was refused; the connection stays.
+                Ok(Err(HubStreamError::Resource(_))) => continue,
+                // The client closed the connection: the normal end.
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => {
+                    connection.close(0u8.into(), b"manifest refresh idle");
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+impl<S: ManifestRefreshService> ManifestRefreshHandler<S> {
+    /// Serves one manifest refresh exchange: the request frames and the response.
+    async fn serve_stream(
+        &self,
+        connection: &HubConnection,
+        peer: AuthenticatedTransportPeer,
+        mut stream: HubBiStream,
+        deadline: AuthorityExchangeDeadline,
+        first_request_deadline: Instant,
+    ) -> Result<(), AcceptError> {
+        let local_endpoint_id =
+            hub_core::ids::IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
         let request_body_deadline = deadline
             .cumulative_deadline(
                 MAX_MANIFEST_REFRESH_REQUEST_BYTES,
