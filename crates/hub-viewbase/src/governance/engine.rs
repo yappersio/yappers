@@ -288,7 +288,7 @@ fn void_activations<F: Family>(
                 .entry((payload.device_id, payload.device_generation))
                 .or_default()
                 .push(*id),
-            Action::Authorize(_) => {}
+            Action::Authorize(_) | Action::Ignorable => {}
         }
     }
     let mut void = BTreeSet::new();
