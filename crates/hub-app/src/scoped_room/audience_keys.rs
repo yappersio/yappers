@@ -336,12 +336,15 @@ impl ScopedRoomUseCases {
     }
 
     /// Called only by the existing epoch-authoring paths, never by join.
+    /// `link_history` is false for the retirement a policy split authors: the
+    /// new root then carries no link to the root the split retires.
     pub(super) fn prepare_audience_epoch(
         &self,
         device: &DeviceKeyBundle,
         state: &GovernanceState,
         channel: &ChannelKeyEpochIdBody,
         pending: &[SignedRoomScopedOperation],
+        link_history: bool,
         now_ms: u64,
     ) -> Result<Option<AudienceEpoch>, ScopedRoomError> {
         let Some(audience_id) = state.channel_audience(channel.channel_id) else {
@@ -412,8 +415,11 @@ impl ScopedRoomUseCases {
             previous_root_id: previous_root,
             history_link: None,
         };
-        if let Some(previous) = previous
+        if link_history
+            && let Some(previous) = previous
             && previous.audience_root.is_some()
+            && let Some(previous_binding) = previous.audience
+            && state.audience_grantable(previous_binding.root_id, audience_id)
             && let Some((previous_key, previous_history)) =
                 self.open_audience_roots(device, state, previous, pending)?
         {

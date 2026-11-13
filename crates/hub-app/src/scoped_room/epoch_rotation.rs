@@ -579,7 +579,7 @@ impl ScopedRoomUseCases {
         let audience = if bundles {
             None
         } else {
-            self.prepare_audience_epoch(device, state, &epoch_body, context, now_ms)?
+            self.prepare_audience_epoch(device, state, &epoch_body, context, true, now_ms)?
         };
         let epoch_key = match &audience {
             Some(material) => material.key.channel_key(&material.root, &epoch_body)?,

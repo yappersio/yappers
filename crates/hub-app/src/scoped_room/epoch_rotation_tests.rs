@@ -2101,8 +2101,8 @@ fn w5_authorized_channel_reload_needs_no_foreign_private_scope() {
             .scoped_rooms()
             .open_audience_roots(late.device(), &late_state, &old_a, &[])
             .unwrap()
-            .is_some(),
-        "the whole-history root opens the retired root through its history link"
+            .is_none(),
+        "entitled history never gives the retired cross-channel root"
     );
     let late = late.restart(1_400);
     assert_eq!(
@@ -2128,6 +2128,47 @@ fn w5_authorized_channel_reload_needs_no_foreign_private_scope() {
         reopened.root_id,
         old_a.audience.unwrap().root_id,
         "never revive the retired root"
+    );
+}
+
+/// F1: a root made after a channel left the public audience carries no link
+/// to the root it replaced -- the split retired that root's distribution.
+#[test]
+fn a_root_made_after_a_channel_left_the_audience_carries_no_link() {
+    let owner = TestAccount::create("f1-split-owner");
+    let (room, a) = room_with_members(&owner, &[], 1_000);
+    let b = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "public-b", 1_100)
+        .expect("create a second public channel");
+    let before = current_epoch(&owner, room, b).audience.unwrap();
+    let everyone = space_state(&owner, room)
+        .live_access_grants(a)
+        .into_iter()
+        .find(|(_, (grantee, _))| *grantee == RoomChannelAccessGrantee::Everyone)
+        .unwrap()
+        .0;
+    owner
+        .app
+        .scoped_rooms()
+        .revoke_channel_access(owner.device(), room, a, everyone, 1_200)
+        .expect("make channel a private");
+    assert_eq!(
+        current_epoch(&owner, room, b).audience.unwrap().root_id,
+        before.root_id,
+        "a revoke within the in-batch window stays lazy"
+    );
+    send(&owner, room, b, "after split", 1_210);
+    let after = current_epoch(&owner, room, b).audience.unwrap();
+    assert_ne!(after.root_id, before.root_id);
+    let line = space_state(&owner, room).space_line();
+    let carrier = current_epoch(&owner, room, line);
+    let root = carrier.audience_root.as_ref().unwrap();
+    assert_eq!(root.previous_root_id, Some(before.root_id));
+    assert!(
+        root.history_link.is_none(),
+        "a root made across a policy split carries no link"
     );
 }
 
