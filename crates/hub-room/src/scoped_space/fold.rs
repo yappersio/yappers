@@ -7924,10 +7924,7 @@ fn authorize_message_edited(
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
     let Some(original) = state.admitted.get(&create_operation_id) else {
-        let scope = body
-            .authority
-            .channel_scope
-            .map_or(body.scope, |scope| scope);
+        let scope = body.authority.channel_scope.unwrap_or(body.scope);
         return ScopedAuthorization::Pending {
             missing: vec![(scope, create_operation_id)],
         };
@@ -8032,10 +8029,7 @@ fn authorize_moderation(
     let body = &operation.unsigned.id_body;
     let create_operation_id = tombstone.original_create_operation_id;
     let Some(original) = state.admitted.get(&create_operation_id) else {
-        let scope = body
-            .authority
-            .channel_scope
-            .map_or(body.scope, |scope| scope);
+        let scope = body.authority.channel_scope.unwrap_or(body.scope);
         return ScopedAuthorization::Pending {
             missing: vec![(scope, create_operation_id)],
         };

@@ -125,7 +125,7 @@ pub const CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES: usize = 1
     + CHANNEL_MESSAGE_ATTACHMENT_REFS * CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES;
 
 /// [`ChannelMessagePayload`]'s own ceiling: its core worst case plus its whole
-/// extension region ([`CHANNEL_MESSAGE_EXTENSION_BYTES`]), 22261.
+/// extension region ([`CHANNEL_MESSAGE_EXTENSION_BYTES`]), 26,101.
 pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize =
     CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES + CHANNEL_MESSAGE_EXTENSION_BYTES;
 
@@ -136,7 +136,7 @@ pub const CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES: usize = 33;
 pub const CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
 /// [`ChannelMessageBody`]'s ceiling: a payload and a reply reference, each at
-/// its own worst case with a full region, 22550. Any message every body
+/// its own worst case with a full region, 26,390. Any message every body
 /// bound admits therefore encodes; the channel object's plaintext
 /// ([`CHANNEL_OBJECT_PLAINTEXT_BYTES`], 32 KiB) holds it with room to spare.
 pub const CHANNEL_MESSAGE_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES

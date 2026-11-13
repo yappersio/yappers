@@ -13,7 +13,9 @@ use crate::{PermanentCode, push::push_wake_batch_signing_message};
 
 use super::{
     scalar,
-    signatures::{PersistentDomain, command_transcript, persistent_transcript, session_context},
+    signatures::{
+        PersistentDomain, SIGNUP_DOMAIN, command_transcript, persistent_transcript, session_context,
+    },
     tx,
 };
 
@@ -81,11 +83,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     let describe = scalar(FrameKind::DESCRIBE.code()).expect("describe frame kind");
     vectors.push((
         "TX_SIGNUP",
-        tx(
-            "hub.mailbox.signup.v1",
-            &[&[1; 32], &[2; 16], &describe, b"body"],
-        )
-        .expect("signup transcript"),
+        tx(SIGNUP_DOMAIN, &[&[1; 32], &[2; 16], &describe, b"body"]).expect("signup transcript"),
     ));
     vectors.push((
         "TX_SESSION_CONTEXT",

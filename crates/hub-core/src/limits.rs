@@ -695,8 +695,8 @@ pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYT
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 /// The most characters (Unicode scalar values) in DM, Space or group text,
-/// including replies, captions and edits. Invalid on every admission/opening;
-/// wire byte bounds also apply.
+/// including replies, captions and edits. Checked where text is written; readers
+/// enforce only the wire byte bound.
 pub const MESSAGE_TEXT_CHARS: usize = 4_000;
 /// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;
