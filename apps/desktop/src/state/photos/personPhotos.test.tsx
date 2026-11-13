@@ -6,6 +6,7 @@ import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 
 import {
+  dropSpacePhotoMarks,
   feedPhotoMarks,
   marksOfMembers,
   marksOfSnapshot,
@@ -13,6 +14,7 @@ import {
   photoMarkVersion,
   photoMarks,
   publishPhotoMarks,
+  subscribePhotoMark,
   type PhotoMark,
   replacesPhotoMark,
   resetPersonPhotos,
@@ -139,7 +141,7 @@ describe("the photo marks", () => {
     publishPhotoMarks(pending);
     const accepted = snapshot(profile(1, false), [contact(ADA, "accepted", { hasAvatar: true, photoHash: null, revision: 1 })]);
     publishPhotoMarks(marksOfSnapshot(accepted));
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, photoHash: null, revision: 1, spaceId: null });
+    expect(photoMarks.getState().marks.get(ADA)).toEqual({ hasAvatar: true, photoHash: null, revision: 1, spaceId: null });
   });
 
   it("skip an account with no profile yet and a snapshot with no ready account", () => {
@@ -172,26 +174,26 @@ describe("the photo marks", () => {
   it("keep the newest revision of an account, whatever source says otherwise later", () => {
     publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
     publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 2, spaceId: null }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, photoHash: null, revision: 3, spaceId: null });
+    expect(photoMarks.getState().marks.get(ADA)).toEqual({ hasAvatar: true, photoHash: null, revision: 3, spaceId: null });
     // A removal is a newer revision.
     publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 4, spaceId: null }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, photoHash: null, revision: 4, spaceId: null });
+    expect(photoMarks.getState().marks.get(ADA)).toEqual({ hasAvatar: false, photoHash: null, revision: 4, spaceId: null });
   });
 
   it("take an equal-revision winner from the same source or the account snapshot (R4-C-02)", () => {
     // Two devices both authored revision 4; the operation-id winner set the photo.
     publishPhotoMarks([[ME, { hasAvatar: false, photoHash: null, revision: 4, spaceId: null }]]);
     publishPhotoMarks([[ME, { hasAvatar: true, photoHash: HASH_A, revision: 4, spaceId: null }]]);
-    expect(photoMarks.getState().marks[ME]).toEqual({ hasAvatar: true, photoHash: HASH_A, revision: 4, spaceId: null });
+    expect(photoMarks.getState().marks.get(ME)).toEqual({ hasAvatar: true, photoHash: HASH_A, revision: 4, spaceId: null });
     // Both set a photo: the winner's is another image at the same revision.
     publishPhotoMarks([[ME, { hasAvatar: true, photoHash: HASH_B, revision: 4, spaceId: null }]]);
-    expect(photoMarks.getState().marks[ME]?.photoHash).toBe(HASH_B);
+    expect(photoMarks.getState().marks.get(ME)?.photoHash).toBe(HASH_B);
     // A Space's own card settles the same way, and the snapshot outranks it.
     publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: HASH_A, revision: 2, spaceId: "space" }]]);
     publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: HASH_B, revision: 2, spaceId: "space" }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, photoHash: HASH_B, revision: 2, spaceId: "space" });
+    expect(photoMarks.getState().marks.get(ADA)).toEqual({ hasAvatar: true, photoHash: HASH_B, revision: 2, spaceId: "space" });
     publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 2, spaceId: null }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, photoHash: null, revision: 2, spaceId: null });
+    expect(photoMarks.getState().marks.get(ADA)).toEqual({ hasAvatar: false, photoHash: null, revision: 2, spaceId: null });
   });
 
   it("never let another Space's equal-revision card override, nor an older one", () => {
@@ -212,27 +214,44 @@ describe("the photo marks", () => {
     expect(photoMarkVersion(undefined)).toBeNull();
   });
 
-  it("replace the marks object only when a mark changed, so untouched avatars stay put", () => {
+  it("wakes only the account whose mark changed", () => {
+    const ada = vi.fn();
+    const bob = vi.fn();
+    const stopAda = subscribePhotoMark(ADA, ada);
+    const stopBob = subscribePhotoMark(BOB, bob);
     publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
-    const before = photoMarks.getState().marks;
+    expect(ada).toHaveBeenCalledTimes(1);
+    expect(bob).not.toHaveBeenCalled();
+    // The same mark, and an older one, change nothing.
     publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
     publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 1, spaceId: null }]]);
-    expect(photoMarks.getState().marks).toBe(before);
+    expect(ada).toHaveBeenCalledTimes(1);
     publishPhotoMarks([[BOB, { hasAvatar: true, photoHash: null, revision: 1, spaceId: null }]]);
-    expect(photoMarks.getState().marks).not.toBe(before);
-    expect(photoMarks.getState().marks[ADA]).toBe(before[ADA]);
+    expect(bob).toHaveBeenCalledTimes(1);
+    stopAda();
+    stopBob();
+    publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 4, spaceId: null }]]);
+    expect(ada).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a Space's marks when its member entry is evicted", () => {
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 2, spaceId: "one" }],
+      [BOB, { hasAvatar: true, photoHash: null, revision: 1, spaceId: "two" }]]);
+    dropSpacePhotoMarks("one");
+    expect(photoMarks.getState().marks.has(ADA)).toBe(false);
+    expect(photoMarks.getState().marks.get(BOB)?.spaceId).toBe("two");
   });
 
   it("start over when the canonical snapshot is another account's", () => {
     feedPhotoMarks({ kind: "ready", snapshot: snapshot(profile(1, true), [contact(ADA, "accepted", { hasAvatar: true, photoHash: null, revision: 2 })]) });
-    expect(Object.keys(photoMarks.getState().marks).sort()).toEqual([ME, ADA]);
+    expect([...photoMarks.getState().marks.keys()].sort()).toEqual([ME, ADA].sort());
 
     const other = "f".repeat(64);
     feedPhotoMarks({ kind: "ready", snapshot: snapshot(profile(9, false), [], other) });
-    expect(Object.keys(photoMarks.getState().marks)).toEqual([other]);
+    expect([...photoMarks.getState().marks.keys()]).toEqual([other]);
     // A snapshot that is not ready changes nothing.
     feedPhotoMarks({ kind: "loading" });
-    expect(Object.keys(photoMarks.getState().marks)).toEqual([other]);
+    expect([...photoMarks.getState().marks.keys()]).toEqual([other]);
   });
 });
 
@@ -245,7 +264,7 @@ const urlOf = (accountId: string) =>
 
 /** Retains `accountId` at `revision` as a view does and lets the read finish. */
 async function showPhoto(accountId: string): Promise<() => void> {
-  const release = personPhotoLoader.retain(accountId, photoMarkVersion(photoMarks.getState().marks[accountId]) ?? "", accountId);
+  const release = personPhotoLoader.retain(accountId, photoMarkVersion(photoMarks.getState().marks.get(accountId)) ?? "", accountId);
   await vi.advanceTimersByTimeAsync(0);
   return release;
 }
