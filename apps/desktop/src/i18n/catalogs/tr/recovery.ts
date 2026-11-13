@@ -24,11 +24,38 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupOpenTitle: "Yappers verilerini açamadı",
   startupOpenDetail:
     "Tekrar dene. Sürerse sıfırdan başla ve kurtarma kelimelerini kullan.",
+  startupKeystoreTitle: "Anahtarlığını aç",
+  startupKeystoreDetail:
+    "Sistem anahtarlığı reddettiği ya da kullanılamadığı için Yappers cihaz anahtarını okuyamıyor. Anahtarlığı aç (Android'de keystore kurulumunu tamamla), sonra tekrar dene.",
+  startupKeystorePersistentTitle: "Anahtarlığın reddetmeye devam ediyor",
+  startupKeystorePersistentDetail:
+    "Anahtarlık birkaç kez reddetti; Yappers cihaz anahtarını okuyamıyor. Açıp tekrar dene. Sıfırdan başlarsan eski verilerin kenarda kalır.",
+  startupVersionTitle: "Önce Yappers'ı güncelle",
+  startupVersionDetail:
+    "Bu veriler daha yeni bir Yappers tarafından yazıldı. Açmak için uygulamayı güncelle. Yine açılmazsa Sıfırdan başla verileri kenara taşır; hiçbir şey silinmez.",
+  startupNewerAppTitle: "Önce Yappers'ı güncelle",
+  startupNewerAppDetail: "Bu verileri daha yeni bir Yappers yazdı. Açmak için uygulamayı güncelle.",
+  startupWipeTitle: "Önce temizliği bitir",
+  startupWipeDetail:
+    "Yarım kalan silme bitmeden hiçbir şey açılmaz. Devam etmek için tekrar dene.",
+  startupFreshUnavailableTitle: "Sıfırdan başlatılamıyor",
+  startupFreshUnavailableDetail:
+    "Bu hata bu ekrandan kenara taşınamıyor. Tekrar dene ya da Yappers'ı güncelle.",
+  startupFreshFailedTitle: "Verilerin taşınamadı",
+  startupFreshFailedDetail:
+    "Veri klasörü kenara taşınamadı; hiçbir şey değişmedi. Klasörü kullanan uygulamaları kapatıp tekrar dene.",
   freshStart: "Sıfırdan başla",
   freshStartTitle: "Veriler kenara taşınsın mı?",
   freshStartDetail:
     "Eski verilerin kenarda saklanır ve Yappers boş açılır.",
   freshStartConfirm: "Taşı ve başlat",
+  freshStartWarningContinue: "Devam et",
+  freshStartNewerWarningTitle: "Yine de sıfırdan başlansın mı?",
+  freshStartNewerWarningDetail:
+    "Mümkünse önce Yappers'ı güncelle. Sıfırdan başlamak bu verileri kenara taşır; hiçbir şey silinmez.",
+  freshStartKeystoreWarningTitle: "Anahtarlık olmadan sıfırdan başlansın mı?",
+  freshStartKeystoreWarningDetail:
+    "Anahtarlık birkaç kez reddetti. Sıfırdan başlamak eski verilerini kenarda tutar.",
   freshStartWord: "sıfırdan başla",
   freshStartTypePrompt: (word: string) => `Devam etmek için ${word} yaz.`,
   freshStartFailed: (code: string): string => commandErrorMessage("tr", code, "recovery.freshStartFailed"),

@@ -24,11 +24,37 @@ export const recoveryMessages = {
   startupOpenTitle: "Couldn\u2019t open your data",
   startupOpenDetail:
     "Try again. If it keeps failing, start fresh and use your recovery words.",
+  startupKeystoreTitle: "Unlock your keychain",
+  startupKeystoreDetail:
+    "Yappers can't read your device key because the system keychain refused or isn't available. Unlock it (or finish the Android keystore setup), then retry.",
+  startupKeystorePersistentTitle: "Your keychain keeps refusing",
+  startupKeystorePersistentDetail:
+    "The keychain refused several times, so Yappers can't read your device key. Unlock it and retry. Starting fresh keeps your old data aside.",
+  startupVersionTitle: "Update Yappers first",
+  startupVersionDetail:
+    "This data was written by a newer Yappers. Update the app to open it. If it still won't open, Start fresh moves the data aside; nothing is deleted.",
+  startupNewerAppTitle: "Update Yappers first",
+  startupNewerAppDetail: "A newer Yappers wrote this data. Update the app to open it.",
+  startupWipeTitle: "Finish cleanup first",
+  startupWipeDetail: "Nothing opens until the unfinished wipe completes. Retry to continue.",
+  startupFreshUnavailableTitle: "Start fresh isn't available",
+  startupFreshUnavailableDetail:
+    "This failure can't be moved aside from this screen. Retry, or update Yappers.",
+  startupFreshFailedTitle: "Your data wasn't moved",
+  startupFreshFailedDetail:
+    "The data folder couldn't be moved aside, so nothing changed. Close other apps using it and retry.",
   freshStart: "Start fresh",
   freshStartTitle: "Move your data aside?",
   freshStartDetail:
     "Your old data is kept aside and Yappers restarts empty.",
   freshStartConfirm: "Move and restart",
+  freshStartWarningContinue: "Continue",
+  freshStartNewerWarningTitle: "Start fresh anyway?",
+  freshStartNewerWarningDetail:
+    "Update Yappers first if you can. Starting fresh moves this data aside; nothing is deleted.",
+  freshStartKeystoreWarningTitle: "Start fresh without your keychain?",
+  freshStartKeystoreWarningDetail:
+    "The keychain refused several times. Starting fresh keeps your old data aside.",
   freshStartWord: "start fresh",
   freshStartTypePrompt: (word: string) => `Type ${word} to continue.`,
   freshStartFailed: (code: string): string => commandErrorMessage("en", code, "recovery.freshStartFailed"),
