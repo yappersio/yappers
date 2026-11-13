@@ -87,6 +87,7 @@ mod single_instance;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
+mod storage_compaction_commands;
 /// Headless access for the bot swarm test harness (`apps/yappers-swarm`); test-only.
 #[cfg(feature = "swarm-hooks")]
 #[doc(hidden)]
@@ -461,6 +462,8 @@ pub fn run() {
             commands::get_dm_history_sync_status,
             commands::get_network_diagnostic,
             app_health_commands::get_app_health,
+            storage_compaction_commands::storage_compaction_status,
+            storage_compaction_commands::request_storage_compaction,
             commands::get_connected_peers,
             commands::create_account,
             commands::resume_account_backup,

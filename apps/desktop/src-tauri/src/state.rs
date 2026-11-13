@@ -210,6 +210,8 @@ mod app_health;
 #[path = "scoped_session_priority.rs"]
 pub(crate) mod scoped_session_priority;
 pub use app_health::AppHealthResponse;
+mod storage_compaction;
+pub use storage_compaction::StorageCompactionResponse;
 mod app_lock;
 mod recovery_words;
 pub use app_lock::AppLockStatusResponse;
