@@ -1,24 +1,50 @@
 /*
- * The lock screen per look (test round 1, T30). The card is the onboarding card, so every look's
- * material, frame, type and field come from styles/skins/onboarding-<experience>.css; what is
- * new here is the clock at its head (the look's display role, styles/features/app-lock.css) and
- * the art behind: the pack's onboarding stage, with the ambient loops the concept gives it.
+ * The lock screen per look (test round 1, T30; redesigned #155). The card is the onboarding card,
+ * so every look's material, frame, type and field come from
+ * styles/skins/onboarding-<experience>.css; here each look gets its own clock scale and accent,
+ * and the art behind stays the pack's onboarding stage.
  * Imported into hub.skins by styles/imports/app-lock.css, after the onboarding skins.
  */
 
-/* A short stage (the 1280 x 680 laptop window, 1024 x 700) keeps the clock and the field, and
-   drops the sentence between them. */
-@container onb-stage (height < 680px) {
-  .hub-scope-lock.hub-part-root .hub-scope-onboarding-card.hub-part-lead {
-    display: none;
-  }
+.hub-exp-sky .hub-scope-lock.hub-part-time {
+  font-size: clamp(54px, 5.2vw, 76px);
+  letter-spacing: -0.02em;
+}
+
+.hub-exp-night .hub-scope-lock.hub-part-time {
+  font-size: clamp(60px, 5.8vw, 84px);
+  color: var(--hub-text-primary);
+  text-shadow: 0 0 var(--hub-space-3) color-mix(in srgb, var(--hub-accent) 38%, transparent);
 }
 
 .hub-exp-night .hub-scope-lock.hub-part-date {
   color: var(--hub-accent);
 }
 
+.hub-exp-lens .hub-scope-lock.hub-part-time {
+  font-size: clamp(44px, 4vw, 60px);
+  font-weight: 300;
+  letter-spacing: -0.03em;
+}
+
+.hub-exp-horizon .hub-scope-lock.hub-part-time {
+  font-size: clamp(56px, 5.4vw, 78px);
+  letter-spacing: 0.04em;
+}
+
 .hub-exp-pixel .hub-scope-lock.hub-part-time {
+  font-size: clamp(36px, 3.4vw, 48px);
   /* the board's own plates: a hard one-pixel-step shadow */
   text-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
+}
+
+.hub-exp-relay .hub-scope-lock.hub-part-time {
+  font-size: clamp(46px, 4.4vw, 64px);
+  letter-spacing: 0.04em;
+}
+
+.hub-exp-terminal .hub-scope-lock.hub-part-time {
+  font-size: clamp(36px, 4vw, 56px);
+  letter-spacing: 0.08em;
+  color: var(--hub-accent);
 }

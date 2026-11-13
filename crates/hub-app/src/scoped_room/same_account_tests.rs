@@ -1873,11 +1873,16 @@ async fn hidden_space_invite_rejoin(leave: bool) {
     );
     let member_runtime = spawn_runtime(&member, &network);
     assert_eq!(member_runtime.redeem_invite(ticket).await.unwrap(), room);
+    // After a leave the rejoin founds a new incarnation. While the Space's
+    // governance still holds the account a member -- only the directory
+    // recorded it as left -- the acceptance founds none (deep audit
+    // 2026-11-12, H1), and the Space is listed again under the incarnation
+    // the account still holds: a directory LEFT never outlives it.
     wait_for(|| {
         let incarnation = space_state(&member, room).membership(member.account_id());
         lists_space(&member, room)
             && incarnation.is_some()
-            && incarnation != Some(old)
+            && (incarnation != Some(old)) == leave
             && incarnation == space_state(&owner, room).membership(member.account_id())
     })
     .await;
@@ -3829,6 +3834,7 @@ async fn member_keeps_a_deleted_space_until_it_leaves() {
 mod authority_refresh_tests;
 mod departure_hint_tests;
 mod own_read_through_tests;
+mod pending_leave_tests;
 mod restored_space_tests;
 
 /// The revoked bundle recipient has never authored a Room Original. Its
@@ -4665,9 +4671,9 @@ async fn first_catch_up_preserves_live_mentions_received_with_the_initial_histor
 }
 
 /// 0.0.1 test #75: a Space a device knows only from its account's directory
-/// is never a dead entry: a retry of it is taken, and it can be removed,
-/// after which it is fetched and listed no more. The device holding the
-/// Space leaves it instead.
+/// is never a dead entry: a retry of it is taken, and it can be left, after
+/// which it is listed no more (#185: the leave waits for the Space's state).
+/// The device holding the Space leaves it through the ordinary leave instead.
 #[tokio::test(start_paused = true)]
 async fn a_space_still_fetching_can_be_retried_and_removed() {
     let seed = fresh_seed();
@@ -4700,21 +4706,26 @@ async fn a_space_still_fetching_can_be_retried_and_removed() {
     assert!(matches!(
         a.app
             .scoped_rooms()
-            .forget_syncing_space(&a.device, room, test_now_ms()),
+            .leave_syncing_space(&a.device, room, test_now_ms()),
         Err(super::ScopedRoomError::SpaceNotFound { .. })
     ));
 
-    rooms
-        .forget_syncing_space(&b.device, room, test_now_ms())
-        .expect("remove the Space being fetched");
+    assert_eq!(
+        rooms
+            .leave_syncing_space(&b.device, room, test_now_ms())
+            .expect("leave the Space being fetched"),
+        super::ScopedLeaveOutcome::Pending,
+        "a device holding nothing of the Space cannot sign its leave yet"
+    );
     assert!(
         rooms
             .syncing_spaces()
             .expect("list the syncing Spaces")
             .is_empty(),
-        "a removed Space is fetched no more"
+        "a Space being left is listed no more"
     );
     assert!(!lists_space(&b, room));
+    assert_eq!(b.app.store().pending_leaves().unwrap(), vec![room]);
 }
 
 /// ADR 0062: a device of the account deletes, through the ordinary delete, what its removed

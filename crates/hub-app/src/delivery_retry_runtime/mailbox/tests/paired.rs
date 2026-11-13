@@ -6,7 +6,7 @@ use hub_crypto::VaultPassword;
 use std::sync::atomic::Ordering;
 
 #[tokio::test]
-async fn exhausted_setup_rearms_on_recovery_but_not_ordinary_wakes_or_foreground_ticks() {
+async fn deferred_setup_rearms_on_recovery_but_not_ordinary_wakes_or_foreground_ticks() {
     let service = CurrentService::new(None).await;
     let (_dir, app, node) = service.account().await;
     let account = node.identity().account_id();
@@ -18,6 +18,7 @@ async fn exhausted_setup_rearms_on_recovery_but_not_ordinary_wakes_or_foreground
     };
     for recovery in [false, true, false, true] {
         cursor.root_setup_failures = 8;
+        cursor.root_setup_after = Some(Instant::now() + Duration::from_secs(3_600));
         if recovery {
             app.set_mailbox_foreground(false);
             app.set_mailbox_foreground(true);

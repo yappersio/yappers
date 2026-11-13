@@ -30,6 +30,7 @@ pub async fn run() -> Result<Value, String> {
         )
     });
     let limits = hub_push_gateway::LimitsSection {
+        unknown_mailboxes: true,
         message_spacing_ms: 60_000,
         unknown_mailbox_per_day: 1,
         ..Default::default()

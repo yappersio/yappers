@@ -19,6 +19,10 @@ pub const PROFILE_EXTENSION_BYTES: usize = 512;
 pub const MAX_VISIBLE_PROFILE_ACCOUNTS: usize = MAX_RELATIONSHIP_PEERS + 1;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
+/// The extension region cap of a Space or group message payload
+/// (`crate::channel_message_payload::ChannelMessagePayload`), its length prefix included: the
+/// body most likely to gain optional fields, so it gets the largest region of any body.
+pub const CHANNEL_MESSAGE_EXTENSION_BYTES: usize = 4_096;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_704;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
@@ -47,16 +51,20 @@ pub const ROOM_SCOPED_MESSAGE_ID_BODY_BYTES: usize = 129;
 pub const CHANNEL_OBJECT_IDENTITY_BYTES: usize = 366;
 pub const CHANNEL_OBJECT_COMMITMENT_BYTES: usize = 446;
 /// Exact maximum inline plaintext one encrypted channel object may carry:
-/// G10 keeps channel-object ciphertext transport inline-only for the MVP
-/// (ADR 0055 owner decision item 10, "Up to 16 KiB inline"); blob-carried
-/// channel objects are post-MVP. This is the single home for that ceiling:
+/// G10 keeps channel-object ciphertext transport inline-only (ADR 0055 owner
+/// decision item 10, raised to 32 KiB before the protocol freeze so a
+/// message of 16,000 text bytes, eight attachments, a reply and its full
+/// extension region fits, see
+/// `crate::channel_message_payload::CHANNEL_MESSAGE_BODY_BYTES`);
+/// blob-carried channel objects are post-MVP. This is the single home for
+/// that ceiling:
 /// `hub-crypto`'s own `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES` and `hub-store`'s
 /// own `MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES` both point back here instead of
 /// each restating it (or the arithmetic built on it) a second time, and
 /// `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES` below is derived from it --
 /// so anything the crypto layer will encrypt and the store will hold, the
 /// wire can always carry.
-pub const CHANNEL_OBJECT_PLAINTEXT_BYTES: usize = 16 * 1_024;
+pub const CHANNEL_OBJECT_PLAINTEXT_BYTES: usize = 32 * 1_024;
 /// V1 byte + four fixed 32-byte selectors + two maximum u32 varints + 32-byte nonce.
 pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 /// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id +
@@ -64,7 +72,8 @@ pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
 /// Bounded audience-root context and channel binding extension region.
 pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize = 8_192;
-pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// Owner decision: a targeted Space invite lives thirty days.
+pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const MEDIA_ADMISSION_LEASE_SIGNED_BYTES: usize =
@@ -809,20 +818,20 @@ pub const ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS: usize = 64;
 /// `Objects`/`OpsPush.objects` carry at most this many object pushes per frame.
 pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
 /// Per-object inline wire ciphertext ceiling (ADR 0055 owner decision item
-/// 10: "Up to 16 KiB inline"). Deliberately not the round `16 * 1_024` that
-/// decision states: `CHANNEL_OBJECT_PLAINTEXT_BYTES` bounds the *plaintext*
+/// 10, 32 KiB inline). Deliberately not the round `32 * 1_024` of the
+/// plaintext ceiling: `CHANNEL_OBJECT_PLAINTEXT_BYTES` bounds the *plaintext*
 /// `hub_crypto::channel_object::encrypt_channel_object` accepts, and
 /// encryption always makes the ciphertext larger than that -- the canonical
 /// identity prefix it authenticates ahead of the payload, plus the
 /// one-chunk content-container framing and AEAD tag that format always
-/// adds. A flat `16 * 1_024` here once let a maximum-size plaintext
+/// adds. A flat plaintext-sized ceiling here once let a maximum-size plaintext
 /// encrypt, commit to the store (whose own `MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES`
 /// already accounted for that overhead), and then fail forever to be
 /// pushed back out over the wire, wedging sync with any peer who still
 /// needed that object. This must always cover the largest ciphertext the
 /// store can ever durably hold, so it is derived with that exact same
 /// formula instead of being restated as a number -- do not "tidy" it back
-/// to `16 * 1_024`.
+/// to `CHANNEL_OBJECT_PLAINTEXT_BYTES`.
 pub const ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES
     + CHANNEL_OBJECT_IDENTITY_BYTES
     + crate::content::CONTENT_CONTAINER_PREFIX_BYTES

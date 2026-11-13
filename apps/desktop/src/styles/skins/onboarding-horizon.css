@@ -94,20 +94,32 @@
     z-index: var(--hub-layer-local-raised);
   }
 
+  /* One fixed arc; every dot is placed on it at equal horizontal steps, same size. The current
+     name is fixed under the arc and only cross-fades (m19). */
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-viewport {
+    overflow: visible;
+    inline-size: 100%;
+    max-inline-size: none;
+    margin: 0;
+    padding: 0;
+  }
+
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     --_bow: var(--hub-space-2);
     position: relative;
-    align-items: center;
-    gap: var(--hub-space-4);
-    padding-block: var(--hub-space-1) calc(var(--_bow) + var(--hub-space-1));
+    display: block;
+    inline-size: 100%;
+    block-size: calc(var(--hub-space-1) + var(--_bow) * 2 + var(--hub-space-1));
+    margin: 0;
+    padding: 0;
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::before,
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::after {
     content: "";
     position: absolute;
-    inset-inline: calc(var(--hub-space-2) * -1);
-    inset-block-start: calc(50% - var(--_bow) / 2);
+    inset-inline: var(--hub-space-1);
+    inset-block-start: var(--hub-space-1);
     block-size: calc(var(--_bow) * 2);
     border-radius: 50% 50% 0 0 / 100% 100% 0 0;
     pointer-events: none;
@@ -126,42 +138,76 @@
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
-    position: relative;
+    position: absolute;
+    inset-block-start: var(--hub-space-1);
+    inset-inline-start: calc(50% + var(--hub-step-position, 0) * (50% - var(--hub-space-1)));
+    display: block;
     z-index: var(--hub-layer-local-raised);
-    align-items: center;
-    gap: var(--hub-space-1-5);
     color: var(--hub-text-tertiary);
-    translate: 0 calc((1 - sqrt(1 - var(--hub-step-position, 0) * var(--hub-step-position, 0))) * var(--_bow) * 2 - var(--_bow) / 2);
+    translate: -50% calc((1 - sqrt(1 - var(--hub-step-position, 0) * var(--hub-step-position, 0))) * var(--_bow) * 2 - var(--hub-space-1));
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
+    display: block;
     inline-size: var(--hub-space-2);
     block-size: var(--hub-space-2);
     background: var(--hub-surface-sunken);
-    box-shadow: var(--hub-shadow-skins-onboarding-horizon-1);
+    box-shadow: var(--horizon-beacon-ring);
+    transform: scale(1);
+    transition:
+      background-color var(--hub-motion-control) var(--hub-ease-standard),
+      transform var(--hub-motion-control) var(--hub-ease-standard);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="done"]
     .hub-part-marker {
     background: var(--horizon-haze);
-    box-shadow: var(--horizon-beacon-ring);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"]
     .hub-part-marker {
-    inline-size: var(--hub-space-2-5);
-    block-size: var(--hub-space-2-5);
     background: var(--horizon-sun);
-    box-shadow: var(--horizon-beacon-ring), var(--horizon-pip-glow);
+    transform: scale(1.25);
   }
 
+  /* The current name stays in the steps for assistive technology; its visible copy is the
+     fixed stack under the arc. */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
-    padding: 0 var(--hub-space-2);
-    background: var(--horizon-label-pool);
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-labels {
+    display: grid;
+    grid-template-areas: "label";
+    place-items: center;
+    min-block-size: 1lh;
+    margin-block-start: var(--hub-space-1);
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label-float {
+    grid-area: label;
+    max-inline-size: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    opacity: 0;
+    color: var(--hub-text-primary);
     font: var(--hub-type-micro);
     font-stretch: var(--hub-type-micro-stretch);
     letter-spacing: var(--hub-type-micro-tracking);
     text-transform: var(--hub-type-micro-case);
+    transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label-float[data-state="current"] {
+    opacity: 1;
   }
 
   .hub-scope-onboarding-card
@@ -293,4 +339,23 @@
 :root[data-hub-motion="reduced"].hub-exp-horizon
   .hub-scope-pairing-motif.hub-part-traveller {
   transform: none;
+}
+
+/* The phone's generic stepper row gives way to the same fixed arc (m19). */
+:root[data-mobile-runtime].hub-exp-horizon
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-viewport {
+  overflow: visible;
+  inline-size: 100%;
+  max-inline-size: none;
+  margin: 0;
+  padding: 0;
+}
+
+:root[data-mobile-runtime].hub-exp-horizon
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
+  display: block;
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  block-size: calc(var(--hub-space-1) + var(--hub-space-2) * 2 + var(--hub-space-1));
 }

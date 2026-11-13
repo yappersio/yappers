@@ -1086,3 +1086,94 @@ async fn an_expired_sibling_hold_does_not_hold() {
         DmCallOutcome::DeclinedTryLater
     );
 }
+
+/// Bob in a call with Carol: Alice's first ring is answered busy. The call
+/// runs while the returned media is held.
+async fn bob_busy_with_carol(
+    alice: &Device,
+    bob: &Device,
+    carol: &Device,
+) -> (DmCallId, impl Sized) {
+    let (carol_media, carol_io) = live_audio_media_channel();
+    let carols = carol.app.dm_calls().start(account(2), carol_io).unwrap();
+    view_until(bob, ringing).await;
+    let (bob_media, bob_io) = live_audio_media_channel();
+    bob.app.dm_calls().accept(carols.call_id, bob_io).unwrap();
+    view_until(bob, in_call).await;
+    view_until(carol, in_call).await;
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    assert_eq!(
+        records_until(alice, 1).await[0].outcome,
+        DmCallOutcome::Busy
+    );
+    assert_eq!(records_until(bob, 1).await[0].outcome, DmCallOutcome::Busy);
+    (carols.call_id, (carol_media, bob_media))
+}
+
+/// L4: ringing again and again through the callee's call: after the first
+/// busy answer, the next ring is refused before it rings, with no record.
+#[tokio::test]
+async fn a_second_busy_ring_within_the_window_is_refused_before_ringing() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let carol = device(&network, 3, 31);
+    let (carols, _media) = bob_busy_with_carol(&alice, &bob, &carol).await;
+
+    assert_eq!(
+        call_refused_while_in_call(&alice, &bob, 2, carols).await,
+        DmCallOutcome::DeclinedTryLater
+    );
+    assert_eq!(
+        bob.records.borrow().len(),
+        1,
+        "a refused ring leaves no record"
+    );
+    carol.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+/// L4: what the busy answers held ends with the call: a ring after it rings.
+#[tokio::test]
+async fn a_busy_ring_after_the_call_ends_rings_normally() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let carol = device(&network, 3, 31);
+    let (_carols, _media) = bob_busy_with_carol(&alice, &bob, &carol).await;
+    carol.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .expect("a busy answer never holds the caller's own book");
+    view_until(&bob, ringing).await;
+    alice.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+/// Calls account 2 from `caller` while `callee` is in call `ongoing`: how
+/// the `records`th call ended, with `callee` still in `ongoing`.
+async fn call_refused_while_in_call(
+    caller: &Device,
+    callee: &Device,
+    records: usize,
+    ongoing: DmCallId,
+) -> DmCallOutcome {
+    caller
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    let outcome = records_until(caller, records).await[records - 1].outcome;
+    let still = callee.app.dm_calls().current().unwrap();
+    assert_eq!(still.call_id, ongoing);
+    assert_eq!(still.phase, DmCallPhase::InCall);
+    outcome
+}

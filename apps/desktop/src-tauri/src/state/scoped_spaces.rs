@@ -9,11 +9,11 @@ use std::sync::Arc;
 use hub_app::{
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageReview,
-    ScopedMessageView, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
-    ScopedReplyState, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
-    ScopedVoiceCallFull, UnlockedLocalDevice,
+    ScopedLeaveOutcome, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply,
+    ScopedMessageReview, ScopedMessageView, ScopedProjectionError, ScopedReactionSummary,
+    ScopedReadMarkerError, ScopedReplyState, ScopedRoomError, ScopedSpaceMember,
+    ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -187,6 +187,16 @@ pub struct ScopedSpaceListResponse {
     /// ADR 0055 plan slice S37f: every Space the account's directory lists
     /// that this device is still fetching.
     syncing: Vec<ScopedSyncingSpaceDto>,
+}
+
+/// 0.0.1 test #185: what leaving a Space this device is still fetching did
+/// (`hub_app::ScopedLeaveOutcome`): `"left"`, or `"pending"` -- the leave is
+/// signed and sent as soon as a member or another device of the account is
+/// reached, and the Space shows nowhere meanwhile.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSyncingSpaceLeaveResponse {
+    outcome: &'static str,
 }
 
 /// One Space this device is still fetching from the account's other
@@ -573,6 +583,17 @@ struct ScopedMessageAttachmentDto {
     ciphertext_bytes: u64,
     plaintext_bytes: u64,
     state: ScopedAttachmentStateDto,
+    /// Set exactly while `state` is `waiting` (#212): how far it got and whether a retry runs.
+    wait: Option<ScopedAttachmentWaitDto>,
+}
+
+/// A file waiting for a holder (#212): `receivedBytes` of the ciphertext's `ciphertextBytes`
+/// are held here, verified, as of its last try; `retrying` while a retry of it runs.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedAttachmentWaitDto {
+    received_bytes: u64,
+    retrying: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -798,6 +819,13 @@ fn scoped_message_attachment_dto(
         ciphertext_bytes: attachment.ciphertext_bytes,
         plaintext_bytes: attachment.plaintext_bytes,
         state: scoped_attachment_state_dto(attachment.state),
+        wait: match attachment.state {
+            ScopedAttachmentState::Waiting(wait) => Some(ScopedAttachmentWaitDto {
+                received_bytes: wait.received_bytes.min(attachment.ciphertext_bytes),
+                retrying: wait.retrying,
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -805,7 +833,7 @@ const fn scoped_attachment_state_dto(state: ScopedAttachmentState) -> ScopedAtta
     match state {
         ScopedAttachmentState::Available => ScopedAttachmentStateDto::Available,
         ScopedAttachmentState::NotDownloaded => ScopedAttachmentStateDto::NotDownloaded,
-        ScopedAttachmentState::Waiting => ScopedAttachmentStateDto::Waiting,
+        ScopedAttachmentState::Waiting(_) => ScopedAttachmentStateDto::Waiting,
         ScopedAttachmentState::Pending => ScopedAttachmentStateDto::Pending,
         ScopedAttachmentState::Invalid => ScopedAttachmentStateDto::Invalid,
     }
@@ -1038,7 +1066,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::ContentStaging(_)
         | E::SpaceDirectoryUnavailable
         | E::StoreReopened
-        | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
+        | E::RoomOrigin(_)
+        | E::PendingLeave(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
@@ -1228,25 +1257,31 @@ impl DesktopState {
             .map_err(map_scoped_room_error)
     }
 
-    /// 0.0.1 test #75: removes `space_id`, a Space this device is still
-    /// fetching, from the account's Spaces
-    /// (`ScopedRoomUseCases::forget_syncing_space`); a Space here is left
-    /// through `scoped_leave_space` instead.
+    /// 0.0.1 tests #75 and #185: leaves `space_id`, a Space this device is
+    /// still fetching (`ScopedRoomUseCases::leave_syncing_space`), at once or
+    /// as soon as its state arrives; a Space here is left through
+    /// `scoped_leave_space` instead.
     pub async fn scoped_remove_syncing_space(
         &self,
         space_id: String,
-    ) -> Result<(), DesktopStateError> {
+    ) -> Result<ScopedSyncingSpaceLeaveResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        self.app
+        let outcome = self
+            .app
             .scoped_rooms()
-            .forget_syncing_space(device.signing_device(), room_id, now)
+            .leave_syncing_space(device.signing_device(), room_id, now)
             .map_err(map_scoped_room_error)?;
         self.syncing_spaces.forget(room_id);
-        Ok(())
+        Ok(ScopedSyncingSpaceLeaveResponse {
+            outcome: match outcome {
+                ScopedLeaveOutcome::Left => "left",
+                ScopedLeaveOutcome::Pending => "pending",
+            },
+        })
     }
 
     /// ADR 0055 plan slice S7b1a: the Space alone, with no channel in it. The
@@ -1642,7 +1677,15 @@ impl DesktopState {
             if let Some(request_id) = request_id {
                 return scoped
                     .send_text_completing_send(
-                        signing, room_id, channel_id, &text, reply_to, &mentions, request_id, now,
+                        signing,
+                        room_id,
+                        channel_id,
+                        &text,
+                        &[],
+                        reply_to,
+                        &mentions,
+                        request_id,
+                        now,
                     )
                     .map(|done| (done.sent, true));
             }
@@ -1697,6 +1740,7 @@ impl DesktopState {
                 channel_id,
                 create_operation_id,
                 &text,
+                &[],
                 now,
             )
         });
@@ -1875,6 +1919,9 @@ impl DesktopState {
             now,
         );
         let cancellation_operation_id = result.map_err(map_scoped_room_error)?;
+        // The bound device holds `self.operations`, which retiring the code takes again:
+        // held across it, the cancel never ended (and every later command waited for it).
+        drop(device);
         // Plan slice FF1: a code of the cancelled invite is no longer
         // republished, and is retired at once.
         if let Err(error) = self
@@ -2812,26 +2859,39 @@ mod tests {
             );
         }
 
+        /// Each step ends or fails the test by name, never hangs the run.
+        async fn step<T>(name: &str, future: impl std::future::Future<Output = T>) -> T {
+            tokio::time::timeout(std::time::Duration::from_secs(60), future)
+                .await
+                .unwrap_or_else(|_| panic!("{name} did not end within 60 s"))
+        }
+
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(directory.path()),
             Some(DesktopNetworkConfig::local()),
         )
         .unwrap();
-        state.create_account().await.unwrap();
-        state.start_network().await.unwrap();
-
-        let created = state
-            .scoped_create_space("Linked Space".to_owned())
+        step("create_account", state.create_account())
             .await
             .unwrap();
+        step("start_network", state.start_network()).await.unwrap();
+
+        let created = step(
+            "scoped_create_space",
+            state.scoped_create_space("Linked Space".to_owned()),
+        )
+        .await
+        .unwrap();
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
 
-        let invite = state
-            .scoped_create_invite_link(space_id.clone(), "2".repeat(64))
-            .await
-            .unwrap();
+        let invite = step(
+            "scoped_create_invite_link",
+            state.scoped_create_invite_link(space_id.clone(), "2".repeat(64)),
+        )
+        .await
+        .unwrap();
         let invite = serde_json::to_value(invite).unwrap();
         let link_text = invite["linkText"].as_str().unwrap();
         assert_eq!(invite["inviteOperationId"].as_str().unwrap().len(), 64);
@@ -2840,34 +2900,51 @@ mod tests {
         assert_eq!(encode_id(link.room_id().as_bytes()), space_id);
         assert_carries_loopback(link.issuer_endpoint_hint(), &state);
 
-        state
-            .scoped_set_join_policy(space_id.clone(), "approval".to_owned())
-            .await
-            .unwrap();
-        let join = state
-            .scoped_create_join_link(space_id.clone(), None, None, false)
-            .await
-            .unwrap();
+        step(
+            "scoped_set_join_policy",
+            state.scoped_set_join_policy(space_id.clone(), "approval".to_owned()),
+        )
+        .await
+        .unwrap();
+        let join = step(
+            "scoped_create_join_link",
+            state.scoped_create_join_link(space_id.clone(), None, None, false),
+        )
+        .await
+        .unwrap();
         let join = serde_json::to_value(join).unwrap();
         let join_link =
             ScopedJoinLink::parse(join["linkText"].as_str().unwrap()).expect("join link parses");
         assert_eq!(join_link.room_id(), link.room_id());
         assert_carries_loopback(join_link.issuer_endpoint_hint(), &state);
 
-        let cancel = state
-            .scoped_cancel_invite(
-                space_id,
+        // Both retire a short code after signing: neither may wait on the operation lock its
+        // own signing holds.
+        let cancel = step(
+            "scoped_cancel_invite",
+            state.scoped_cancel_invite(
+                space_id.clone(),
                 invite["inviteOperationId"].as_str().unwrap().to_owned(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .unwrap();
+        step(
+            "scoped_revoke_join_link",
+            state.scoped_revoke_join_link(
+                space_id,
+                join["linkOperationId"].as_str().unwrap().to_owned(),
+            ),
+        )
+        .await
+        .unwrap();
         let cancel = serde_json::to_value(cancel).unwrap();
         assert_eq!(
             cancel["cancellationOperationId"].as_str().unwrap().len(),
             64
         );
 
-        state.shutdown_network().await;
+        step("shutdown_network", state.shutdown_network()).await;
     }
 
     /// ADR 0055 plan slice S17b: a device with no shareable address -- here
@@ -2946,6 +3023,7 @@ mod tests {
                 review: None,
                 newcomer: false,
                 role_mention: false,
+                references: Vec::new(),
             }
         }
 
@@ -2988,6 +3066,7 @@ mod tests {
             review: None,
             newcomer: false,
             role_mention: false,
+            references: Vec::new(),
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -3052,6 +3131,7 @@ mod tests {
             review,
             newcomer: false,
             role_mention: false,
+            references: Vec::new(),
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -3101,6 +3181,7 @@ mod tests {
             review: None,
             newcomer: false,
             role_mention: false,
+            references: Vec::new(),
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

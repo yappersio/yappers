@@ -88,6 +88,9 @@ impl AccountRestoreServiceRuntime {
         let (sender, status) = watch::channel(initial.clone().into());
         drop(service);
         drop(slot);
+        // RS-4: the device is in, as itself: its trusted friends' backup search opens now, not
+        // only at Ready, which needs a reachable mailbox.
+        app.open_restore_backup_search(unix_now_ms_saturating());
         let task = tokio::spawn(run(
             app,
             endpoint,
@@ -220,8 +223,10 @@ async fn run(
                 let delay = super::restore_retry_delay(failures);
                 let retry_at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
-                let permanent =
-                    super::permanent_reason(reason) || failures >= MAX_AUTOMATIC_RESTORE_ATTEMPTS;
+                // RS-3: a transient failure is retried for as long as the account network runs
+                // (the delay is capped at 5 min): giving up left mailbox polling and route
+                // publication off until the next start.
+                let permanent = super::permanent_reason(reason);
                 match with_current(&app, owner, identity, keys.nonce, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
@@ -387,11 +392,11 @@ async fn attempt(
         if active.identity != identity {
             return Err(hub_store::StoreError::IdentityInitConflict);
         }
-        let ready = app
-            .store()
-            .complete_account_restore(status.attempt_generation)?;
+        // RS-7: the search file is written before Ready commits, so a crash between them
+        // never leaves a Ready restore without its backup search.
         app.open_restore_backup_search(unix_now_ms_saturating());
-        Ok(ready)
+        app.store()
+            .complete_account_restore(status.attempt_generation)
     })?;
     Ok(())
 }

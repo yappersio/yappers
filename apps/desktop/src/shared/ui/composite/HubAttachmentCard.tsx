@@ -155,7 +155,7 @@ function AttachmentProgress({ value }: { value: number }) {
     <span data-scope="attachment-card" data-part="progress" aria-hidden="true"
       className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-progress"
     >
-      <span data-part="progress-range" style={{ inlineSize: `${clamped * 100}%` }}
+      <span data-part="progress-range" style={{ inlineSize: "100%", transform: `scaleX(${clamped})`, transformOrigin: "left center" }}
         className="hub-has-part hub-part-progress-range"
       />
     </span>

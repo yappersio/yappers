@@ -10,6 +10,7 @@ pub(super) fn reduce_devices<F: Family>(
     max_ancestry_steps: usize,
     work: &mut usize,
     only_device: Option<DeviceId>,
+    void: &BTreeSet<GovernanceOpId>,
 ) -> Result<Vec<DeviceGovernanceState<F::Authorization>>, GovernanceReduceError> {
     let mut reachability = Reachability::<F>::new(nodes, max_ancestry_steps);
     reachability.steps = *work;
@@ -40,8 +41,10 @@ pub(super) fn reduce_devices<F: Family>(
                         room_lane_map_root: payload.room_lane_map_root,
                     });
             }
+            // A void activation is never its generation's activation (finding #4).
             Action::Activate(payload)
-                if only_device.is_none_or(|device| device == payload.device_id) =>
+                if only_device.is_none_or(|device| device == payload.device_id)
+                    && !void.contains(id) =>
             {
                 let key = (
                     payload.device_id,
@@ -53,7 +56,10 @@ pub(super) fn reduce_devices<F: Family>(
                     .and_modify(|current: &mut GovernanceOpId| *current = (*current).min(*id))
                     .or_insert(*id);
             }
-            Action::Authorize(_) | Action::Activate(_) | Action::RevokeWithLanes(_) => {}
+            Action::Authorize(_)
+            | Action::Activate(_)
+            | Action::RevokeWithLanes(_)
+            | Action::Ignorable => {}
         }
     }
 

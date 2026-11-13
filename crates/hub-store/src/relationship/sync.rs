@@ -298,8 +298,10 @@ impl RelationshipRepository<'_> {
                 .map(|value| reservation::decode(value.value()))
                 .transpose()?
                 .ok_or(RelationshipStoreError::MissingPeerReservation)?;
+            if reservation.hold.is_some() || expected_reservation.hold.is_some() {
+                return Err(RelationshipStoreError::PeerHeld);
+            }
             if reservation.publication_gate_count != 0
-                || reservation.hold.is_some()
                 || !reservation.is_materialized()
                 || expected_reservation.document_id != descriptor.document_id
                 || expected_reservation.descriptor != descriptor.id_body
@@ -307,7 +309,6 @@ impl RelationshipRepository<'_> {
                 || reservation.descriptor != expected_reservation.descriptor
                 || !expected_reservation.materialized
                 || expected_reservation.publication_gate_count != 0
-                || expected_reservation.hold.is_some()
             {
                 return Err(RelationshipStoreError::PublicationCasConflict);
             }
@@ -392,7 +393,10 @@ impl RelationshipRepository<'_> {
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-        if reservation.publication_gate_count != 0 || reservation.hold.is_some() {
+        if reservation.hold.is_some() {
+            return Err(RelationshipStoreError::PeerHeld);
+        }
+        if reservation.publication_gate_count != 0 {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
         let materialized = reservation.materialize()?;

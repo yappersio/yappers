@@ -212,7 +212,7 @@ impl RoomScopedOpeningCatalogPage {
 }
 
 /// One detached-object push: a commitment plus its exact inline ciphertext.
-/// Up to 16 KiB per owner decision item 10 ("the author grants keys to every
+/// Up to 32 KiB per owner decision item 10 ("the author grants keys to every
 /// current authorized device"); this carrier proves neither authority to
 /// publish nor that any device actually holds the matching content key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

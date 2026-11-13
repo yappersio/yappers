@@ -190,7 +190,8 @@ async fn run(service: CurrentService) {
                 app.current_manifest_authority(runtime.identity().account_id())
                     .unwrap(),
                 peer,
-                ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+                ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                    .unwrap(),
                 bytes,
                 now(),
                 &mut OsEntropy,
@@ -210,8 +211,13 @@ async fn run(service: CurrentService) {
             runtime.signing_device(),
             alice.current_manifest_authority(alice_id).unwrap(),
             bob_id,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"both recipient devices offline",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "both recipient devices offline",
+                None,
+            )
+            .unwrap(),
             now(),
             &mut OsEntropy,
         )

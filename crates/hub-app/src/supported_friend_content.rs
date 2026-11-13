@@ -13,9 +13,9 @@ use hub_core::{
         AUDIO_STOP_CONTENT_TYPE,
     },
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
     },
     friend::RETIRED_FRIEND_CONTENT_TYPES,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, PROFILE_CARD_REQUEST_CONTENT_TYPE},
@@ -28,7 +28,6 @@ use hub_core::{
     },
     wire::{PacketKind, PayloadClass},
 };
-use hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE;
 
 const OPAQUE_CONTENT_TYPE: &str = "application/octet-stream";
 const CURRENT_SCHEMA_VERSION: u16 = 1;
@@ -64,12 +63,11 @@ pub(crate) fn mailbox_wake_class(kind: PacketKind, content_type: &str) -> PushWa
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SupportedFriendPacketContent {
-    TextPlain,
-    /// A DM that answers an earlier one (test round 1, T20), archived like
-    /// [`Self::TextPlain`].
-    DirectMessageReply,
+    /// A DM with text, answering an earlier one or not: archived with its
+    /// whole body.
+    DirectMessage,
     /// A DM that carries files (test round 1, T29h), archived like
-    /// [`Self::TextPlain`] with its whole body.
+    /// [`Self::DirectMessage`].
     DirectMessageAttachments,
     /// An edit of an earlier DM (P-MULTI-DEVICE-DM, D4): accepted and receipted, applied from
     /// slice MD6 on.
@@ -143,8 +141,7 @@ impl SupportedFriendPacketContent {
     /// The known content `content_type` names.
     fn from_content_type(content_type: &str) -> Option<Self> {
         Some(match content_type {
-            MESSAGE_ARCHIVE_CONTENT_TYPE => Self::TextPlain,
-            DIRECT_MESSAGE_REPLY_CONTENT_TYPE => Self::DirectMessageReply,
+            DIRECT_MESSAGE_CONTENT_TYPE => Self::DirectMessage,
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => Self::DirectMessageAttachments,
             DIRECT_MESSAGE_EDIT_CONTENT_TYPE => Self::DirectMessageEdit,
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
@@ -169,9 +166,7 @@ impl SupportedFriendPacketContent {
     /// What a mailbox wake for this content is for ([`mailbox_wake_class`]).
     const fn wake_class(self) -> PushWakeClass {
         match self {
-            Self::TextPlain | Self::DirectMessageReply | Self::DirectMessageAttachments => {
-                PushWakeClass::MESSAGE
-            }
+            Self::DirectMessage | Self::DirectMessageAttachments => PushWakeClass::MESSAGE,
             Self::AudioOffer => PushWakeClass::CALL,
             Self::DirectMessageEdit
             | Self::DirectMessageDelete
@@ -196,8 +191,7 @@ impl SupportedFriendPacketContent {
     /// in any, so validation never asks it.
     const fn payload_class(self) -> PayloadClass {
         match self {
-            Self::TextPlain
-            | Self::DirectMessageReply
+            Self::DirectMessage
             | Self::DirectMessageAttachments
             | Self::DirectMessageEdit
             | Self::DirectMessageDelete
@@ -268,13 +262,8 @@ mod tests {
     fn registry_matrix_covers_every_supported_label_and_payload_class() {
         let cases = [
             (
-                SupportedFriendPacketContent::TextPlain,
-                MESSAGE_ARCHIVE_CONTENT_TYPE,
-                PayloadClass::INLINE,
-            ),
-            (
-                SupportedFriendPacketContent::DirectMessageReply,
-                DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+                SupportedFriendPacketContent::DirectMessage,
+                DIRECT_MESSAGE_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (
@@ -389,8 +378,7 @@ mod tests {
     #[test]
     fn mailbox_wake_class_rings_calls_alerts_new_mail_and_silences_the_rest() {
         for content_type in [
-            MESSAGE_ARCHIVE_CONTENT_TYPE,
-            DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+            DIRECT_MESSAGE_CONTENT_TYPE,
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
         ] {
             assert_eq!(
@@ -454,7 +442,7 @@ mod tests {
         }
         assert_eq!(
             SupportedFriendPacketContent::validate(
-                MESSAGE_ARCHIVE_CONTENT_TYPE,
+                DIRECT_MESSAGE_CONTENT_TYPE,
                 CURRENT_SCHEMA_VERSION + 1,
                 PayloadClass::INLINE,
             ),

@@ -223,6 +223,18 @@ mod tests {
         assert!(!is_local_failure(&DeviceSyncNetworkError::InvalidTarget));
     }
 
+    /// AP-3: a held peer's document is skipped alone; it never aborts the account-sync pass.
+    #[test]
+    fn a_held_peer_skips_its_document_only() {
+        use crate::sync::{DeviceSyncNetworkError, RelationshipDocumentRegistryError};
+        let registry = RelationshipDocumentRegistryError::RelationshipStore(
+            hub_store::RelationshipStoreError::PeerHeld,
+        );
+        assert!(!is_local_failure(
+            &DeviceSyncNetworkError::RelationshipRegistry(Box::new(registry))
+        ));
+    }
+
     #[test]
     fn a_rejected_document_backs_off_alone_and_retries_at_once_when_it_changes() {
         let failures = RelationshipSyncFailures::default();

@@ -9,8 +9,12 @@ fn changed_peer_or_local_authority_invalidates_prepared_receive_before_effects()
         let case = PacketCase::new(
             &f,
             46,
-            crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-            b"authority compare and set",
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "authority compare and set",
+                None,
+            )
+            .unwrap(),
         );
         let prepared = f
             .store
@@ -88,8 +92,8 @@ fn a_new_peer_device_with_valid_carried_authority_reaches_visible_history_offlin
         &new_device,
         manifest,
         f.local.manifest(),
-        metadata(47, crate::MESSAGE_ARCHIVE_CONTENT_TYPE),
-        b"new offline device",
+        metadata(47, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
+        &hub_core::direct_message::DirectMessage::encode_text("new offline device", None).unwrap(),
         &mut Entropy(134),
     )
     .unwrap();

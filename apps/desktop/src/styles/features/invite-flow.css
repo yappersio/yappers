@@ -95,7 +95,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The tabs, and the Friends tab: friends as checkboxes, Invite under them                      */
+/* The tabs, and the Friends tab: one Invite (then spinner, Sent or Retry) on every row          */
 
 .hub-scope-invite-flow.hub-part-pane > .hub-scope-tabs.hub-part-root {
   display: grid;
@@ -142,6 +142,9 @@
 
 .hub-scope-invite-friends.hub-part-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-1) var(--hub-space-3);
   min-width: 0;
   padding: var(--hub-space-1) var(--hub-space-2);
   border-radius: var(--hub-radius-md);
@@ -169,6 +172,40 @@
 .hub-scope-invite-friends.hub-part-name {
   min-width: 0;
   color: var(--hub-text-primary);
+}
+
+.hub-scope-invite-friends.hub-part-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-block-size: var(--hub-control-sm);
+  border-radius: var(--hub-radius-xs);
+  outline: none;
+}
+
+/* Focus stays on the row's action after Invite turns into its spinner or its outcome. */
+.hub-scope-invite-friends.hub-part-action:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.hub-scope-invite-friends.hub-part-sent {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  color: var(--hub-positive-ink);
+  white-space: nowrap;
+}
+
+.hub-scope-invite-friends.hub-part-sent > svg {
+  flex: none;
+}
+
+.hub-scope-invite-friends.hub-part-failure {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--hub-danger-ink);
+  overflow-wrap: anywhere;
 }
 
 .hub-scope-invite-friends:is(.hub-part-empty, .hub-part-none) {
@@ -420,6 +457,34 @@
   flex: 1 1 14rem;
   gap: var(--hub-space-2);
   min-width: 0;
+}
+
+/* m34: the code card stacks, with the QR under the code, enlarged and centred, instead of a
+ * small tile pinned to the card's end. */
+.hub-scope-invite-code.hub-part-card {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.hub-scope-invite-code.hub-part-main {
+  flex: none;
+  inline-size: 100%;
+}
+
+.hub-scope-invite-code .hub-scope-qr-frame.hub-part-root {
+  align-self: center;
+  inline-size: min(200px, 100%);
+}
+
+.hub-scope-invite-code .hub-scope-qr-frame.hub-part-code {
+  inline-size: 100%;
+}
+
+.hub-scope-invite-code .hub-scope-qr-frame svg {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
 }
 
 .hub-scope-invite-code.hub-part-code {

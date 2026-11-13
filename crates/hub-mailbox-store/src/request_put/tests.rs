@@ -158,6 +158,31 @@ fn public(fixture: &Fixture, id: u8, entry: u8, nonce: u8) -> RequestPut {
     }
 }
 
+/// Records `items` stranger requests to the fixture's allocation in this
+/// hour, as if they had come: filling the budget through requests would need
+/// real Argon2 work past its first quarter (MS-4).
+fn fill_public_rate(fixture: &Fixture, items: u32) {
+    let mut key = vec![3];
+    key.extend_from_slice(&crate::quota::Scope::Public(fixture.allocation).key());
+    fixture
+        .store
+        .write(fixture.clock, false, |tx, now| {
+            tables::put(
+                tx,
+                schema::RATES,
+                &key,
+                &hub_core::mailbox::storage_types::data_rows::RateRow {
+                    window: now / 3_600_000,
+                    items,
+                    bytes: 0,
+                    ext: Default::default(),
+                },
+            )
+        })
+        .unwrap()
+        .into_outcome();
+}
+
 fn spent(fixture: &Fixture, nonce: u8) -> bool {
     let key = [
         fixture.store.config().store_id.as_bytes().as_slice(),
@@ -252,20 +277,19 @@ fn spent_nonce_and_accepted_copy_survive_reopen() {
 fn public_rate_exhaustion_does_not_consume_invitation_capacity_or_failed_work() {
     let fixture = Fixture::new(1);
     install(&fixture, &policy(&fixture, 9, true), 1);
-    for id in 10..16 {
-        let reply = fixture
-            .store
-            .request_put(
-                fixture.clock,
-                &fixture.context(0, id),
-                &public(&fixture, id, 9, id),
-            )
-            .unwrap();
-        assert_eq!(
-            reply.outcome().state,
-            hub_core::mailbox::replies::PutState::COMMITTED
-        );
-    }
+    let reply = fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &fixture.context(0, 10),
+            &public(&fixture, 10, 9, 10),
+        )
+        .unwrap();
+    assert_eq!(
+        reply.outcome().state,
+        hub_core::mailbox::replies::PutState::COMMITTED
+    );
+    fill_public_rate(&fixture, u32::from(crate::policy::PUBLIC_REQUESTS_PER_HOUR));
     assert!(matches!(
         fixture.store.request_put(
             fixture.clock,
@@ -309,9 +333,39 @@ fn public_rate_exhaustion_does_not_consume_invitation_capacity_or_failed_work() 
         .store
         .read(|tx| counters::allocation_usage(tx, fixture.allocation))
         .unwrap();
-    assert_eq!(usage.request_public_items, 6);
+    // One stranger request was admitted; the rest of the hour's budget was
+    // filled as rate rows (`fill_public_rate`).
+    assert_eq!(usage.request_public_items, 1);
     assert_eq!(usage.request_invitation_items, 8);
     assert_eq!(usage.resident_items, 0);
+}
+
+/// MS-4: once half a target's stranger budget is used, a request with a free
+/// (0-bit) offer is refused for work, and nothing is spent.
+#[test]
+fn a_filling_stranger_budget_costs_work() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    fill_public_rate(
+        &fixture,
+        u32::from(crate::policy::PUBLIC_REQUESTS_PER_HOUR) / 2,
+    );
+    assert_eq!(
+        fixture
+            .store
+            .request_work_floor(policy(&fixture, 9, true).entry_id, fixture.clock)
+            .unwrap(),
+        8
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &fixture.context(0, 20),
+            &public(&fixture, 20, 9, 20)
+        ),
+        Err(StoreError::WorkRequired)
+    ));
+    assert!(!spent(&fixture, 20));
 }
 
 #[test]

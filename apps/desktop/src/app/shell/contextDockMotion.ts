@@ -10,6 +10,7 @@
 import {useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties, type RefObject} from "react";
 import {useStore} from "zustand";
 import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
+import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {hubRevealAnimation} from "../../shared/ui/motion/motionConfig";
 import {contentLayers, paintsSurface} from "../../shared/ui/motion/contentLayers";
 import {boxFlip, easingCurve, morphOpacity, recentPress} from "../../shared/ui/motion/morphOrigin";
@@ -73,15 +74,25 @@ export class ContextDockController {
   private resize:ResizeObserver | null = null;
   private mutation:MutationObserver | null = null;
   private releasePortal:(() => void) | null = null;
+  private releaseSwitch:(() => void) | null = null;
+  private switching = false;
+  /** The root and document zoom when the switch began, compared again at settle. */
+  private switchZoom = "";
   private opener:HTMLElement | null = null;
   private focusInside = false;
   private recordFrame = 0;
   private identity = "";
 
-  private layoutIdentity(): string {
+  private layoutSnapshot(): {identity:string, zoom:string} {
     const {effective} = appliedAppearanceStore.getState();
-    return `${effective.look}:${effective.material}:${effective.density}:${effective.dpr}:${this.root === null ? "" : getComputedStyle(this.root).zoom}:${getComputedStyle(document.documentElement).zoom}`;
+    const rootZoom = this.root === null ? "" : getComputedStyle(this.root).zoom;
+    const documentZoom = getComputedStyle(document.documentElement).zoom;
+    return {
+      identity: `${effective.look}:${effective.material}:${effective.density}:${effective.dpr}:${rootZoom}:${documentZoom}`,
+      zoom: `${rootZoom}:${documentZoom}`,
+    };
   }
+  private layoutIdentity(): string { return this.layoutSnapshot().identity; }
 
   private dockAnimations(): Animation[] {
     const dock = this.dock;
@@ -138,7 +149,10 @@ export class ContextDockController {
     this.opener = null;
     this.focusInside = false;
     this.root = root;
-    this.identity = this.layoutIdentity();
+    this.switching = switchStatusStore.getState().phase !== "idle";
+    const layout = this.layoutSnapshot();
+    this.identity = layout.identity;
+    this.switchZoom = this.switching ? layout.zoom : "";
     roots.set(root, this);
     this.resize = new ResizeObserver((entries) => {
       // Expected grid size change belongs to this FLIP. A real root resize cancels it.
@@ -151,10 +165,16 @@ export class ContextDockController {
     if (stage !== null) this.resize.observe(stage);
     this.mutation = new MutationObserver((changes) => {
       if (changes.some((change) => change.target === document.documentElement || change.target === root)) {
-        const identity = this.layoutIdentity();
-        if (identity !== this.identity) {
-          this.identity = identity;
-          this.snap(false); this.scheduleRecord();
+        // A look switch is relayouting every token: probing computed zoom here
+        // costs the switch's capture. A browser zoom also fires `resize`, whose
+        // handler snaps and records, and the settle subscriber compares zoom
+        // again, so the probe can wait for the switch to end.
+        if (switchStatusStore.getState().phase === "idle") {
+          const identity = this.layoutIdentity();
+          if (identity !== this.identity) {
+            this.identity = identity;
+            this.snap(false); this.scheduleRecord();
+          }
         }
         if (changes.every((change) => change.target === document.documentElement)) return;
       }
@@ -173,12 +193,40 @@ export class ContextDockController {
       if (state.phase !== "idle") this.snap(false);
       else this.scheduleRecord();
     });
+    // The switch's new class is the new layout identity. Take it once the switch has settled, so
+    // the first later class change (a theme token, a zoom) does not mistake it for a new layout
+    // and snap a dock run that is still playing. A zoom change during the switch is different:
+    // every box moved, so cancel the run instead of absorbing the new zoom into that identity.
+    this.releaseSwitch = switchStatusStore.subscribe((state) => {
+      if (state.phase !== "idle") {
+        if (!this.switching) this.switchZoom = this.layoutSnapshot().zoom;
+        this.switching = true;
+        return;
+      }
+      if (!this.switching) return;
+      this.switching = false;
+      const layout = this.layoutSnapshot();
+      this.identity = layout.identity;
+      if (layout.zoom !== this.switchZoom) { this.snap(false); this.scheduleRecord(); }
+      this.switchZoom = "";
+    });
   }
   private onFocus = (event:FocusEvent) => { this.focusInside = this.dock?.contains(event.target as Node) ?? false; };
   private onPointer = (event:PointerEvent) => {
     if ((event.target as Element).closest('[data-scope="sheet"][data-part="resize-handle"]') !== null) this.snap();
   };
   private onResize = () => { this.snap(); this.record(); };
+  /**
+   * A look/material/density change applies every token and relayouts the whole
+   * document. Cancel a dock run now, as `snap()` does, but read the dock's new
+   * boxes on the next frame: measuring synchronously inside the appearance
+   * commit adds a forced layout to the experience switch's capture, before its
+   * crossfade can start.
+   */
+  appearanceChanged(): void {
+    this.snap(false);
+    this.scheduleRecord();
+  }
   private scheduleRecord(): void {
     if (this.recordFrame !== 0) return;
     this.recordFrame = requestAnimationFrame(() => { this.recordFrame = 0; if (this.run === null) this.record(); });
@@ -329,7 +377,7 @@ export class ContextDockController {
     run.animations.push(fade);
   }
   /** Sets `node`'s inline `property` for `run`, restored when the run ends. */
-  private pin(run:Run, node:HTMLElement, property:"overflow"|"transformOrigin", value:string): void {
+  private pin(run:Run, node:HTMLElement, property:"overflow"|"transformOrigin"|"willChange", value:string): void {
     const before = node.style[property];
     node.style[property] = value;
     run.restore.push(() => { node.style[property] = before; });
@@ -338,6 +386,7 @@ export class ContextDockController {
   private animate(run:Run, node:HTMLElement, keyframes:Keyframe[], easing = "linear"): Animation {
     // The origin is a style, never a keyframe: an origin in keyframes keeps it off the compositor.
     this.pin(run,node,"transformOrigin","0 0");
+    this.pin(run,node,"willChange","transform, opacity");
     const animation = node.animate(keyframes,{duration:run.duration,easing,fill:"both"});
     animation.pause();
     run.animations.push(animation);
@@ -365,6 +414,9 @@ export class ContextDockController {
       const actual = rect(pane);
       if (actual.width === 0 || actual.height === 0) continue;
       const destination = key === "context" ? run.contextTarget ?? target.box : target.box;
+      const priorWillChange = pane.style.willChange;
+      pane.style.willChange = "transform, opacity";
+      run.restore.push(() => { pane.style.willChange = priorWillChange; });
       const animation = pane.animate([{transformOrigin:"0 0",transform:"none",opacity:key === "context" ? run.contextOpacity : 1},
         {transformOrigin:"0 0",transform:dockFlip(destination,actual,run.zoom),opacity:key === "context" && !this.goal ? 0 : 1}],
         {duration:run.duration,easing:run.easing,fill:"both"});
@@ -427,6 +479,7 @@ export class ContextDockController {
     this.resize?.disconnect();
     this.mutation?.disconnect();
     this.releasePortal?.();
+    this.releaseSwitch?.();
     if (this.root !== null) {
       this.root.removeEventListener("focusin",this.onFocus);
       this.root.removeEventListener("pointerdown",this.onPointer);
@@ -468,7 +521,7 @@ export function useContextDockMotion(root:RefObject<HTMLDivElement | null>, enab
   }, [current,enabled,context.mode,context.shown,motion.reduced,root]);
   const previousAppearance = useRef(appearance);
   useLayoutEffect(() => {
-    if (previousAppearance.current !== appearance) current.snap();
+    if (previousAppearance.current !== appearance) current.appearanceChanged();
     previousAppearance.current = appearance;
   }, [current,appearance]);
   useLayoutEffect(() => () => current.dispose(), [current]);

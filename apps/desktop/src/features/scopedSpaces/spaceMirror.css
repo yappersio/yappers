@@ -1,0 +1,30 @@
+@layer hub.features {
+  /* The mirror mark: the shared secondary ink on the reading surface, one small ring. */
+  .hub-scope-space-mirror.hub-part-badge {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: 16px;
+    block-size: 16px;
+    border-radius: var(--hub-radius-pill);
+    color: var(--hub-text-secondary);
+    background: var(--hub-surface-reading-solid);
+    box-shadow: 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+  /* On a dock tile it hangs on the thumb's bottom-start corner, clear of unread, live and joins. */
+  .hub-scope-switcher.hub-part-thumb-frame > .hub-scope-space-mirror.hub-part-badge,
+  .mobile-dock-space > .hub-scope-space-mirror.hub-part-badge {
+    position: absolute;
+    inset-block-end: 1px;
+    inset-inline-start: 1px;
+    z-index: var(--hub-layer-local-raised);
+    pointer-events: auto;
+  }
+  /* In a list row or a dashboard identity it sits inline after the name. */
+  .mobile-space-row .hub-scope-space-mirror.hub-part-badge,
+  .hub-scope-spaces-dashboard.hub-part-identity > .hub-scope-space-mirror.hub-part-badge,
+  .hub-scope-spaces-dashboard-nav .hub-scope-space-mirror.hub-part-badge {
+    margin-inline-start: var(--hub-space-1);
+    vertical-align: middle;
+  }
+}

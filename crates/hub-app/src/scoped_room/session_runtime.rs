@@ -4583,7 +4583,9 @@ impl PrivateChannelCover {
 /// ADR 0055 plan slice S37c: keeps the local account's Space directory as
 /// `device` (`ScopedRoomUseCases::reconcile_space_directory`), the members
 /// each Space's `recent` sessions were with preferred for its hints. A
-/// failure is logged, and the next membership change tries again.
+/// failure is logged, and the next membership change tries again. 0.0.1 test
+/// #185: first signs every leave of `rooms` that waited for the Space's state
+/// (`ScopedRoomUseCases::complete_pending_leaves`), so the directory reads it.
 fn reconcile_directory(
     app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
@@ -4595,6 +4597,8 @@ fn reconcile_directory(
     let Some(now_ms) = current_time_ms() else {
         return;
     };
+    app.scoped_rooms()
+        .complete_pending_leaves(device, now_ms, rooms);
     let recent_peers = |room_id: RoomId| {
         let first = (room_id, SessionPeer::Member(AccountId::from_bytes([0; 32])));
         let last = (

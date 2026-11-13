@@ -22,16 +22,24 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { MessagesAppearanceInspector, allocateAppearanceSessionId } from "../messages/appearance/MessagesAppearanceInspector";
-import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, insertWindow, promoteWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating } from "./model/tree";
+import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, insertWindow, layoutGap, promoteWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating } from "./model/tree";
 import { MAX_WORKSPACES, MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
 import { workspaceStore, useWorkspaceState } from "./state/workspaceStore";
 import { useWorkspaceShortcuts } from "./shortcuts/useWorkspaceShortcuts";
 import type { WorkspaceCommand } from "./shortcuts/commands";
 import { useWorkspaceCatalogue } from "./sources/catalogue";
 import { WorkspaceSourceInspector } from "./sources/WorkspaceSourceTools";
-import { WorkspaceProfileProvider } from "./sources/WorkspaceProfileContext";
 import { useWorkspaceOnScreen } from "./sources/WorkspaceSourceContent";
 import { useWorkspaceGestures } from "./input/useWorkspaceGestures";
+import { useActiveCallOwner } from "../calls/useCallMedia";
+import { heldCallOwner } from "../calls/activeCallOwner";
+import { WorkspaceCallPanel } from "./view/WorkspaceCallPanel";
+import {
+  hideCanvasCallPanel,
+  setCanvasCallPanelActive,
+  showCanvasCallPanel,
+  useCanvasCallPanel,
+} from "./state/canvasCallPanel";
 import { animateWorkspaceClose } from "./motion/rectMotion";
 import { useWorkspaceRectMotion } from "./motion/useWorkspaceRectMotion";
 import { isWorkspaceEditingTarget, neighboringWindow } from "./input/interactionModel";
@@ -49,12 +57,20 @@ interface FormSession { kind: "rename" | "save"; anchor: HTMLElement | null; own
 export function WorkspaceRoute(props: Props) {
   const { locale, messages } = useI18n();
   const text = workspaceCopy[locale];
-  // The left column folds away for more room (#19, #110); the choice is this device's.
-  const column = useColumnDrawer();
-  const navCollapsed = column.collapsed;
-  useCollapseNavColumn(navCollapsed && !isMobileRuntime());
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
+  const hasWindows = Object.keys(workspace.windows).length > 0;
+  // One call at a time: the panel follows the held call owner and is not part of the saved layout.
+  const callOwner = heldCallOwner(useActiveCallOwner());
+  const callKey = callOwner === null ? null
+    : callOwner.kind === "dm" ? `dm:${callOwner.call.callId}` : `voice:${callOwner.channel.joinId}`;
+  const callPanel = useCanvasCallPanel();
+  const [callPanelRaised, setCallPanelRaised] = useState(false);
+  // The left column folds away for more room (#19, #110, #206); the choice belongs to this
+  // Canvas in the account's layout document, and a Canvas with no panels never folds.
+  const column = useColumnDrawer(workspace);
+  const navCollapsed = column.collapsed;
+  useCollapseNavColumn(navCollapsed && !isMobileRuntime());
   // Slots are reused across accounts. A deferred action owns this exact route visit,
   // not merely a workspace string that may exist again after a switch away and back.
   const mounted = useRef(true);
@@ -94,6 +110,7 @@ export function WorkspaceRoute(props: Props) {
   const contextColumn = useContextColumn();
   const stage = useRef<HTMLDivElement | null>(null);
   const [bounds, setBounds] = useState<WorkspaceRect>({ x: 0, y: 0, width: 1200, height: 800 });
+  const [stageMeasured, setStageMeasured] = useState(false);
   const [gap, setGap] = useState(8);
   // The handlers the windows hold read the stage's size here, so a new size (the column folding,
   // a window resize) re-renders no window (#110).
@@ -121,6 +138,22 @@ export function WorkspaceRoute(props: Props) {
 
   useEffect(() => { workspaceStore.hydrate(props.accountId, locale); }, [props.accountId, locale]);
   useEffect(() => { if (ready && workspaceId && state.document.workspaces[workspaceId]) workspaceStore.selectWorkspace(workspaceId); }, [ready, workspaceId]);
+  // The panel belongs to the open Canvas, not to the saved layout: opening a call shows it
+  // automatically, switching Canvas opens that Canvas's panel, and ending the call closes it.
+  useLayoutEffect(() => {
+    if (isMobileRuntime()) return undefined;
+    setCanvasCallPanelActive(true);
+    return () => setCanvasCallPanelActive(false);
+  }, []);
+  useEffect(() => {
+    if (isMobileRuntime() || !ready) return;
+    if (callKey === null) hideCanvasCallPanel();
+    else showCanvasCallPanel();
+  }, [callKey, ready, workspace.id]);
+  // A shown panel or a new call starts raised; focusing another window lowers it again.
+  useEffect(() => {
+    setCallPanelRaised(callKey !== null && !callPanel.hidden);
+  }, [callKey, callPanel.hidden, workspace.id]);
   useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
@@ -134,7 +167,10 @@ export function WorkspaceRoute(props: Props) {
     const measure = () => {
       frame = 0;
       const width = element.clientWidth, height = element.clientHeight;
-      if (width > 0 && height > 0) setBounds(previous => previous.width === width && previous.height === height ? previous : { x: 0, y: 0, width, height });
+      if (width > 0 && height > 0) {
+        setStageMeasured(true);
+        setBounds(previous => previous.width === width && previous.height === height ? previous : { x: 0, y: 0, width, height });
+      }
       const value = Number.parseFloat(getComputedStyle(element).getPropertyValue("--workspace-gap"));
       if (Number.isFinite(value)) setGap(value);
     };
@@ -147,6 +183,7 @@ export function WorkspaceRoute(props: Props) {
 
   const focusWindow = useCallback((id: string, moveFocus = false) => {
     if (!isCurrentOwner(owner)) return;
+    setCallPanelRaised(false);
     const current = activeWorkspace.current;
     if (!current.windows[id]) return;
     if (current.focusedId !== id) workspaceStore.updateWorkspace(current.id, value => value.focusedId === id ? value : ({ ...value, focusedId: id }));
@@ -160,6 +197,13 @@ export function WorkspaceRoute(props: Props) {
     if (workspace.focusedId && gestures.presentation.floating[workspace.focusedId]) ids.push(workspace.focusedId);
     return new Map(ids.map((id, index) => [id, 30 + index * 3]));
   }, [gestures.presentation.floating, workspace.focusedId]);
+  // A raised call panel goes one step above the highest floating window.
+  const callPanelAboveLayer = useMemo(() => {
+    let layer = 30;
+    for (const value of floatingLayers.values()) layer = Math.max(layer, value + 3);
+    return layer;
+  }, [floatingLayers]);
+  const raiseCallPanel = useCallback(() => setCallPanelRaised(true), []);
   useWorkspaceRectMotion({ stage, workspaceId: `${props.accountId}:${workspace.id}`, projection: gestures.projection, movingId: gestures.movingId,
     resizing: gestures.resizing, active: gestures.active, origins: origins.current.rects, pendingOrigin: pendingOrigin.current, stageKey: `${bounds.width}x${bounds.height}:${gap}` });
   const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
@@ -230,10 +274,11 @@ export function WorkspaceRoute(props: Props) {
     if (!isCurrentOwner(owner)) return;
     const current = activeWorkspace.current, id = current.focusedId;
     if (command === "openAuto" || command === "openHorizontal" || command === "openVertical") openPicker(document.activeElement instanceof HTMLElement ? document.activeElement : null, command === "openHorizontal" ? "horizontal" : command === "openVertical" ? "vertical" : "auto");
+    else if (command === "toggleNav") { if (navCollapsed) column.open(); else column.close(); }
     else if (id && command === "toggleFloating") toggleWindowFloating(id);
     else if (id && command === "promote") promote(id);
     else if (id && command === "closeWindow") closeWindow(id);
-  }, [openPicker, toggleWindowFloating, promote, closeWindow, isCurrentOwner, owner]);
+  }, [openPicker, toggleWindowFloating, promote, closeWindow, isCurrentOwner, owner, navCollapsed, column]);
   useWorkspaceShortcuts(props.accountId, onCommand, ready);
 
   function editSplit(split: SplitGeometry, delta: number) { const cut = Math.max(split.min, Math.min(split.max, split.cut + split.span * delta)); commit(resizeSplit(workspace, split.id, split.span ? cut / split.span : .5)); }
@@ -386,8 +431,8 @@ export function WorkspaceRoute(props: Props) {
   const parkedItems = gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }));
   const parkedLabel = `${parkedItems.length} ${text.parked}`;
   const endArrange = arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
-  return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
-    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} /></span></div>}>
+  return <>
+    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} />{hasWindows && <HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} />}</span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
         {/* The canvases as one scrolling strip right under the heading (#111, #122): each its number,
             the open one its name too; "+" pinned after it adds one; a canvas's own menu renames or
@@ -420,15 +465,25 @@ export function WorkspaceRoute(props: Props) {
     <main className="workspace-route" data-workspace-id={workspace.id} data-nav-collapsed={navCollapsed ? "" : undefined}
       onDoubleClick={event => { if (event.target === event.currentTarget || event.target === stage.current) openPicker(stage.current); }}
       onContextMenu={event => { if (event.target === event.currentTarget || event.target === stage.current) showMenu(undefined, event); }}>
-      {/* Folded away, the column leaves no rail: resting on the left edge opens it (#110). */}
-      {navCollapsed && createPortal(<div ref={column.edgeRef} className="workspace-column-edge" aria-hidden="true" {...column.edge} />, document.body)}
+      {/* Folded away, the column leaves no rail: a reveal button fades in near the left edge
+          (#110, #206). The zone itself passes the pointer through; the button opens at once. */}
+      {navCollapsed && createPortal(
+        <div ref={column.edgeRef} className="workspace-column-edge">
+          <HubIconButton className="workspace-column-reveal" size="md" label={text.showColumn}
+            icon={<PanelLeftOpen size={16} aria-hidden="true" />} onClick={column.open} />
+        </div>,
+        document.body,
+      )}
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
         {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={showMembers} />; })}
+        {ready && stageMeasured && callOwner !== null && !isMobileRuntime() && <WorkspaceCallPanel accountId={props.accountId}
+          bounds={bounds} hidden={callPanel.hidden} raised={callPanelRaised} aboveLayer={callPanelAboveLayer}
+          onRaise={raiseCallPanel} onHide={hideCanvasCallPanel} />}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}
-        {!gestures.active && gestures.projection.splits.map(split => <button key={split.id} type="button" className={`workspace-separator is-${split.axis}`} role="separator" aria-label={split.axis === "x" ? text.resizeColumn : text.resizeRow} aria-orientation={split.axis === "x" ? "vertical" : "horizontal"} aria-valuenow={Math.round(split.ratio * 100)} aria-valuemin={Math.round(split.min / split.span * 100)} aria-valuemax={Math.round(split.max / split.span * 100)} style={split.axis === "x" ? { left: split.rect.x + split.cut + (workspace.gaps ? gap / 2 : 0) - 5, top: split.rect.y, width: 10, height: split.rect.height } : { left: split.rect.x, top: split.rect.y + split.cut + (workspace.gaps ? gap / 2 : 0) - 5, height: 10, width: split.rect.width }} onPointerDown={event => gestures.split(split, event)} onKeyDown={event => { if (event.key.startsWith("Arrow")) { event.preventDefault(); event.stopPropagation(); editSplit(split, event.key === "ArrowLeft" || event.key === "ArrowUp" ? -.05 : .05); } }} onContextMenu={event => { event.preventDefault(); setMenu({ split: split.id, anchor: event.currentTarget, position: { x: event.clientX, y: event.clientY } }); }} />)}
+        {!gestures.active && gestures.projection.splits.map(split => <button key={split.id} type="button" className={`workspace-separator is-${split.axis}`} role="separator" aria-label={split.axis === "x" ? text.resizeColumn : text.resizeRow} aria-orientation={split.axis === "x" ? "vertical" : "horizontal"} aria-valuenow={Math.round(split.ratio * 100)} aria-valuemin={Math.round(split.min / split.span * 100)} aria-valuemax={Math.round(split.max / split.span * 100)} style={split.axis === "x" ? { left: split.rect.x + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, top: split.rect.y, width: 10, height: split.rect.height } : { left: split.rect.x, top: split.rect.y + split.cut + (layoutGap(workspace.gaps, gap) / 2) - 5, height: 10, width: split.rect.width }} onPointerDown={event => gestures.split(split, event)} onKeyDown={event => { if (event.key.startsWith("Arrow")) { event.preventDefault(); event.stopPropagation(); editSplit(split, event.key === "ArrowLeft" || event.key === "ArrowUp" ? -.05 : .05); } }} onContextMenu={event => { event.preventDefault(); setMenu({ split: split.id, anchor: event.currentTarget, position: { x: event.clientX, y: event.clientY } }); }} />)}
         {!gestures.active && gestures.projection.visible.flatMap(id => {
           const rect = gestures.projection.rects.get(id)!;
           return (["nw", "ne", "sw", "se"] as const).flatMap(corner => {
@@ -454,5 +509,5 @@ export function WorkspaceRoute(props: Props) {
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
     <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div></div></HubDialog>
     <HubPromptDialog open={form !== null} onClose={() => setForm(null)} title={form?.kind === "save" ? text.save : text.rename} fieldLabel={text.name} value={workspace.name} maxLength={80} submitLabel={form?.kind === "save" ? text.save : text.rename} cancelLabel={text.cancel} morphFrom={form?.anchor} validate={value => value.trim().length ? null : text.emptyName} onSubmit={submitForm} />
-  </WorkspaceProfileProvider>;
+  </>;
 }

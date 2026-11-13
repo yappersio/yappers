@@ -236,6 +236,7 @@ fn dashboard_rechecks_edited_deleted_mentions_and_latest_visible_activity() {
             channel,
             sent.operation_id,
             "ordinary text",
+            &[],
             4000,
         )
         .unwrap();

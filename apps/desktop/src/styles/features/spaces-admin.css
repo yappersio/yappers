@@ -1372,7 +1372,8 @@
 }
 
 /* #35: the join requests this device sent, in the Spaces list: avatar, name and status left, the
-   button right. */
+   button right. The left side opens the request's status (#184) without turning the list into
+   modals. */
 .hub-scope-pending-joins.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
@@ -1388,13 +1389,31 @@
 }
 .hub-scope-pending-joins.hub-part-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hub-space-3);
   padding-block: var(--hub-space-2);
   border-bottom: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 .hub-scope-pending-joins.hub-part-row:last-child { border-bottom: none; }
+.hub-scope-pending-joins.hub-part-open {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+  padding: var(--hub-space-1) var(--hub-space-1-5);
+  border: 0;
+  border-radius: var(--hub-radius-row);
+  background: none;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--hub-motion-micro) var(--hub-ease-standard);
+}
+.hub-scope-pending-joins.hub-part-open:hover,
+.hub-scope-pending-joins.hub-part-open:focus-visible {
+  background: var(--hub-surface-hover);
+}
 .hub-scope-pending-joins.hub-part-text {
   display: flex;
   flex-direction: column;
@@ -1522,3 +1541,40 @@
 :root[data-mobile-runtime] .hub-scope-grantee-chips.hub-part-remove { inline-size: 44px; block-size: 44px; margin-block: -6px; }
 /* On the empty Spaces page the list takes a column of its own width above the empty state. */
 .hub-scope-space-edge.hub-part-root > .hub-scope-pending-joins.hub-part-root { inline-size: min(100%, 520px); margin-inline: auto; }
+
+/* Space settings > Members (#209): the search field above the members panel's own virtualized
+   scrolling list, at a bounded height so the settings sheet keeps its place. */
+.hub-scope-space-settings-members.hub-part-root {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--hub-space-2);
+  block-size: min(60dvh, 34rem);
+  min-block-size: 20rem;
+  min-inline-size: 0;
+}
+
+.hub-scope-space-settings-members.hub-part-find {
+  min-inline-size: 0;
+}
+
+.hub-scope-space-settings-members.hub-part-skeleton {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-2);
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.hub-scope-space-settings-members.hub-part-skeleton-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding-inline: var(--hub-space-2);
+}
+
+.hub-scope-space-settings-members.hub-part-none {
+  margin: var(--hub-space-3) var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-body);
+}

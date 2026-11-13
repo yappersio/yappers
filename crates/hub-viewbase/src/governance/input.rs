@@ -7,10 +7,14 @@ pub(super) enum Action<A = DeviceAuthorizedPayload> {
     Authorize(Box<A>),
     RevokeWithLanes(DeviceRevokedWithLanesPayload),
     Activate(DeviceActivatedPayload),
+    /// An action this build does not read but may ignore: an accepted link that changes no
+    /// device state.
+    Ignorable,
 }
 
 type ActionCopy<'a, F> = (
     &'a <F as Family>::Envelope,
+    GovernanceSemantics,
     Option<Action<<F as Family>::Authorization>>,
 );
 
@@ -48,10 +52,12 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
     // Each copy's action payload is decoded once, here, and reused below.
     let mut grouped: BTreeMap<GovernanceOpId, Vec<ActionCopy<'a, F>>> = BTreeMap::new();
     for operation in operations {
-        grouped
-            .entry(F::id(operation))
-            .or_default()
-            .push((operation, decode_action::<F>(operation)));
+        let semantics = F::semantics(operation);
+        grouped.entry(F::id(operation)).or_default().push((
+            operation,
+            semantics,
+            decode_action::<F>(operation, semantics),
+        ));
     }
 
     // Select the authorization's key before deduplication. Otherwise an unrelated
@@ -61,7 +67,7 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
     let authorization_bindings: BTreeMap<_, _> = grouped
         .iter()
         .filter_map(|(id, copies)| {
-            copies.iter().find_map(|(operation, action)| {
+            copies.iter().find_map(|(operation, _, action)| {
                 let Some(Action::Authorize(payload)) = action else {
                     return None;
                 };
@@ -86,14 +92,22 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
         let mut valid = None;
         let mut saw_wrong_account = false;
         let mut saw_wrong_activation_key = false;
-        for (operation, action) in copies {
+        let mut saw_needs_newer_app = false;
+        for (operation, semantics, action) in copies {
             let operation: &'a F::Envelope = operation;
             if F::body(operation).account_id != account_id {
                 saw_wrong_account = true;
                 continue;
             }
+            if *semantics == GovernanceSemantics::NeedsNewerApp {
+                saw_needs_newer_app = true;
+                continue;
+            }
+            // A device-signed ignorable action is bound to an active device by
+            // `validate_ignorable_device_signers`, once its causal past is reduced.
             if let hub_core::governance::GovernanceSigner::Device { signing_public_key } =
                 F::signer(operation)
+                && !matches!(action, Some(Action::Ignorable))
             {
                 let payload = match action {
                     Some(Action::Activate(payload)) => Some(payload),
@@ -142,6 +156,8 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
         } else {
             let reason = if saw_wrong_account {
                 GovernanceRejectionReason::WrongAccount
+            } else if saw_needs_newer_app {
+                GovernanceRejectionReason::NeedsNewerApp
             } else if saw_wrong_activation_key {
                 GovernanceRejectionReason::InvalidActivation
             } else {
@@ -166,23 +182,30 @@ pub(super) fn envelope_digest<F: Family>(operation: &F::Envelope) -> Option<[u8;
     ))
 }
 
+/// The action this build reads from `operation`, or `None` when its payload is malformed or it
+/// needs a newer app. Every known kind is matched explicitly; anything else is ignorable or none.
 pub(super) fn decode_action<F: Family>(
     operation: &F::Envelope,
+    semantics: GovernanceSemantics,
 ) -> Option<Action<F::Authorization>> {
+    match semantics {
+        GovernanceSemantics::Known => {}
+        GovernanceSemantics::Ignorable => return Some(Action::Ignorable),
+        GovernanceSemantics::NeedsNewerApp => return None,
+    }
     let body = F::body(operation);
-    if body.action_kind == GovernanceActionKind::AUTHORIZE.code() {
-        decode_canonical_body(body.action_payload)
+    match GovernanceActionKind::from_code(body.action_kind)? {
+        GovernanceActionKind::AUTHORIZE => decode_canonical_body(body.action_payload)
             .ok()
             .map(Box::new)
-            .map(Action::Authorize)
-    } else if body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED.code() {
-        decode_canonical_body(body.action_payload)
+            .map(Action::Authorize),
+        GovernanceActionKind::REVOKE_WITH_LANES => decode_canonical_body(body.action_payload)
             .ok()
-            .map(Action::Activate)
-    } else {
-        decode_canonical_body(body.action_payload)
+            .map(Action::RevokeWithLanes),
+        GovernanceActionKind::DEVICE_ACTIVATED => decode_canonical_body(body.action_payload)
             .ok()
-            .map(Action::RevokeWithLanes)
+            .map(Action::Activate),
+        _ => None,
     }
 }
 

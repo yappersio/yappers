@@ -9,7 +9,7 @@ use hub_core::{
 };
 
 fn vector(name: &str) -> Vec<u8> {
-    let hex = include_str!("../../../testdata/wire-v1/direct-message-reply-vectors.txt")
+    let hex = include_str!("../../../testdata/wire-v1/direct-message-vectors.txt")
         .lines()
         .find_map(|line| {
             line.strip_prefix(name)
@@ -22,59 +22,88 @@ fn vector(name: &str) -> Vec<u8> {
         .collect()
 }
 
-fn reply(target: u8, text: &str) -> DirectMessageReply {
-    DirectMessageReply {
+fn message(target: Option<u8>, text: &str) -> DirectMessage {
+    DirectMessage {
         version: WireVersion::new(),
-        reply_to: DeliveryId::from_bytes([target; 16]),
+        reply_to: target.map(|target| DeliveryId::from_bytes([target; 16])),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
     }
 }
 
+/// The golden vectors: a plain DM, a reply, the largest DM 4,000 characters
+/// make, and one carrying an ignorable field, which reads back and
+/// re-encodes byte for byte.
 #[test]
-fn reply_vectors_round_trip_at_the_character_and_byte_bounds() {
-    let maximum = reply(6, &"\u{1f980}".repeat(4_000));
+fn message_vectors_round_trip_at_the_character_and_byte_bounds() {
+    let maximum = message(Some(6), &"\u{1f980}".repeat(4_000));
+    let mut extension = message(None, "on my way");
+    extension.ext = postcard::from_bytes(&[3, 2, 1, 0xa5]).unwrap();
     for (name, value) in [
-        ("value", reply(5, "on my way")),
+        ("plain", message(None, "on my way")),
+        ("reply", message(Some(5), "on my way")),
         ("maximum", maximum.clone()),
+        ("extension", extension),
     ] {
         let encoded = encode_canonical_body(&value).unwrap();
-        assert_eq!(encoded, vector(&format!("reply.{name}")));
+        assert_eq!(encoded, vector(&format!("message.{name}")), "{name}");
         assert_eq!(
-            decode_canonical_body::<DirectMessageReply>(&encoded).unwrap(),
+            decode_canonical_body::<DirectMessage>(&encoded).unwrap(),
             value
         );
     }
-    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_REPLY_BYTES);
+    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_BYTES);
+    assert_eq!(
+        DirectMessage::encode_text("on my way", None).unwrap(),
+        vector("message.plain")
+    );
+    assert_eq!(
+        DirectMessage::encode_text("on my way", Some(DeliveryId::from_bytes([5; 16]))).unwrap(),
+        vector("message.reply")
+    );
 }
 
 #[test]
-fn reply_rejects_a_zero_target_and_an_empty_or_over_long_text() {
-    assert!(encode_canonical_body(&reply(0, "hello")).is_err());
-    let mut empty = reply(5, "hello");
-    empty.text = DirectMessageText::new(String::new()).unwrap();
-    assert!(encode_canonical_body(&empty).is_err());
+fn message_rejects_a_zero_target_and_an_empty_or_over_long_text() {
+    assert!(encode_canonical_body(&message(Some(0), "hello")).is_err());
+    assert!(DirectMessage::encode_text("", None).is_err());
+    assert!(DirectMessage::encode_text(&"d".repeat(4_001), None).is_err());
+    assert!(DirectMessage::encode_text(&"d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1), None).is_err());
     assert!(DirectMessageText::new("d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1)).is_err());
 }
 
 #[test]
-fn reply_rejects_unknown_version_and_noncanonical_or_truncated_encodings() {
-    let raw = vector("reply.value");
+fn message_rejects_unknown_version_critical_fields_and_noncanonical_or_truncated_encodings() {
+    let raw = vector("message.reply");
     let mut bad = raw.clone();
     bad[0] = 2;
-    assert!(decode_canonical_body::<DirectMessageReply>(&bad).is_err());
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     let mut bad = raw.clone();
     bad.push(0);
-    assert!(decode_canonical_body::<DirectMessageReply>(&bad).is_err());
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     let mut bad = raw.clone();
-    bad[1..17].fill(0);
-    assert!(decode_canonical_body::<DirectMessageReply>(&bad).is_err());
+    bad[2..18].fill(0);
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
+
+    // An `Option` tag other than 0 or 1 is no DM.
+    let mut bad = raw.clone();
+    bad[1] = 2;
+    assert!(decode_canonical_body::<DirectMessage>(&bad).is_err());
 
     for end in 0..raw.len() {
-        assert!(decode_canonical_body::<DirectMessageReply>(&raw[..end]).is_err());
+        assert!(decode_canonical_body::<DirectMessage>(&raw[..end]).is_err());
     }
+
+    // A critical (odd) field this build does not know makes the DM unknown.
+    let mut critical = vector("message.extension");
+    let field = critical.len() - 3;
+    critical[field] = 3;
+    assert!(matches!(
+        decode_canonical_body::<DirectMessage>(&critical),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
 }
 
 fn attachment(marker: u8) -> DirectMessageAttachment {
@@ -88,7 +117,20 @@ fn attachment(marker: u8) -> DirectMessageAttachment {
         media_type: ContentType::new("image/png".to_owned()).unwrap(),
         provider_device_id: DeviceId::from_bytes([marker.wrapping_add(3); 32]),
         provider_device_generation: 1,
+        ext: Default::default(),
     }
+}
+
+/// A region of exactly `encoded_len` bytes, its length prefix included,
+/// holding one field `field` this build does not know.
+fn region(encoded_len: usize, field: u8) -> hub_core::codec::OpaqueExtensions {
+    let entries = encoded_len - 2;
+    let value = entries - 1 - 2;
+    assert!((128..1 << 14).contains(&entries) && (128..1 << 14).contains(&value));
+    let mut raw = vec![(entries as u8) | 0x80, (entries >> 7) as u8, field];
+    raw.extend_from_slice(&[(value as u8) | 0x80, (value >> 7) as u8]);
+    raw.resize(raw.len() + value, 0x5a);
+    postcard::from_bytes(&raw).unwrap()
 }
 
 fn attachments(
@@ -106,8 +148,11 @@ fn attachments(
 }
 
 /// Test round 1, T29h: a DM with files round-trips, with or without a caption
-/// or a reply, and the largest one encodes to exactly its stated bound, which
-/// still archives as one DM.
+/// or a reply, and the largest one -- 4,000 four-byte characters, a reply
+/// and eight files at their worst case -- stays within its stated bound, which
+/// still archives as one DM. Each file carries a full extension region. The
+/// text's byte bound sits above what 4,000 characters can fill, so the bound
+/// itself is never reached.
 #[test]
 fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
     for value in [
@@ -127,18 +172,25 @@ fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
         file_name: ContentFileName::new("f".repeat(CONTENT_FILE_NAME_BYTES)).unwrap(),
         media_type: ContentType::new("m".repeat(ContentType::MAX_BYTES)).unwrap(),
         provider_device_generation: u32::MAX,
+        ext: region(DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES, 100),
         ..attachment(marker)
     };
     let maximum = attachments(
         Some(9),
-        &"\u{1f980}".repeat(DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES / 4),
+        &"\u{1f980}".repeat(hub_core::limits::MESSAGE_TEXT_CHARS),
         (1..=u8::try_from(DIRECT_MESSAGE_ATTACHMENTS).unwrap())
             .map(largest)
             .collect(),
     );
     let encoded = encode_canonical_body(&maximum).unwrap();
-    assert_eq!(encoded.len(), DIRECT_MESSAGE_ATTACHMENTS_BYTES);
-    assert!(encoded.len() <= DIRECT_MESSAGE_TEXT_BYTES);
+    assert_eq!(
+        encoded.len(),
+        DIRECT_MESSAGE_ATTACHMENTS_BYTES
+            - (DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES - 4 * hub_core::limits::MESSAGE_TEXT_CHARS)
+            - 1,
+        "16,000 bytes of text, whose length is a two-byte varint"
+    );
+    assert!(encoded.len() <= DIRECT_MESSAGE_BODY_BYTES);
     assert_eq!(
         decode_canonical_body::<DirectMessageAttachments>(&encoded).unwrap(),
         maximum
@@ -147,6 +199,35 @@ fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
         DirectMessageAttachmentsText::new("t".repeat(DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES + 1))
             .is_err()
     );
+}
+
+/// A file's own extension region: an ignorable field survives a round trip,
+/// a region over its cap is refused, and a critical field this build does
+/// not know makes the whole DM unknown.
+#[test]
+fn attachment_regions_keep_ignorable_fields_and_refuse_critical_or_oversized_ones() {
+    let mut kept = attachment(1);
+    kept.ext = postcard::from_bytes(&[3, 2, 1, 0xa5]).unwrap();
+    let value = attachments(None, "look", vec![kept, attachment(2)]);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DirectMessageAttachments>(&encoded).unwrap(),
+        value
+    );
+
+    let mut over = attachment(1);
+    over.ext = region(DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES + 1, 100);
+    assert!(encode_canonical_body(&attachments(None, "", vec![over])).is_err());
+
+    let mut critical = attachment(1);
+    critical.ext = postcard::from_bytes(&[3, 3, 1, 0xa5]).unwrap();
+    let raw = postcard::to_allocvec(&attachments(None, "", vec![critical])).unwrap();
+    // The body's own empty region is its last byte, which canonical bytes omit.
+    let raw = &raw[..raw.len() - 1];
+    assert!(matches!(
+        decode_canonical_body::<DirectMessageAttachments>(raw),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
 }
 
 /// Test round 1, T29h: no file, one file twice, a zero id, key or device

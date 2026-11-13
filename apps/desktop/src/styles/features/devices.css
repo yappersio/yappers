@@ -362,59 +362,6 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* Pairing dialog: the result block. */
-
-.device-governance-result {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--hub-space-3);
-  padding-block: var(--hub-space-2);
-  text-align: center;
-}
-
-.pairing-motif {
-  inline-size: 240px;
-  block-size: 120px;
-  color: var(--hub-text-tertiary);
-}
-
-.hub-scope-pairing-motif .hub-part-node {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-}
-
-.hub-scope-pairing-motif .hub-part-path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-dasharray: 4 5;
-  opacity: 0.6;
-}
-
-.hub-scope-pairing-motif .hub-part-hazard {
-  fill: var(--hub-surface-danger-muted);
-}
-
-.hub-scope-pairing-motif .hub-part-dot {
-  fill: var(--hub-accent-strong);
-  offset-distance: 0%;
-  offset-rotate: 0deg;
-}
-
-.hub-scope-pairing-motif .hub-part-lens-blur,
-.hub-scope-pairing-motif .hub-part-lens-sharp {
-  fill: var(--hub-surface-content);
-  stroke: currentColor;
-  stroke-width: 2;
-}
-
-.hub-scope-pairing-motif .hub-part-lens-sharp {
-  opacity: 0;
-}
-
-/* ------------------------------------------------------------------ */
 /* Enable-admin's recovery-word grid (design-system 6.12). */
 
 .hub-scope-admin-seed.hub-part-root {
@@ -457,15 +404,6 @@
 
 .hub-scope-admin-seed.hub-part-cell .hub-scope-secret-field.hub-part-input {
   padding-inline-start: var(--hub-space-6);
-}
-
-/* Pairing approval in progress (test 0.0.1 #81): the spinner and "Connecting..." under the code. */
-.hub-scope-pairing-approve.hub-part-progress {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  margin: 0;
-  color: var(--hub-text-secondary);
 }
 
 /* ------------------------------------------------------------------ */

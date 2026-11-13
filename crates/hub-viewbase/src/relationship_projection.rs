@@ -256,6 +256,7 @@ pub fn project_relationship_contact(
             ),
             None => project_request_contact(
                 peer_account,
+                input.public_pair,
                 &public,
                 &private,
                 &parents,
@@ -530,6 +531,7 @@ fn block_ancestors(
 
 fn project_request_contact(
     peer_account: AccountId,
+    public_pair: &RelationshipPairReduction,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
@@ -666,9 +668,19 @@ fn project_request_contact(
     let cooldown_end = ignore_cooldown_end(peer_account, public, private, inert);
     let mut candidates = Vec::new();
     for (key, events) in requests {
+        // A public closure is terminal for its request, whatever the causality: the pair
+        // reduction's definition of closed decides (security finding #3).
+        if public_pair.is_request_closed(key.request_id, key.requester) {
+            continue;
+        }
+        let key_nodes = events
+            .iter()
+            .map(|event| event.node())
+            .collect::<BTreeSet<_>>();
         let frontier = frontier_nodes(
-            events.iter().map(|event| event.node()),
+            key_nodes.iter().copied(),
             parents,
+            Some(&key_nodes),
             traversal_steps,
         )?;
         let Some(precedence) = events
@@ -713,6 +725,7 @@ fn project_request_contact(
     let frontier = frontier_nodes(
         candidates.iter().map(|(_, node, _)| *node),
         parents,
+        None,
         traversal_steps,
     )?;
     let candidates = candidates
@@ -789,27 +802,34 @@ fn request_view(
     }
 }
 
+/// The candidates no other candidate has in its causal past. One walk from all of them with a
+/// shared visited set (VB-2), bounded by the nodes and edges walked; with `within` (one
+/// request's nodes), the walk stays inside it.
 fn frontier_nodes(
     candidates: impl Iterator<Item = NodeId>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
+    within: Option<&BTreeSet<NodeId>>,
     traversal_steps: &mut usize,
 ) -> Result<BTreeSet<NodeId>, RelationshipContactProjectionError> {
     let candidates: BTreeSet<_> = candidates.collect();
     let mut ancestors = BTreeSet::new();
-    for descendant in &candidates {
-        let mut pending = parents.get(descendant).cloned().unwrap_or_default();
-        let mut visited = BTreeSet::new();
-        while let Some(node) = pending.pop() {
-            if !visited.insert(node) {
-                continue;
-            }
-            bump_traversal(traversal_steps)?;
-            if candidates.contains(&node) {
-                ancestors.insert(node);
-            }
-            if let Some(node_parents) = parents.get(&node) {
-                pending.extend(node_parents.iter().copied());
-            }
+    let mut visited = BTreeSet::new();
+    let mut pending = candidates
+        .iter()
+        .filter_map(|candidate| parents.get(candidate))
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    while let Some(node) = pending.pop() {
+        if within.is_some_and(|within| !within.contains(&node)) || !visited.insert(node) {
+            continue;
+        }
+        bump_traversal(traversal_steps)?;
+        if candidates.contains(&node) {
+            ancestors.insert(node);
+        }
+        if let Some(node_parents) = parents.get(&node) {
+            pending.extend(node_parents.iter().copied());
         }
     }
     Ok(candidates.difference(&ancestors).copied().collect())

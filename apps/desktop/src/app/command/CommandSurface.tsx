@@ -22,10 +22,12 @@
 // already on screen (nothing moved focus), returns it.
 //
 // The registry is built and ranked only while the palette is open; the
-// last list stays frozen for the exit.
+// last list stays frozen for the exit. The open frame paints first: its
+// registry and Space suggestions are prepared by the deferred pass, and a
+// later opening reuses the registry when the provider context has not changed.
 
 import { LayoutGrid, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
 
 import { useActivityStore } from "../../features/activity/activityStore";
@@ -90,6 +92,10 @@ let origin: WeakRef<HTMLElement> | null = null;
 /** What had focus when the palette opened. */
 let opener: WeakRef<HTMLElement> | null = null;
 
+/** The empty list the open frame paints before the deferred registry arrives. */
+const NO_RESULTS: readonly CommandResult[] = [];
+const NO_GROUPS: [CommandDisplayGroup, CommandResult[]][] = [];
+
 /**
  * Opens the palette, or closes it when it is open. `from` is the control it
  * grows out of (the search button), else it opens in place. Returns false when
@@ -132,6 +138,11 @@ export function CommandSurface() {
   const prepareSpace = usePrepareSpace();
   const command = useUtilityStore((state) => state.command);
   const open = command.status === "open";
+  // The dialog commits with the default result list; the registry, ranking and
+  // Space suggestions follow in React's deferred pass, so the opening frame
+  // paints before they run.
+  const deferredOpen = useDeferredValue(open);
+  const registryReady = open && deferredOpen;
   const updateQuery = useUtilityStore((state) => state.updateCommandQuery);
   const selectResult = useUtilityStore((state) => state.selectCommandResult);
   const closeCommand = useUtilityStore((state) => state.closeCommand);
@@ -156,8 +167,11 @@ export function CommandSurface() {
     [listEntry],
   );
   const scopedAccountReady = listEntry?.kind === "spaceList";
-  const dashboardEntry = useScopedSpaceQuery(open ? accountId : "", SCOPED_SPACES_DASHBOARD_KEY);
-  const suggestionSpaces = useMemo(() => open ? spaces.filter((space) => !space.archived) : [], [open, spaces]);
+  const dashboardEntry = useScopedSpaceQuery(registryReady ? accountId : "", SCOPED_SPACES_DASHBOARD_KEY);
+  const suggestionSpaces = useMemo(
+    () => (registryReady ? spaces.filter((space) => !space.archived) : []),
+    [registryReady, spaces],
+  );
   const switcher = useSwitcherItems({ accountId, spaces: suggestionSpaces, listStatus: "ready" });
   const suggestionOrder = useMemo(() => commandSpaceSuggestionOrder(
     suggestionSpaces, dashboardEntry?.kind === "spacesDashboard" ? dashboardEntry.spaces : [],
@@ -210,13 +224,24 @@ export function CommandSurface() {
     }),
     [account, channels, effective.experience, experienceNames, loadState, messages.devices, providerActivity, recentActivity, spaces, voiceChannel],
   );
-  const liveRegistry = useMemo(
-    () => (open ? prepareCommandResults(buildCommandRegistry(providerContext, copy)) : null),
-    [copy, open, providerContext],
-  );
+  // Reuse one immutable result list across openings; any input change replaces
+  // providerContext or copy, so a stale registry cannot survive it.
+  const registryCache = useRef<{
+    context: CommandProviderContext;
+    copy: CommandCopy;
+    results: readonly CommandResult[];
+  } | null>(null);
+  const liveRegistry = useMemo(() => {
+    if (!registryReady) return null;
+    const cached = registryCache.current;
+    if (cached !== null && cached.context === providerContext && cached.copy === copy) return cached.results;
+    const results = prepareCommandResults(buildCommandRegistry(providerContext, copy));
+    registryCache.current = { context: providerContext, copy, results };
+    return results;
+  }, [copy, providerContext, registryReady]);
   const lastRegistry = useRef<readonly CommandResult[]>([]);
   if (liveRegistry !== null) lastRegistry.current = liveRegistry;
-  const registry = liveRegistry ?? lastRegistry.current;
+  const registry = liveRegistry ?? (open ? NO_RESULTS : lastRegistry.current);
   // The last session's query stays on screen while the dialog plays its exit.
   const lastQuery = useRef("");
   if (open) lastQuery.current = command.query;
@@ -227,14 +252,15 @@ export function CommandSurface() {
     [account, recentsRevision, open],
   );
   const proposals = useMemo(
-    () => (open ? buildCommandQueryProposals(providerContext, copy, query) : []),
-    [copy, open, providerContext, query],
+    () => (registryReady ? buildCommandQueryProposals(providerContext, copy, query) : []),
+    [copy, providerContext, query, registryReady],
   );
   // Empty Spaces follow Latest activity; typed groups still follow their best match.
   // The arrows walk the displayed order, and the last groups stay frozen for the exit.
   const lastGroups = useRef<[CommandDisplayGroup, CommandResult[]][]>([]);
   const groups = useMemo(() => {
     if (!open) return lastGroups.current;
+    if (!registryReady) return NO_GROUPS;
     if (query.trim().length === 0) {
       lastGroups.current = emptyCommandGroups(registry, suggestionOrder, recents);
       return lastGroups.current;
@@ -244,7 +270,7 @@ export function CommandSurface() {
     for (const result of ranked) byGroup.set(result.group, [...(byGroup.get(result.group) ?? []), result]);
     lastGroups.current = [...byGroup.entries()];
     return lastGroups.current;
-  }, [open, proposals, query, recents, registry, suggestionOrder]);
+  }, [open, proposals, query, recents, registry, registryReady, suggestionOrder]);
   const results = useMemo(() => groups.flatMap(([, members]) => members), [groups]);
   const selectedId =
     open && results.some((result) => result.id === command.selectedResultId)
@@ -490,11 +516,13 @@ export function CommandSurface() {
         className="hub-has-scope hub-scope-command hub-has-part hub-part-results"
       >
         {results.length === 0 ? (
-          <p data-scope="command" data-part="empty" data-type="caption" role="status"
-            className="hub-has-scope hub-scope-command hub-has-part hub-part-empty"
-          >
-            {query.length === 0 ? text.emptyQuery : text.empty(query)}
-          </p>
+          registryReady ? (
+            <p data-scope="command" data-part="empty" data-type="caption" role="status"
+              className="hub-has-scope hub-scope-command hub-has-part hub-part-empty"
+            >
+              {query.length === 0 ? text.emptyQuery : text.empty(query)}
+            </p>
+          ) : null
         ) : (
           groups.map(([group, members]) => {
             return (

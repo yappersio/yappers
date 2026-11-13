@@ -375,6 +375,7 @@ fn index_incremental_equals_rebuild() {
             channel_id,
             reply.create_operation_id,
             "reply, edited",
+            &[],
             1_220,
         )
         .expect("edit the reply");
@@ -491,6 +492,7 @@ fn shown_state_converges() {
             channel_id,
             edited.create_operation_id,
             "kept-edit, revised",
+            &[],
             1_330,
         )
         .expect("edit");
@@ -3567,6 +3569,7 @@ fn edits_read_touch_rows_linearly_in_their_number() {
                     channel_id,
                     message.create_operation_id,
                     &format!("{label} {index}"),
+                    &[],
                     at_ms,
                 )
                 .expect("edit the message");
@@ -3625,6 +3628,7 @@ fn the_winning_edit_is_the_latest_whatever_order_edits_arrive_in() {
                 channel_id,
                 message.create_operation_id,
                 text,
+                &[],
                 at_ms,
             )
             .expect("edit the message")
@@ -3679,6 +3683,7 @@ fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
                     channel_id,
                     edited.create_operation_id,
                     text,
+                    &[],
                     at_ms,
                 )
                 .expect("edit the message")

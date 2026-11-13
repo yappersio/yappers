@@ -4,7 +4,11 @@ use super::*;
 #[tokio::test]
 async fn inbox_startup_replays_parked_content_and_releases_expired_quarantine() {
     let f = Fixture::new();
-    let case = park(&f, 74, hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE);
+    let case = park(
+        &f,
+        74,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+    );
     let copy = crate::mailbox::fetch::tests::production::copies(&f, 1).remove(0);
     let account = f.local.account();
     let source = Fixture::stores()[0];

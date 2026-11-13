@@ -8,7 +8,7 @@ import "./shared/browser/idleCallbackInstall";
 import { mountDesktopApp } from "./app/mountDesktopApp";
 import { installVoiceDeviceChangeWake } from "./bridge/scopedVoiceBridge";
 import { loadScopedVoiceKeyLayout } from "./features/scopedSpaces/scopedVoiceKeyBinding";
-import { installMobileViewportMetrics, isMobileRuntime } from "./shared/platform/mobileRuntime";
+import { installMobileViewportMetrics, isAndroidRuntime, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
 import "./mobile/MobileSurfaces.css";
 import "./mobile/MobileFeel.css";
@@ -24,6 +24,9 @@ void loadScopedVoiceKeyLayout();
 
 if (isMobileRuntime()) {
   document.documentElement.dataset.mobileRuntime = "";
+  // Android draws edge-to-edge and often reports a 0 px CSS safe-area inset; the shell's
+  // Android-only bottom floor covers that when the native bridge has no reading.
+  document.documentElement.dataset.mobileOs = isAndroidRuntime() ? "android" : isIosRuntime() ? "ios" : "other";
   installIosOnboardingScroll();
   if (isIosRuntime()) installIosKeyboardViewport();
   else installMobileViewportMetrics();

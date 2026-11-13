@@ -1774,6 +1774,9 @@ impl RepairState {
     /// `held_from`: a range of it wanting a position below that ends its
     /// flight there, unanswered, drops that session from the peers to ask
     /// and counts it failed, so the next request goes to another peer.
+    /// Honoured only as the answer to the range's flight on `session`: a
+    /// peer naming a chain it was not asked for, or answering twice, moves
+    /// nothing, so it cannot spend a range's attempts.
     fn not_held(
         &mut self,
         now: Instant,
@@ -1798,26 +1801,27 @@ impl RepairState {
                 .as_ref()
                 .is_some_and(|flight| flight.session == session)
         });
-        if flying {
-            #[cfg(feature = "scale-lab")]
-            let wanted = self
-                .repairs
-                .get(&key)
-                .and_then(|repair| repair.flight.as_ref())
-                .and_then(|flight| flight.named.last().copied());
-            self.ground(key);
-            // The scale lab's repair counter: the peer answered that it
-            // holds the chain only from a floor above the ask.
-            #[cfg(feature = "scale-lab")]
-            if let Some(operation) = wanted {
-                self.lab_note_answer(
-                    session,
-                    operation,
-                    crate::lab_support::LabRepairAnswer::NotHeldFloor,
-                    0,
-                    now,
-                );
-            }
+        if !flying {
+            return;
+        }
+        #[cfg(feature = "scale-lab")]
+        let wanted = self
+            .repairs
+            .get(&key)
+            .and_then(|repair| repair.flight.as_ref())
+            .and_then(|flight| flight.named.last().copied());
+        self.ground(key);
+        // The scale lab's repair counter: the peer answered that it holds
+        // the chain only from a floor above the ask.
+        #[cfg(feature = "scale-lab")]
+        if let Some(operation) = wanted {
+            self.lab_note_answer(
+                session,
+                operation,
+                crate::lab_support::LabRepairAnswer::NotHeldFloor,
+                0,
+                now,
+            );
         }
         let Some(repair) = self.repairs.get_mut(&key) else {
             return;
@@ -3390,5 +3394,61 @@ mod not_held_tests {
             !state.repairs.contains_key(&key),
             "given up past its attempts"
         );
+    }
+
+    /// M1: a floor answer counts only from the session the range's flight is
+    /// on. Another session's, however often repeated, and the asked
+    /// session's second answer leave the range, its flight and its attempts
+    /// alone.
+    #[tokio::test]
+    async fn an_unsolicited_floor_answer_spends_no_attempt() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let (third_queue, _third_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let first = session(&mut state, 1, &first_queue);
+        let second = session(&mut state, 2, &second_queue);
+        let attacker = session(&mut state, 3, &third_queue);
+        let chain = LaneChain {
+            lane_scope: RoomScopeId::from_bytes([3; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        };
+        let key = RepairKey::Lane(chain.key());
+        let tip = (10, RoomOperationId::from_bytes([10; 32]));
+        let upto = (20, RoomOperationId::from_bytes([20; 32]));
+        let now = Instant::now();
+        let topic = Some(RoomScopeId::from_bytes([5; 32]));
+        state.want_lane(
+            now,
+            chain,
+            topic,
+            Some(tip),
+            upto,
+            upto,
+            &[first, second],
+            now,
+        );
+        state.dispatch(now);
+        assert_eq!(flying(&state, key), Some(first));
+
+        for _ in 0..=REPAIR_MAX_ATTEMPTS * 4 {
+            state.not_held(now, attacker, chain.key(), 15);
+            state.not_held(now, second, chain.key(), 15);
+            state.dispatch(now);
+        }
+        let repair = state.repairs.get(&key).expect("the range stays open");
+        assert_eq!(repair.attempts, 0, "no attempt spent");
+        assert!(repair.failed.is_empty());
+        assert_eq!(flying(&state, key), Some(first), "its flight stays");
+
+        // The asked session's answer moves the range on, once.
+        state.not_held(now, first, chain.key(), 15);
+        state.dispatch(now);
+        assert_eq!(flying(&state, key), Some(second));
+        state.not_held(now, first, chain.key(), 15);
+        let repair = state.repairs.get(&key).expect("the range stays open");
+        assert_eq!(repair.attempts, 1, "a repeated answer counts nothing");
+        assert_eq!(flying(&state, key), Some(second));
     }
 }

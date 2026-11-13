@@ -8311,11 +8311,19 @@ pub(super) fn account_channel_lanes(
     Ok(memberships)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only (P6-S1): how many times this thread listed a channel's lanes.
+    pub(super) static CHANNEL_LANES_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn channel_lanes(
     store: &Store,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<BTreeSet<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    #[cfg(test)]
+    CHANNEL_LANES_READS.with(|reads| reads.set(reads.get() + 1));
     let topic = channel_topic(room_id, channel_id)?;
     let (start, end) = (
         lanes_key(

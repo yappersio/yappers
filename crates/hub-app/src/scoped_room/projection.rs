@@ -145,6 +145,7 @@ use std::{
 use hub_core::{
     channel_message_payload::{
         ChannelMessageAttachmentReference, ChannelMessageBody, ChannelMessagePayload,
+        ChannelMessagePayloadExt,
     },
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
@@ -169,7 +170,8 @@ use hub_room::{
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, blocks, delivery::ScopedDeliveryWatermarks,
-    derived, governance, index, member_profiles, word_filter::ScopedMessageReview,
+    derived, governance, index, member_profiles, text_refs::ScopedTextReference,
+    word_filter::ScopedMessageReview,
 };
 
 /// Bounds one [`ScopedRoomUseCases::messages`] page. A request naming a
@@ -818,6 +820,17 @@ pub struct ScopedMessageAttachmentReference {
 /// fact, never a reason to fail the whole page -- the same "pending
 /// content, not errors" discipline this module's own top-level doc section
 /// already applies to [`ScopedMessageContent`].
+/// How a download waiting for a holder stands (test 0.0.1 #212): what a card
+/// shows as "Paused, X of Y" or "Retrying".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedAttachmentWait {
+    /// The verified ciphertext bytes this device held of it after its last
+    /// try, of the reference's `ciphertext_bytes`.
+    pub received_bytes: u64,
+    /// A retry of it runs now.
+    pub retrying: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedAttachmentState {
     /// The reference names an admitted `ATTACHMENT` origin in this same
@@ -835,9 +848,10 @@ pub enum ScopedAttachmentState {
     NotDownloaded,
     /// [`Self::NotDownloaded`], and a fetch of it ended because no holder
     /// could serve it: it waits for one and is fetched again without anyone
-    /// asking (`super::attachment_retries`). A person may still fetch it, or
-    /// cancel the wait.
-    Waiting,
+    /// asking (`super::attachment_retries`), from where it stopped. A person
+    /// may still fetch it, try it again at once, or cancel the wait. It is not
+    /// playable: only part of it, if any, is here.
+    Waiting(ScopedAttachmentWait),
     /// `origin_operation_id` does not resolve to *any* admitted operation
     /// this device knows about yet -- it may simply not have synced. Unlike
     /// [`Self::Invalid`], more evidence arriving later can turn this into
@@ -934,6 +948,11 @@ pub struct ScopedMessageView {
     pub newcomer: bool,
     /// A plaintext mention of a role currently assigned to the reader.
     pub role_mention: bool,
+    /// #220: the message's `#channel`, `@person` and `@role` references as
+    /// this reader shows them: byte ranges of `content`'s text, which already
+    /// reads each under its current name, or neutrally where this reader may
+    /// not know it (`super::text_refs`). Empty for content without text.
+    pub references: Vec<ScopedTextReference>,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -993,7 +1012,7 @@ pub struct ScopedReactionSummary {
 /// ([`ScopedRoomUseCases::open_message_body`]): its decoded body, or which
 /// [`ScopedMessageContent`] state stands in for it.
 pub(super) enum MessageBodyRead {
-    Opened(ChannelMessageBody),
+    Opened(Box<ChannelMessageBody>),
     ContentPending,
     KeyPending,
     Malformed,
@@ -1080,7 +1099,8 @@ impl ScopedRoomUseCases {
     /// account's directory lists as left -- a leave or removal another device
     /// of the account recorded -- is left out too, while this device's own
     /// state still shows the membership (`super::space_directory`). A
-    /// directory this device cannot read hides nothing.
+    /// directory this device cannot read hides nothing. So is a Space the
+    /// account waits to leave (`super::pending_leave`).
     pub(crate) fn list_joined_rooms(
         &self,
     ) -> Result<Vec<ScopedSpaceSummary>, ScopedProjectionError> {
@@ -1090,8 +1110,10 @@ impl ScopedRoomUseCases {
             .room_scoped_known_rooms()
             .map_err(ScopedRoomError::from)?;
         let directory = self.space_directory().ok();
+        // 0.0.1 test #185: a Space the account waits to leave shows nowhere.
+        let leaving = self.pending_leaves();
         let mut summaries = Vec::new();
-        for room_id in room_ids {
+        for room_id in room_ids.into_iter().filter(|room| !leaving.contains(room)) {
             let result = (|| -> Result<Option<ScopedSpaceSummary>, ScopedProjectionError> {
                 let state = governance::state(&self.app, room_id)?;
                 let Some(name) = state.name() else {
@@ -1194,13 +1216,18 @@ impl ScopedRoomUseCases {
     /// runtime is getting on with it, which it reports on every reconcile
     /// pass; a Space no running runtime reported on has no peer reachable. A
     /// Space listed under several incarnations shows once, since the earliest
-    /// of them.
+    /// of them. A Space the account waits to leave shows not at all
+    /// (`super::pending_leave`).
     pub fn syncing_spaces(&self) -> Result<Vec<ScopedSyncingSpace>, ScopedProjectionError> {
         let directory = self.space_directory()?;
         let local_account_id = self.local_account_id()?;
+        let leaving = self.pending_leaves();
         let mut syncing: Vec<ScopedSyncingSpace> = Vec::new();
         for entry in directory.entries() {
             let room_id = entry.room_id;
+            if leaving.contains(&room_id) {
+                continue;
+            }
             if let Some(listed) = syncing.iter_mut().find(|space| space.room_id == room_id) {
                 listed.since_ms = listed.since_ms.min(entry.joined_at_ms);
                 continue;
@@ -2291,6 +2318,7 @@ impl ScopedRoomUseCases {
                 review: None,
                 newcomer: message.newcomer,
                 role_mention: false,
+                references: Vec::new(),
             });
         }
         let Some(current) = &message.current else {
@@ -2311,10 +2339,11 @@ impl ScopedRoomUseCases {
                 review: None,
                 newcomer: message.newcomer,
                 role_mention: false,
+                references: Vec::new(),
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
-        let (content, reply_target) = self.open_scoped_message_content_in_state(
+        let (content, reply_target, ext) = self.open_scoped_message_content_in_state(
             device,
             room_id,
             channel_id,
@@ -2323,17 +2352,21 @@ impl ScopedRoomUseCases {
             state,
         )?;
         // Test round 1, T34: the Space's word filter masks the text, and may
-        // hold this revision for review.
-        let (content, review) = match state {
+        // hold this revision for review; #220: its references resolve for
+        // this reader.
+        let shown = match state {
             Some(state) => self.filter_message_content_in_state(
                 room_id,
                 channel_id,
                 current,
                 content,
+                &ext,
                 Some(state),
             )?,
-            None => self.filter_message_content(room_id, channel_id, current, content)?,
+            None => self.filter_message_content(room_id, channel_id, current, content, &ext)?,
         };
+        let content = shown.content;
+        let review = shown.review;
 
         Ok(ScopedMessageView {
             message_id,
@@ -2357,6 +2390,7 @@ impl ScopedRoomUseCases {
             review,
             newcomer: message.newcomer,
             role_mention: false,
+            references: shown.references,
         })
     }
 
@@ -2387,16 +2421,24 @@ impl ScopedRoomUseCases {
         create: &SignedRoomScopedOperation,
         current: &SignedRoomScopedOperation,
         state: Option<&Arc<GovernanceState>>,
-    ) -> Result<(ScopedMessageContent, Option<RoomOperationId>), ScopedProjectionError> {
+    ) -> Result<
+        (
+            ScopedMessageContent,
+            Option<RoomOperationId>,
+            ChannelMessagePayloadExt,
+        ),
+        ScopedProjectionError,
+    > {
+        let unopened = |content| Ok((content, None, ChannelMessagePayloadExt::default()));
         let body = match self
             .open_shown_message_body_in_state(device, room_id, channel_id, create, current, state)?
         {
-            MessageBodyRead::Opened(body) => body,
+            MessageBodyRead::Opened(body) => *body,
             MessageBodyRead::ContentPending => {
-                return Ok((ScopedMessageContent::ContentPending, None));
+                return unopened(ScopedMessageContent::ContentPending);
             }
-            MessageBodyRead::KeyPending => return Ok((ScopedMessageContent::KeyPending, None)),
-            MessageBodyRead::Malformed => return Ok((ScopedMessageContent::Malformed, None)),
+            MessageBodyRead::KeyPending => return unopened(ScopedMessageContent::KeyPending),
+            MessageBodyRead::Malformed => return unopened(ScopedMessageContent::Malformed),
         };
         let reply_target = body.reply_to.map(|reply| reply.target_operation_id);
         let payload: ChannelMessagePayload = body.payload;
@@ -2409,7 +2451,7 @@ impl ScopedRoomUseCases {
             text: payload.text.map(|text| text.into_inner()),
             attachments,
         };
-        Ok((content, reply_target))
+        Ok((content, reply_target, payload.ext))
     }
 
     /// The body a message shows: its current revision `current`'s text over
@@ -2451,7 +2493,7 @@ impl ScopedRoomUseCases {
         }
         Ok(MessageBodyRead::Opened(
             match self.open_message_body_in_state(device, room_id, channel_id, create, state)? {
-                MessageBodyRead::Opened(original) => shown_revision(original, body),
+                MessageBodyRead::Opened(original) => Box::new(shown_revision(*original, *body)),
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
                 | MessageBodyRead::Malformed => body,
@@ -2552,7 +2594,7 @@ impl ScopedRoomUseCases {
             &object.ciphertext,
         )?;
         Ok(match ChannelMessageBody::decode(&plaintext) {
-            Ok(body) => MessageBodyRead::Opened(body),
+            Ok(body) => MessageBodyRead::Opened(Box::new(body)),
             Err(_) => MessageBodyRead::Malformed,
         })
     }
@@ -2605,13 +2647,13 @@ impl ScopedRoomUseCases {
                             channel_id,
                         );
                         ScopedAttachmentState::Available
-                    } else if self
+                    } else if let Some(wait) = self
                         .app
                         .scoped_room_runtime
                         .attachment_retries()
-                        .is_waiting(reference.origin_operation_id)
+                        .wait_status(reference.origin_operation_id)
                     {
-                        ScopedAttachmentState::Waiting
+                        ScopedAttachmentState::Waiting(wait)
                     } else {
                         ScopedAttachmentState::NotDownloaded
                     };
@@ -2696,7 +2738,9 @@ impl ScopedRoomUseCases {
         origin_operation_id: RoomOperationId,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
         self.channel_has_attachment_reference_in_history(
+            &state,
             room_id,
             channel_id,
             origin_operation_id,
@@ -2714,19 +2758,23 @@ impl ScopedRoomUseCases {
     /// references. GET and transfer revalidation pass `None`: tombstones and
     /// revision changes remove derived references transactionally, and current
     /// requester history is read afresh even when the decrypt worker is idle.
+    ///
+    /// `state` is the caller's governance snapshot of `room_id` (P6-S1: one
+    /// snapshot per permit resolve, not one per step).
     pub(super) fn channel_has_attachment_reference_visible_to(
         &self,
+        state: &GovernanceState,
         room_id: RoomId,
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
         requester_account_id: AccountId,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
-        let state = governance::state(&self.app, room_id)?;
         let Some(history) = state.channel_history(requester_account_id, channel_id) else {
             return Ok(false);
         };
         self.channel_has_attachment_reference_in_history(
+            state,
             room_id,
             channel_id,
             origin_operation_id,
@@ -2737,13 +2785,13 @@ impl ScopedRoomUseCases {
 
     fn channel_has_attachment_reference_in_history(
         &self,
+        state: &GovernanceState,
         room_id: RoomId,
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
         history: Option<ScopedChannelHistory>,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
-        let state = governance::state(&self.app, room_id)?;
         // ADR 0055 plan slice S41c: nothing of a deleted channel is served.
         if state.is_archived() || state.is_channel_archived(channel_id) {
             return Ok(false);
@@ -2770,15 +2818,17 @@ impl ScopedRoomUseCases {
 }
 
 /// What the edit `edit` of the message whose create is `create` shows: the
-/// edit's text, and the create's attachments and reply -- an edit changes
-/// the text only (see [`ScopedRoomUseCases::open_shown_message_body`]).
+/// edit's text and extension region, and the create's attachments and reply
+/// -- an edit changes the text only (see
+/// [`ScopedRoomUseCases::open_shown_message_body`]), and carries on the
+/// region the message showed when it was written (`super::edited_body`).
 pub(super) fn shown_revision(
     create: ChannelMessageBody,
     edit: ChannelMessageBody,
 ) -> ChannelMessageBody {
     ChannelMessageBody {
         payload: ChannelMessagePayload {
-            ext: Default::default(),
+            ext: edit.payload.ext,
             version: edit.payload.version,
             text: edit.payload.text,
             attachments: create.payload.attachments,

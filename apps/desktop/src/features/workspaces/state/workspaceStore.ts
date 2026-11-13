@@ -54,6 +54,10 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
     },
     closeWindow(windowId: string, workspaceId = state.document.activeWorkspaceId) { return store.updateWorkspace(workspaceId, current => removeWindow(current, windowId)); },
     renameWorkspace(id: string, name: string) { return validWorkspaceName(name) && store.updateWorkspace(id, current => current.name === name ? current : { ...current, name }); },
+    /** Folds or unfolds the Canvas page's left column on this account's layout (#206). */
+    setNavCollapsed(id: string, collapsed: boolean) {
+      return store.updateWorkspace(id, current => current.navCollapsed === collapsed ? current : { ...current, navCollapsed: collapsed });
+    },
     /** Adds a canvas at the end of the strip and opens it; null at the cap. */
     addWorkspace(name: string): string | null {
       if (!state.hydrated || !validWorkspaceName(name) || state.document.order.length >= MAX_WORKSPACES) return null;

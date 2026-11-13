@@ -152,7 +152,7 @@ mod tests {
         ids::{DeliveryId, DeviceId, PacketId},
     };
     use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection};
-    use hub_store::{CopiedArchiveMessage, MESSAGE_ARCHIVE_CONTENT_TYPE};
+    use hub_store::CopiedArchiveMessage;
     use tokio::time::{Duration, timeout};
     struct Entropy(u8);
     impl EntropySource for Entropy {
@@ -244,8 +244,9 @@ mod tests {
                     delivery_id: target,
                     packet_id: PacketId::from_bytes([77; 32]),
                     created_at_ms: 1000,
-                    content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                    body: b"valid",
+                    content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &hub_core::direct_message::DirectMessage::encode_text("valid", None)
+                        .unwrap(),
                 },
                 2000,
                 &mut Entropy(72),

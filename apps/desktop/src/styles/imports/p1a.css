@@ -14,6 +14,7 @@
 @import url("../base/focus.css") layer(hub.base);
 @import url("../base/selection.css") layer(hub.base);
 @import url("../base/scrollbars.css") layer(hub.base);
+@import url("../base/motion-suppression.css") layer(hub.base);
 
 @import url("../components/experience-picker.css") layer(hub.components);
 

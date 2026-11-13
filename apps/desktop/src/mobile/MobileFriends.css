@@ -17,8 +17,17 @@
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body { flex: 1 0 auto; min-block-size: 0; width: 100%; box-sizing: border-box; }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body:has(> .hub-scope-person-section.hub-part-root > .hub-scope-person-section.hub-part-empty) { flex: 1 1 0; min-block-size: 0; }
   .mobile-shell[data-platform="mobile"] .hub-scope-people-stage.hub-part-body > .hub-scope-person-section.hub-part-root:has(> .hub-scope-person-section.hub-part-empty) { min-block-size: 0; }
+  /* The one empty collection takes the list's height; its own card/content centres there. */
+  .mobile-shell[data-platform="mobile"] .hub-scope-person-section.hub-part-empty:has(> .hub-scope-empty-state.hub-part-root) {
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+  }
+  .mobile-shell[data-platform="mobile"] .hub-scope-person-section.hub-part-empty > .hub-scope-empty-state.hub-part-root {
+    align-self: stretch;
+    align-content: center;
+  }
   /* The empty friends list (m10): your code and its QR, "or", then a friend's code. */
-  .mobile-friends-empty.hub-scope-empty-state.hub-part-root { gap: var(--hub-space-3); justify-self: stretch; margin-inline: var(--hub-space-4); }
+  .mobile-friends-empty.hub-scope-empty-state.hub-part-root { gap: var(--hub-space-3); justify-self: stretch; align-self: stretch; align-content: center; margin-inline: var(--hub-space-4); }
   .mobile-friends-empty .hub-scope-empty-state.hub-part-description { margin: 0; }
   .mobile-friends-empty-code { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--hub-space-1); min-inline-size: 0; }
   .mobile-friends-empty-value {
@@ -28,7 +37,13 @@
   .mobile-friends-empty-note { display: flex; align-items: center; gap: var(--hub-space-1); margin: 0; color: var(--hub-text-secondary); }
   .mobile-friends-empty-or { display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%; margin: 0; color: var(--hub-text-secondary); }
   .mobile-friends-empty-or::before, .mobile-friends-empty-or::after { content: ""; flex: 1 1 0; border-block-start: 1px solid var(--hub-line-default); }
-  .mobile-friends-empty-add { display: flex; align-items: center; gap: var(--hub-space-1); inline-size: 100%; margin: 0; }
+  /* m23: the arcade primary keeps its shelf below the row, and the row itself stays inside the
+     empty state at 320 px (the centred grid's child must not keep its max-content width). */
+  .mobile-friends-empty-add {
+    display: flex; align-items: flex-start; gap: var(--hub-space-1);
+    inline-size: auto; max-inline-size: 100%; min-inline-size: 0; justify-self: stretch; margin: 0;
+    padding-block-end: calc(var(--hub-px) * 2);
+  }
   .mobile-friends-empty-add > :first-child { flex: 1 1 auto; min-inline-size: 0; }
   .mobile-friends-empty-add > button { flex: none; }
 }

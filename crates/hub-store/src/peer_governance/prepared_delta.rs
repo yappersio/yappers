@@ -3,13 +3,13 @@ use std::collections::BTreeSet;
 use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceEnvelope,
-    ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest},
+    ids::{AccountId, GovernanceOpId},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     peer_governance::{
         MAX_PEER_GOVERNANCE_RECORDS, PeerGovernanceEvidenceEntry,
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
-        derive_peer_governance_evidence_set_hash,
+        derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
     wire::WireVersion,
 };
@@ -26,7 +26,6 @@ use super::{
 };
 
 const PREPARED_DELTA_DIGEST_DOMAIN: &str = "hub.prepared-peer-governance-delta.v1";
-const GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str = "hub.peer-governance-envelope-digest.v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreparedPeerGovernanceExpected {
@@ -444,10 +443,8 @@ impl PeerGovernanceRepository<'_> {
             let operation_id = envelope.unsigned.governance_op_id;
             all_entries.push(PeerGovernanceEvidenceEntry {
                 governance_op_id: operation_id,
-                envelope_digest: PeerGovernanceEnvelopeDigest::from_bytes(blake3::derive_key(
-                    GOVERNANCE_ENVELOPE_DIGEST_DOMAIN,
-                    &canonical_bytes,
-                )),
+                envelope_digest: derive_peer_governance_envelope_digest(envelope)
+                    .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?,
             });
             if !expected_ids.contains(&operation_id) {
                 operation_bytes = operation_bytes

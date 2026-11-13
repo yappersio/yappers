@@ -15,6 +15,9 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   qualityLabel: "Yayın kalitesi",
   qualityHint: "Değişiklik canlı uygulanır; yayın sürer.",
   previewLabel: "Paylaştığının önizlemesi",
+  sharing: "Paylaşılıyor",
+  showShareDetails: "Paylaşım ayrıntılarını göster",
+  hideShareDetails: "Paylaşım ayrıntılarını gizle",
   watchingShort: (count: number) => `${count} izliyor`,
   watchingCount: (count: number) =>
     count === 0
@@ -26,6 +29,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   viewersTitle: "Ekranını izleyenler",
   viewersEmpty: "Henüz kimse yok. Aramadakiler “İzle”ye basabilir.",
   viewersClose: "İzleyenler listesini kapat",
+  watchingInCall: "Aramada izleniyor",
 
   // The Go Live modal.
   goLiveTitle: "Yayına başla",
@@ -108,7 +112,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   // The LIVE badge and Watch.
   liveBadge: "Canlı",
   liveBadgeLabel: (name: string) => `${name} canlı yayında`,
-  youAreLive: "Yayındasın",
+  youAreSharing: "Paylaşıyorsun",
+  startedSharing: (name: string) => `${name} ekranını paylaşmaya başladı`,
   watch: "İzle",
   watchLabel: (name: string) => `${name} kişisinin ekranını izle`,
   watchingNow: (name: string) => `${name} izleniyor`,

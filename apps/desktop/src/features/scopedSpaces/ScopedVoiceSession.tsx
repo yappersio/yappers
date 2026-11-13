@@ -97,7 +97,7 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
   }
 
   return (
-    <ContextSlot title={text.sessionTitle}>
+    <ContextSlot title={text.sessionTitle} defaultShown={false}>
       <div data-scope="voice-session" data-part="root" data-joined={view.joined ? "" : undefined} className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-root">
         <header data-scope="voice-session" data-part="header" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-header">
           <p data-scope="voice-session" data-part="kicker" aria-hidden="true" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-kicker">

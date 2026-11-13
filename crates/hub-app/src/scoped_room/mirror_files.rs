@@ -10,7 +10,9 @@
 //!   mirror's, whose verified ranges stay for its next try. The mirror's fetches together stay
 //!   within [`MIRROR_FETCH_BYTES_PER_SECOND`].
 //! - **Holders offline.** A file no holder served waits in a bounded retry set, each failure
-//!   doubling its wait up to a cap. A wait due a whole capped wait ago that no pass came back
+//!   doubling its wait up to a cap. A holder coming back in its Space -- a session starting, a
+//!   member coming online or announcing a file -- makes the Space's waiting files due at once
+//!   (`CachedMirrorBook::holder_back`, test 0.0.1 #211). A wait due a whole capped wait ago that no pass came back
 //!   for leaves the set (its reference is gone). A full set still takes a new file in place of
 //!   one of a Space holding more than its share, or of one whose holders stayed away through
 //!   the capped wait ([`RetrySet::admits`]), so failures never shut new files out for good.
@@ -225,6 +227,17 @@ impl RetrySet {
         self.entries.remove(&key);
     }
 
+    /// A holder came back in `room`: each of its files waiting for a retry is due at `now`,
+    /// its backoff kept for its next failure.
+    pub(crate) fn due_now(&mut self, room: RoomId, now: Instant) {
+        for ((held, _), retry) in &mut self.entries {
+            if *held == room && retry.due > now {
+                retry.due = now;
+                retry.woken = false;
+            }
+        }
+    }
+
     fn forget(&mut self, room: RoomId) {
         self.entries.retain(|(held, _), _| *held != room);
     }
@@ -397,8 +410,12 @@ impl MirrorFetcher {
     }
 
     /// Marks dirty each Space with a retry due and, once the free space is back, every Space.
+    /// A Space where a holder came back has its waiting files due at once.
     pub(super) fn wake(&mut self, app: &Arc<HubApp>, now: Instant) {
         let book = app.scoped_room_runtime.cached_mirrors();
+        for room in book.take_holders_back() {
+            self.retries.due_now(room, now);
+        }
         if self.disk_recheck_at.is_some_and(|at| at <= now) {
             self.disk_recheck_at = None;
             if self.disk_allows(app) {
@@ -617,6 +634,34 @@ mod tests {
         retries.forget(key.0);
         assert_eq!(retries.len(), 0);
         assert!(retries.admits(new, now));
+    }
+
+    /// #211: a holder coming back in a Space makes its waiting files due at once, and only its
+    /// own; the backoff stays for the next failure.
+    #[test]
+    fn a_holder_back_makes_its_spaces_waiting_files_due_at_once() {
+        let mut retries = RetrySet::new(Duration::from_secs(30), Duration::from_secs(30 * 60));
+        let now = Instant::now();
+        let (room, other) = (RoomId::from_bytes([1; 32]), RoomId::from_bytes([2; 32]));
+        let (mine, theirs) = ((room, content(1)), (other, content(2)));
+        for _ in 0..3 {
+            retries.failed(mine, now);
+        }
+        retries.failed(theirs, now);
+        assert!(!retries.admits(mine, now));
+        retries.due_now(room, now);
+        assert!(retries.admits(mine, now));
+        assert!(
+            !retries.admits(theirs, now),
+            "another Space's file still waits"
+        );
+        assert_eq!(retries.wake(now), BTreeSet::from([room]));
+        retries.failed(mine, now);
+        assert!(
+            !retries.admits(mine, now + Duration::from_secs(8 * 30 - 1)),
+            "its fourth failure waits its doubled backoff"
+        );
+        assert!(retries.admits(mine, now + Duration::from_secs(8 * 30)));
     }
 
     /// C1-03: 256 failures, stale or still failing, never shut a new file out: another Space's

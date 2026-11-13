@@ -16,9 +16,11 @@ pub(super) async fn retry(
             b.shared_signing_device(),
             bob.current_manifest_authority(peer).unwrap(),
             account,
-            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.into())
-                .unwrap(),
-            b"held until due",
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.into(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("held until due", None).unwrap(),
             now,
             &mut OsEntropy,
         )

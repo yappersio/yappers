@@ -15,7 +15,7 @@
 //! derivation applied to an ATTACHMENT object's plaintext through a
 //! streaming reader/writer pair instead of an in-memory slice, since
 //! decision 21 carries attachment bytes as a blob up to the content
-//! container's own much larger bound rather than the 16 KiB inline ceiling
+//! container's own much larger bound rather than the 32 KiB inline ceiling
 //! [`encrypt_channel_object_with_epoch`]/[`open_channel_object_with_epoch`]
 //! keep enforcing for message/metadata objects.
 
@@ -259,7 +259,7 @@ pub fn derive_channel_message_key(
 /// `epoch_key` and `identity` rather than a freshly drawn key, so any
 /// device holding the epoch key can reopen it without a per-message grant.
 ///
-/// Otherwise identical to [`crate::encrypt_channel_object`]: same 16 KiB
+/// Otherwise identical to [`crate::encrypt_channel_object`]: same 32 KiB
 /// inline plaintext ceiling, same canonical-identity-prefixed authenticated
 /// plaintext, same derived content ID.
 pub fn encrypt_channel_object_with_epoch(
@@ -422,7 +422,7 @@ impl VerifiedChannelAttachment {
 /// content ID. The difference is only how the plaintext reaches the
 /// container. [`encrypt_channel_object_with_epoch`] builds the whole
 /// prefixed plaintext in memory and is capped at
-/// [`crate::channel_object::MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`] (16 KiB);
+/// [`crate::channel_object::MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`] (32 KiB);
 /// this function never holds more than one content-container chunk in
 /// memory, chaining the identity prefix ahead of `reader` with
 /// [`Read::chain`] and handing the result straight to

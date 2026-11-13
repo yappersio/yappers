@@ -133,6 +133,10 @@ export const scopedSpacesMessages = {
   messageDelivered: "Delivered",
   deletedMessage: "Message deleted",
   keyPendingMessage: "Waiting to unlock this message…",
+  // #168: the (?) on the first message of a run of locked messages.
+  keyPendingTipLabel: "About locked messages",
+  keyPendingTipNote:
+    "Getting this message's key from other members. It can take a few minutes; it opens on its own.",
   contentPendingMessage: "Message content is still downloading…",
   malformedMessage: "This message could not be displayed.",
   emptyMessageContent: "(no content)",
@@ -299,6 +303,12 @@ export const scopedSpacesMessages = {
   manageRoles: "Manage roles",
   manageRolesLabel: (name: string) => `Manage roles for ${name}`,
   memberRolesEmpty: "No roles yet. Create one in Space settings.",
+  roleAssignTitle: (name: string, role: string) => `Give ${role} to ${name}?`,
+  roleAssignDetail: (role: string) => `They get every permission ${role} carries.`,
+  roleAssignConfirm: "Give role",
+  roleRemoveTitle: (name: string, role: string) => `Remove ${role} from ${name}?`,
+  roleRemoveDetail: (role: string) => `They lose every permission ${role} carries.`,
+  roleRemoveConfirm: "Remove role",
   roleNotGrantableHint: "It has a permission you don't hold.",
   roleUpdating: "Saving…",
   makeAdmin: "Make Admin",
@@ -327,6 +337,8 @@ export const scopedSpacesMessages = {
   transferOwnershipTitle: (space: string, name: string) => `Transfer ${space} to ${name}?`,
   transferOwnershipDetail: (name: string) =>
     `You lose your owner rights. ${name} becomes the owner and can remove your Admin status.`,
+  transferInviteWarning:
+    "Invite links and codes you made stop working unless you keep permission to invite people.",
   transferContinue: "Continue",
   transferConfirmTitle: (space: string) => `Hand ${space} over for good?`,
   transferConfirmDetail: (name: string) => `Only ${name} can give ownership back to you.`,
@@ -525,6 +537,7 @@ export const scopedSpacesMessages = {
   mirrorOnDevice: "Mirror on this device",
   mirrorBadge: "Mirror",
   mirrorBadgeHelp: "Keeps this Space's history and files available.",
+  mirrorIndicator: "This device keeps this Space available for others",
   mirrorEnable: "Enable mirror",
   mirrorHelp: "Keeps this Space's history and files here for members. Yappers must stay running.",
   mirrorNotSaved: "The mirror setting wasn't saved. Try again.",

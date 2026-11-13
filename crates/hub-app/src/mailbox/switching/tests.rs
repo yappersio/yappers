@@ -389,3 +389,49 @@ async fn failed_provider_check_cannot_confirm_or_queue_a_friend_update() {
     node.shutdown().await;
     defaults.shutdown().await;
 }
+
+/// MC-1: a friend update that fails for its own peer leaves the queue, so the next friend's is
+/// not held behind it; a storage-side failure keeps it for the next pass.
+#[test]
+fn a_peer_failure_skips_its_update_and_a_storage_failure_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(dir.path())).unwrap();
+    let account = hub_core::ids::AccountId::from_bytes([1; 32]);
+    let job = |peer: u8| hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate {
+        account,
+        peer: hub_core::ids::AccountId::from_bytes([peer; 32]),
+        generation: 1,
+        logical: hub_core::ids::DeliveryId::from_bytes([peer; 16]),
+        seed: [peer; 32],
+        created_at: 1,
+        staged: false,
+        ext: Default::default(),
+    };
+    let (first, second) = (job(2), job(3));
+    app.store()
+        .mailbox()
+        .queue_mailbox_updates_for_test(&[first.clone(), second.clone()])
+        .unwrap();
+    assert!(
+        skip_peer_update(
+            &app,
+            &first,
+            super::super::tickets::TicketIssueError::Repository(MailboxError::StateChanged),
+        )
+        .is_err()
+    );
+    assert!(
+        app.store().mailbox().next_mailbox_update(account).unwrap() == Some(first.clone()),
+        "a storage-side failure keeps the job"
+    );
+    skip_peer_update(
+        &app,
+        &first,
+        super::super::tickets::TicketIssueError::Repository(MailboxError::PendingAuthority),
+    )
+    .unwrap();
+    assert!(
+        app.store().mailbox().next_mailbox_update(account).unwrap() == Some(second),
+        "the next friend's update is next"
+    );
+}

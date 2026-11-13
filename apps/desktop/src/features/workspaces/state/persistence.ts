@@ -82,7 +82,10 @@ export function parseWorkspace(input: unknown): Workspace | null {
     seenSources.add(sourceKey(source));
     windows[key] = { id: key, source, ...(typeof value.title === "string" ? { title: value.title } : {}) };
   }
-  const workspace: Workspace = { ...arrangement, id: input.id, name: input.name, windows, focusedId: input.focusedId as string | null, gaps: input.gaps };
+  if (input.navCollapsed !== undefined && typeof input.navCollapsed !== "boolean") return null;
+  const workspace: Workspace = { ...arrangement, id: input.id, name: input.name, windows,
+    focusedId: input.focusedId as string | null, gaps: input.gaps,
+    ...(typeof input.navCollapsed === "boolean" ? { navCollapsed: input.navCollapsed } : {}) };
   if (!workspaceInvariant(workspace)) return null;
   if (input.promoted !== undefined) {
     if (!record(input.promoted) || !id(input.promoted.id) || !windows[input.promoted.id] || !record(input.promoted.previous)) return null;

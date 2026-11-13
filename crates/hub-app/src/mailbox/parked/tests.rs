@@ -14,7 +14,11 @@ mod startup;
 #[tokio::test]
 async fn higher_format_replay_after_transport_expiry_settles_exact_proof_without_new_signals() {
     let f = Fixture::new();
-    let case = park(&f, 75, hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE);
+    let case = park(
+        &f,
+        75,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+    );
     let account = f.local.account();
     let peer = f.peer.account();
     let before = receipt_bytes(&f.store, account);
@@ -81,8 +85,16 @@ async fn higher_format_replay_after_transport_expiry_settles_exact_proof_without
 #[tokio::test]
 async fn a_bad_row_is_reported_while_a_later_real_signed_row_still_settles() {
     let f = Fixture::new();
-    let bad = park(&f, 76, hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE);
-    let good = park(&f, 77, hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE);
+    let bad = park(
+        &f,
+        76,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+    );
+    let good = park(
+        &f,
+        77,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+    );
     corrupt_parked_body(&f.store, &bad.key).unwrap();
     let account = f.local.account();
     let before = receipt_bytes(&f.store, account);

@@ -29,7 +29,7 @@ mod action_limits;
 pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};
 mod account_initialization;
 mod recovery_words;
-pub use recovery_words::{RecoveryWords, RecoveryWordsError};
+pub use recovery_words::{HostConfirmation, RecoveryWords, RecoveryWordsError};
 mod account_join_preview;
 mod account_network_runtime;
 mod account_network_supervisor;
@@ -190,7 +190,10 @@ pub use archive_scan::{
     ARCHIVE_SCAN_TAIL_BYTES, archive_bytes_have_risky_entries, archive_tail_has_risky_entries,
     is_zip_family,
 };
-pub use attachment_downloads::{AttachmentDownloadFile, RunningAttachmentDownload};
+pub use attachment_downloads::{
+    AttachmentDownloadFile, AttachmentTransferStats, AttachmentTransferTransport,
+    RunningAttachmentDownload,
+};
 pub use attachment_fetch_deadline::AttachmentFetchPhase;
 pub use attachment_fetch_intent::{
     AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
@@ -528,7 +531,7 @@ pub use scoped_room::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentExportOutcome,
     ScopedAttachmentInspection, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedCategorySummary,
+    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedAttachmentWait, ScopedCategorySummary,
     ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
     ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
     ScopedEndpointHint, ScopedEndpointHintError, ScopedGroupApprovalRequest, ScopedGroupCall,
@@ -536,21 +539,22 @@ pub use scoped_room::{
     ScopedInviteTicket, ScopedJoinError, ScopedJoinGuardStatus, ScopedJoinLinkCreateError,
     ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
     ScopedJoinLinkSummary, ScopedJoinRequestError, ScopedJoinRequestRecorded,
-    ScopedJoinRequestSummary, ScopedMemberPhoto, ScopedMemberPresence, ScopedMessageAroundPage,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply,
-    ScopedMessageSearchCursor, ScopedMessageSearchError, ScopedMessageSearchPage,
-    ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor, ScopedModerationLogPage,
-    ScopedModerationLogRow, ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedPeerLink,
-    ScopedPendingJoin, ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview,
-    ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
-    ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
-    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
-    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
-    ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
-    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
-    ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedJoinRequestSummary, ScopedLeaveOutcome, ScopedMemberPhoto, ScopedMemberPresence,
+    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
+    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor,
+    ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction,
+    ScopedOutgoingAttachment, ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage,
+    ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow,
+    ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent,
+    ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSendPace,
+    ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
+    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
+    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
+    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
+    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
+    ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
     ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
     establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
     scoped_session_initiate, spawn_scoped_sync,

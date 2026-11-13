@@ -1,11 +1,12 @@
-import { Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Video } from "lucide-react";
+import { Phone, PhoneCall, PhoneIncoming, PhoneOff, PhoneOutgoing, Video } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
+import { CameraIconButton } from "../../calls/CameraViews";
 
-import { startDmCall } from "./dmCallActions";
+import { hangUpDmCall, startDmCall } from "./dmCallActions";
 import { dmCallButtonState, dmCallWith, type DmCallButtonState } from "./dmCallModel";
 import { dmCallStore, useDmCallStore } from "./dmCallStore";
 
@@ -29,9 +30,26 @@ export function DmCallButton({ peerAccountId, name, video }: {
       state.loadState.kind === "ready" &&
       state.loadState.snapshot.backend.network.state === "ready",
   );
+  const state = dmCallButtonState({ call, pending, networkReady, peerAccountId });
+  const text = useI18n().messages.calls;
+  // In this chat's call the header holds its controls, not a second way to start it.
+  if (state === "in_call") {
+    if (video) return <CameraIconButton mayStream />;
+    return (
+      <HubIconButton
+        size="md"
+        tone="danger"
+        label={text.hangUpLabel(name)}
+        data-call-kind="voice"
+        data-call-state="in_call"
+        icon={<PhoneOff aria-hidden="true" />}
+        onClick={() => void hangUpDmCall(dmCallStore)}
+      />
+    );
+  }
   return (
     <DmCallButtonView
-      state={dmCallButtonState({ call, pending, networkReady, peerAccountId })}
+      state={state}
       name={name}
       video={video}
       onStart={() => void startDmCall(dmCallStore, peerAccountId, video)}

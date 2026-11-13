@@ -28,6 +28,8 @@ export function SpaceCover({ spaceId, code, place }: { spaceId: string; code: st
         <Mark spaceId={spaceId}>{code}</Mark>
       </span>
       <SpaceHeaderPhoto spaceId={spaceId} />
+      <span data-scope="space-nav" data-part="cover-weave" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-nav hub-has-part hub-part-cover-weave" />
     </span>
   );
 }

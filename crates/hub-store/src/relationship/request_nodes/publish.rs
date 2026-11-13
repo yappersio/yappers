@@ -76,6 +76,12 @@ fn publish(
     {
         return Ok(previous.clone());
     }
+    if request.sender == peer
+        && super::inbound_count(publication.records(), peer)?
+            > super::MAX_INBOUND_REQUEST_NODES_PER_PEER
+    {
+        return Err(RelationshipStoreError::EventCountQuotaExceeded);
+    }
     super::super::admission::require_growth_in_write(write, local, peer, None, growth)?;
     let certificate =
         hub_crypto::mailbox::verify_live_request_signature(request, request.recipient)

@@ -201,10 +201,9 @@ pub(super) fn append_verified_lane_in_write(
         .collect::<Vec<_>>();
     let new_bytes = new_ids.iter().try_fold(0_u64, |total, event_id| {
         total
-            .checked_add(
-                u64::try_from(provided.encoded[event_id].len())
-                    .map_err(|_| RelationshipStoreError::EventByteQuotaExceeded)?,
-            )
+            .checked_add(super::codec::stored_event_bytes(
+                &provided.encoded[event_id],
+            )?)
             .ok_or(RelationshipStoreError::EventByteQuotaExceeded)
     })?;
 
@@ -497,9 +496,7 @@ where
                         "relationship document index references a missing event",
                     ))?;
             bytes = bytes
-                .checked_add(u64::try_from(value.value().len()).map_err(|_| {
-                    RelationshipStoreError::Corrupt("relationship event byte count overflows")
-                })?)
+                .checked_add(super::codec::stored_event_bytes(value.value())?)
                 .ok_or(RelationshipStoreError::Corrupt(
                     "relationship event byte count overflows",
                 ))?;

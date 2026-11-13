@@ -535,8 +535,10 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
             old_a_server.signing_device(),
             a.app.current_manifest_proof(a_id).unwrap(),
             b_id,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"mutual stale authority",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("mutual stale authority", None)
+                .unwrap(),
             now_ms().unwrap(),
             &mut OsEntropy,
         )
@@ -888,8 +890,13 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
                 .current_manifest_proof(observer_account)
                 .unwrap(),
             peer_account,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"delivery resumes after peer governance catches up",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "delivery resumes after peer governance catches up",
+                None,
+            )
+            .unwrap(),
             now_ms().unwrap(),
             &mut OsEntropy,
         )

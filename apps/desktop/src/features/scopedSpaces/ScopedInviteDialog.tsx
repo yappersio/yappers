@@ -2,7 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 
@@ -16,7 +18,7 @@ import {
   pickerAvailability,
   type InvitePerson,
 } from "./inviteCandidates";
-import type { InviteFlow, InviteFlowState } from "./inviteFlow";
+import { summarizeInvites, type InviteFlow, type InviteFlowState } from "./inviteFlow";
 import { pickerNote } from "./inviteNote";
 import {
   useInviteFlow,
@@ -78,16 +80,15 @@ function StackedText({
 }
 
 /**
- * The invite flow (test round 1, wave 3, T41; made two plain tabs in T69): one dialog for every way
- * into a Space, opened from the Space header's Invite button, the Space menu, the members panel and
- * the voice stage. Friends comes first: the friends not in the Space as checkboxes and one Invite,
- * which sends each their own one-person invite as a direct message while the whole dialog morphs
- * into a view that follows every person's invite (`InviteSendingView`), then back with a summary;
- * under it "Invites you sent" (`InvitesSent`). Link or code is the Space's own code, its QR and
- * the long link behind a disclosure (`SpaceInviteCode`), worded for the join policy; an invite-only
- * Space has no such tab. Shown only to a holder of `invite`. The session (`inviteFlow.ts`) outlives
- * the dialog: closing it while people are being invited leaves the work running, and a toast tells
- * how it ended.
+ * The invite flow (test round 1, wave 3, T41; two plain tabs in T69; per-row actions in the #74
+ * follow-up): one dialog for every way into a Space, opened from the Space header's Invite button,
+ * the Space menu, the members panel and the voice stage. Friends comes first: every friend not in
+ * the Space with their own Invite, spinner, "Sent" or Retry; ticked friends still go in one run
+ * through the sending view (`InviteSendingView`); under them "Invites you sent" (`InvitesSent`).
+ * Link or code is the Space's own code, its QR and the long link behind a
+ * disclosure (`SpaceInviteCode`), worded for the join policy; an invite-only Space has no such tab.
+ * Shown only to a holder of `invite`. The session (`inviteFlow.ts`) outlives the dialog: closing it
+ * while people are being invited leaves the work running, and a toast tells how it ended.
  */
 export function ScopedInviteDialog({
   spaceId,
@@ -112,6 +113,23 @@ export function ScopedInviteDialog({
   const friendsRoot = useRef<HTMLDivElement>(null);
   const sendingPane = useRef<HTMLDivElement>(null);
   const shownPhase = useRef(state.phase);
+  const shownFinish = useRef<string | null>(null);
+  // m43: a successful run reports as a toast; a failure or a person left out keeps its detailed
+  // line in the picker. A run that ended while the dialog was closed already had its toast.
+  useEffect(() => {
+    if (!isMobileRuntime()) return;
+    if (!state.finished) {
+      shownFinish.current = null;
+      return;
+    }
+    if (!open || state.carried || state.rows.length === 0) return;
+    const summary = summarizeInvites(state.rows, state.skipped);
+    if (summary.failed > 0 || state.skipped.length > 0) return;
+    const run = state.rows.map((row) => row.person.accountId).join("|");
+    if (shownFinish.current === run) return;
+    shownFinish.current = run;
+    toast.show({ tone: "positive", title: text.toastTitle(0), description: text.summary(summary) });
+  }, [open, state, text]);
   // The morph moves focus with it: to the friends list when the view comes back, to the view when
   // it takes over.
   useEffect(() => {
@@ -201,14 +219,17 @@ export function InviteDialogContent({
         ref={friendsRoot}
         candidates={candidates}
         chosen={state.chosen}
+        rows={state.rows}
         availability={availability}
-        note={pickerNote(state, text)}
+        note={pickerNote(state, text, isMobileRuntime())}
         disabled={sending}
         onOtherTab={tabs.includes("link") ? () => setTab("link") : null}
         onToggle={(person: InvitePerson, ticked) =>
           ticked ? flow?.choose(person) : flow?.unchoose(person.accountId)
         }
-        onInvite={() => void flow?.start()}
+        onInvite={(person: InvitePerson) => void flow?.invitePerson(person)}
+        onInviteChosen={() => void flow?.start()}
+        onRetryInvite={(accountId) => void flow?.retry(accountId)}
         onRetry={members.retry}
         onDismissNote={() => flow?.dismissSummary()}
       />

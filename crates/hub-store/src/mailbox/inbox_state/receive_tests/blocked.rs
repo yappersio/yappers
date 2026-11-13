@@ -83,8 +83,7 @@ fn every_blocked_dm_kind_rejects_without_parsing_plaintext_or_creating_holder_re
     let f = Fixture::new();
     block(&f);
     for (index, content) in [
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
         DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
@@ -135,8 +134,9 @@ fn block_arriving_after_prepare_fences_edits_deletes_and_reactions_in_the_writer
         let base = PacketCase::new(
             &f,
             110,
-            crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-            b"keep this original",
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &hub_core::direct_message::DirectMessage::encode_text("keep this original", None)
+                .unwrap(),
         );
         let prepared = f
             .store

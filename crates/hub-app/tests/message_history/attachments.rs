@@ -71,7 +71,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         history.direct_message_with_attachments(
             local,
             peer,
-            &"t".repeat(8 * 1024 + 1),
+            &"t".repeat(hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES + 1),
             None,
             staged.clone(),
         ),
@@ -114,7 +114,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         )
         .await;
     fixture
-        .receive_incoming(b"and https://b.example", 92, 2_950)
+        .receive_incoming("and https://b.example", 92, 2_950)
         .await;
 
     let messages = conversation(&fixture);

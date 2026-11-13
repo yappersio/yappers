@@ -33,7 +33,7 @@ const INLINE_IMAGE_BUDGET: ImagePreviewBudget = ImagePreviewBudget {
     max_frames: 512,
 };
 
-pub const DANGEROUS_ATTACHMENT_EXTENSIONS: &str = "exe msi msp apk apks xapk aab ipa bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget";
+pub const DANGEROUS_ATTACHMENT_EXTENSIONS: &str = "exe msi msp apk apks xapk aab ipa bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget rdp settingcontent-ms library-ms searchconnector-ms search-ms appinstaller diagcab wsc jnlp mht mhtml vhd vhdx msu theme terminal inetloc fileloc webloc mobileconfig action deb rpm";
 
 /// Archive types a newcomer's file is held back for, besides the dangerous
 /// list (which already holds the disk images).

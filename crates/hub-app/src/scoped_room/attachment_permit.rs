@@ -40,8 +40,10 @@
 //! 2. That publication's own writer scope is among
 //!    [`super::sync::visible_scopes_for_peer`] for `peer_account_id` -- the
 //!    exact predicate the sync loop already uses for every other frame this
-//!    session serves, reused here rather than restated -- otherwise
-//!    [`RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE`].
+//!    session serves -- otherwise
+//!    [`RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE`]. P6-S1: decided
+//!    for the one scope by [`super::sync::writer_lane_visible`], a governance
+//!    check and one lane point read, never a walk of every channel's lanes.
 //! 3. This device custodies the blob: a
 //!    `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` owner (or, for a
 //!    downloaded copy, `ScopedAttachmentCopy`, test round 1, T38) exists for
@@ -62,7 +64,13 @@
 //! is one point read of the origin's content row, which names its lane and
 //! channel (ADR 0055 plan slice S46f); nothing folds the channel's content.
 //!
-//! # Not held, or a full permit book
+//! # Not held, a full permit book, or too many requests
+//!
+//! P6-S1: before anything is resolved, a session over its permit request rate
+//! ([`PermitRequestBucket`]) and a request the permit book has no room for
+//! ([`hub_net::ScopedAttachmentPermitBook::has_room`]) are answered `BUSY`.
+//! Neither costs a resolve. The grant's order is: rate, book room, requester
+//! endpoint active, resolve, reserve.
 //!
 //! A file not held here is refused `NOT_CUSTODIED`, and the requester asks
 //! another holder. A full permit book is refused `BUSY`: this device holds
@@ -139,6 +147,8 @@ pub struct ScopedAttachmentServeStats {
     /// Every other refusal: no such attachment, no access, a message deleted,
     /// a revoked device.
     pub other_refusals: u64,
+    /// `BUSY`: the requesting session was over its permit request rate.
+    pub rate_limited: u64,
 }
 
 impl ScopedAttachmentServeStats {
@@ -160,11 +170,67 @@ pub(super) struct PermitAnswers {
     /// By [`permit_quota`]'s index: endpoint, account, room, global.
     book_full: [AtomicU64; 4],
     other_refusals: AtomicU64,
+    rate_limited: AtomicU64,
+    /// Test-only: how many times a permit was resolved, grant or revalidation.
+    #[cfg(test)]
+    resolves: AtomicU64,
 }
 
 impl PermitAnswers {
     fn note(counter: &AtomicU64) {
         counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// P6-S1: how many permit requests one session may send at once.
+pub(super) const PERMIT_REQUEST_BURST: u32 = 32;
+/// P6-S1: how many permit requests per second one session's budget regains.
+pub(super) const PERMIT_REQUEST_RATE: u32 = 16;
+/// The time one permit request of [`PERMIT_REQUEST_RATE`] takes to regain.
+const PERMIT_REQUEST_REFILL: std::time::Duration =
+    std::time::Duration::from_nanos(1_000_000_000 / PERMIT_REQUEST_RATE as u64);
+
+/// P6-S1: one session's permit request budget, a token bucket of
+/// [`PERMIT_REQUEST_BURST`] refilled at [`PERMIT_REQUEST_RATE`] a second. A
+/// request over it is answered `BUSY` before anything is resolved or
+/// reserved. A well-behaved fetcher paces itself below the rate, so it never
+/// meets this.
+#[derive(Debug)]
+pub(super) struct PermitRequestBucket {
+    tokens: u32,
+    /// When the tokens were last brought up to date; `None` before the first request.
+    at: Option<tokio::time::Instant>,
+}
+
+impl Default for PermitRequestBucket {
+    fn default() -> Self {
+        Self {
+            tokens: PERMIT_REQUEST_BURST,
+            at: None,
+        }
+    }
+}
+
+impl PermitRequestBucket {
+    /// Takes one request from the budget at `now`; `false` when it is spent.
+    pub(super) fn take(&mut self, now: tokio::time::Instant) -> bool {
+        let at = self.at.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(*at);
+        let regained = u32::try_from(elapsed.as_nanos() / PERMIT_REQUEST_REFILL.as_nanos())
+            .unwrap_or(u32::MAX);
+        if self.tokens.saturating_add(regained) >= PERMIT_REQUEST_BURST {
+            self.tokens = PERMIT_REQUEST_BURST;
+            *at = now;
+        } else if regained > 0 {
+            // The part of a refill not yet regained carries over.
+            self.tokens += regained;
+            *at += PERMIT_REQUEST_REFILL * regained;
+        }
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
     }
 }
 
@@ -189,6 +255,16 @@ impl ScopedRoomUseCases {
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<ScopedAttachmentPermitOutcome, ScopedRoomError> {
         let store = self.app.store();
+        #[cfg(test)]
+        PermitAnswers::note(
+            &self
+                .app
+                .scoped_room_runtime
+                .attachment_permit_answers()
+                .resolves,
+        );
+        // P6-S1: one governance snapshot for every step below.
+        let state = governance::state(&self.app, room_id)?;
 
         // Step 1: resolve the origin, room-wide (see the module doc for why
         // this cannot be narrowed to the peer's own visible channels yet):
@@ -198,7 +274,6 @@ impl ScopedRoomUseCases {
             // ADR 0055 plan slice S24b, owner decision 22: not an admitted
             // attachment origin at all -- try the Space avatar before
             // falling back to `NOT_AN_ATTACHMENT`.
-            let state = governance::state(&self.app, room_id)?;
             return self.resolve_scoped_space_avatar_permit(
                 room_id,
                 peer_account_id,
@@ -236,9 +311,18 @@ impl ScopedRoomUseCases {
         }
         let binding = &publication.commitment.binding;
 
-        // Step 2: visibility, the sync loop's own predicate, reused.
-        let visible = sync::visible_scopes_for_peer(&self.app, room_id, peer_account_id)?;
-        if !visible.contains(&writer_scope) {
+        // Step 2: visibility of the origin's writer scope to the peer, exactly
+        // `sync::visible_scopes_for_peer(..).contains(&writer_scope)` without
+        // building that set: a governance check and one lane point read.
+        if !sync::writer_lane_visible(
+            store,
+            &state,
+            room_id,
+            origin.channel_id,
+            origin.account_id,
+            origin.membership_operation_id,
+            peer_account_id,
+        )? {
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
             ));
@@ -273,6 +357,7 @@ impl ScopedRoomUseCases {
         // Step 4: liveness -- see that method's own doc for cost and key
         // material.
         let live = self.channel_has_attachment_reference_visible_to(
+            &state,
             room_id,
             origin.channel_id,
             origin_operation_id,
@@ -313,9 +398,10 @@ impl ScopedRoomUseCases {
     ///   the same distinction `resolve_scoped_attachment_permit`'s own step
     ///   1 draws for an unresolved attachment origin.
     /// - Visible: `peer_account_id` must currently see `SPACE_GOVERNANCE`
-    ///   itself (`sync::visible_scopes_for_peer`), the same scope every
-    ///   current member and unresolved invitee already sees the avatar's own
-    ///   content key through.
+    ///   itself, the same scope every current member already sees the
+    ///   avatar's own content key through: by `sync::visible_scopes_for_peer`
+    ///   that is exactly a member, of a deleted Space too (P6-S1 reads
+    ///   `is_member` alone instead of building that set).
     /// - Custodied: this device must hold a
     ///   `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` owner for the
     ///   avatar's own derived content id, exactly the attachment path's own
@@ -371,8 +457,7 @@ impl ScopedRoomUseCases {
             return Ok(ScopedAttachmentPermitOutcome::Refused(refusal));
         };
 
-        let visible = sync::visible_scopes_for_peer(&self.app, room_id, peer_account_id)?;
-        if !visible.contains(&space_scope) {
+        if !state.is_member(peer_account_id) {
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
             ));
@@ -452,6 +537,23 @@ impl ScopedRoomUseCases {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::AttachmentServe);
         let answers = self.app.scoped_room_runtime.attachment_permit_answers();
+        // P6-S1: a full book answers `BUSY` before anything is resolved.
+        if let Err(error) = self.app.scoped_room_runtime.attachment_permits().has_room(
+            peer_endpoint_id,
+            peer_account_id,
+            room_id,
+            origin_operation_id,
+            chunk_ranges.as_slice(),
+            now_ms,
+        ) {
+            return self.answer_book_full(
+                error,
+                room_id,
+                peer_account_id,
+                peer_endpoint_id,
+                origin_operation_id,
+            );
+        }
         // Membership is not enough: a device revoked after session authentication must
         // neither reserve nor consume a fresh attachment permit under its old endpoint.
         if !self.scoped_attachment_requester_endpoint_is_active(
@@ -539,16 +641,13 @@ impl ScopedRoomUseCases {
                     origin = ?origin_operation_id, "scoped attachment permit already reserved");
             }
             Err(error) => {
-                let Some(quota) = permit_quota(error) else {
-                    return Err(error.into());
-                };
-                PermitAnswers::note(&answers.book_full[quota]);
-                tracing::warn!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
-                    origin = ?origin_operation_id, ?error,
-                    "scoped attachment permit refused: permit book full");
-                return Ok(RoomScopedAttachmentPermitResult::Refused(
-                    RoomScopedAttachmentPermitRefusal::BUSY,
-                ));
+                return self.answer_book_full(
+                    error,
+                    room_id,
+                    peer_account_id,
+                    peer_endpoint_id,
+                    origin_operation_id,
+                );
             }
         }
 
@@ -559,6 +658,59 @@ impl ScopedRoomUseCases {
                 ciphertext_bytes,
             },
         ))
+    }
+
+    /// A permit-book failure: an exhausted quota answers `BUSY`, counted by the
+    /// quota that was full; any other failure is a local fault.
+    fn answer_book_full(
+        &self,
+        error: ScopedAttachmentPermitError,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        peer_endpoint_id: IrohEndpointId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<RoomScopedAttachmentPermitResult, ScopedRoomError> {
+        let Some(quota) = permit_quota(error) else {
+            return Err(error.into());
+        };
+        let answers = self.app.scoped_room_runtime.attachment_permit_answers();
+        PermitAnswers::note(&answers.book_full[quota]);
+        tracing::warn!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
+            origin = ?origin_operation_id, ?error,
+            "scoped attachment permit refused: permit book full");
+        Ok(RoomScopedAttachmentPermitResult::Refused(
+            RoomScopedAttachmentPermitRefusal::BUSY,
+        ))
+    }
+
+    /// P6-S1: the answer to a permit request over its session's rate
+    /// ([`PermitRequestBucket`]): `BUSY`, with nothing resolved or reserved.
+    pub(super) fn refuse_attachment_permit_over_rate(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> RoomScopedAttachmentPermitResult {
+        PermitAnswers::note(
+            &self
+                .app
+                .scoped_room_runtime
+                .attachment_permit_answers()
+                .rate_limited,
+        );
+        tracing::debug!(?room_id, peer = ?peer_account_id,
+            "scoped attachment permit refused: request rate exceeded");
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::BUSY)
+    }
+
+    /// Test-only: how many times this device resolved a permit, grant or
+    /// revalidation, since it started.
+    #[cfg(test)]
+    pub(super) fn attachment_permit_resolves(&self) -> u64 {
+        self.app
+            .scoped_room_runtime
+            .attachment_permit_answers()
+            .resolves
+            .load(Ordering::Relaxed)
     }
 
     /// Re-decides [`Self::resolve_scoped_attachment_permit`] fresh against
@@ -624,6 +776,7 @@ impl ScopedRoomUseCases {
             room_full: read(&answers.book_full[2]),
             global_full: read(&answers.book_full[3]),
             other_refusals: read(&answers.other_refusals),
+            rate_limited: read(&answers.rate_limited),
         }
     }
 

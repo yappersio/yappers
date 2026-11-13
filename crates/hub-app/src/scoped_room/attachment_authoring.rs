@@ -77,7 +77,8 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_message_payload::{
         CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessageBody,
-        ChannelMessagePayload, ChannelMessageReplyReference, ChannelMessageText,
+        ChannelMessagePayload, ChannelMessagePayloadExt, ChannelMessageReplyReference,
+        ChannelMessageText, TextRef,
     },
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
@@ -269,7 +270,7 @@ impl ScopedRoomUseCases {
                 now_ms,
             )
             .await?;
-        let result = self.commit_staged_attachments(device, &mut staged, text, None, now_ms);
+        let result = self.commit_staged_attachments(device, &mut staged, text, &[], None, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
         let sent = result?;
         if let Err(error) = completed {
@@ -666,11 +667,13 @@ impl ScopedRoomUseCases {
     /// reference's shape, the whole body over its ceiling -- is refused
     /// first, before the room lock and before any origin is signed, so such a
     /// refusal publishes no origin and creates no own upload.
+    #[allow(clippy::too_many_arguments)]
     pub fn commit_staged_attachments(
         &self,
         device: &DeviceKeyBundle,
         staged: &mut ScopedStagedAttachments,
         text: &str,
+        refs: &[TextRef],
         reply_to: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
@@ -680,13 +683,13 @@ impl ScopedRoomUseCases {
         let writer = staged.writer;
         let epoch_id = staged.epoch_id;
         let attachments = &staged.attachments;
-        let caption = scoped_attachment_caption(text)?;
         attachment_message_body(
-            caption.clone(),
+            scoped_attachment_caption(text)?,
             attachments
                 .iter()
                 .map(|attachment| attachment.reference(UNSIGNED_ORIGIN_PLACEHOLDER))
                 .collect(),
+            &[],
             reply_to.map(|target_operation_id| ChannelMessageReplyReference {
                 ext: Default::default(),
                 version: WireVersion::new(),
@@ -710,6 +713,12 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        // #220: the caption's references, made as a message's are; the
+        // rewrite never adds a character, so the caption stays in bounds.
+        let (text, refs) =
+            super::text_refs::author_text_refs(&context_state, account_id, text, refs);
+        let caption = scoped_attachment_caption(&text)?;
+        let text = text.as_str();
         let reply_to = reply_to
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
@@ -875,7 +884,7 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let payload_bytes = attachment_message_body(caption, attachment_refs, reply_to)?;
+        let payload_bytes = attachment_message_body(caption, attachment_refs, &refs, reply_to)?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
@@ -958,18 +967,22 @@ impl StagedAttachment {
     }
 }
 
-/// The framed plaintext of a message with attachments: `caption`, the
-/// `references` to its origins and the message it answers, refused as
+/// The framed plaintext of a message with attachments: `caption` with its
+/// `text_refs` (#220), the `references` to its origins and the message it
+/// answers, refused as
 /// [`ChannelMessageBody::encode`] refuses it. The one builder of that body,
 /// so the check before the first origin (audit BE-04) and the body finally
 /// encrypted cannot disagree.
 fn attachment_message_body(
     caption: Option<ChannelMessageText>,
     references: Vec<ChannelMessageAttachmentReference>,
+    text_refs: &[TextRef],
     reply_to: Option<ChannelMessageReplyReference>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
+    let mut ext = ChannelMessagePayloadExt::default();
+    ext.set_text_refs(text_refs);
     let payload = ChannelMessagePayload {
-        ext: Default::default(),
+        ext,
         version: WireVersion::new(),
         text: caption,
         attachments: BoundedVec::new(references)?,

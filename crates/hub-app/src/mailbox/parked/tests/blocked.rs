@@ -8,7 +8,11 @@ use hub_core::{
 #[tokio::test]
 async fn blocked_replay_reports_settled_preserves_old_held_evidence_and_emits_no_new_signal() {
     let f = Fixture::new();
-    let case = park(&f, 85, hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE);
+    let case = park(
+        &f,
+        85,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+    );
     let account = f.local.account();
     let peer = f.peer.account();
     let header: CopyHeader = decode_canonical_body(&case.header).unwrap();

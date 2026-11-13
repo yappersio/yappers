@@ -79,17 +79,26 @@ fn install(
     if !owned(app, input.owner, &input.cancel) {
         return Err(Reason::ActivationFailed);
     }
-    let mut histories = Vec::new();
-    for history in input.sources.histories {
-        histories.push(
-            app.store()
+    // RS-1: a friend history that does not prepare is left out; the restore fails only when
+    // no source is left.
+    let prepare = |fetched: &[hub_net::friend_recovery::FetchedRecoveryClosure]| {
+        let mut unsupported = false;
+        let mut histories = Vec::new();
+        for history in fetched {
+            match app
+                .store()
                 .prepare_account_restore_history(history.snapshot(), history.governance())
-                .map_err(|error| match error {
-                    hub_store::StoreError::UnknownBody(_) => Reason::Unsupported,
-                    _ => Reason::InvalidHistory,
-                })?,
-        );
-    }
+            {
+                Ok(prepared) => histories.push(prepared),
+                Err(error) => {
+                    unsupported |= matches!(error, hub_store::StoreError::UnknownBody(_));
+                    tracing::info!(%error, "restore: a friend history was left out");
+                }
+            }
+        }
+        (histories, unsupported)
+    };
+    let (histories, unsupported) = prepare(&input.sources.histories);
     app.account_restore.freshness_uncertain.store(
         input
             .sources
@@ -103,10 +112,29 @@ fn install(
         .mailbox
         .map(|source| source.candidates)
         .unwrap_or_default();
+    if candidates.is_empty() && histories.is_empty() {
+        return Err(if unsupported {
+            Reason::Unsupported
+        } else {
+            Reason::InvalidHistory
+        });
+    }
     let catalog = app
         .mailbox_catalog()
         .map_err(|_| Reason::MailboxUnavailable)?;
-    let selected = select_restore_history(
+    let binding = || RecoveryHistoryBinding {
+        claimant: input.status.endpoint_id,
+        nonce: keys.nonce,
+    };
+    let pins = |store| catalog.pin(store).map(|pin| pin.service_key());
+    let reason = |error: crate::mailbox::restore::RestoreError| match error {
+        crate::mailbox::restore::RestoreError::Record(error) if error.is_unknown() => {
+            Reason::Unsupported
+        }
+        _ => Reason::InvalidHistory,
+    };
+    let with_mailbox = !candidates.is_empty();
+    let selected = match select_restore_history(
         app.store(),
         input.status.account_id,
         RestoreHistorySources {
@@ -114,18 +142,33 @@ fn install(
             histories,
         },
         false,
-        RecoveryHistoryBinding {
-            claimant: input.status.endpoint_id,
-            nonce: keys.nonce,
-        },
-        |store| catalog.pin(store).map(|pin| pin.service_key()),
-    )
-    .map_err(|error| match error {
-        crate::mailbox::restore::RestoreError::Record(error) if error.is_unknown() => {
-            Reason::Unsupported
+        binding(),
+        pins,
+    ) {
+        Ok(selected) => selected,
+        // RS-1: mailbox records no current publisher signed do not throw the friends'
+        // histories away: those alone still select, without the mailbox control.
+        Err(error) if with_mailbox && !input.sources.histories.is_empty() => {
+            tracing::info!(
+                ?error,
+                "restore: the mailbox records were unusable; friends only"
+            );
+            let (histories, _) = prepare(&input.sources.histories);
+            select_restore_history(
+                app.store(),
+                input.status.account_id,
+                RestoreHistorySources {
+                    mailbox: Vec::new(),
+                    histories,
+                },
+                false,
+                binding(),
+                pins,
+            )
+            .map_err(reason)?
         }
-        _ => Reason::InvalidHistory,
-    })?;
+        Err(error) => return Err(reason(error)),
+    };
     let history = selected.history;
     let complete =
         hub_viewbase::validate_complete_governance(input.status.account_id, history.governance())

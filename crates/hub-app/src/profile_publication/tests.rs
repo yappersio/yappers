@@ -696,9 +696,15 @@ async fn a_send_right_after_an_evidence_write_waits_for_the_rebuilt_view() {
             Arc::clone(&alice.device),
             alice.authority.clone(),
             bob.account_id,
-            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                .unwrap(),
-            b"right after the evidence write",
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "right after the evidence write",
+                None,
+            )
+            .unwrap(),
             3_000,
             &mut PatternEntropy(77),
         )
@@ -1134,9 +1140,15 @@ async fn ordinary_dm_authoring_uses_no_full_checkpoint_decode() {
             Arc::clone(&alice.device),
             alice.authority.clone(),
             bob.account_id,
-            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                .unwrap(),
-            b"indexed contact authorization",
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "indexed contact authorization",
+                None,
+            )
+            .unwrap(),
             2_000,
             &mut PatternEntropy(160),
         )

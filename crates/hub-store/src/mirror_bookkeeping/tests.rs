@@ -45,6 +45,57 @@ fn revision(store: &Store, value: MirrorContentBinding) -> u64 {
         .revision
 }
 
+/// M11: a released file leaves an enabled mirror's interests and held bytes, once; another
+/// room's and another file's interests stay.
+#[test]
+fn a_released_file_leaves_an_enabled_mirrors_interest() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let first = store.begin_mirror_epoch(room(1), 0, true).unwrap();
+    let other = store.begin_mirror_epoch(room(2), 0, true).unwrap();
+    for value in [binding(1), binding(2)] {
+        store
+            .put_mirror_interest(room(1), first.epoch, None, value)
+            .unwrap();
+    }
+    store
+        .put_mirror_interest(room(2), other.epoch, None, binding(3))
+        .unwrap();
+    assert_eq!(store.mirror_room_held_bytes(room(1)).unwrap(), 200);
+
+    assert!(
+        store
+            .release_unreferenced_mirror_interest(room(1), binding(1).content_id)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .release_unreferenced_mirror_interest(room(1), binding(1).content_id)
+            .unwrap(),
+        "a second release finds nothing"
+    );
+    assert!(
+        !store
+            .release_unreferenced_mirror_interest(room(1), binding(3).content_id)
+            .unwrap(),
+        "another room's interest is not this room's"
+    );
+    assert_eq!(store.mirror_room_held_bytes(room(1)).unwrap(), 100);
+    assert_eq!(
+        store
+            .mirror_interest_page(room(1), None, 64)
+            .unwrap()
+            .interests,
+        vec![observed(first.epoch, binding(2))]
+    );
+    assert!(
+        store
+            .mirror_interest_observation(room(2), binding(3).content_id)
+            .unwrap()
+            .is_some()
+    );
+}
+
 #[test]
 fn restart_and_cancellation_epochs_reject_stale_workers_and_preserve_interests() {
     let dir = tempfile::tempdir().unwrap();

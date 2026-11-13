@@ -72,6 +72,7 @@ use std::{
 
 use hub_core::{
     bounded::BoundedVec,
+    channel_message_payload::{ChannelMessagePayloadExt, valid_text_refs},
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES},
     room_permissions::RoomPermissions,
@@ -90,13 +91,14 @@ use hub_room::{
 };
 
 use self::{
-    matcher::{FilterTerm, Matcher, masked},
+    matcher::{FilterTerm, Matcher},
     normalize::Normalized,
 };
 use super::{
     ScopedMessageContent, ScopedMessageView, ScopedProjectionError, ScopedRoomError,
     ScopedRoomUseCases, authoring, channel_settings, governance, index,
     projection::{self, MessageBodyRead},
+    text_refs::{ScopedTextReference, ShownRef, compose},
 };
 use crate::StateInvalidationScope;
 
@@ -388,10 +390,20 @@ fn may_moderate(state: &GovernanceState, account_id: AccountId) -> bool {
         .is_some_and(|held| held.contains(RoomPermissions::MODERATE_MESSAGES))
 }
 
+/// A message's content as the local account shows it
+/// ([`ScopedRoomUseCases::filter_message_content`]).
+pub(super) struct ShownContent {
+    pub(super) content: ScopedMessageContent,
+    pub(super) references: Vec<ScopedTextReference>,
+    pub(super) review: Option<ScopedMessageReview>,
+}
+
 /// What the word filter made of one message revision's text: the text as it
-/// shows, and why it waits for review, if it does.
+/// shows, its references' ranges in that text (`super::text_refs`), and why
+/// it waits for review, if it does.
 pub(super) struct FilteredRevision {
     pub(super) text: Option<String>,
+    pub(super) references: Vec<ScopedTextReference>,
     pub(super) review: Option<ScopedMessageReview>,
 }
 
@@ -641,7 +653,7 @@ impl ScopedRoomUseCases {
             | MessageBodyRead::Malformed => return Err(not_held()),
         };
         let now = self.app.scoped_room_runtime.word_filters().now_ms()?;
-        let filtered = self.filter_revision(&state, channel_id, current, text)?;
+        let filtered = self.filter_revision(&state, channel_id, current, text, &[])?;
         if filtered
             .review
             .is_none_or(|review| now >= review.expires_at_ms)
@@ -826,17 +838,20 @@ impl ScopedRoomUseCases {
     }
 
     /// `content`, the content of `revision` of a message in `channel_id`
-    /// of `room_id`, with its text masked, and why it waits for review, if
-    /// it does (see the module doc). Content without text to read passes
-    /// through.
+    /// of `room_id` whose payload region is `ext`, as the local account
+    /// shows it: its references resolved and its text masked
+    /// (`super::text_refs`), with the references' ranges in that text, and
+    /// why it waits for review, if it does (see the module doc). Content
+    /// without text to read passes through.
     pub(super) fn filter_message_content(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
         revision: &SignedRoomScopedOperation,
         content: ScopedMessageContent,
-    ) -> Result<(ScopedMessageContent, Option<ScopedMessageReview>), ScopedRoomError> {
-        self.filter_message_content_in_state(room_id, channel_id, revision, content, None)
+        ext: &ChannelMessagePayloadExt,
+    ) -> Result<ShownContent, ScopedRoomError> {
+        self.filter_message_content_in_state(room_id, channel_id, revision, content, ext, None)
     }
 
     pub(super) fn filter_message_content_in_state(
@@ -845,45 +860,79 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         revision: &SignedRoomScopedOperation,
         content: ScopedMessageContent,
+        ext: &ChannelMessagePayloadExt,
         state: Option<&Arc<GovernanceState>>,
-    ) -> Result<(ScopedMessageContent, Option<ScopedMessageReview>), ScopedRoomError> {
+    ) -> Result<ShownContent, ScopedRoomError> {
         match content {
             ScopedMessageContent::Available { text, attachments } => {
                 let state = match state {
                     Some(state) => Arc::clone(state),
                     None => governance::state(&self.app, room_id)?,
                 };
-                let filtered = self.filter_revision(&state, channel_id, revision, text)?;
-                let content = ScopedMessageContent::Available {
-                    text: filtered.text,
-                    attachments,
-                };
-                Ok((content, filtered.review))
+                let refs = self.local_shown_refs(&state, room_id, text.as_deref(), ext)?;
+                let filtered = self.filter_revision(&state, channel_id, revision, text, &refs)?;
+                Ok(ShownContent {
+                    content: ScopedMessageContent::Available {
+                        text: filtered.text,
+                        attachments,
+                    },
+                    references: filtered.references,
+                    review: filtered.review,
+                })
             }
-            other => Ok((other, None)),
+            content => Ok(ShownContent {
+                content,
+                references: Vec::new(),
+                review: None,
+            }),
         }
     }
 
-    /// What the word filter makes of `text`, the text of `revision` of a
-    /// message in `channel_id` (see the module doc): masked by the current
-    /// rule, and held by the rule at its signed causal position unless
-    /// an approval in `state` names it. Judged once per revision and rule.
+    /// What the local account shows for the references of `ext` in the
+    /// wire `text` of a message of `room_id` (`super::text_refs`).
+    pub(super) fn local_shown_refs(
+        &self,
+        state: &GovernanceState,
+        room_id: RoomId,
+        text: Option<&str>,
+        ext: &ChannelMessagePayloadExt,
+    ) -> Result<Vec<ShownRef>, ScopedRoomError> {
+        let Some(text) = text else {
+            return Ok(Vec::new());
+        };
+        if valid_text_refs(text, ext).is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self.shown_refs(state, room_id, self.local_account_id()?, text, ext))
+    }
+
+    /// What the word filter makes of `text`, the wire text of `revision` of
+    /// a message in `channel_id` (see the module doc): masked by the current
+    /// rule outside the references `refs` show for it, which it then shows
+    /// (`super::text_refs::compose`), and held by the rule at its signed
+    /// causal position unless an approval in `state` names it. The masked
+    /// ranges and the hold are judged once per revision and rule, on the
+    /// wire text.
     pub(super) fn filter_revision(
         &self,
         state: &GovernanceState,
         channel_id: RoomChannelId,
         revision: &SignedRoomScopedOperation,
         text: Option<String>,
+        refs: &[ShownRef],
     ) -> Result<FilteredRevision, ScopedRoomError> {
         let Some(text) = text else {
             return Ok(FilteredRevision {
                 text: None,
+                references: Vec::new(),
                 review: None,
             });
         };
         if state.word_filter_versions().is_empty() {
+            let (text, references) = compose(&text, &[], refs);
             return Ok(FilteredRevision {
                 text: Some(text),
+                references,
                 review: None,
             });
         }
@@ -912,11 +961,7 @@ impl ScopedRoomUseCases {
             filters.remember(key, Arc::clone(&outcome));
             outcome
         });
-        let text = if outcome.mask.is_empty() {
-            text
-        } else {
-            masked(&text, &outcome.mask)
-        };
+        let (text, references) = compose(&text, &outcome.mask, refs);
         let review = (!outcome.holds.is_empty()
             && !state.is_approved(channel_id, revision_operation_id))
         .then(|| ScopedMessageReview {
@@ -927,6 +972,7 @@ impl ScopedRoomUseCases {
         });
         Ok(FilteredRevision {
             text: Some(text),
+            references,
             review,
         })
     }

@@ -304,6 +304,11 @@ impl SessionHolders {
             .wake_where(tokio::time::Instant::now(), |request| {
                 request.room_id == room_id && objects.contains(&request.content_id)
             });
+        // A mirror here fetches the files it waits for from the peer that holds some.
+        self.app
+            .scoped_room_runtime
+            .cached_mirrors()
+            .holder_back(room_id);
     }
 }
 

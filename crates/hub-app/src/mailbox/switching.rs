@@ -1175,19 +1175,29 @@ pub(in crate::mailbox) async fn resume(
         .map_err(|_| MailboxError::PendingAuthority)?;
     let mut jobs = Vec::new();
     if let Some(checkpoint) = checkpoint {
+        // MC-1: only a contact with a ticket this device can send through gets a job. MC-6: a
+        // pending contact whose request carried a reply ticket learns the new stores too.
         for contact in checkpoint
             .snapshot
             .id_body
             .contacts
             .as_slice()
             .iter()
-            .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+            .filter(|contact| {
+                contact.state == hub_core::wire::ContactState::ACCEPTED
+                    || contact.state == hub_core::wire::ContactState::PENDING
+            })
         {
             if app
                 .store()
                 .account_block(account, contact.peer_account)
                 .map_err(MailboxError::from)?
                 .is_some()
+                || !app
+                    .store()
+                    .mailbox()
+                    .load_ticket(account, contact.peer_account)
+                    .is_ok_and(|ticket| ticket.is_some())
             {
                 continue;
             }
@@ -1360,10 +1370,16 @@ pub(in crate::mailbox) fn stage_friend_update(
         return Ok(());
     }
     if first_update_check_needed(app, account, device, now)? {
+        // MC-4: the provider check runs in the foreground setup; until it passes the queue
+        // waits at the retry pace (30 s), not the 250 ms staging pace.
         app.signal_mailbox_work(account);
-        return Ok(());
+        return Err(MailboxError::PendingAuthority.into());
     }
     let catalog = app.mailbox_catalog()?;
+    // MC-1: what every job needs is checked first, so a failure past it belongs to this peer.
+    super::codes::own_discovery(app.store(), account, "", |store| {
+        catalog.pin(store).map(|pin| pin.service_key())
+    })?;
     let before = app.store().mailbox().own_control_revision(account)?;
     let grants = super::tickets::prepare_reply_grants(
         false,
@@ -1376,7 +1392,9 @@ pub(in crate::mailbox) fn stage_friend_update(
     if before != app.store().mailbox().own_control_revision(account)? {
         app.notify_account_state_changed(account);
     }
-    grants?;
+    if let Err(error) = grants {
+        return skip_peer_update(app, &job, error);
+    }
     for provider in app.mailbox_providers()? {
         let pin = catalog
             .pin(provider)
@@ -1405,30 +1423,69 @@ pub(in crate::mailbox) fn stage_friend_update(
         .preferred_device_certificate(account, device.device_id())?
         .ok_or(MailboxError::PendingAuthority)?
         .decode()?;
-    let exchange = super::tickets::compose_exchange(
-        app.store(),
-        account,
-        job.peer,
-        job.logical,
-        device,
-        &certificate,
-        |store| catalog.pin(store).map(|pin| pin.service_key()),
-    )?;
-    let ticket = app
+    if !app
         .store()
         .mailbox()
-        .load_ticket(account, job.peer)?
-        .ok_or(MailboxError::PendingAuthority)?;
-    let draft = hub_store::mailbox::send_intent::CompactSend::provider_update(
-        &exchange,
-        job.created_at,
-        job.seed,
-        &ticket.stores()?,
-        job.generation,
-    )?;
+        .load_ticket(account, job.peer)
+        .is_ok_and(|ticket| ticket.is_some())
+    {
+        tracing::debug!("mailbox friend update skipped: the contact has no usable ticket");
+        app.store().mailbox().discard_mailbox_update(&job)?;
+        return Ok(());
+    }
+    let draft = (|| -> Result<_, super::tickets::TicketIssueError> {
+        let exchange = super::tickets::compose_exchange(
+            app.store(),
+            account,
+            job.peer,
+            job.logical,
+            device,
+            &certificate,
+            |store| catalog.pin(store).map(|pin| pin.service_key()),
+        )?;
+        let ticket = app
+            .store()
+            .mailbox()
+            .load_ticket(account, job.peer)?
+            .ok_or(MailboxError::PendingAuthority)?;
+        Ok(
+            hub_store::mailbox::send_intent::CompactSend::provider_update(
+                &exchange,
+                job.created_at,
+                job.seed,
+                &ticket.stores()?,
+                job.generation,
+            )?,
+        )
+    })();
+    let draft = match draft {
+        Ok(draft) => draft,
+        Err(error) => return skip_peer_update(app, &job, error),
+    };
     app.store()
         .mailbox()
         .stage_mailbox_update(&job, &draft, now)?;
+    Ok(())
+}
+
+/// MC-1: a job that fails for its own peer (a revoked grant, a ticket that no longer verifies)
+/// leaves the queue, so the next friend's update is not held behind it forever. A storage
+/// failure keeps the job for the next pass.
+fn skip_peer_update(
+    app: &HubApp,
+    job: &hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate,
+    error: super::tickets::TicketIssueError,
+) -> Result<(), super::tickets::TicketIssueError> {
+    if matches!(
+        error,
+        super::tickets::TicketIssueError::Repository(
+            MailboxError::Store(_) | MailboxError::StateChanged | MailboxError::Entropy(_)
+        ) | super::tickets::TicketIssueError::Discovery(_)
+    ) {
+        return Err(error);
+    }
+    tracing::debug!(%error, "mailbox friend update skipped for its peer");
+    app.store().mailbox().discard_mailbox_update(job)?;
     Ok(())
 }
 

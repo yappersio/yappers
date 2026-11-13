@@ -4,7 +4,11 @@
 // member there, and how many members can share it. Nothing here is a timer: the caller passes
 // the clock.
 
-import type { ScopedSyncingSpace, ScopedSyncingState } from "../../bridge/scopedSpacesBridge";
+import type {
+  ScopedSpaceSummary,
+  ScopedSyncingSpace,
+  ScopedSyncingState,
+} from "../../bridge/scopedSpacesBridge";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
 
 export interface SyncingSpaceText {
@@ -17,6 +21,21 @@ export interface SyncingSpaceText {
 /** The name a Space being fetched shows: the one its backup gave it, or `standIn`. */
 export function syncingSpaceName(entry: Pick<ScopedSyncingSpace, "name">, standIn: string): string {
   return entry.name ?? standIn;
+}
+
+/**
+ * Whether the Space scene must show the status layout rather than its channel screens: it is a
+ * syncing entry, or its summary promises channels this device's channel read did not produce
+ * (the joined-but-not-yet-synced case, 0.0.1 test #186). A Space with no channels and no promise
+ * of any is a genuine empty Space.
+ */
+export function spaceStillSyncing(
+  syncing: Pick<ScopedSyncingSpace, "spaceId"> | null,
+  space: Pick<ScopedSpaceSummary, "isMember" | "channelCount"> | null,
+  channelListEmpty: boolean,
+): boolean {
+  if (syncing !== null) return true;
+  return channelListEmpty && space !== null && space.isMember && space.channelCount > 0;
 }
 
 /** A Space peek's lead fact: the channel count, or how a Space being fetched is getting on. */

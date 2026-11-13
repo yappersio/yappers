@@ -2071,8 +2071,9 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
             Arc::clone(&device),
             sender.app.current_manifest_authority(local).unwrap(),
             peer,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"real warm DM",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("real warm DM", None).unwrap(),
             3000,
             &mut PatternEntropy(231),
         )
@@ -2361,8 +2362,9 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
             Arc::clone(&device),
             sender.app.current_manifest_authority(local).unwrap(),
             peer,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"pooled DM",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("pooled DM", None).unwrap(),
             3000,
             &mut PatternEntropy(241),
         )
@@ -2662,8 +2664,9 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
             Arc::clone(&device),
             sender.app.current_manifest_authority(local).unwrap(),
             peer,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"a DM that waits",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("a DM that waits", None).unwrap(),
             3000,
             &mut PatternEntropy(243),
         )

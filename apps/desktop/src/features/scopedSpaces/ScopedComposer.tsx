@@ -8,7 +8,7 @@ import { useSpacePresence } from "../../app/shell/spacePresence";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
@@ -42,6 +42,7 @@ import {
 import { DropOverlay } from "../composer/DropOverlay";
 import { EmojiPicker } from "../composer/EmojiPicker";
 import { mentionCandidates } from "../composer/mentionModel";
+import { channelCandidates } from "../composer/channelModel";
 import { insertText } from "../composer/pasteModel";
 import { composerReplies } from "../composer/replyStore";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
@@ -163,6 +164,8 @@ export interface ScopedComposerProps {
   spaceId: string;
   channelId: string;
   channelName: string;
+  /** The Space's text channels the reader can see: typing "#" offers them (#220). */
+  channels?: readonly ScopedChannelSummary[];
   placeholder?: string;
   readOnly: boolean;
   /** The reader holds `attach_files` in this channel: the attach control, paste and drop of files. */
@@ -228,6 +231,7 @@ export function ScopedComposer({
   spaceId,
   channelId,
   channelName,
+  channels = [],
   placeholder,
   readOnly,
   canAttach,
@@ -398,6 +402,7 @@ export function ScopedComposer({
     [accountId, contacts, localName, members, text.authorYou],
   );
   const candidates = useMemo(() => mentionCandidates(members, naming, presence), [members, naming, presence]);
+  const channelOptions = useMemo(() => channelCandidates(channels), [channels]);
 
   // Changes to the draft that are not typing: a picked name, an emoji, a paste kept as text.
   const followRef = useRef<(next: string) => void>(() => undefined);
@@ -410,6 +415,7 @@ export function ScopedComposer({
     value,
     inputRef: input,
     candidates,
+    channels: channelOptions,
     edit,
     contextKey: `${accountId}:${spaceId}:${channelId}`,
   });

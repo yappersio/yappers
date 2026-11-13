@@ -26,7 +26,6 @@ import { uiSound } from "../../app/sounds/uiSounds";
 import {
   commandErrorCode,
   sendDirectMessage,
-  sendPacket,
   type ConversationMessageSnapshot,
   type PacketDeliveryResponse,
 } from "../../bridge/backend";
@@ -53,7 +52,7 @@ import type { ComposerReply } from "../composer/replyModel";
 
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
 import { pendingDmAttachments, type DmSendFiles } from "./dmAttachmentModel";
-import { encodeMessageDraft, MESSAGE_TEXT_CONTENT_TYPE } from "./messagesModel";
+import { encodeMessageDraft } from "./messagesModel";
 
 export interface DirectSendTarget {
   accountId: string;
@@ -81,8 +80,8 @@ export function onDirectSent(listener: SentListener): () => void {
 
 /**
  * Sends one queued message: a caption with its files through `dm_send_attachments` (an empty
- * caption is none), else the text as `send_packet` takes it, or as `send_direct_message` when it
- * answers another or is kept under a send request (FE-02); a draft that does not encode is
+ * caption is none), else the text through `send_direct_message`, kept under its send request
+ * when it has one (FE-02); a draft that does not encode is
  * refused. An answer passes the delivery id of the DM it answers.
  */
 export async function sendDirect(
@@ -101,10 +100,7 @@ export async function sendDirect(
   }
   const payload = encodeMessageDraft(text);
   if (payload.kind === "invalid") throw { code: `message_${payload.reason}` };
-  if (replyTo !== null || requestId !== null) {
-    return sendDirectMessage(target.peerAccountId, text, replyTo, requestId);
-  }
-  return sendPacket(target.peerAccountId, MESSAGE_TEXT_CONTENT_TYPE, payload.payload);
+  return sendDirectMessage(target.peerAccountId, text, replyTo, requestId);
 }
 
 /** FE-02: a text DM is kept natively until it commits; one with files is this session's alone. */

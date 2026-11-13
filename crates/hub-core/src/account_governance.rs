@@ -615,6 +615,8 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
+/// A carrier checks structure only: an operation this build does not know passes through for
+/// the governance reducer to judge.
 fn validate_envelopes(
     account_id: AccountId,
     envelopes: &[GovernanceEnvelope],
@@ -625,7 +627,9 @@ fn validate_envelopes(
             .any(|pair| pair[0].unsigned.governance_op_id >= pair[1].unsigned.governance_op_id)
         || envelopes.iter().any(|envelope| {
             envelope.unsigned.id_body.account_id != account_id
-                || envelope.validate_integrity().is_err()
+                || envelope
+                    .validate_integrity()
+                    .is_err_and(|error| error.unknown_part().is_none())
         })
     {
         return Err(AccountGovernanceShapeError::InvalidEnvelopes);

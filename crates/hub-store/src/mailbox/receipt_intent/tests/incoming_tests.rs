@@ -35,12 +35,14 @@ fn receipt_known_entries_progress_while_unknown_entries_are_durably_retained_wit
                 created_at_ms: 1000,
                 expires_at_ms: None,
                 kind: PacketKind::GENERIC,
-                content_type: ContentType::new(crate::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                    .unwrap(),
+                content_type: ContentType::new(
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                )
+                .unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
-            b"sent",
+            &hub_core::direct_message::DirectMessage::encode_text("sent", None).unwrap(),
             &mut Entropy(id),
         )
         .unwrap();

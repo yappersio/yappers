@@ -882,7 +882,9 @@ pub fn derive_manifest_authority_envelope_digest(
     envelope
         .validate_integrity()
         .map_err(|_| ManifestAuthorityShapeError::InvalidEvidenceSet)?;
-    let bytes = encode_canonical_body(envelope)
+    // Identity bytes: devices that keep different copies of a re-signed operation agree.
+    let bytes = envelope
+        .identity_bytes()
         .map_err(|_| ManifestAuthorityShapeError::InvalidEvidenceSet)?;
     Ok(ManifestAuthorityEnvelopeDigest::from_bytes(
         blake3::derive_key("hub.manifest-authority-envelope-digest.v1", &bytes),

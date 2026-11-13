@@ -92,7 +92,7 @@ async fn a_commit_clocked_before_its_stage_owns_the_upload() {
         .await
         .unwrap();
     scoped
-        .commit_staged_attachments(owner.device(), &mut staged, "", None, 1_050)
+        .commit_staged_attachments(owner.device(), &mut staged, "", &[], None, 1_050)
         .expect("the staged attachment is committed");
     scoped
         .finish_staged_attachments(&owner.blobs, staged)

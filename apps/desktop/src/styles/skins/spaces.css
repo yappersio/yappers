@@ -93,7 +93,6 @@
     letter-spacing: var(--hub-type-channel-title-tracking);
   }
 
-  .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root svg,
   .hub-scope-space-nav.hub-part-actions > .hub-scope-icon-button.hub-part-root svg {
     inline-size: 18px;
     block-size: 18px;
@@ -102,8 +101,7 @@
     order: 0;
   }
 
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-nav.hub-part-actions)
-    .hub-scope-icon-button.hub-part-root {
+  .hub-scope-space-nav.hub-part-actions .hub-scope-icon-button.hub-part-root {
     inline-size: 32px;
     block-size: 32px;
     border-radius: var(--hub-radius-control);
@@ -128,7 +126,6 @@
     justify-content: flex-start;
     gap: 8px;
     inline-size: 196px;
-    block-size: 34px;
     padding: 0 10px;
     border-radius: var(--hub-radius-md);
     background: var(--hub-field-bg);
@@ -177,7 +174,8 @@
     letter-spacing: var(--hub-type-nav-item-tracking);
   }
 
-  /* .msgs: rows 2 px 64 px 2 px 76 px, the avatar at 22, the status at the row's end */
+  /* .msgs: rows 64 px 22 px (the shared 1 px block rhythm), the avatar at 22, the status at the
+     row's end */
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 38 px, the text 16 after it */
     &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
@@ -225,10 +223,6 @@
       block-size: 38px;
     }
 
-    .hub-scope-message-group.hub-part-header {
-      margin-block-end: 1px;
-    }
-
     /* .role--org: sign caps in terracotta */
     .hub-scope-message-group.hub-part-role {
       align-self: center;
@@ -244,15 +238,12 @@
 
     .hub-scope-message-row.hub-part-row {
       grid-template-columns: var(--hub-message-avatar) minmax(0, 1fr);
-      padding: 2px 64px 2px 22px;
     }
-
 
     .hub-scope-message-row.hub-part-gutter {
       justify-content: center;
       margin-inline-start: -22px;
       inline-size: 70px;
-      padding-block-start: 3px;
     }
 
     .hub-scope-message-row.hub-part-time {
@@ -445,15 +436,14 @@
     text-transform: var(--hub-type-section-label-case);
   }
 
-  /* .spacecard__acts: glass buttons at the sign's top end, left of SpaceHeader's own Space
-     menu (its 28 px trigger plus their 4 px gap: spaces.css never reaches into the header's
-     other slots, so this button gives that one its room instead of sharing a container). */
+  /* .spacecard__acts: the keys at the sign's top-right, the Space menu last, all inside the
+     cover's 16 px corner offset (#197). */
   .hub-scope-space-nav.hub-part-actions {
     position: absolute;
-    inset-block-start: 10px;
-    inset-inline-end: 42px;
+    inset-block-start: var(--hub-space-4);
+    inset-inline-end: var(--hub-space-4);
     z-index: var(--hub-layer-local-overlay);
-    gap: 4px;
+    gap: var(--hub-space-1);
     padding: 0;
   }
 
@@ -627,8 +617,6 @@
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root,
   .hub-scope-space-search-field.hub-part-trigger {
-    inline-size: 32px;
-    block-size: 32px;
     border-radius: var(--hub-radius-md);
     color: var(--hub-text-secondary);
   }
@@ -636,12 +624,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--night-tool-on, var(--hub-action-ghost-bg-hover));
     color: var(--hub-text-primary);
-  }
-
-  /* .tbtn .ic: 18 px */
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-search-field.hub-part-trigger) svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   [data-chat-surface] {
@@ -653,7 +635,7 @@
       --space-skeleton-gap: 12px;
     }
 
-    /* .log: 0 20 4 14; rows 5 12 5 8 on a radius 10 */
+    /* .log: 0 20 4 14; rows 12 px 8 px on a radius 10 (the shared 1 px block rhythm) */
     .hub-scope-timeline.hub-part-root {
       --hub-timeline-pad-inline: 14px;
     }
@@ -734,18 +716,13 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding: 0 12px 0 8px;
+      padding-inline: 8px;
       border-radius: var(--hub-radius-lg);
     }
 
     .hub-scope-message-row.hub-part-row::before,
     .hub-scope-message-row.hub-part-row::after {
       border-radius: inherit;
-    }
-
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 3px;
     }
 
     .hub-scope-message-row.hub-part-body {
@@ -760,10 +737,6 @@
       font: var(--hub-type-meta);
       font-stretch: var(--hub-type-meta-stretch);
       letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
     }
 
     .hub-scope-message-row.hub-part-time {
@@ -1023,8 +996,6 @@
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root,
   .hub-scope-space-search-field.hub-part-trigger {
-    inline-size: 34px;
-    block-size: 34px;
     border-radius: var(--hub-radius-control);
     color: var(--hub-text-secondary);
   }
@@ -1032,12 +1003,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--hub-action-idle-bg);
     color: var(--hub-text-primary);
-  }
-
-  /* .iconbtn: 18 px glyphs */
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-search-field.hub-part-trigger) svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   /* .hsep before the members toggle */
@@ -1197,7 +1162,8 @@
       text-transform: uppercase;
     }
 
-    /* .m: the text column's rows, margin 0 -10, padding 2 10, radius 8, at most 700 wide */
+    /* .m: the text column's rows, margin 0 -10, padding 10 inline (the shared 1 px block
+       rhythm), radius 8, at most 700 wide */
     .hub-scope-message-group.hub-part-rows {
       margin-inline: 40px -10px;
     }
@@ -1206,7 +1172,7 @@
       grid-template-columns: minmax(0, 1fr);
       column-gap: 0;
       max-inline-size: 700px;
-      padding: 2px 10px;
+      padding-inline: 10px;
       border-radius: var(--hub-radius-sm);
     }
 
@@ -1425,17 +1391,11 @@
     justify-content: flex-start;
     gap: 8px;
     inline-size: 190px;
-    block-size: 34px;
     padding: 0 12px;
     border-radius: var(--hub-radius-pill);
     background: var(--hub-field-bg);
     box-shadow: var(--hub-shadow-skins-spaces-6);
     color: var(--hub-text-tertiary);
-  }
-
-  .hub-scope-space-search-field.hub-part-trigger > svg {
-    inline-size: 15px;
-    block-size: 15px;
   }
 
   .hub-scope-space-search-field.hub-part-placeholder {
@@ -1480,8 +1440,6 @@
 
   :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-nav.hub-part-actions)
     .hub-scope-icon-button.hub-part-root {
-    inline-size: 32px;
-    block-size: 32px;
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-secondary);
   }
@@ -1494,11 +1452,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--hub-surface-selected);
     color: var(--hub-text-primary);
-  }
-
-  .hub-scope-channel-header.hub-part-tool svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   /* .ch .lock: 13 px in text-3, 4 closer to the name */
@@ -1663,18 +1616,13 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding: 0 12px;
+      padding-inline: 12px;
       border-radius: var(--hub-radius-md);
     }
 
     .hub-scope-message-row.hub-part-row::before,
     .hub-scope-message-row.hub-part-row::after {
       border-radius: var(--horizon-radius-message, var(--hub-radius-lg));
-    }
-
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 2px;
     }
 
     .hub-scope-message-row.hub-part-body {
@@ -1688,10 +1636,6 @@
       font: var(--hub-type-meta);
       font-stretch: var(--hub-type-meta-stretch);
       letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
     }
 
     /* .tick: 7 after the text, lowered 3, in text-3 */
@@ -1923,16 +1867,9 @@
   }
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root {
-    inline-size: 32px;
-    block-size: 32px;
     border-radius: 0;
     box-shadow: none;
     color: var(--hub-text-secondary);
-  }
-
-  .hub-scope-channel-header.hub-part-tool svg {
-    inline-size: 18px;
-    block-size: 18px;
   }
 
   /* .hbtn.on: a sky-100 plate framed in its own colour (not the pressed layer's ink ring) */
@@ -1963,18 +1900,12 @@
     justify-content: flex-start;
     gap: 8px;
     inline-size: 188px;
-    block-size: 30px;
     padding: 0 10px;
     border-radius: 0;
     background: var(--hub-surface-raised);
     box-shadow:
       var(--hub-shadow-skins-spaces-7);
     color: var(--hub-text-tertiary);
-  }
-
-  .hub-scope-space-search-field.hub-part-trigger > svg {
-    inline-size: 14px;
-    block-size: 14px;
   }
 
   .hub-scope-space-search-field.hub-part-placeholder {
@@ -2137,12 +2068,7 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      padding: 0 32px 0 24px;
-    }
-
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 2px;
+      padding-inline: 24px;
     }
 
     .hub-scope-message-row.hub-part-body {
@@ -2157,10 +2083,6 @@
       font: var(--hub-type-meta);
       font-stretch: var(--hub-type-meta-stretch);
       letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
     }
 
     /* .tick: 6 after the text, lowered 2, in ink-400 */
@@ -2509,8 +2431,6 @@
 
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root,
   .hub-scope-space-search-field.hub-part-trigger {
-    inline-size: 34px;
-    block-size: 34px;
     border-radius: 0;
     color: var(--hub-text-secondary);
   }
@@ -2518,12 +2438,6 @@
   .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
     background: var(--hub-accent-soft);
     color: var(--hub-accent);
-  }
-
-  /* .chh-tools: 17 px glyphs */
-  :is(.hub-scope-channel-header.hub-part-tool, .hub-scope-space-search-field.hub-part-trigger) svg {
-    inline-size: 17px;
-    block-size: 17px;
   }
 
   /* .chh-tools .sep before the peers toggle */
@@ -2645,14 +2559,7 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    .hub-scope-message-row.hub-part-row {
-      padding-block: 0;
-    }
 
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row +
-      .hub-scope-message-row.hub-part-row {
-      margin-block-start: 2px;
-    }
 
     .hub-scope-message-row.hub-part-body {
       max-inline-size: 640px;
@@ -2672,10 +2579,6 @@
       font: var(--hub-type-meta);
       font-stretch: var(--hub-type-meta-stretch);
       letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-message-row.hub-part-gutter {
-      padding-block-start: 0;
     }
 
     /* .st: the tick and "SENT" (micro caps), 8 after the text, lowered 3 */
@@ -2828,6 +2731,28 @@
   }
 }
 
+/* #167: every channel-header key draws the same 16 px glyph with the same stroke and takes the
+ * look's md hit area, in every look. The look's own icon colours and surfaces stay. */
+.hub-scope-channel-header.hub-part-actions .hub-scope-icon-button.hub-part-root {
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
+}
+.hub-scope-channel-header.hub-part-actions .hub-scope-space-search-field.hub-part-trigger {
+  block-size: var(--hub-control-md);
+  min-block-size: var(--hub-control-md);
+}
+.hub-scope-channel-header.hub-part-actions
+  :is(.hub-scope-icon-button.hub-part-root, .hub-scope-space-search-field.hub-part-trigger) svg {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+  stroke-width: var(--hub-icon-stroke, 2);
+}
+[data-mobile-runtime] .hub-scope-channel-header.hub-part-actions .hub-scope-button.hub-part-root svg {
+  inline-size: var(--hub-icon-2xl);
+  block-size: var(--hub-icon-2xl);
+  stroke-width: var(--hub-icon-stroke, 2);
+}
+
 /* The Space's cover (test 0.0.1 #143, #159), as Pixel City's place header draws it: the Space's
  * picture, or the look's art of its place picked by the Space id, fills the top of the header in
  * the look's frame; the name and the member line sit on it at its bottom-left over a soft scrim
@@ -2847,13 +2772,17 @@
   background-size: cover;
 }
 
-/* The scrim: darker where the text is, clear at the top; never a black band. */
+/* The scrim: darker where the text and the top-right keys are, clear at the top; never a black
+ * band. Every look that puts text on its cover keeps this readable over its art (#196 review). */
 .hub-scope-space-nav.hub-part-cover::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(to top, rgb(0 0 0 / 0.66) 0%, rgb(0 0 0 / 0.42) 45%,
-    rgb(0 0 0 / 0) 80%);
+  background:
+    linear-gradient(to top, rgb(0 0 0 / 0.82) 0%, rgb(0 0 0 / 0.58) 42%,
+      rgb(0 0 0 / 0.12) 74%, rgb(0 0 0 / 0) 100%),
+    radial-gradient(ellipse at top right, rgb(0 0 0 / 0.55) 0%,
+      rgb(0 0 0 / 0.2) 34%, rgb(0 0 0 / 0) 62%);
   pointer-events: none;
 }
 
@@ -2949,11 +2878,14 @@
   display: none;
 }
 
-/* Threshold's place art is ink on ink: its cover is the look's stipple under a hairline, with
- * the Space's own mark (the dock's) in its middle and the picture over both when there is one. */
+/* Threshold's cover is the same full-width laid-under-the-header art as every look (#196): its
+ * static checker weave sits over the picture, never a thumbnail in the middle of a dotted box. */
+.hub-scope-space-nav.hub-part-cover-mark,
+.hub-scope-space-nav.hub-part-cover-weave {
+  display: none;
+}
+
 .hub-exp-terminal .hub-scope-space-nav.hub-part-cover {
-  display: grid;
-  place-items: center;
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
 }
 
@@ -2964,18 +2896,14 @@
   background: var(--terminal-stipple-fill);
 }
 
-.hub-scope-space-nav.hub-part-cover-mark {
-  display: none;
-}
-
-.hub-exp-terminal .hub-scope-space-nav.hub-part-cover-mark {
-  position: relative;
-  display: grid;
-  place-items: center;
-  place-self: start center;
-  inline-size: var(--hub-space-12);
-  block-size: var(--hub-space-12);
-  margin-block-start: var(--hub-space-4);
+.hub-exp-terminal .hub-scope-space-nav.hub-part-cover-weave {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background-image: var(--terminal-checker);
+  background-size: var(--hub-space-1) var(--hub-space-1);
+  opacity: 0.22;
+  pointer-events: none;
 }
 
 /* Pixel City folds its plate into the same cover: the plate a little higher, the member line on

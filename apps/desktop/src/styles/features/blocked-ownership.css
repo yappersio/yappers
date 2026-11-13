@@ -99,7 +99,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Space settings > Members: the owner, and the owner's transfer (plan slice S38).             */
+/* Space settings > Members: the owner line (plan slice S38).                                  */
 
 .hub-scope-space-ownership.hub-part-owner {
   display: flex;
@@ -124,14 +124,13 @@
   font: var(--hub-type-caption);
 }
 
-.hub-scope-space-ownership.hub-part-transfer {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-3);
-}
-
-.hub-scope-space-ownership.hub-part-transfer > .hub-scope-button {
-  align-self: flex-start;
+/* #174: what a transfer does to the old owner's invite links and codes. One quiet warning
+   line under the new owner's card. */
+.hub-scope-space-transfer.hub-part-invite-warning {
+  margin: 0;
+  color: var(--hub-warning-ink);
+  font: var(--hub-type-caption);
+  text-wrap: pretty;
 }
 
 /* The transfer dialog's last step: the name to type, quoted as a chip in the prompt. */

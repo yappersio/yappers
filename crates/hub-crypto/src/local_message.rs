@@ -219,8 +219,8 @@ const BINDING_BYTES: usize = AccountId::BYTE_LEN
     + size_of::<u64>();
 
 /// Exact maximum byte length of one archived local message: its UTF-8 text,
-/// or its structured body.
-pub const MAX_LOCAL_MESSAGE_BYTES: usize = 16 * 1024;
+/// or its structured body, the largest any DM content type carries.
+pub const MAX_LOCAL_MESSAGE_BYTES: usize = hub_core::direct_message::DIRECT_MESSAGE_BODY_BYTES;
 const MAX_LOCAL_MESSAGE_CIPHERTEXT_BYTES: usize = MAX_LOCAL_MESSAGE_BYTES + PAYLOAD_AEAD_TAG_BYTES;
 
 /// Maximum durable encoding accepted by [`SealedLocalMessage::decode`].
@@ -426,12 +426,6 @@ impl SealedLocalMessage {
         let message = Self::from(wire);
         message.validate()?;
         Ok(message)
-    }
-
-    /// Encrypted message length, including the XChaCha20-Poly1305 tag.
-    #[must_use]
-    pub fn ciphertext_len(&self) -> usize {
-        self.ciphertext.len()
     }
 
     fn validate(&self) -> Result<(), LocalMessageError> {
@@ -655,7 +649,7 @@ fn map_seal_error(error: CryptoError) -> LocalMessageError {
 pub enum LocalMessageError {
     #[error("local message binding is invalid")]
     InvalidBinding,
-    #[error("local message exceeds the 16 KiB limit")]
+    #[error("local message exceeds its byte limit")]
     MessageTooLarge,
     #[error("local message is not valid UTF-8")]
     InvalidUtf8,

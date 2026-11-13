@@ -17,6 +17,8 @@ describe("parsePreviewUrl", () => {
       fullQuality: false,
       chatMode: null,
       relayLabelsOff: false,
+      recovery: null,
+      recoverySource: null,
     });
   });
 
@@ -88,6 +90,13 @@ describe("parsePreviewUrl", () => {
     expect(parsePreviewUrl("?p=1.5").p).toBeNull();
     expect(parsePreviewUrl("?p=-0.1").p).toBeNull();
     expect(parsePreviewUrl("?p=soon").p).toBeNull();
+  });
+
+  it("reads recovery phase and source strictly", () => {
+    expect(parsePreviewUrl("?recovery=fetching_history&recoverySource=file").recovery).toBe("fetching_history");
+    expect(parsePreviewUrl("?recoverySource=friend").recoverySource).toBe("friend");
+    expect(parsePreviewUrl("?recovery=ready").recovery).toBeNull();
+    expect(parsePreviewUrl("?recoverySource=other").recoverySource).toBeNull();
   });
 
   it("accepts a leading question mark or a bare query string the same way", () => {

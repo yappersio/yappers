@@ -16,7 +16,8 @@
 //! service_account_path = "/etc/hub-push-gateway/fcm-service-account.json"
 //! project_id = "yappers-12345"
 //!
-//! # Mailboxes with their own rate; every other mailbox gets [limits]' one.
+//! # Mailboxes with their own rate. Every other mailbox is refused unless
+//! # [limits] unknown_mailboxes = true, and then gets [limits]' rate.
 //! [mailboxes]
 //! "<64 hex: the mailbox's endpoint id>" = { per_second = 200, burst = 400 }
 //! ```
@@ -64,6 +65,10 @@ pub struct MailboxRate {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitsSection {
+    /// Whether mailboxes outside `[mailboxes]` are served at all. Off by
+    /// default: their wakes are refused before any provider request. On, they
+    /// share a small budget and never the allowlisted mailboxes' capacity.
+    pub unknown_mailboxes: bool,
     pub unknown_mailbox_per_second: u32,
     pub unknown_mailbox_burst: u32,
     pub unknown_mailbox_per_day: u32,
@@ -76,6 +81,7 @@ pub struct LimitsSection {
 impl Default for LimitsSection {
     fn default() -> Self {
         Self {
+            unknown_mailboxes: false,
             unknown_mailbox_per_second: 5,
             unknown_mailbox_burst: 64,
             unknown_mailbox_per_day: 5_000,
@@ -133,6 +139,13 @@ mod tests {
         let config = GatewayConfig::parse(&text).unwrap();
         assert!(config.fcm.is_none());
         assert_eq!(config.limits.messages_per_hour, 120);
+        assert!(
+            !config.limits.unknown_mailboxes,
+            "unlisted mailboxes are off by default"
+        );
+        let opened =
+            GatewayConfig::parse(&format!("{text}[limits]\nunknown_mailboxes = true\n")).unwrap();
+        assert!(opened.limits.unknown_mailboxes);
         assert!(GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = []\n").is_err());
         assert!(
             GatewayConfig::parse("listen = \"127.0.0.1:1\"\nhpke_keys = [\"/k\"]\nother = 1\n")

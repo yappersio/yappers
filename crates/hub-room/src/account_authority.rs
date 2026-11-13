@@ -8,7 +8,8 @@ use hub_core::{
     manifest_authority::ManifestAuthorityCommitment,
 };
 use hub_viewbase::{
-    CompleteGovernance, MAX_TRUSTED_MANIFESTS, ManifestCatalog, validate_complete_governance,
+    CompleteGovernance, MAX_TRUSTED_MANIFESTS, ManifestCatalog, same_governance_operation,
+    validate_complete_governance,
 };
 
 /// Validated room-scoped account authority assembled from one complete transfer.
@@ -121,7 +122,11 @@ impl AcceptedRoomAccountAuthority {
                     .binary_search_by_key(&envelope.unsigned.governance_op_id, |own| {
                         own.unsigned.governance_op_id
                     })
-                    .is_ok_and(|at| self.governance_envelopes.get(at) == Some(envelope))
+                    .is_ok_and(|at| {
+                        self.governance_envelopes
+                            .get(at)
+                            .is_some_and(|own| same_governance_operation(own, envelope))
+                    })
             })
     }
 
@@ -147,7 +152,11 @@ impl AcceptedRoomAccountAuthority {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(envelope.clone());
                 }
-                std::collections::btree_map::Entry::Occupied(entry) if entry.get() != envelope => {
+                // Finding #5: a re-signed copy (same body, same signer; both verified when
+                // their authorities were accepted) is the same operation, and the held copy stays.
+                std::collections::btree_map::Entry::Occupied(entry)
+                    if !same_governance_operation(entry.get(), envelope) =>
+                {
                     return Err(RoomAccountAuthorityError::InvalidGovernance);
                 }
                 std::collections::btree_map::Entry::Occupied(_) => {}

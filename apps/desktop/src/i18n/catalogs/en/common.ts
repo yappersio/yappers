@@ -2,6 +2,7 @@ export const commonMessages = {
   appName: "Yappers",
   close: "Close",
   back: "Back",
+  details: "Details",
   save: "Save",
   cancel: "Cancel",
   retry: "Retry",

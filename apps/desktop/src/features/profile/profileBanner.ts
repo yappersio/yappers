@@ -2,11 +2,31 @@
 // backdrop by its catalog key, which each viewer draws from its own assets; every key draws in
 // every look. No banner, or a key this app does not know, shows the account's default backdrop:
 // the image its account id picks from the viewer's look's own set, as a Space's default backdrop
-// does (`spaceArtStore`). The picker offers the catalog only (owner, 2026-10-22).
+// does (`spaceArtStore`). Terminal's set holds only the black shared file, so its default comes
+// from the shared dark abstracts instead (#215). The picker offers the catalog only (owner,
+// 2026-10-22).
 
 import type { ProfileBannerChange } from "../../bridge/backend";
 import type { LookId } from "../../shared/theme/experiences";
-import { isCatalogImageId, seededCatalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
+import {
+  catalogSet,
+  isCatalogImageId,
+  seededCatalogImage,
+  type CatalogImageId,
+} from "../../shared/ui/art/catalogModel";
+import { fnv1a32 } from "../../shared/ui/art/seed";
+
+// Terminal's own catalog set holds one picture, the shared black file: a hash over it gives every
+// account the same black box (#215). Its default picks from the shared dark abstracts instead, so
+// a Terminal profile has a picture like every other look while a person who chose the black image
+// still gets it (an explicit key is never replaced).
+const TERMINAL_PROFILE_DEFAULTS: readonly CatalogImageId[] = catalogSet("shared")
+  .filter((image) => image.scheme === "dark")
+  .map((image) => image.id);
+
+function terminalProfileDefault(accountId: string): CatalogImageId {
+  return TERMINAL_PROFILE_DEFAULTS[fnv1a32(accountId) % TERMINAL_PROFILE_DEFAULTS.length];
+}
 
 /** The catalog image `accountId`'s banner `banner` shows in `look`. */
 export function profileBannerImage(
@@ -14,7 +34,10 @@ export function profileBannerImage(
   banner: string | null | undefined,
   look: LookId,
 ): CatalogImageId {
-  return isCatalogImageId(banner) ? banner : seededCatalogImage(accountId, look);
+  if (isCatalogImageId(banner)) return banner;
+  return look === "terminal-dark"
+    ? terminalProfileDefault(accountId)
+    : seededCatalogImage(accountId, look);
 }
 
 /**

@@ -60,7 +60,9 @@ pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use address_policy::{is_public_address, may_dial_unasked, without_private_addresses};
 pub use authenticated_peer::AuthenticatedTransportPeer;
-pub use blob_protocol::BlobProtocol;
+#[cfg(any(test, feature = "test-support"))]
+pub use blob_protocol::BlobStreamLimits;
+pub use blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_STREAMS};
 pub use blobs::providers::{
     MAX_PROVIDER_CANDIDATES, ProviderCandidate, ProviderCandidateKey, ProviderHealth,
     ProviderHealthSnapshot, ProviderSelectionError,

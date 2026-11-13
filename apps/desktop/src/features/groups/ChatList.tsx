@@ -125,22 +125,28 @@ export function ChatList({ accountId, contacts, active = null }: {
       : group || mobile ? row.preview : presence?.label ?? null;
     const avatar = info ? <GroupAvatar info={info} name={row.name} local={local} nameOf={memberName} size={mobile ? "xl" : "lg"} />
       : <HubAvatar seed={id} name={row.name} size={mobile ? "xl" : "lg"} standalone={false} presence={presence?.dot ?? null} />;
-    const marks = <>
+    const flags = <>
       {pinned && <Pin size={12} aria-label={copy.pin} />}
       {mute && <BellOff size={12} aria-label={copy.muted} />}
-      {unread > 0 ? <HubBadge kind="count" tone={mute ? "neutral" : "accent"} emphasis="solid"
-        value={unread > 99 ? "99+" : `${count.format(unread)}${row.partial ? "+" : ""}`} />
-        : row.partial && <HubBadge kind="dot" tone="neutral" />}
     </>;
+    const hasFlags = pinned || mute, hasMeta = hasFlags || row.updatedAt !== null;
+    const badge = unread > 0 ? <HubBadge kind="count" tone={mute ? "neutral" : "accent"} emphasis="solid"
+      value={unread > 99 ? "99+" : `${count.format(unread)}${row.partial ? "+" : ""}`} />
+      : row.partial ? <HubBadge kind="dot" tone="neutral" /> : null;
     const stamp = row.updatedAt !== null && <time dateTime={new Date(row.updatedAt).toISOString()}>{time.format(row.updatedAt)}</time>;
     if (mobile) return <HubContextMenu label={row.name} items={entries} renderTarget={(target: HubContextMenuTargetProps) =>
       <Link {...target} to={chatRoute(row.key)} state={productLocationState(accountId)} className="group-chat-link mobile-list-row">
         {avatar}
         <span className="mobile-list-copy">
-          <span className="mobile-list-name" data-user-text="" dir="auto">{row.name}</span>
-          <span className="mobile-list-secondary" dir="auto">{second}</span>
+          <span className="mobile-list-name-line">
+            <span className="mobile-list-name" data-user-text="" dir="auto">{row.name}</span>
+            {hasMeta && <span className="group-row-meta">{flags}{stamp}</span>}
+          </span>
+          {(second || badge) && <span className="mobile-list-status-line">
+            <span className="mobile-list-secondary" dir="auto">{second}</span>
+            {badge && <span className="group-row-badge">{badge}</span>}
+          </span>}
         </span>
-        <span className="group-row-meta mobile-list-tail">{stamp}{marks}</span>
       </Link>} />;
     return <>
       <HubContextMenu label={row.name} items={entries} renderTarget={target => <Link {...target} to={chatRoute(row.key)}
@@ -152,13 +158,13 @@ export function ChatList({ accountId, contacts, active = null }: {
           <span className="chat-row-line">
             <span data-scope="messages-nav" data-part="name" data-user-text="" dir="auto"
               className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">{row.name}</span>
+            {hasFlags && <span className="chat-row-marks">{flags}</span>}
             <span className="chat-row-time" data-type="meta">{stamp}</span>
           </span>
-          {" "}
           <span className="chat-row-line">
             <span data-scope="messages-nav" data-part="status" data-type="caption" dir="auto"
               className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-status">{second}</span>
-            <span className="chat-row-marks">{marks}</span>
+            <span className="chat-row-badge">{badge}</span>
           </span>
         </span>
       </Link>} />

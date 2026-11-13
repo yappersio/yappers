@@ -12,7 +12,7 @@ async fn receiver_restart_retains_history_and_receipt_work_then_settles_without_
     befriend(&alice, &bob).await;
     let account = alice.node.identity().account_id();
     let peer = bob.node.identity().account_id();
-    let packet = alice.enqueue(peer, b"receipt after restart");
+    let packet = alice.enqueue(peer, "receipt after restart");
     assert_eq!(
         alice
             .flush(peer, &bob.node.endpoint().addr())

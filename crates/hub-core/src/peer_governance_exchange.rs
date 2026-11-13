@@ -336,6 +336,8 @@ fn validate_targets(targets: &[GovernanceOpId]) -> Result<(), PeerGovernanceExch
     Ok(())
 }
 
+/// A carrier checks structure only: an operation this build does not know passes through for
+/// the governance reducer to judge.
 fn validate_envelopes(
     peer_account: AccountId,
     envelopes: &[GovernanceEnvelope],
@@ -346,7 +348,9 @@ fn validate_envelopes(
             .any(|pair| pair[0].unsigned.governance_op_id >= pair[1].unsigned.governance_op_id)
         || envelopes.iter().any(|envelope| {
             envelope.unsigned.id_body.account_id != peer_account
-                || envelope.validate_integrity().is_err()
+                || envelope
+                    .validate_integrity()
+                    .is_err_and(|error| error.unknown_part().is_none())
         })
     {
         return Err(PeerGovernanceExchangeShapeError::InvalidEnvelopes);

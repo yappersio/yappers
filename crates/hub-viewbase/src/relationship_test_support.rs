@@ -57,6 +57,21 @@ fn provenance(
         freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
     }
 }
+/// A request node numbered by `number`, for fixtures with more requests than markers.
+pub(crate) fn numbered_request(author: AccountId, peer: AccountId, number: u16) -> TestEvent {
+    let TestEvent::Request(mut request) = requested(author, peer, 1) else {
+        unreachable!("requested builds a request node")
+    };
+    let mut id = [7_u8; 32];
+    id[..2].copy_from_slice(&number.to_be_bytes());
+    let mut request_id = [7_u8; 16];
+    request_id[..2].copy_from_slice(&number.to_be_bytes());
+    request.event_id = RelationshipEventId::from_bytes(id);
+    request.request_id = FriendRequestId::from_bytes(request_id);
+    request.provenance.event_id = request.event_id;
+    TestEvent::Request(request)
+}
+
 pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestEvent {
     requested_at(author, peer, marker, u64::from(marker))
 }
@@ -94,6 +109,21 @@ pub(crate) fn accepted(
     request: &TestEvent,
     marker: u8,
 ) -> TestEvent {
+    accepted_after(author, peer, request, &[], marker)
+}
+
+/// An acceptance of `request` that also names `seen` as causal parents.
+pub(crate) fn accepted_after(
+    author: AccountId,
+    peer: AccountId,
+    request: &TestEvent,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    let mut parents: Vec<_> = seen.iter().map(|event| event_id(event)).collect();
+    parents.push(event_id(request));
+    parents.sort_unstable();
+    parents.dedup();
     let selected = RelationshipContactAccepted {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -107,7 +137,7 @@ pub(crate) fn accepted(
         marker,
         RelationshipEventKind::CONTACT_ACCEPTED,
         encode_canonical_body(&selected).unwrap(),
-        vec![event_id(request)],
+        parents,
     )
 }
 
@@ -140,7 +170,25 @@ pub(crate) fn removed(
     acceptance: &TestEvent,
     marker: u8,
 ) -> TestEvent {
-    removal_of(author, peer, acceptance, request_id(acceptance), marker)
+    removed_after(author, peer, acceptance, &[], marker)
+}
+
+/// A removal of `acceptance` that also names `seen` as causal parents.
+pub(crate) fn removed_after(
+    author: AccountId,
+    peer: AccountId,
+    acceptance: &TestEvent,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    removal_with(
+        author,
+        peer,
+        acceptance,
+        request_id(acceptance),
+        seen,
+        marker,
+    )
 }
 
 /// A removal selecting `target` as the acceptance of `request`, whatever `target` is.
@@ -151,6 +199,21 @@ pub(crate) fn removal_of(
     request: FriendRequestId,
     marker: u8,
 ) -> TestEvent {
+    removal_with(author, peer, target, request, &[], marker)
+}
+
+fn removal_with(
+    author: AccountId,
+    peer: AccountId,
+    target: &TestEvent,
+    request: FriendRequestId,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    let mut parents: Vec<_> = seen.iter().map(|event| event_id(event)).collect();
+    parents.push(event_id(target));
+    parents.sort_unstable();
+    parents.dedup();
     let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -164,7 +227,7 @@ pub(crate) fn removal_of(
         marker,
         RelationshipEventKind::CONTACT_REMOVED,
         encode_canonical_body(&selected).unwrap(),
-        vec![event_id(target)],
+        parents,
     )
 }
 

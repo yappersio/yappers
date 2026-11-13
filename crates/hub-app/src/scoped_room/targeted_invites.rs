@@ -189,6 +189,7 @@ mod tests {
     fn invite(accepted: bool, cancelled: bool) -> ScopedSpaceInvite {
         ScopedSpaceInvite {
             issuer_account_id: AccountId::from_bytes([1; 32]),
+            issuer_device_id: hub_core::ids::DeviceId::from_bytes([4; 32]),
             target_account_id: AccountId::from_bytes([2; 32]),
             issued_at_ms: 1_000,
             expires_at_ms: 2_000,

@@ -798,6 +798,37 @@ async fn a_cancelled_download_discards_its_partial_and_never_a_complete_blob() {
     source.shutdown().await.unwrap();
 }
 
+/// #213: the ranges of one download share the lease the first recorded rather than each writing
+/// it again; a lease that ended, or one for fewer bytes, is still recorded afresh.
+#[tokio::test]
+async fn a_fresh_download_lease_is_reused_and_an_ended_one_recorded_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let hash = CiphertextBlobHash::from_bytes([232; 32]);
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    store.begin_download(hash, 1024).await.unwrap();
+    let (bytes, until) = store.download_lease(hash).await.unwrap().unwrap();
+    assert_eq!(bytes, 1024);
+    assert!(store.pin_journal.lease_is_fresh(hash, 1024));
+    store.begin_download(hash, 512).await.unwrap();
+    assert_eq!(
+        store.download_lease(hash).await.unwrap(),
+        Some((1024, until)),
+        "a range of the same download writes nothing"
+    );
+    store.begin_download(hash, 4096).await.unwrap();
+    assert_eq!(store.download_lease(hash).await.unwrap().unwrap().0, 4096);
+
+    store.expire_download_for_test(hash).await.unwrap();
+    assert!(!store.pin_journal.lease_is_fresh(hash, 1));
+    assert_eq!(store.download_lease(hash).await.unwrap().unwrap().1, 0);
+    store.begin_download(hash, 4096).await.unwrap();
+    assert!(
+        store.download_lease(hash).await.unwrap().unwrap().1 > 0,
+        "an ended lease is recorded again"
+    );
+    store.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn download_intent_is_durable_and_protects_live_resumes() {
     let directory = tempfile::tempdir().unwrap();

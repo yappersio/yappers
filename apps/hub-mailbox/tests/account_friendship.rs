@@ -114,7 +114,7 @@ impl Client {
         self.publish().await;
         requested.request_id
     }
-    fn enqueue(&self, peer: AccountId, text: &[u8]) -> hub_store::OutboxDelivery {
+    fn enqueue(&self, peer: AccountId, text: &str) -> hub_store::OutboxDelivery {
         self.app
             .friend_packet_authoring()
             .enqueue(
@@ -123,8 +123,9 @@ impl Client {
                     .current_manifest_authority(self.node.identity().account_id())
                     .unwrap(),
                 peer,
-                ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-                text,
+                ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                    .unwrap(),
+                &hub_core::direct_message::DirectMessage::encode_text(text, None).unwrap(),
                 now(),
                 &mut OsEntropy,
             )

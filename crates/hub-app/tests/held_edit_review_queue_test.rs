@@ -82,6 +82,7 @@ fn review_recent_edit(original_age_days: u64) {
             channel,
             original.operation_id,
             "Current edit containing reviewword",
+            &[],
             now - 500,
         )
         .unwrap();
