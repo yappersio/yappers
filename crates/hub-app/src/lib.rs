@@ -75,6 +75,7 @@ mod deadhand;
 mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
+mod departed_rooms;
 mod device_catalog;
 mod device_connection_observations;
 mod device_management;
