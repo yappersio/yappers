@@ -31,8 +31,8 @@ pub(super) enum Precedence {
 }
 
 /// The precedence `node`'s named authority proves (ADR 0055 design section
-/// 3.1.5, check 2): the owner naming the genesis it founded or an effective
-/// transfer to it, an Admin naming an effective appointment of the
+/// 3.1.5, check 2): the owner naming the genesis it founded or its own
+/// effective ownership acceptance (ADR 0063), an Admin naming an effective appointment of the
 /// incarnation it names, a role holder naming an assignment, else a member.
 /// It reads the named records' current verdicts, so a component ranks again
 /// when one of them changes (see [`Cuts::refresh`]).
@@ -79,17 +79,37 @@ fn rankable(graph: &Graph, node: NodeId) -> bool {
 }
 
 /// Whom an ownership record makes the owner, and under which membership
-/// incarnation (plan slice S38): the genesis its founder, under the genesis
-/// itself; a transfer its new owner, under the incarnation it names. `None`
-/// for any other record.
+/// incarnation: the genesis its founder, under the genesis itself; an
+/// ownership acceptance (ADR 0063) its author, the heir of the offer it
+/// names, under the incarnation that offer names. `None` for any other
+/// record, an offer included: an offer makes nobody owner.
 pub(super) fn ownership_of(graph: &Graph, node: NodeId) -> Option<(AccountId, RoomOperationId)> {
     let record = &graph.nodes[node];
     match &record.action {
         Action::SpaceCreated(created) => Some((created.genesis.creator_account_id, record.id())),
-        Action::OwnershipOffered(transfer) => Some((
-            transfer.new_owner_account_id,
-            transfer.new_owner_membership_operation_id,
-        )),
+        Action::OwnershipAccepted(_) => {
+            let (_, offer) = accepted_offer(graph, node)?;
+            (offer.new_owner_account_id == record.author())
+                .then_some((record.author(), offer.new_owner_membership_operation_id))
+        }
+        _ => None,
+    }
+}
+
+/// The offer the ownership acceptance `node` names, present, and its body.
+pub(super) fn accepted_offer(
+    graph: &Graph,
+    node: NodeId,
+) -> Option<(
+    NodeId,
+    &hub_core::room_scoped_control::RoomOwnershipOfferedAction,
+)> {
+    let Action::OwnershipAccepted(acceptance) = &graph.nodes[node].action else {
+        return None;
+    };
+    let offer = graph.get(acceptance.offer_operation_id)?;
+    match &graph.nodes[offer].action {
+        Action::OwnershipOffered(offered) => Some((offer, offered)),
         _ => None,
     }
 }
@@ -149,7 +169,10 @@ fn taken_keys(graph: &Graph, taker: NodeId) -> Vec<SourceKey> {
         Action::AdminRemoved(removal) => vec![SourceKey::Names(removal.appointment_operation_id)],
         Action::RoleDeleted(deletion) => vec![SourceKey::RoleOf(deletion.role_id)],
         Action::RoleUpdated(update) => vec![SourceKey::RoleOf(update.role_id)],
-        Action::OwnershipOffered(_) => vec![SourceKey::Author(graph.nodes[taker].author())],
+        Action::OwnershipAccepted(_) => accepted_offer(graph, taker)
+            .map(|(offer, _)| SourceKey::Author(graph.nodes[offer].author()))
+            .into_iter()
+            .collect(),
         Action::RevocationCutoff(cutoff) => vec![SourceKey::Author(cutoff.subject_account_id)],
         _ => Vec::new(),
     }
@@ -276,7 +299,7 @@ impl Cuts {
 
     /// Follows one record's verdict change: a loss that became rankable or
     /// stopped being so, or a record a loss's named authority proves its
-    /// precedence through -- the genesis, a transfer, an Admin appointment
+    /// precedence through -- the genesis, an ownership acceptance, an Admin appointment
     /// -- whose effect decides that precedence. Returns every loss whose
     /// component or suppression changed.
     pub(super) fn refresh(&mut self, graph: &Graph, node: NodeId) -> BTreeSet<NodeId> {
@@ -294,7 +317,7 @@ impl Cuts {
         }
         let proves = matches!(
             graph.nodes[node].action,
-            Action::SpaceCreated(_) | Action::OwnershipOffered(_) | Action::AdminAppointed(_)
+            Action::SpaceCreated(_) | Action::OwnershipAccepted(_) | Action::AdminAppointed(_)
         );
         if proves {
             let naming = graph
@@ -580,14 +603,20 @@ fn cuts(graph: &Graph, cutter: NodeId, cut: NodeId) -> bool {
 
 /// Whether the loss `taker` takes a source the record `cut` names: its
 /// author's incarnation, an assignment, appointment or role version, its
-/// author's device, its author's ownership -- but from another transfer of
-/// that ownership, which the conflict order decides instead (plan slice
-/// S38) -- or, only `through_record`, as a channel's record of it, an access
-/// grant. A denial of a transfer's new owner is no cut of the transfer: only
-/// one in the transfer's own causal past counts against it (ADR 0055 owner
-/// decision 91).
+/// author's device, its author's ownership -- but never another offer or
+/// acceptance of that ownership, which the handover rules decide instead
+/// (ADR 0063) -- or, only `through_record`, as a channel's record of it, an
+/// access grant. No loss cuts an ownership acceptance: a kick of the heir
+/// the acceptance had not seen meets the new owner instead (ADR 0055 owner
+/// decision 91), and only one in the acceptance's own frontier counts
+/// against it. Without this, a forged-old kick of the heir "by the old
+/// owner" and the acceptance would cut each other and the kick's owner rank
+/// would suppress the handover.
 fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool) -> bool {
     let record = &graph.nodes[cut];
+    if matches!(record.action, Action::OwnershipAccepted(_)) {
+        return false;
+    }
     let body = record.body();
     let authority = record.header.authority.as_slice();
     // Whether `cut` stands on `account`'s incarnation `membership`: it names
@@ -652,14 +681,19 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
         Action::ChannelAccessRevoked(revocation) => {
             through_record && authority.contains(&revocation.grant_operation_id)
         }
-        Action::OwnershipOffered(_) => {
-            let transfer = &graph.nodes[taker];
-            let from = transfer.header.authority.as_slice().first();
-            let sibling = matches!(record.action, Action::OwnershipOffered(_));
-            transfer.author() == body.author_account_id
+        // An acceptance takes its offer's author's ownership of the link the
+        // offer hands on, from every record of that author naming the link
+        // first, other title records of it aside.
+        Action::OwnershipAccepted(_) => {
+            let Some((offer, _)) = accepted_offer(graph, taker) else {
+                return false;
+            };
+            let offer = &graph.nodes[offer];
+            let from = offer.header.authority.as_slice().first();
+            offer.author() == body.author_account_id
                 && from.is_some()
                 && authority.first() == from
-                && !sibling
+                && !matches!(record.action, Action::OwnershipOffered(_))
         }
         Action::RevocationCutoff(cutoff) => {
             cutoff.subject_account_id == body.author_account_id

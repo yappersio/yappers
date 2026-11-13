@@ -97,8 +97,8 @@
 //! [`ScopedRoomError::RoleNotAssigned`], [`ScopedRoomError::AlreadyAdmin`]
 //! and [`ScopedRoomError::NotAdmin`]. A transfer is refused, with the
 //! reducer's own reason, to anyone but the owner
-//! (`OwnershipTransferNotOwner`) and to the owner itself
-//! (`InvalidOwnershipTransferContext`), and as
+//! (`OwnershipOfferNotOwner`) and to the owner itself
+//! (`InvalidOwnershipOfferContext`), and as
 //! [`ScopedRoomError::NotSpaceMember`] naming a new owner that is no current
 //! member. Each authored operation is then judged
 //! by the room's governance, which already holds the ones its batch authored
@@ -814,11 +814,11 @@ impl ScopedRoomUseCases {
         require_owner(
             &state,
             author_account_id,
-            ScopedRejectReason::OwnershipTransferNotOwner,
+            ScopedRejectReason::OwnershipOfferNotOwner,
         )?;
         if new_owner_account_id == author_account_id {
             return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::InvalidOwnershipTransferContext,
+                ScopedRejectReason::InvalidOwnershipOfferContext,
             ));
         }
         let membership = current_membership(&state, room_id, new_owner_account_id)?;
@@ -1279,7 +1279,7 @@ fn require_grantable(
 /// ownership ends with (ADR 0055 plan slice S38) -- with the reducer's own
 /// `denied` reason: only the owner appoints or removes an Admin
 /// (`AdminPermissionDenied`) or transfers the Space
-/// (`OwnershipTransferNotOwner`).
+/// (`OwnershipOfferNotOwner`).
 fn require_owner(
     state: &GovernanceState,
     author_account_id: AccountId,

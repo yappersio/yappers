@@ -68,16 +68,16 @@ use hub_core::{
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomObservedUnbanAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
-        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        RoomObservedUnbanAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
+        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
+        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
@@ -820,11 +820,13 @@ impl HistoryBuilder<'_> {
         }
     }
 
-    /// ADR 0055 plan slice S38: hands the Space to one of the other accounts
-    /// under its current membership, naming the membership -- three times in
-    /// four from one of the current owner's devices, else from a governing
-    /// one, whose transfer only the owner's admits -- then half the time
-    /// records it at once (see [`HistoryBuilder::record_at_once`]).
+    /// ADR 0063: offers the Space to one of the other accounts under its
+    /// current membership, naming the membership -- three times in four from
+    /// one of the current owner's devices, else from a governing one, whose
+    /// offer only the owner's admits. Three times in four one of the heir's
+    /// devices then accepts, and the old owner records the acceptance at
+    /// once half the time (see [`HistoryBuilder::record_at_once`]); else
+    /// the heir declines or the owner withdraws.
     fn transfer_ownership(&mut self) {
         let owner = self.state.owner_account_id().unwrap_or(OWNER);
         let targets: Vec<(AccountId, RoomOperationId)> = [OWNER, MEMBER, THIRD]
@@ -837,9 +839,9 @@ impl HistoryBuilder<'_> {
             return;
         }
         let (target, membership) = targets[self.rng.below(targets.len())];
+        let owner_devices = self.devices_of(owner);
         let author = if self.rng.below(4) != 0 {
-            let devices = self.devices_of(owner);
-            devices[self.rng.below(devices.len())]
+            owner_devices[self.rng.below(owner_devices.len())]
         } else {
             self.governor()
         };
@@ -853,8 +855,34 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::ownership_offered(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(membership);
-        let (transfer_id, _) = self.sign(author, draft);
-        self.record_at_once(author, transfer_id);
+        let (offer_id, _) = self.sign(author, draft);
+        self.settle();
+        let heir_devices = self.devices_of(target);
+        let heir = heir_devices[self.rng.below(heir_devices.len())];
+        if self.rng.below(4) != 0 {
+            let action = RoomOwnershipAcceptedAction {
+                version: WireVersion::new(),
+                offer_operation_id: offer_id,
+                account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::ownership_accepted(&action).unwrap();
+            let mut draft = self.space_draft(&control);
+            draft.parents.push(offer_id);
+            let (acceptance_id, _) = self.sign(heir, draft);
+            self.record_at_once(author, acceptance_id);
+        } else {
+            let closer = if self.rng.below(2) == 0 { heir } else { author };
+            let action = RoomOwnershipOfferClosedAction {
+                version: WireVersion::new(),
+                offer_operation_id: offer_id,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::ownership_offer_closed(&action).unwrap();
+            let mut draft = self.space_draft(&control);
+            draft.parents.push(offer_id);
+            self.sign(closer, draft);
+        }
     }
 
     fn invite(&mut self) {

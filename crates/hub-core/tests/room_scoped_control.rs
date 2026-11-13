@@ -3396,6 +3396,8 @@ fn ownership_records_live_in_the_space_scope_and_bind_their_offer() {
     };
     validate_revocation_cutoff_context(&acceptance, &record_of(2)).unwrap();
     validate_revocation_cutoff_context(&acceptance, &record_of(8)).unwrap();
+    // An offer takes nothing.
+    assert!(validate_revocation_cutoff_context(&offer, &record_of(2)).is_err());
 }
 
 /// A title record's signed body covers its room, kind, author and place on

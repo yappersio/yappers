@@ -376,12 +376,6 @@ pub fn validate_revocation_cutoff_context(
             (true, in_record_channel)
         }
         DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
-        // ADR 0063 slice 2: the offer still takes until slice 3 moves the
-        // loss to the acceptance.
-        DecodedRoomScopedControlAction::OwnershipOffered(_) => (
-            revocation_body.author_account_id == cutoff.subject_account_id,
-            in_space,
-        ),
         _ => return Err(RoomScopedDenialContextError::WrongAction),
     };
     if !scope_bound

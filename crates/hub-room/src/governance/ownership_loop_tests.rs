@@ -1,14 +1,15 @@
-//! Ownership-finality design, test T16: the join and ownership loop. Run on
-//! integrate 85381d3f2 before the handover rules change: every arrival
-//! order settles on one outcome, and the deferral cap is never hit. Kept as
-//! a regression test while the rules change.
+//! Ownership-finality design, test T16: the join and ownership loop. On
+//! integrate 85381d3f2, before ADR 0063, every arrival order already settled
+//! on one outcome (owner by timestamp). Under ADR 0063 the two acceptances
+//! dispute the genesis link: every arrival order ends with no owner, one
+//! outcome, and the deferral cap is never hit.
 use super::*;
 
-/// The owner invites THIRD, who joins; the owner's second device hands the
-/// Space to THIRD (T') from a chain that never saw MEMBER's invite, dated
-/// early; the owner then invites MEMBER (members hold no `invite`, so only
+/// The owner invites THIRD, who joins; the owner's second device offers the
+/// Space to THIRD, who accepts (T'), from a chain that never saw MEMBER's
+/// invite; the owner then invites MEMBER (members hold no `invite`, so only
 /// the owner's ownership lets it invite), MEMBER joins, and the owner's
-/// first device hands the Space to MEMBER (T1), dated later, never having
+/// first device hands the Space to MEMBER, who accepts (T1), never having
 /// seen T'. Returns the story and (T', MEMBER's invite, MEMBER's join, T1).
 fn t16(cast: &[Author], forged_last: bool) -> (Story<'_>, [RoomOperationId; 4]) {
     let bits = member_bits().difference(RoomPermissions::INVITE);
@@ -20,11 +21,11 @@ fn t16(cast: &[Author], forged_last: bool) -> (Story<'_>, [RoomOperationId; 4]) 
     if forged_last {
         story.builder.step += 400;
     }
-    let forged = story.transfer(1, THIRD, third, vec![third]);
+    let forged = story.hand_over(1, 4, THIRD, third, vec![third]);
     story.builder.step = early + 2;
     let invite_member = story.invite(0, MEMBER, vec![third]);
     let member = story.accept(2, invite_member, vec![invite_member]);
-    let handover = story.transfer(0, MEMBER, member, vec![member]);
+    let handover = story.hand_over(0, 2, MEMBER, member, vec![member]);
     (story, [forged, invite_member, member, handover])
 }
 
@@ -90,4 +91,8 @@ fn probe(forged_last: bool) {
             labels
         );
     }
+    assert_eq!(seen.len(), 1, "T16 settles on one outcome in every order");
+    let (outcome, labels) = seen.iter().next().unwrap();
+    assert!(outcome.starts_with("owner=None"), "{outcome}");
+    assert!(labels.iter().all(|label| !label.contains("capped true")));
 }

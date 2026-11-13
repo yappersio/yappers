@@ -605,9 +605,6 @@ fn takes_statement_free(action: &DecodedRoomScopedControlAction) -> bool {
         | DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_)
         | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-        // ADR 0063 slice 2: the offer still takes until slice 3 moves the
-        // loss to the acceptance.
-        | DecodedRoomScopedControlAction::OwnershipOffered(_)
         | DecodedRoomScopedControlAction::OwnershipAccepted(_)
         | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
         | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)

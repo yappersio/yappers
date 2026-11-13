@@ -55,15 +55,15 @@ fn top_of(story: &Story<'_>, record: RoomOperationId) -> RoomDevicePastTop {
 }
 
 /// A removed owner device (device 1) signs, after its sibling fixed its
-/// past, an ownership transfer resting only on what it held before: it has
-/// no effect in any arrival order, and the Space stays the owner's.
+/// past, an ownership offer resting only on what it held before: it has no
+/// effect in any arrival order, and the Space stays the owner's.
 #[test]
-fn a_removed_owner_devices_transfer_after_the_fix_has_no_effect() {
+fn a_removed_owner_devices_offer_after_the_fix_has_no_effect() {
     let cast = sibling_cast();
     let mut story = Story::new(&cast, 71, member_bits());
     let (member, third) = join_both(&mut story);
     let fix = fix_past(&mut story, 0, 1, Vec::new(), vec![member, third]);
-    let transfer = story.transfer(1, MEMBER, member, vec![member, third]);
+    let transfer = story.offer(1, MEMBER, member, vec![member, third]);
     // C1: a later fix -- another sibling that held the transfer -- keeps nothing the first
     // fix did not.
     let top = top_of(&story, transfer);

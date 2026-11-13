@@ -2347,12 +2347,12 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
     let quiet = channel_for(&owner, &[&carol], room_id, "quiet", 1_200);
     let owner_rooms = owner.app.scoped_rooms();
     let owner_device = owner.device();
-    let not_owner = ScopedRejectReason::OwnershipTransferNotOwner;
+    let not_owner = ScopedRejectReason::OwnershipOfferNotOwner;
     import_space(&owner, &carol, room_id);
     let before = space_operation_count(&owner, room_id);
     assert!(is_rejected(
         owner_rooms.transfer_ownership(owner_device, room_id, owner_account, 2_000),
-        ScopedRejectReason::InvalidOwnershipTransferContext
+        ScopedRejectReason::InvalidOwnershipOfferContext
     ));
     assert!(is_not_member(
         owner_rooms.transfer_ownership(owner_device, room_id, stranger, 2_010),
