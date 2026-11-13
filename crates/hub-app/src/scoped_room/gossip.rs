@@ -179,19 +179,20 @@
 //!   come -- refused toward a congested device -- and it is asked again.
 //! - An operation announced to this device and still missing once
 //!   [`GOSSIP_ANNOUNCED_GRACE`] has passed goes to the room's repairs, its
-//!   announcer asked first ([`AnnouncedMissing`]): the tail of a burst shows
+//!   announcers asked first ([`AnnouncedMissing`]): the tail of a burst shows
 //!   no gap in any chain, so nothing else asks for it before the next digest
 //!   round. One whose announcer's sessions all ended goes at once: no graft
-//!   of it can be answered there any more.
+//!   of it can be answered there any more. Announcements are unsigned, so
+//!   one neighbour holds at most [`GOSSIP_ANNOUNCED_SHARE`] of what waits,
+//!   and the repairs open a request for one only when two neighbours
+//!   announced it.
 //!
 //! The session runtime rotates no session of a room whose device lags
 //! ([`ScopedGossipRoom::is_leaf`]): overload changes rates, never topology.
 
 use std::{
     cmp::Reverse,
-    collections::{
-        BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque, btree_map, hash_map,
-    },
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque, btree_map, hash_map},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -1695,12 +1696,18 @@ impl RecentGrafts {
     }
 }
 
+/// M6: the most operations one neighbour's announcements keep waiting in
+/// [`AnnouncedMissing`] at once, an eighth of what it holds: a neighbour
+/// announcing what nobody holds fills its own share, never the others'.
+const GOSSIP_ANNOUNCED_SHARE: usize = GOSSIP_RECENT_CAPACITY / 8;
+
 /// SYNC-ROBUST (PB-D): operations announced to this device that it did not
 /// hold, each with its topic and first announcer, waiting out
 /// [`GOSSIP_ANNOUNCED_GRACE`]; one still missing then goes to the room's
 /// repairs (see the module doc's "Congested peers and lagging devices"). At
 /// most [`GOSSIP_RECENT_CAPACITY`] of them, one per operation, the oldest
-/// leaving first.
+/// leaving first, and at most [`GOSSIP_ANNOUNCED_SHARE`] by one first
+/// announcer. A second neighbour announcing one is kept with it.
 #[derive(Default)]
 struct AnnouncedMissing {
     /// Soonest due first.
@@ -1710,12 +1717,19 @@ struct AnnouncedMissing {
         RoomScopeId,
         AccountId,
     )>,
-    operations: HashSet<RoomOperationId>,
+    /// Each waiting operation's first announcer.
+    operations: HashMap<RoomOperationId, AccountId>,
+    /// The second neighbour to announce a waiting operation, if any.
+    seconds: HashMap<RoomOperationId, AccountId>,
+    /// How many of `waiting` each neighbour announced first.
+    by_first: HashMap<AccountId, usize>,
 }
 
 impl AnnouncedMissing {
     /// Waits out the grace for `operation`, announced by `announcer` on
-    /// `topic` at `now`, unless it already waits.
+    /// `topic` at `now`, unless it already waits -- then `announcer` is kept
+    /// as its second announcer, if it has none -- or `announcer` holds its
+    /// share.
     fn note(
         &mut self,
         operation: RoomOperationId,
@@ -1723,15 +1737,36 @@ impl AnnouncedMissing {
         announcer: AccountId,
         now: tokio::time::Instant,
     ) {
-        if !self.operations.insert(operation) {
+        if let Some(first) = self.operations.get(&operation) {
+            if *first != announcer {
+                self.seconds.entry(operation).or_insert(announcer);
+            }
             return;
         }
+        let first = self.by_first.entry(announcer).or_default();
+        if *first >= GOSSIP_ANNOUNCED_SHARE {
+            return;
+        }
+        *first += 1;
+        self.operations.insert(operation, announcer);
         let due = now + GOSSIP_ANNOUNCED_GRACE;
         self.waiting.push_back((due, operation, topic, announcer));
         while self.waiting.len() > GOSSIP_RECENT_CAPACITY
-            && let Some((_, oldest, _, _)) = self.waiting.pop_front()
+            && let Some((_, oldest, _, first)) = self.waiting.pop_front()
         {
-            self.operations.remove(&oldest);
+            self.forget(oldest, first);
+        }
+    }
+
+    /// `operation`, first announced by `first`, stops waiting.
+    fn forget(&mut self, operation: RoomOperationId, first: AccountId) {
+        self.operations.remove(&operation);
+        self.seconds.remove(&operation);
+        if let hash_map::Entry::Occupied(mut count) = self.by_first.entry(first) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
         }
     }
 
@@ -1740,9 +1775,9 @@ impl AnnouncedMissing {
         self.waiting.front().map(|(due, ..)| *due)
     }
 
-    /// `announcer`'s sessions all ended: what it announced and this device
-    /// still waits for is due at `now`, since its grafts can no longer be
-    /// answered there.
+    /// `announcer`'s sessions all ended: what it announced first and this
+    /// device still waits for is due at `now`, since its grafts can no
+    /// longer be answered there.
     fn announcer_gone(&mut self, announcer: AccountId, now: tokio::time::Instant) {
         let (gone, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.waiting)
             .into_iter()
@@ -1754,15 +1789,24 @@ impl AnnouncedMissing {
             .collect();
     }
 
-    /// Every one due at `now`, which stops waiting.
-    fn due(&mut self, now: tokio::time::Instant) -> Vec<(RoomOperationId, RoomScopeId, AccountId)> {
+    /// Every one due at `now`, which stops waiting, with its announcers:
+    /// the first, then the second, if any.
+    fn due(
+        &mut self,
+        now: tokio::time::Instant,
+    ) -> Vec<(RoomOperationId, RoomScopeId, Vec<AccountId>)> {
         let mut due = Vec::new();
-        while let Some((at, operation, topic, announcer)) = self.waiting.front().copied()
+        while let Some((at, operation, topic, first)) = self.waiting.front().copied()
             && at <= now
         {
             self.waiting.pop_front();
-            self.operations.remove(&operation);
-            due.push((operation, topic, announcer));
+            let second = self.seconds.get(&operation).copied();
+            self.forget(operation, first);
+            due.push((
+                operation,
+                topic,
+                std::iter::once(first).chain(second).collect(),
+            ));
         }
         due
     }
@@ -2666,21 +2710,28 @@ impl GossipDriver {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let missing: Vec<(RoomOperationId, RoomScopeId, bool, AccountId)> = due
+        let missing: Vec<(RoomOperationId, RoomScopeId, bool, Vec<AccountId>)> = due
             .into_iter()
-            .filter(|(operation, topic, announcer)| {
+            .filter(|(operation, topic, announcers)| {
                 // An announcer whose sessions ended no longer names the
                 // topic's scopes; every remaining neighbour's do.
-                let scopes = if self.peers.contains_key(announcer) {
-                    self.readable_scopes(*announcer, *topic)
-                } else {
-                    self.topic_scopes(*topic)
+                let scopes = match announcers
+                    .iter()
+                    .find(|announcer| self.peers.contains_key(announcer))
+                {
+                    Some(announcer) => self.readable_scopes(*announcer, *topic),
+                    None => self.topic_scopes(*topic),
                 };
                 let unseen = self.shared.seen().peek(operation).is_none();
                 !scopes.is_empty() && unseen && !holds(app.store(), &scopes, *operation)
             })
-            .map(|(operation, topic, announcer)| {
-                (operation, topic, Some(topic) == self.space_topic, announcer)
+            .map(|(operation, topic, announcers)| {
+                (
+                    operation,
+                    topic,
+                    Some(topic) == self.space_topic,
+                    announcers,
+                )
             })
             .collect();
         app.scoped_room_runtime

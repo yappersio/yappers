@@ -185,6 +185,10 @@ const REPAIR_MAX_REPAIRS: usize = sync::SCOPED_SYNC_MAX_TRACKED_CHAINS;
 /// the rest, and one returning device's heads of a 500-member channel fit.
 const REPAIR_SESSION_OPENS: usize = REPAIR_MAX_REPAIRS / 4;
 
+/// M6: the most repairs the gossip backstop keeps open at once, a quarter of
+/// the room's.
+const REPAIR_ANNOUNCED_REPAIRS: usize = REPAIR_MAX_REPAIRS / 4;
+
 /// SR-A1: the most peers one repair keeps to ask, in the order it asks them.
 const REPAIR_MAX_CANDIDATES: usize = 4;
 
@@ -1508,17 +1512,21 @@ impl RepairState {
     }
 
     /// PB-D: the gossip backstop's want of `operation_id`, of `topic`,
-    /// announced by the sessions `advertisers`. It only adds them as
-    /// candidates to a repair already naming it; otherwise it opens a repair
-    /// asked once ([`Repair::announced`]), unless the operation's hold stands,
-    /// or the room's repairs are full, since opening one then would give up
-    /// another. It counts against no session's openings.
+    /// announced by `announcers`, whose sessions are `advertisers`. It only
+    /// adds them as candidates to a repair already naming it; otherwise it
+    /// opens a repair asked once ([`Repair::announced`]), unless the
+    /// operation's hold stands, or the room's repairs are full, since opening
+    /// one then would give up another. It counts against no session's
+    /// openings. M6: announcements are unsigned, so it opens one only when two
+    /// peers announced it, and at most [`REPAIR_ANNOUNCED_REPAIRS`] are open.
+    #[allow(clippy::too_many_arguments)]
     fn want_announced(
         &mut self,
         now: Instant,
         operation_id: RoomOperationId,
         topic: RoomScopeId,
         governance: bool,
+        announcers: &[AccountId],
         advertisers: &[SessionKey],
     ) {
         if let Some(key) = self.named.get(&operation_id).copied()
@@ -1530,7 +1538,17 @@ impl RepairState {
             return;
         }
         let key = RepairKey::Operation(operation_id);
-        if self.holds(&key, now, advertisers) || self.repairs.len() >= REPAIR_MAX_REPAIRS {
+        let distinct: BTreeSet<&AccountId> = announcers.iter().collect();
+        if distinct.len() < 2
+            || self.holds(&key, now, advertisers)
+            || self.repairs.len() >= REPAIR_MAX_REPAIRS
+            || self
+                .repairs
+                .values()
+                .filter(|repair| repair.announced)
+                .count()
+                >= REPAIR_ANNOUNCED_REPAIRS
+        {
             return;
         }
         let created = self.next_created;
@@ -2826,32 +2844,39 @@ impl Repairs {
         Ok(())
     }
 
-    /// PB-D: wants `announced`, operations of `room_id` a neighbour
+    /// PB-D: wants `announced`, operations of `room_id` neighbours
     /// announced to this device on a topic and that are still missing past
     /// the pull path's grace -- each with its topic, whether that is the
-    /// Space's governance topic, and its announcer -- by id, asking the
-    /// announcer's sessions first. The backstop for what live gossip
+    /// Space's governance topic, and its announcers -- by id, asking the
+    /// announcers' sessions first. The backstop for what live gossip
     /// announced and never delivered, whose chain may show no gap: the tail
     /// of a burst toward a congested device. It never makes delivery worse
     /// than without it ([`RepairState::want_announced`]).
     pub(super) fn want_announced(
         &self,
         room_id: RoomId,
-        announced: &[(RoomOperationId, RoomScopeId, bool, AccountId)],
+        announced: &[(RoomOperationId, RoomScopeId, bool, Vec<AccountId>)],
     ) {
         if announced.is_empty() {
             return;
         }
         let room = self.room(room_id);
         room.change(|state, now| {
-            for (operation_id, topic, governance, announcer) in announced {
+            for (operation_id, topic, governance, announcers) in announced {
                 let advertisers: Vec<SessionKey> = state
                     .sessions
                     .iter()
-                    .filter(|(_, session)| session.peer == *announcer)
+                    .filter(|(_, session)| announcers.contains(&session.peer))
                     .map(|(key, _)| *key)
                     .collect();
-                state.want_announced(now, *operation_id, *topic, *governance, &advertisers);
+                state.want_announced(
+                    now,
+                    *operation_id,
+                    *topic,
+                    *governance,
+                    announcers,
+                    &advertisers,
+                );
             }
             state.dispatch(now);
         });
@@ -3670,6 +3695,43 @@ mod not_held_tests {
         let chosen: BTreeSet<SessionKey> =
             (0..64).filter_map(|_| state.choose(repair, None)).collect();
         assert!(chosen.len() > 1, "always the same session: {chosen:?}");
+    }
+
+    /// M6: one neighbour announcing operations nobody holds opens no repair:
+    /// the backstop needs a second announcer. Two announcers open one, and
+    /// the backstop's repairs never take more than their quarter of the
+    /// room's.
+    #[tokio::test]
+    async fn one_announcer_alone_opens_no_backstop_repair() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let first = session(&mut state, 1, &first_queue);
+        let second = session(&mut state, 2, &second_queue);
+        let liar = AccountId::from_bytes([1; 32]);
+        let honest = AccountId::from_bytes([2; 32]);
+        let topic = RoomScopeId::from_bytes([5; 32]);
+        let now = Instant::now();
+        let operation = |index: u32| {
+            let mut bytes = [0xab; 32];
+            bytes[..4].copy_from_slice(&index.to_be_bytes());
+            RoomOperationId::from_bytes(bytes)
+        };
+        for index in 0..u32::try_from(REPAIR_MAX_REPAIRS).unwrap() {
+            state.want_announced(now, operation(index), topic, false, &[liar], &[first]);
+        }
+        assert!(state.repairs.is_empty(), "one announcer opens nothing");
+        for index in 0..u32::try_from(REPAIR_MAX_REPAIRS).unwrap() {
+            state.want_announced(
+                now,
+                operation(index),
+                topic,
+                false,
+                &[liar, honest],
+                &[first, second],
+            );
+        }
+        assert_eq!(state.repairs.len(), REPAIR_ANNOUNCED_REPAIRS);
     }
 
     /// M1: a floor answer counts only from the session the range's flight is
