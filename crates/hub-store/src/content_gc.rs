@@ -143,9 +143,9 @@ impl<'store> ContentGcRepository<'store> {
                 {
                     return Ok(false);
                 }
-                // D5: a clock behind a last use the record stamped, once ahead, takes that use
-                // as now: the record waits for its own time, the page goes on.
-                let now_ms = use_time(&record, now_ms);
+                // F10: expiry is judged by the caller's real clock. The stamp this write
+                // records may not go behind a last use a clock that once ran ahead wrote.
+                let stamp_ms = use_time(&record, now_ms);
                 let mut retain_floor_ms = record.retained_until_ms;
                 let before = record.references.len();
                 record.references.retain(|reference| {
@@ -168,15 +168,15 @@ impl<'store> ContentGcRepository<'store> {
                         remove_physical_content_owner(
                             &write,
                             &record,
-                            now_ms,
+                            stamp_ms,
                             self.store.content_lease_now_ms(),
                             pruned,
                         )?;
                     }
                     record.revision = next_revision(record.revision)?;
-                    record.last_used_at_ms = now_ms;
+                    record.last_used_at_ms = stamp_ms;
                     if should_arm {
-                        arm_eligibility_with_floor(&mut record, now_ms, retain_floor_ms)?;
+                        arm_eligibility_with_floor(&mut record, stamp_ms, retain_floor_ms)?;
                     }
                     write_pin(&write, &record)?;
                     return Ok(true);
@@ -268,7 +268,6 @@ impl<'store> ContentGcRepository<'store> {
             if record.ciphertext_bytes != claim.exact_bytes {
                 return Err(ContentPinStoreError::BindingConflict);
             }
-            let now_ms = use_time(&record, now_ms);
             if !record.references.is_empty()
                 || has_live_reference(&record, now_ms)
                 || record
