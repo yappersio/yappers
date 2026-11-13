@@ -1041,15 +1041,14 @@ async fn an_eager_neighbour_that_only_announces_is_grafted_at_once() {
 /// announcement's grace has passed, and arrives within the grace and one
 /// repair round, never at the next digest round. The member announces a
 /// message the owner lacks and leaves the owner's graft unanswered; the
-/// owner then asks for it by `WantOps`, and holds it once answered. M6:
-/// announcements are unsigned, so the backstop asks only for what two
-/// neighbours announced; a second member announces it too.
+/// owner then asks for it by `WantOps`, and holds it once answered. R2: the
+/// member is the only neighbour reading the topic, so its one announcement
+/// is enough.
 #[tokio::test(start_paused = true)]
 async fn an_announced_operation_no_graft_brings_is_repaired_after_the_grace() {
     let owner = TestAccount::create("pb-d-unanswered-owner").await;
     let member = TestAccount::create("pb-d-unanswered-member").await;
-    let witness = TestAccount::create("pb-d-unanswered-witness").await;
-    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &witness], 1_000);
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
     open_member_lane(&owner, &member, room_id, channel_id, 2_500);
     let (message, objects) = authored(&member, room_id, channel_id, "never pushed", 2_600);
     let message_id = message.unsigned.operation_id;
@@ -1057,21 +1056,15 @@ async fn an_announced_operation_no_graft_brings_is_repaired_after_the_grace() {
 
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (150, 151)).await;
-    let mut second = ManualPeer::connect(&network, &witness, &owner, room_id, (152, 153)).await;
     let topic = channel_topic(room_id, channel_id);
     let started = tokio::time::Instant::now();
     peer.write(ihave(topic, message_id)).await;
-    second.write(ihave(topic, message_id)).await;
     let bound = GOSSIP_ANNOUNCED_GRACE + Duration::from_secs(1);
-    // Either announcer may be asked; the asked one answers.
-    let first_asked = tokio::select! {
-        Some(()) = peer.next_frame(bound, |kind| wants(kind, message_id).then_some(())) => true,
-        Some(()) = second.next_frame(bound, |kind| wants(kind, message_id).then_some(())) => false,
-        else => panic!("the owner never asked for the announced message within {bound:?}"),
-    };
-    let asked = if first_asked { &mut peer } else { &mut second };
-    asked.write(ops_push(vec![message], objects)).await;
-    let sessions = [&asked.owner_session];
+    peer.next_frame(bound, |kind| wants(kind, message_id).then_some(()))
+        .await
+        .expect("the owner never asked for the announced message within {bound:?}");
+    peer.write(ops_push(vec![message], objects)).await;
+    let sessions = [&peer.owner_session];
     assert!(
         arrives(
             &owner,
@@ -1090,7 +1083,6 @@ async fn an_announced_operation_no_graft_brings_is_repaired_after_the_grace() {
     );
 
     peer.stop().await;
-    second.stop().await;
 }
 
 /// ADR 0055 plan slice M11c: a graft for an operation the fan-out core no

@@ -84,14 +84,14 @@
 //! ## Bounds
 //!
 //! A room keeps at most [`REPAIR_MAX_REPAIRS`] repairs, the oldest leaving
-//! first, and one session opens at most [`REPAIR_SESSION_OPENS`] of them; each
-//! repair keeps at most [`REPAIR_MAX_CANDIDATES`] peers to ask. The ranges one
-//! session's peer opened have at most [`REPAIR_OPENER_OPERATIONS`] in flight,
+//! first, and one opener account opens at most [`REPAIR_OPENER_OPENS`] of them;
+//! each repair keeps at most [`REPAIR_MAX_CANDIDATES`] peers to ask. The ranges
+//! one account opened have at most [`REPAIR_OPENER_OPERATIONS`] in flight,
 //! whichever session they are asked of, and a range only its opener's peer
-//! showed is asked of that peer's sessions alone, and given up past its
-//! attempts there (M5): a peer pushing far-ahead positions of chains nobody
-//! else holds costs its own requests, never the honest sessions' attempts and
-//! timeouts. A repair that
+//! showed is asked of that peer's sessions alone and given up past its
+//! attempts there, or dropped once that account has no session left (M5): a
+//! peer pushing far-ahead positions of chains nobody else holds costs its own
+//! requests, never the honest sessions' attempts and timeouts. A repair that
 //! fails more than [`REPAIR_MAX_ATTEMPTS`] times is given up, remembering the
 //! peers that failed it ([`RepairState::holds`]). A peer outside them showing
 //! the gap, by a push or a heads round, opens it again at once, and so does
@@ -180,10 +180,10 @@ const REPAIR_SESSION_OPERATION_IDS: usize = ROOM_SCOPED_SESSION_WANT_OPERATIONS;
 /// (`super::sync::SCOPED_SYNC_MAX_TRACKED_CHAINS`).
 const REPAIR_MAX_REPAIRS: usize = sync::SCOPED_SYNC_MAX_TRACKED_CHAINS;
 
-/// SR-A1: the most repairs one session's peer may have opened and open
-/// still: a quarter of the room's, so it takes four sessions to crowd out
+/// SR-A1: the most repairs one opener account may have opened and open
+/// still: a quarter of the room's, so it takes four accounts to crowd out
 /// the rest, and one returning device's heads of a 500-member channel fit.
-const REPAIR_SESSION_OPENS: usize = REPAIR_MAX_REPAIRS / 4;
+const REPAIR_OPENER_OPENS: usize = REPAIR_MAX_REPAIRS / 4;
 
 /// M6: the most repairs the gossip backstop keeps open at once, a quarter of
 /// the room's.
@@ -297,16 +297,35 @@ fn reorder_grace(srtt: Option<Duration>) -> Duration {
     (srtt.unwrap_or_default() / 2).clamp(REPAIR_REORDER_MIN, REPAIR_REORDER_MAX)
 }
 
-/// M5: whether one of `advertisers` is a session of a peer other than the
-/// one whose session `opener` is.
+/// R8: the sessions to ask for what `announcers` announced, the first
+/// announcer's sessions before the second's.
+fn announcer_sessions(
+    sessions: &BTreeMap<SessionKey, RepairPeer>,
+    announcers: &[AccountId],
+) -> Vec<SessionKey> {
+    let mut seen = BTreeSet::new();
+    let mut advertisers = Vec::new();
+    for announcer in announcers {
+        if !seen.insert(*announcer) {
+            continue;
+        }
+        advertisers.extend(
+            sessions
+                .iter()
+                .filter(|(_, session)| session.peer == *announcer)
+                .map(|(key, _)| *key),
+        );
+    }
+    advertisers
+}
+
+/// M5: whether one of `advertisers` is a session of a peer other than
+/// `opener`, the account whose session opened the repair.
 fn shows_others(
     sessions: &BTreeMap<SessionKey, RepairPeer>,
-    opener: Option<SessionKey>,
+    opener: Option<AccountId>,
     advertisers: &[SessionKey],
 ) -> bool {
-    let opener = opener
-        .and_then(|opener| sessions.get(&opener))
-        .map(|session| session.peer);
     advertisers.iter().any(|advertiser| {
         sessions
             .get(advertiser)
@@ -514,9 +533,9 @@ struct Repair {
     governance: bool,
     /// When it opened, in the room's order.
     created: u64,
-    /// The session whose peer opened it, counted against
-    /// [`REPAIR_SESSION_OPENS`] while it stays open.
-    opener: Option<SessionKey>,
+    /// The account whose peer opened it, counted against
+    /// [`REPAIR_OPENER_OPENS`] while it stays open.
+    opener: Option<AccountId>,
     /// The peers to ask, in turn.
     candidates: VecDeque<Candidate>,
     /// Its requests that made no progress.
@@ -619,9 +638,9 @@ struct Flight {
     /// Whether it is an operation repair's, counted against
     /// [`REPAIR_SESSION_OPERATION_IDS`].
     by_id: bool,
-    /// For a range, the session whose peer opened it, whose
-    /// [`RepairPeer::opened_operations`] `operations` count against.
-    opener: Option<SessionKey>,
+    /// For a range, the account whose peer opened it, whose
+    /// [`OpenerUsage::operations`] `operations` count against.
+    opener: Option<AccountId>,
     /// Something it asked for landed.
     progressed: bool,
 }
@@ -638,6 +657,18 @@ struct Outstanding {
     repeated: bool,
 }
 
+/// One account's open repairs and range-repair operations in flight, on any
+/// of its sessions (M5): the budget follows the account, so closing one
+/// session does not lift it.
+#[derive(Default)]
+struct OpenerUsage {
+    /// The open repairs its peer opened.
+    opened: usize,
+    /// The range-repair operations in flight, on any session, of the ranges
+    /// its peer opened.
+    operations: u64,
+}
+
 /// One session of the room, as its repairs know it.
 struct RepairPeer {
     peer: AccountId,
@@ -649,11 +680,6 @@ struct RepairPeer {
     operations: u64,
     /// The operation-repair ids in flight on it.
     ids: usize,
-    /// The open repairs its peer opened.
-    opened: usize,
-    /// M5: the range-repair operations in flight, on any session, of the
-    /// ranges its peer opened.
-    opened_operations: u64,
     /// Its smoothed round trip, once sampled, and its variation.
     srtt: Option<Duration>,
     rttvar: Duration,
@@ -901,6 +927,11 @@ struct RepairState {
     /// builds alone.
     room_id: Option<RoomId>,
     sessions: BTreeMap<SessionKey, RepairPeer>,
+    /// The open-repair and range-operation budgets of each opener account
+    /// (M5), kept while it has either.
+    openers: BTreeMap<AccountId, OpenerUsage>,
+    /// The announced repairs now open, so the backstop's cap costs no scan.
+    announced_repairs: usize,
     next_session: SessionKey,
     repairs: BTreeMap<RepairKey, Repair>,
     /// Every repair by when it opened, the oldest first.
@@ -1076,14 +1107,14 @@ impl RepairState {
         }
     }
 
-    /// M5: the peer whose session opened `repair`, a range, when no other
-    /// peer showed it. Such a range is asked of that peer's sessions alone
+    /// M5: the account whose session opened `repair`, a range, when no other
+    /// peer showed it. Such a range is asked of that account's sessions alone
     /// ([`Self::choose`]).
     fn sole_advertiser(&self, repair: &Repair) -> Option<AccountId> {
         if !matches!(repair.target, RepairTarget::Lane { .. }) || repair.others {
             return None;
         }
-        Some(self.sessions.get(&repair.opener?)?.peer)
+        repair.opener
     }
 
     /// The sessions whose peer is `origin`.
@@ -1095,6 +1126,15 @@ impl RepairState {
             .collect()
     }
 
+    /// The account of the first of `advertisers`, the peer that opened a
+    /// repair.
+    fn opener_of(&self, advertisers: &[SessionKey]) -> Option<AccountId> {
+        advertisers
+            .first()
+            .and_then(|key| self.sessions.get(key))
+            .map(|session| session.peer)
+    }
+
     /// The tip the open range of `chain` knows, if it knows one.
     fn lane_tip(&self, chain: &[u8; LANE_CHAIN_KEY_BYTES]) -> Option<(u64, RoomOperationId)> {
         match self.repairs.get(&RepairKey::Lane(*chain))?.target {
@@ -1103,13 +1143,13 @@ impl RepairState {
         }
     }
 
-    /// Whether a repair opened by `opener` finds room: its session has not
+    /// Whether a repair opened by `opener` finds room: that account has not
     /// opened its most.
-    fn may_open(&self, opener: Option<SessionKey>) -> bool {
+    fn may_open(&self, opener: Option<AccountId>) -> bool {
         opener.is_none_or(|opener| {
-            self.sessions
+            self.openers
                 .get(&opener)
-                .is_none_or(|session| session.opened < REPAIR_SESSION_OPENS)
+                .is_none_or(|usage| usage.opened < REPAIR_OPENER_OPENS)
         })
     }
 
@@ -1140,10 +1180,11 @@ impl RepairState {
         for operation_id in repair.target.names() {
             self.name(operation_id, key);
         }
-        if let Some(opener) = repair.opener
-            && let Some(session) = self.sessions.get_mut(&opener)
-        {
-            session.opened += 1;
+        if let Some(opener) = repair.opener {
+            self.openers.entry(opener).or_default().opened += 1;
+        }
+        if repair.announced {
+            self.announced_repairs += 1;
         }
         self.order.insert(repair.created, key);
         self.waiting.insert(queue_place(&repair));
@@ -1169,10 +1210,19 @@ impl RepairState {
         if let Some(flight) = &flight {
             self.unfly(flight);
         }
-        if let Some(opener) = repair.opener
-            && let Some(session) = self.sessions.get_mut(&opener)
-        {
-            session.opened = session.opened.saturating_sub(1);
+        if let Some(opener) = repair.opener {
+            let unused = if let Some(usage) = self.openers.get_mut(&opener) {
+                usage.opened = usage.opened.saturating_sub(1);
+                usage.opened == 0 && usage.operations == 0
+            } else {
+                false
+            };
+            if unused {
+                self.openers.remove(&opener);
+            }
+        }
+        if repair.announced {
+            self.announced_repairs = self.announced_repairs.saturating_sub(1);
         }
         Some(repair)
     }
@@ -1277,11 +1327,16 @@ impl RepairState {
     /// Takes `flight`, just ended, out of the counts.
     fn unfly(&mut self, flight: &Flight) {
         self.operations = self.operations.saturating_sub(flight.operations);
-        if let Some(opener) = flight
-            .opener
-            .and_then(|opener| self.sessions.get_mut(&opener))
-        {
-            opener.opened_operations = opener.opened_operations.saturating_sub(flight.operations);
+        if let Some(opener) = flight.opener {
+            let unused = if let Some(usage) = self.openers.get_mut(&opener) {
+                usage.operations = usage.operations.saturating_sub(flight.operations);
+                usage.opened == 0 && usage.operations == 0
+            } else {
+                false
+            };
+            if unused {
+                self.openers.remove(&opener);
+            }
         }
         if let Some(session) = self.sessions.get_mut(&flight.session) {
             session.operations = session.operations.saturating_sub(flight.operations);
@@ -1315,6 +1370,17 @@ impl RepairState {
         {
             repair.prefer(flight.session);
             repair.attempts = 0;
+        }
+    }
+
+    /// R6: the asked session answered with operations this device already
+    /// holds: the page lands, so its flight does not wait for a timeout, but
+    /// nothing changed and its attempts stay.
+    fn land_held(&mut self, key: RepairKey) {
+        if let Some(flight) = self.ground(key)
+            && let Some(repair) = self.repairs.get_mut(&key)
+        {
+            repair.prefer(flight.session);
         }
     }
 
@@ -1373,7 +1439,7 @@ impl RepairState {
     ) {
         let key = RepairKey::Lane(chain.key());
         let Some(repair) = self.repairs.get_mut(&key) else {
-            let opener = advertisers.first().copied();
+            let opener = self.opener_of(advertisers);
             if tip.is_some_and(|tip| tip.1 == upto.1 && tip.1 == lowest.1)
                 || self.held_back(&key, now, advertisers)
                 || !self.may_open(opener)
@@ -1479,11 +1545,14 @@ impl RepairState {
                 repair.add_candidate(*advertiser, None);
             }
             repair.not_before = repair.not_before.min(not_before);
-            repair.announced = false;
+            if repair.announced {
+                repair.announced = false;
+                self.announced_repairs = self.announced_repairs.saturating_sub(1);
+            }
             return;
         }
         let key = RepairKey::Operation(operation_id);
-        let opener = advertisers.first().copied();
+        let opener = self.opener_of(advertisers);
         if self.held_back(&key, now, advertisers) || !self.may_open(opener) {
             return;
         }
@@ -1539,15 +1608,29 @@ impl RepairState {
         }
         let key = RepairKey::Operation(operation_id);
         let distinct: BTreeSet<&AccountId> = announcers.iter().collect();
-        if distinct.len() < 2
+        // R2: two readers need a second announcer, unless one of the two
+        // announcers has no session left to ask. One neighbour makes one
+        // announcer enough.
+        let readers = self
+            .sessions
+            .values()
+            .filter(|session| session.reads(Some(topic)))
+            .count();
+        let live_announcers: BTreeSet<AccountId> = advertisers
+            .iter()
+            .filter_map(|key| self.sessions.get(key))
+            .filter(|session| session.reads(Some(topic)))
+            .map(|session| session.peer)
+            .collect();
+        let required = if readers >= 2 && !(distinct.len() >= 2 && live_announcers.len() < 2) {
+            2
+        } else {
+            1
+        };
+        if distinct.len() < required
             || self.holds(&key, now, advertisers)
             || self.repairs.len() >= REPAIR_MAX_REPAIRS
-            || self
-                .repairs
-                .values()
-                .filter(|repair| repair.announced)
-                .count()
-                >= REPAIR_ANNOUNCED_REPAIRS
+            || self.announced_repairs >= REPAIR_ANNOUNCED_REPAIRS
         {
             return;
         }
@@ -1667,10 +1750,12 @@ impl RepairState {
     /// start; asked yet again at once, it would bring the same again with no
     /// time passing -- what it brings waits on something no position names,
     /// an author's authority say -- so that request waits for its deadline.
-    /// M4: only an arrival over the session asked, that changed what this
-    /// device holds, lands a range's page and resets its attempts: another
+    /// M4: only an arrival over the session asked that changed what this
+    /// device holds lands a range's page and resets its attempts: another
     /// session's copy, or the asked session's repeat of what is held
-    /// already, moves nothing.
+    /// already, moves nothing. R6: the asked session answering with the
+    /// page's operations all held already still lands the page -- no timeout
+    /// is spent waiting for what it already has -- but resets no attempts.
     fn arrived(
         &mut self,
         now: Instant,
@@ -1713,20 +1798,30 @@ impl RepairState {
                     let Some(flight) = repair.flight.as_ref() else {
                         continue;
                     };
+                    let answered = flight.session == session && flight.named.contains(operation_id);
+                    let stored_now = stored.contains(operation_id);
+                    // R6: every operation the page named is held already.
+                    let held_page =
+                        answered && flight.named.iter().all(|named| held.contains(named));
                     if !matches!(repair.target, RepairTarget::Lane { tip: None, .. })
-                        || !flight.named.contains(operation_id)
-                        || flight.session != session
-                        || !stored.contains(operation_id)
+                        || !answered
+                        || !(stored_now || held_page)
                     {
                         continue;
                     }
                     let asked_session = flight.session;
                     let again = repair.target.named(None) == flight.named;
-                    if again && repair.chased == Some(asked_session) {
+                    if !stored_now && again && repair.chased == Some(asked_session) {
                         continue;
                     }
-                    repair.chased = again.then_some(asked_session);
-                    self.land(key);
+                    if !stored_now {
+                        repair.chased = again.then_some(asked_session);
+                    }
+                    if stored_now {
+                        self.land(key);
+                    } else {
+                        self.land_held(key);
+                    }
                     changed = true;
                 }
             }
@@ -1842,9 +1937,6 @@ impl RepairState {
                 .candidates
                 .retain(|candidate| candidate.session != session);
             repair.failed.retain(|failed| *failed != session);
-            if repair.opener == Some(session) {
-                repair.opener = None;
-            }
         }
         self.sessions.remove(&session);
         if self.sessions.is_empty() {
@@ -2105,11 +2197,22 @@ impl RepairState {
         }
         if let Some(sole) = self.sole_advertiser(repair) {
             // M5: only the opener's peer showed it; no other peer is asked.
-            return repair.failed.iter().copied().find(|key| {
+            // The restriction follows the account across its sessions.
+            let of_sole = |key: &SessionKey| {
                 self.sessions
                     .get(key)
                     .is_some_and(|session| session.peer == sole && session.fits(operations))
-            });
+            };
+            if let Some(session) = repair
+                .candidates
+                .iter()
+                .map(|candidate| candidate.session)
+                .chain(self.sessions.keys().copied())
+                .find(|key| !failed(key) && !behind(key) && of_sole(key))
+            {
+                return Some(session);
+            }
+            return repair.failed.iter().copied().find(|key| of_sole(key));
         }
         let reads = |key: &SessionKey, session: &RepairPeer| {
             session.reads(repair.topic)
@@ -2153,6 +2256,7 @@ impl RepairState {
         }
         let queued: Vec<(bool, u64)> = self.waiting.iter().copied().collect();
         let mut frames: Vec<WantFrame> = Vec::new();
+        let mut dropped: Vec<RepairKey> = Vec::new();
         for place in queued {
             let lanes_full = self.operations >= REPAIR_ROOM_OPERATIONS;
             let ids_full = self
@@ -2172,16 +2276,26 @@ impl RepairState {
             if repair.not_before > now || (lane && lanes_full) || (!lane && ids_full) {
                 continue;
             }
+            // M5: a range only its opener's peer showed is dropped once that
+            // account has no session left to ask.
+            if let Some(sole) = self.sole_advertiser(repair)
+                && !self.sessions.values().any(|session| session.peer == sole)
+            {
+                dropped.push(key);
+                continue;
+            }
             // The most a page may bring, before its bound is set by the peer.
             let (_, estimate) = repair.target.page(None);
             if lane && self.operations.saturating_add(estimate) > REPAIR_ROOM_OPERATIONS {
                 continue;
             }
-            let opener = repair.opener.filter(|_| lane);
+            // R7: the opener budget is per account, and only a range no other
+            // peer showed counts against it.
+            let opener = repair.opener.filter(|_| lane && !repair.others);
             if opener
-                .and_then(|opener| self.sessions.get(&opener))
-                .is_some_and(|opener| {
-                    opener.opened_operations.saturating_add(estimate) > REPAIR_OPENER_OPERATIONS
+                .and_then(|opener| self.openers.get(&opener))
+                .is_some_and(|usage| {
+                    usage.operations.saturating_add(estimate) > REPAIR_OPENER_OPERATIONS
                 })
             {
                 continue;
@@ -2210,8 +2324,9 @@ impl RepairState {
             } else {
                 session.ids += 1;
             }
-            if let Some(opener) = opener.and_then(|opener| self.sessions.get_mut(&opener)) {
-                opener.opened_operations = opener.opened_operations.saturating_add(operations);
+            if let Some(opener) = opener {
+                let usage = self.openers.entry(opener).or_default();
+                usage.operations = usage.operations.saturating_add(operations);
             }
             let frame = match frames.iter().position(|frame| {
                 frame.session == session_key
@@ -2255,6 +2370,9 @@ impl RepairState {
                 });
             }
             self.arm(deadline);
+        }
+        for key in dropped {
+            self.remove(&key);
         }
         for mut frame in frames {
             frame.ids.sort_unstable();
@@ -2550,8 +2668,6 @@ impl Repairs {
                     readers,
                     operations: 0,
                     ids: 0,
-                    opened: 0,
-                    opened_operations: 0,
                     srtt: None,
                     rttvar: Duration::ZERO,
                     backoff: 0,
@@ -2752,7 +2868,7 @@ impl Repairs {
         let room = self.room(room_id);
         let shut: BTreeSet<[u8; LANE_CHAIN_KEY_BYTES]> = room.change(|state, now| {
             let advertisers = state.sessions_of(origin);
-            let opener = advertisers.first().copied();
+            let opener = state.opener_of(&advertisers);
             lanes
                 .keys()
                 .copied()
@@ -2863,12 +2979,8 @@ impl Repairs {
         let room = self.room(room_id);
         room.change(|state, now| {
             for (operation_id, topic, governance, announcers) in announced {
-                let advertisers: Vec<SessionKey> = state
-                    .sessions
-                    .iter()
-                    .filter(|(_, session)| announcers.contains(&session.peer))
-                    .map(|(key, _)| *key)
-                    .collect();
+                // R8: ask the first announcer's sessions, then the second's.
+                let advertisers = announcer_sessions(&state.sessions, announcers);
                 state.want_announced(
                     now,
                     *operation_id,
@@ -3005,6 +3117,7 @@ impl RepairSession {
         let (fresh, shut) = self.room.change(|state, now| {
             let mut fresh = BTreeSet::new();
             let mut shut = BTreeSet::new();
+            let opener = state.sessions.get(&self.key).map(|session| session.peer);
             for (chain, _, _, advertised, _) in &wants {
                 let key = chain.key();
                 let repair_key = RepairKey::Lane(key);
@@ -3012,7 +3125,7 @@ impl RepairSession {
                     continue;
                 }
                 if !state.held_back(&repair_key, now, &session)
-                    && state.may_open(advertised.then_some(session[0]))
+                    && state.may_open(if *advertised { opener } else { None })
                 {
                     fresh.insert(key);
                     shut.remove(&key);
@@ -3337,8 +3450,6 @@ mod not_held_tests {
                 readers: None,
                 operations: 0,
                 ids: 0,
-                opened: 0,
-                opened_operations: 0,
                 srtt: None,
                 rttvar: Duration::ZERO,
                 backoff: 0,
@@ -3516,13 +3627,13 @@ mod not_held_tests {
     }
 
     /// M4: a range of a chain this device stores nothing of lands its page,
-    /// and forgets its failed attempts, only when the asked session brings
-    /// what it named and that changes what this device holds. Another
-    /// session pushing the named position, or the asked session repeating a
-    /// position held already, resets nothing, so the range is given up past
-    /// its attempts as if they were not there.
+    /// and forgets its failed attempts, only when the arrival changes what
+    /// this device holds. Another session pushing the named position resets
+    /// nothing. R6: the asked session repeating a position held already
+    /// lands the page without resetting its attempts, so it does not wait for
+    /// a timeout it already answered.
     #[tokio::test]
-    async fn only_the_asked_session_s_new_arrival_lands_a_range() {
+    async fn only_the_asked_session_s_new_arrival_resets_a_range() {
         let (first_queue, _first_frames) = WriterQueue::new_for_test();
         let (second_queue, _second_frames) = WriterQueue::new_for_test();
         let mut state = RepairState::default();
@@ -3561,11 +3672,14 @@ mod not_held_tests {
         state.arrived(now, bystander, &[lowest.1], &[lowest.1]);
         assert_eq!(flying(&state, key), Some(on), "its flight stays");
         assert_eq!(state.repairs.get(&key).expect("open").attempts, attempts);
-        // The asked session repeats a position already held: no landing.
+        // The asked session repeats a position already held: the page lands,
+        // asking the same page once more, and its attempts stay.
         state.arrived(now, on, &[lowest.1], &[]);
-        assert_eq!(flying(&state, key), Some(on));
-        assert_eq!(state.repairs.get(&key).expect("open").attempts, attempts);
-        // The asked session's new arrival lands it.
+        let repair = state.repairs.get(&key).expect("open");
+        assert_eq!(repair.attempts, attempts, "no attempt reset");
+        assert_eq!(repair.chased, Some(on), "the same page is asked once more");
+        assert_eq!(flying(&state, key), Some(on), "asked again at once");
+        // The asked session's new arrival lands it and resets its attempts.
         state.arrived(now, on, &[lowest.1], &[lowest.1]);
         assert_eq!(state.repairs.get(&key).expect("open").attempts, 0);
     }
@@ -3635,6 +3749,46 @@ mod not_held_tests {
         }
         assert!(junk.iter().all(|key| !state.repairs.contains_key(key)));
         assert!(junk.iter().all(|key| state.abandoned.contains_key(key)));
+        assert_eq!(state.sessions.get(&honest).expect("live").backoff, 0);
+    }
+
+    /// R1: the M5 opener belongs to the attacker's account, not one session.
+    /// Closing the session that opened a junk range neither asks it of the
+    /// honest peer nor drops it while another session of that account lives;
+    /// once none is left, the range is dropped rather than handed to the
+    /// honest peer.
+    #[tokio::test]
+    async fn closing_the_opener_session_keeps_its_ranges_off_the_honest_peer() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let (honest_queue, _honest_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let attacker = session(&mut state, 1, &first_queue);
+        let honest = session(&mut state, 2, &honest_queue);
+        let topic = Some(RoomScopeId::from_bytes([5; 32]));
+        let chain = LaneChain {
+            lane_scope: RoomScopeId::from_bytes([6; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        };
+        let key = RepairKey::Lane(chain.key());
+        let tip = (10, RoomOperationId::from_bytes([10; 32]));
+        let far = (5_000, RoomOperationId::from_bytes([50; 32]));
+        let now = Instant::now();
+        state.want_lane(now, chain, topic, Some(tip), far, far, &[attacker], now);
+        state.dispatch(now);
+        assert_eq!(flying(&state, key), Some(attacker));
+
+        // Another session of the same account takes it over, never the
+        // honest peer.
+        let attacker_again = session(&mut state, 1, &second_queue);
+        state.leave(now, attacker);
+        assert_eq!(flying(&state, key), Some(attacker_again));
+        assert_ne!(flying(&state, key), Some(honest));
+
+        // No session of the opener's account left: the range is dropped.
+        state.leave(now, attacker_again);
+        assert!(!state.repairs.contains_key(&key));
         assert_eq!(state.sessions.get(&honest).expect("live").backoff, 0);
     }
 
@@ -3732,6 +3886,124 @@ mod not_held_tests {
             );
         }
         assert_eq!(state.repairs.len(), REPAIR_ANNOUNCED_REPAIRS);
+    }
+
+    /// R2: with one neighbour reading the topic, one announcer opens the
+    /// backstop; and once one of two announcers has no session left, the
+    /// remaining one is enough.
+    #[tokio::test]
+    async fn one_announcer_opens_when_alone_or_the_other_is_gone() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let liar = AccountId::from_bytes([1; 32]);
+        let honest = AccountId::from_bytes([2; 32]);
+        let topic = RoomScopeId::from_bytes([5; 32]);
+        let now = Instant::now();
+        let operation = |index: u32| {
+            let mut bytes = [0xac; 32];
+            bytes[..4].copy_from_slice(&index.to_be_bytes());
+            RoomOperationId::from_bytes(bytes)
+        };
+        // One neighbour: its one announcement is enough.
+        let mut solo = RepairState::default();
+        let only = session(&mut solo, 1, &first_queue);
+        solo.want_announced(now, operation(1), topic, false, &[liar], &[only]);
+        assert_eq!(solo.repairs.len(), 1, "one neighbour needs one announcer");
+
+        // Two neighbours still need a second announcer when only one
+        // announced.
+        let mut state = RepairState::default();
+        let first = session(&mut state, 1, &first_queue);
+        let _other = session(&mut state, 2, &second_queue);
+        state.want_announced(now, operation(2), topic, false, &[liar], &[first]);
+        assert!(state.repairs.is_empty(), "a second announcer is needed");
+        // The second announced, but its session is gone: one is enough.
+        state.want_announced(now, operation(3), topic, false, &[liar, honest], &[first]);
+        assert_eq!(state.repairs.len(), 1, "the remaining announcer is enough");
+    }
+
+    /// R8: the backstop asks the first announcer's sessions before the
+    /// second's, whatever the room's session order.
+    #[test]
+    fn the_backstop_asks_the_first_announcer_then_the_second() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let first = session(&mut state, 1, &first_queue);
+        let second = session(&mut state, 2, &second_queue);
+        let ordered = announcer_sessions(
+            &state.sessions,
+            &[
+                AccountId::from_bytes([2; 32]),
+                AccountId::from_bytes([1; 32]),
+            ],
+        );
+        assert_eq!(ordered, vec![second, first]);
+    }
+
+    /// R7: the opener's range-operation budget is its account's, across all
+    /// its sessions, and only a range no other peer showed counts.
+    #[tokio::test]
+    async fn the_opener_budget_is_per_account_and_only_when_alone() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let (honest_queue, _honest_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let first = session(&mut state, 1, &first_queue);
+        let second = session(&mut state, 1, &second_queue);
+        let honest = session(&mut state, 2, &honest_queue);
+        let topic = Some(RoomScopeId::from_bytes([5; 32]));
+        let tip = (10, RoomOperationId::from_bytes([10; 32]));
+        let far = (5_000, RoomOperationId::from_bytes([50; 32]));
+        let chain = |marker: u8| LaneChain {
+            lane_scope: RoomScopeId::from_bytes([marker; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        };
+        let now = Instant::now();
+        let keys: Vec<RepairKey> = [20, 21, 22]
+            .into_iter()
+            .enumerate()
+            .map(|(index, marker)| {
+                let chain = chain(marker);
+                let advertiser = if index == 1 { second } else { first };
+                state.want_lane(now, chain, topic, Some(tip), far, far, &[advertiser], now);
+                RepairKey::Lane(chain.key())
+            })
+            .collect();
+        state.dispatch(now);
+        let operations: u64 = keys
+            .iter()
+            .filter_map(|key| state.repairs.get(key)?.flight.as_ref())
+            .map(|flight| flight.operations)
+            .sum();
+        assert!(operations <= REPAIR_OPENER_OPERATIONS, "{operations}");
+        assert!(operations > 0);
+        assert!(
+            keys.iter()
+                .any(|key| state.repairs.get(key).is_some_and(|r| r.flight.is_none())),
+            "the account's budget left a range waiting"
+        );
+
+        // Once another peer showed a range, the opener budget no longer
+        // applies to it.
+        let shared = chain(23);
+        state.want_lane(
+            now,
+            shared,
+            topic,
+            Some(tip),
+            far,
+            far,
+            &[first, honest],
+            now,
+        );
+        assert!(
+            state
+                .repairs
+                .get(&RepairKey::Lane(shared.key()))
+                .is_some_and(|repair| repair.others)
+        );
     }
 
     /// M1: a floor answer counts only from the session the range's flight is
