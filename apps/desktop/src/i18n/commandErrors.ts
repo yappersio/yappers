@@ -151,6 +151,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["peer_needs_update", "The other person's app needs an update. Ask them to update Yappers.", "Karşı tarafın Yappers'ı güncellemesi gerekiyor. Ondan güncellemesini iste."],
   ["already_in_call call_not_ended", "Your current call is still active. End it before continuing.", "Hâlâ bir aramadasın. Önce onu bitir."],
   ["dm_call_state_changed", "The call changed. Refresh its status and try again.", "Arama değişti. Yenileyip tekrar dene."],
+  ["dm_call_declined_try_later", "Declined. Try again later.", "Reddedildi. Daha sonra tekrar dene."],
   ["dm_call_unknown", "That call is no longer available. Start a new call if needed.", "Bu arama bitti. Gerekirse yeniden ara."],
   ["dm_call_invalid_id", "That call reference is invalid. Refresh the call list and choose again.", "Bu arama geçersiz. Listeyi yenileyip tekrar seç."],
   ["dm_call_not_in_call screen_share_not_in_call", "There is no active call. Join a call first.", "Süren arama yok. Önce bir aramaya katıl."],
