@@ -1175,14 +1175,18 @@ pub(in crate::mailbox) async fn resume(
         .map_err(|_| MailboxError::PendingAuthority)?;
     let mut jobs = Vec::new();
     if let Some(checkpoint) = checkpoint {
-        // MC-1: only a contact with a ticket this device can send through gets a job.
+        // MC-1: only a contact with a ticket this device can send through gets a job. MC-6: a
+        // pending contact whose request carried a reply ticket learns the new stores too.
         for contact in checkpoint
             .snapshot
             .id_body
             .contacts
             .as_slice()
             .iter()
-            .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+            .filter(|contact| {
+                contact.state == hub_core::wire::ContactState::ACCEPTED
+                    || contact.state == hub_core::wire::ContactState::PENDING
+            })
         {
             if app
                 .store()
