@@ -18,8 +18,8 @@ use crate::network::DesktopFriendNetworkError;
 #[cfg(test)]
 use super::enter_network_operation_gate;
 use super::{
-    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms,
-    parse_request_id,
+    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id, lock_unpoisoned,
+    now_ms, parse_request_id,
 };
 
 pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize = 4 * 1024;
@@ -265,10 +265,7 @@ impl DesktopState {
             );
         }
         let Some(report) = result.map_err(|error| {
-            let cleared = self
-                .friend_invite
-                .lock()
-                .is_ok_and(|mut invite| invite.take().is_some());
+            let cleared = lock_unpoisoned(&self.friend_invite).take().is_some();
             if allow_network_start || cleared {
                 self.revision.fetch_add(1, Ordering::AcqRel);
             }

@@ -2201,10 +2201,12 @@ impl ScopedRoomUseCases {
         purge::continue_moderation_deletion(&self.app, room_id);
     }
 
-    /// M17: pays the join seals this device owes as an issuer whose acceptance committed and
+    /// M17/T5: pays the join seals this device owes as an issuer whose acceptance committed and
     /// whose seals did not -- a crash between the two commits. A joiner that is no member, or a
-    /// room this device no longer holds, owes nothing any more. Bounded: at most
-    /// [`OWED_JOIN_SEALS_PAGE`] rows per call; a failure is logged and tried again next time.
+    /// room this device no longer holds, owes nothing any more; so does a debt the local account
+    /// can no longer pay for (it left the Space), and one that failed
+    /// [`hub_store::MAX_OWED_JOIN_SEAL_ATTEMPTS`] times. Bounded: at most
+    /// [`OWED_JOIN_SEALS_PAGE`] rows per call; a failure is logged and counted.
     pub(super) fn pay_owed_join_seals(&self, device: &DeviceKeyBundle, now_ms: u64) {
         let store = self.app.store();
         let owed = match store.room_scoped_owed_join_seals(OWED_JOIN_SEALS_PAGE) {
@@ -2224,13 +2226,23 @@ impl ScopedRoomUseCases {
                 return;
             }
         };
-        for (room_id, joiner) in owed {
+        let local = match self.local_account_id() {
+            Ok(local) => local,
+            Err(error) => {
+                tracing::warn!(?error, "scoped join: reading the local account failed");
+                return;
+            }
+        };
+        for (room_id, joiner, _) in owed {
             let paid = if !known.contains(&room_id) {
                 store
                     .clear_room_scoped_owed_join_seals(room_id, joiner)
                     .map_err(ScopedRoomError::from)
             } else {
                 match governance::state(&self.app, room_id) {
+                    Ok(state) if !state.is_member(local) => store
+                        .clear_room_scoped_owed_join_seals(room_id, joiner)
+                        .map_err(ScopedRoomError::from),
                     Ok(state) if state.is_member(joiner) => {
                         self.seal_join(device, room_id, joiner, now_ms)
                     }
@@ -2242,6 +2254,17 @@ impl ScopedRoomUseCases {
             };
             if let Err(error) = paid {
                 tracing::warn!(room = ?room_id, ?error, "scoped join: paying owed join seals failed");
+                match store.record_room_scoped_owed_join_seal_failure(room_id, joiner) {
+                    Ok(true) => tracing::warn!(
+                        room = ?room_id,
+                        "scoped join: an unpayable seal debt was dropped after its last try"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(
+                        ?error,
+                        "scoped join: the failed seal debt could not be counted"
+                    ),
+                }
             }
         }
     }

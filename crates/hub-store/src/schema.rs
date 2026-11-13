@@ -556,6 +556,10 @@ pub(crate) const ROOM_SCOPED_OWED_JOIN_SEALS: TableDefinition<&[u8], &[u8]> =
 // to sign the leave, by room (`room_scoped_pending_leave`).
 pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_pending_leaves");
+// T4: the rooms whose purge or prune still has deletion work, so the maintenance pass visits
+// only those (`room_scoped_deletion_rooms`).
+pub(crate) const ROOM_SCOPED_DELETION_ROOMS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_deletion_rooms");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

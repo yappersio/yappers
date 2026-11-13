@@ -3348,8 +3348,28 @@ async fn answer_join_from_member(
         .room_scoped_owes_join_seals(room_id, peer_account_id)
         .map_err(ScopedRoomError::from)?
     {
-        app.scoped_rooms()
-            .seal_join(device, room_id, peer_account_id, system_now_ms()?)?;
+        // T5: a seal failure is ours, not the joiner's: log it, count it, and still answer. The
+        // joiner's session must never fail because this device owes it a key.
+        if let Err(error) =
+            app.scoped_rooms()
+                .seal_join(device, room_id, peer_account_id, system_now_ms()?)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                peer = ?peer_account_id,
+                ?error,
+                "scoped join: an owed seal could not be paid; still answering the joiner"
+            );
+            if let Err(error) = app
+                .store()
+                .record_room_scoped_owed_join_seal_failure(room_id, peer_account_id)
+            {
+                tracing::warn!(
+                    ?error,
+                    "scoped join: the failed seal debt could not be counted"
+                );
+            }
+        }
     }
     let answer = RoomScopedFrame {
         version: WireVersion::new(),

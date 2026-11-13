@@ -666,7 +666,7 @@ fn decode_bundle_body(encoded: &[u8]) -> StoreResult<VaultSnapshot> {
     // cannot read, never a damaged vault, whatever its length.
     let version = u16::from_be_bytes(encoded[8..10].try_into().expect("fixed slice"));
     if version > FORMAT_VERSION {
-        return Err(StoreError::NeedsNewerApp("a vault file"));
+        return Err(StoreError::VersionUnreadable("a vault file"));
     }
     if version != FORMAT_VERSION || encoded.len() < HEADER_BYTES || encoded.len() > MAX_BUNDLE_BYTES
     {

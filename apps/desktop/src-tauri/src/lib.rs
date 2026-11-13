@@ -879,7 +879,14 @@ fn spawn_startup_open(app: tauri::AppHandle) {
             #[cfg(all(feature = "runtime-e2e", feature = "swarm-hooks"))]
             runtime_e2e::install_synthetic_voice(&state);
             app.manage(state);
-            start_services(&app);
+            // T2: the OS keystore check runs after the state is managed, with its own deadline;
+            // only a start whose vault is known good runs the services (Retry starts them later).
+            let checked = startup
+                .check_device_vault(&app.state::<state::DesktopState>())
+                .await;
+            if checked.is_none() {
+                startup.start_services_once(&app);
+            }
         }
         // Failure is retained too: the same Retry/Start-fresh screen handles it.
         startup.initial_open_done.send_replace(true);

@@ -3,7 +3,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -39,12 +39,18 @@ const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
+/// D4: consecutive corruption-class failures to open the content store before its folder is
+/// moved aside and an empty one opens.
+const CONTENT_STORE_CORRUPTION_LIMIT: u32 = 3;
 /// SW-22: the first wait before opening content storage again after it did
 /// not open.
 const CONTENT_STORAGE_FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// The longest wait between attempts that keep failing.
 const CONTENT_STORAGE_LAST_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
 const CONTENT_OPERATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
+/// T2: how long the start waits for the OS keystore to open a ready account's device vault
+/// after the state is managed. A slower answer is "not known yet", never a failed start.
+const DEVICE_VAULT_CHECK_DEADLINE: Duration = Duration::from_secs(5);
 /// R-DESK-2: how many attachment downloads run at once.
 const MAX_CONCURRENT_ATTACHMENT_FETCHES: usize = 4;
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -323,6 +329,9 @@ pub struct DesktopState {
     restore_progress: tokio::sync::watch::Sender<Option<u64>>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     content_reconciliation: AsyncMutex<Option<hub_app::ContentPinReconciliationRuntime>>,
+    /// D4: consecutive corruption-class failures to open the content store. The third moves the
+    /// damaged folder aside and opens an empty one.
+    content_load_failures: AtomicU32,
     /// SW-17: set once the content runtime the network starts with is installed; it is never
     /// taken out again ([`Self::open_network_content`]).
     network_content_installed: std::sync::atomic::AtomicBool,
@@ -469,9 +478,7 @@ struct AccountLifecycleReservation<'a> {
 
 impl Drop for AccountLifecycleReservation<'_> {
     fn drop(&mut self) {
-        if let Ok(mut lifecycle) = self.state.account_lifecycle.lock() {
-            *lifecycle = AccountLifecycleState::Idle;
-        }
+        *lock_unpoisoned(&self.state.account_lifecycle) = AccountLifecycleState::Idle;
     }
 }
 
@@ -772,6 +779,9 @@ pub enum DesktopStateError {
     DeviceAdminImport,
     DeviceRevoke,
     DeviceUnlock,
+    /// E3: a removed-device cleanup named a device the account list does not show as revoked or
+    /// being removed.
+    DeviceCleanupNotRemoved,
     FriendDecision,
     /// Plan slice S40b: an unblock of a contact that is not blocked.
     ContactNotBlocked,
@@ -1081,28 +1091,66 @@ pub enum DesktopOpenError {
     Deadhand(#[from] hub_app::DeadhandError),
     #[error("the local account could not be activated: {0}")]
     AccountActivation(#[source] LocalAccountActivationError),
-    #[error("the device vault does not open: {0}")]
-    DeviceVault(#[source] hub_app::LocalDeviceUnlockError),
 }
 
-/// Whether the OS keystore refuses the device vault for good, as opposed to being unavailable now.
-fn device_vault_is_unreadable(error: &hub_app::LocalDeviceUnlockError) -> bool {
+/// Runs `work` for at most `deadline`; `None` means the answer did not come in time.
+async fn within_deadline<T>(
+    deadline: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::time::timeout(deadline, work).await.ok()
+}
+
+/// Takes a host lock whose data is plain, in-memory state: a panic elsewhere must not turn every
+/// later command into `StateUnavailable`. Only locks whose guarded data cannot be half-written use
+/// this; a lock over a durable multi-step write stays fail-closed.
+pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// M5/T1: what a ready account's device-vault unlock means for the start.
+///
+/// Only an error that proves the vault can never open again fails the start with Start fresh: an
+/// identity mismatch, a payload the released key does not authenticate, damaged record bytes, or
+/// a Windows DPAPI refusal. A keystore that refuses or is missing right now (a dismissed Linux
+/// keyring, an Android keystore plugin that is not up yet) gets its own code and Retry first.
+/// Anything else leaves the start alone: the network's own unlock retries it.
+fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<DesktopStartupFailure> {
     use hub_app::LocalDeviceUnlockError as Unlock;
     use hub_crypto::VaultError;
     use hub_store::VaultAccessError as Access;
     match error {
-        Unlock::DeviceIdentityMismatch | Unlock::EndpointIdentityMismatch => true,
+        Unlock::DeviceIdentityMismatch | Unlock::EndpointIdentityMismatch => {
+            Some(DesktopStartupFailure::StoreCorrupt)
+        }
+        // The keystore released its key and the record still fails: damaged bytes, not a
+        // keystore that may come back.
+        #[cfg(windows)]
+        Unlock::Vault(Access::Vault(VaultError::UnlockFailed)) => {
+            Some(DesktopStartupFailure::StoreCorrupt)
+        }
         Unlock::Vault(Access::Vault(
-            VaultError::UnlockFailed
-            | VaultError::InvalidPayload
+            VaultError::InvalidPayload
             | VaultError::InvalidRecord
             | VaultError::WrongRecordKind
             | VaultError::RecordTooLarge,
-        )) => true,
-        Unlock::Store(error) | Unlock::Vault(Access::Store(error)) => {
-            error.failure_kind() == StoreFailureKind::Corrupt
+        )) => Some(DesktopStartupFailure::StoreCorrupt),
+        Unlock::Store(error) | Unlock::Vault(Access::Store(error))
+            if error.failure_kind() == StoreFailureKind::Corrupt =>
+        {
+            Some(DesktopStartupFailure::StoreCorrupt)
         }
-        _ => false,
+        #[cfg(not(windows))]
+        Unlock::Vault(Access::Vault(VaultError::UnlockFailed)) => {
+            Some(DesktopStartupFailure::KeystoreUnavailable)
+        }
+        Unlock::Vault(Access::Vault(
+            VaultError::ProtectorUnavailable
+            | VaultError::ProtectionFailed
+            | VaultError::ProtectorMismatch
+            | VaultError::UnlockThrottled { .. },
+        )) => Some(DesktopStartupFailure::KeystoreUnavailable),
+        _ => None,
     }
 }
 
@@ -1122,6 +1170,12 @@ pub(crate) enum DesktopStartupFailure {
     StoreIo,
     /// The stored data failed a check at open.
     StoreCorrupt,
+    /// The OS keystore refused the device vault or is unavailable right now: Retry first, with
+    /// copy about the keystore; Start fresh is not offered (T1).
+    KeystoreUnavailable,
+    /// A stored format-version field names a level this build does not read. That is a newer
+    /// app or a damaged field; Start fresh is offered behind a second confirmation (D9a).
+    StoreVersionUnreadable,
     /// A device pairing left a journal this start cannot finish.
     PairingJournal,
     /// Anything else that stopped the open.
@@ -1143,9 +1197,7 @@ impl DesktopStartupFailure {
             DesktopOpenError::AccountActivation(LocalAccountActivationError::Store(error)) => {
                 Self::from_store_error(error)
             }
-            DesktopOpenError::AccountActivation(_) | DesktopOpenError::DeviceVault(_) => {
-                Self::StoreCorrupt
-            }
+            DesktopOpenError::AccountActivation(_) => Self::StoreCorrupt,
             DesktopOpenError::NetworkConfig(_) | DesktopOpenError::ContentStorage(_) => {
                 Self::StoreOpen
             }
@@ -1156,6 +1208,7 @@ impl DesktopStartupFailure {
         match error.failure_kind() {
             StoreFailureKind::Schema => Self::SchemaResetRequired,
             StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
+            StoreFailureKind::VersionUnreadable => Self::StoreVersionUnreadable,
             StoreFailureKind::Io => Self::StoreIo,
             StoreFailureKind::Corrupt => Self::StoreCorrupt,
             StoreFailureKind::Other => Self::StoreOpen,
@@ -1169,6 +1222,8 @@ impl DesktopStartupFailure {
             Self::WipeUnfinished => "deadhand_wipe_unfinished",
             Self::StoreIo => "store_io_failed",
             Self::StoreCorrupt => "store_corrupt",
+            Self::KeystoreUnavailable => "keystore_unavailable",
+            Self::StoreVersionUnreadable => "store_version_unreadable",
             Self::PairingJournal => "pairing_journal_failed",
             Self::StoreOpen => "store_open_failed",
         }
@@ -1177,13 +1232,16 @@ impl DesktopStartupFailure {
     /// Whether startup may offer to keep the data folder aside and recreate the store files.
     /// A stuck pairing journal belongs to a device that is still joining an account and holds no
     /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
-    /// Data a newer app wrote is never moved aside: updating the app opens it.
+    /// Data a newer app wrote is never moved aside: updating the app opens it. A version field
+    /// past this build's level is either such data or damage, so Start fresh is offered there
+    /// behind the UI's second confirmation (D9a). A keystore that refused is retried first (T1).
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
             Self::SchemaResetRequired
                 | Self::StoreIo
                 | Self::StoreCorrupt
+                | Self::StoreVersionUnreadable
                 | Self::PairingJournal
                 | Self::StoreOpen
         )
@@ -1449,6 +1507,13 @@ impl DesktopState {
         // A pending wipe wins; only surviving, explicitly confirmed data may be preserved.
         crate::startup_recovery::finish_pending_fresh_start(resolved.path())
             .map_err(hub_store::StoreError::DataDir)?;
+        // Keep only the newest moved-aside folders (item 12), and drop the mobile build's known
+        // entries at the root it used before H3 (T3).
+        crate::startup_recovery::expire_old_moved_aside(resolved.path());
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Err(error) = hub_app::remove_old_mobile_store(resolved.path()) {
+            tracing::warn!(%error, "the old mobile store location could not be cleaned");
+        }
         #[cfg(target_os = "ios")]
         let backup_exclusion_failed = !crate::ios_backup::prepare_data_dir(
             resolved.path(),
@@ -1466,7 +1531,6 @@ impl DesktopState {
             tracing::warn!("persistent logs are unavailable");
         }
         let mut state = Self::open_with_network(data_dir, None)?;
-        state.check_device_vault().await?;
         state.deadhand = DesktopDeadhand::new(wiped);
         #[cfg(target_os = "ios")]
         {
@@ -1474,29 +1538,49 @@ impl DesktopState {
         }
         Ok(state)
     }
-    /// M5: a ready account's device vault must still open with the OS keystore. One the keystore
-    /// refuses for good (another user or machine, damaged bytes) fails the start, offering Start
-    /// fresh; a keystore that is only unavailable now is logged and left to the network's
-    /// retries, and a vault sealed with the app password waits for it.
-    async fn check_device_vault(&self) -> Result<(), DesktopOpenError> {
-        if !matches!(
-            *self.account.lock().unwrap_or_else(PoisonError::into_inner),
-            StartupAccount::Ready(_)
-        ) {
-            return Ok(());
+    /// M5/T2: a ready account's device vault must still open with the OS keystore. Run after the
+    /// state is managed: the keystore can show a prompt on Linux and macOS, so the check has a
+    /// deadline and the start continues when it passes ([`DEVICE_VAULT_CHECK_DEADLINE`]): "not
+    /// known yet" is not a failure, and the network start unlocks as before. A vault the keystore
+    /// refuses for good fails the start (Start fresh); a keystore refusal or an unavailable
+    /// keystore is its own code and allows Retry first (T1). A vault sealed with the app password
+    /// waits for it.
+    pub(crate) async fn device_vault_check(&self) -> Option<DesktopStartupFailure> {
+        if !matches!(*lock_unpoisoned(&self.account), StartupAccount::Ready(_)) {
+            return None;
         }
-        match self.app.unlock_local_device_platform_user().await {
-            Ok(device) => {
+        let unlocked = within_deadline(
+            DEVICE_VAULT_CHECK_DEADLINE,
+            self.app.unlock_local_device_platform_user(),
+        )
+        .await;
+        match unlocked {
+            None => {
+                tracing::warn!(
+                    "the device vault check passed its deadline; the start continues and the network retries"
+                );
+                None
+            }
+            Some(Ok(device)) => {
                 device.lock();
-                Ok(())
+                None
             }
-            Err(error) if device_vault_is_unreadable(&error) => {
-                Err(DesktopOpenError::DeviceVault(error))
-            }
-            Err(hub_app::LocalDeviceUnlockError::AppPasswordLocked) => Ok(()),
-            Err(error) => {
-                tracing::warn!(%error, "the device vault did not open at start; the network retries");
-                Ok(())
+            Some(Err(hub_app::LocalDeviceUnlockError::AppPasswordLocked)) => None,
+            Some(Err(error)) => {
+                let failure = device_vault_failure(&error);
+                match failure {
+                    Some(DesktopStartupFailure::StoreCorrupt) => {
+                        tracing::warn!(%error, "the device vault is unreadable")
+                    }
+                    Some(_) => tracing::warn!(
+                        %error,
+                        "the OS keystore did not release the device vault; Retry first"
+                    ),
+                    None => {
+                        tracing::warn!(%error, "the device vault did not open at start; the network retries")
+                    }
+                }
+                failure
             }
         }
     }
@@ -1517,7 +1601,7 @@ impl DesktopState {
                     self.relay_settings.choice(),
                     self.relay_status.clone(),
                 ));
-            let account = *self.account.lock().unwrap_or_else(PoisonError::into_inner);
+            let account = *lock_unpoisoned(&self.account);
             self.set_network_condition_for_generation(
                 self.network_generation_value.load(Ordering::Acquire),
                 NetworkCondition::healthy(initial_network_status(account, true)),
@@ -1625,6 +1709,7 @@ impl DesktopState {
             restore_progress: tokio::sync::watch::channel(None).0,
             content_blobs: AsyncMutex::new(None),
             content_reconciliation: AsyncMutex::new(None),
+            content_load_failures: AtomicU32::new(0),
             network_content_installed: std::sync::atomic::AtomicBool::new(false),
             attachment_fetch_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_ATTACHMENT_FETCHES),
             lifecycle_serialization: AsyncMutex::new(()),
@@ -1733,9 +1818,43 @@ impl DesktopState {
             return Ok(report);
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
-        let blobs = FilesystemBlobStore::load(root)
-            .await
-            .map_err(ContentPinReconciliationError::from)?;
+        let blobs = match FilesystemBlobStore::load(&root).await {
+            Ok(blobs) => {
+                self.content_load_failures.store(0, Ordering::Release);
+                blobs
+            }
+            Err(error) if error.is_corruption() => {
+                let failures = self.content_load_failures.fetch_add(1, Ordering::AcqRel) + 1;
+                if failures < CONTENT_STORE_CORRUPTION_LIMIT {
+                    return Err(ContentPinReconciliationError::from(error).into());
+                }
+                // D4: the same damage has failed every open since the start; move the folder
+                // aside and open an empty store. Reconciliation drops pins with no blob behind.
+                self.content_load_failures.store(0, Ordering::Release);
+                let moved = crate::startup_recovery::move_path_aside(
+                    &root,
+                    hub_core::time::unix_now_ms_saturating() / 1_000,
+                )
+                .map_err(|source| {
+                    DesktopContentInitializationError::Reconciliation(
+                        ContentPinReconciliationError::BlobStore(
+                            hub_net::BlobStoreError::upstream(
+                                "move the damaged content store aside",
+                                source,
+                            ),
+                        ),
+                    )
+                })?;
+                tracing::warn!(
+                    moved = %moved.display(),
+                    "the content store was damaged; opening an empty one"
+                );
+                FilesystemBlobStore::load(&root)
+                    .await
+                    .map_err(ContentPinReconciliationError::from)?
+            }
+            Err(error) => return Err(ContentPinReconciliationError::from(error).into()),
+        };
         let initialization = self
             .start_content_reconciliation(&blobs, reconciliation_now_ms)
             .await;
@@ -2096,13 +2215,13 @@ impl DesktopState {
 
     #[must_use]
     pub fn event_account_id(&self) -> Option<AccountId> {
-        let account_id = self.account.lock().ok().and_then(|account| match *account {
+        let account_id = match *lock_unpoisoned(&self.account) {
             StartupAccount::Ready(identity)
             | StartupAccount::Recovering(identity)
             | StartupAccount::RecoveryRequired(Some(identity)) => Some(identity.account_id()),
             StartupAccount::Restoring(account_id) => Some(account_id),
             StartupAccount::Uninitialized | StartupAccount::RecoveryRequired(None) => None,
-        });
+        };
         account_id.or_else(|| {
             self.app
                 .store()
@@ -2123,11 +2242,7 @@ impl DesktopState {
     /// `AccountExists` - the same error it would see once the winner commits
     /// and `self.account` stops being `Uninitialized`.
     fn require_account_lifecycle_idle(&self) -> Result<(), DesktopStateError> {
-        match *self
-            .account_lifecycle
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-        {
+        match *lock_unpoisoned(&self.account_lifecycle) {
             AccountLifecycleState::Idle => Ok(()),
             AccountLifecycleState::Reserved(_) => Err(DesktopStateError::AccountExists),
         }
@@ -2175,10 +2290,7 @@ impl DesktopState {
                 require_local_account(account)?;
             }
         }
-        let mut lifecycle = self
-            .account_lifecycle
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let mut lifecycle = lock_unpoisoned(&self.account_lifecycle);
         match *lifecycle {
             AccountLifecycleState::Idle => {
                 *lifecycle = AccountLifecycleState::Reserved(kind);
@@ -2543,10 +2655,7 @@ impl DesktopState {
                 .store(generation, Ordering::Release);
             generation
         };
-        self.dm_attachment_transfers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .cancel_all_fetches();
+        lock_unpoisoned(&self.dm_attachment_transfers).cancel_all_fetches();
         let _ = self.network_generation.send(generation);
         generation
     }
@@ -2628,13 +2737,14 @@ impl DesktopState {
         !self.shutting_down.load(Ordering::Acquire)
             && self.session_id == context.session_id
             && self.network_generation_is_current(context.network_generation)
-            && self.account.lock().is_ok_and(|account| {
-                matches!(*account, StartupAccount::Ready(identity) if identity == context.identity)
-            })
+            && matches!(
+                *lock_unpoisoned(&self.account),
+                StartupAccount::Ready(identity) if identity == context.identity
+            )
     }
 
     fn account_matches(&self, account_id: AccountId) -> bool {
-        self.account.lock().is_ok_and(|account| match *account {
+        match *lock_unpoisoned(&self.account) {
             StartupAccount::Ready(identity)
             | StartupAccount::Recovering(identity)
             | StartupAccount::RecoveryRequired(Some(identity)) => {
@@ -2642,13 +2752,14 @@ impl DesktopState {
             }
             StartupAccount::Restoring(current) => current == account_id,
             _ => false,
-        })
+        }
     }
 
     fn account_is_recovering(&self, account_id: AccountId) -> bool {
-        self.account.lock().is_ok_and(|account| {
-            matches!(*account, StartupAccount::Recovering(identity) if identity.account_id() == account_id)
-        })
+        matches!(
+            *lock_unpoisoned(&self.account),
+            StartupAccount::Recovering(identity) if identity.account_id() == account_id
+        )
     }
 
     fn replace_recovering_account(
@@ -2665,9 +2776,7 @@ impl DesktopState {
         {
             return false;
         }
-        let Ok(mut account) = self.account.lock() else {
-            return false;
-        };
+        let mut account = lock_unpoisoned(&self.account);
         if !matches!(*account, StartupAccount::Recovering(identity) if identity.account_id() == account_id)
         {
             return false;
@@ -3190,7 +3299,10 @@ impl DesktopState {
     ) -> Option<NetworkRefreshBinding> {
         // Pending restore has no transport authority. Its dedicated retry owner
         // handles progress; ordinary route invalidations must not start a network.
-        if matches!(*self.account.lock().ok()?, StartupAccount::Restoring(_)) {
+        if matches!(
+            *lock_unpoisoned(&self.account),
+            StartupAccount::Restoring(_)
+        ) {
             return None;
         }
         let binding = NetworkRefreshBinding {
@@ -3204,7 +3316,7 @@ impl DesktopState {
     }
 
     fn network_refresh_identity(&self) -> Option<Option<LocalIdentity>> {
-        self.account.lock().ok().map(|account| match *account {
+        Some(match *lock_unpoisoned(&self.account) {
             StartupAccount::Ready(identity) | StartupAccount::Recovering(identity) => {
                 Some(identity)
             }

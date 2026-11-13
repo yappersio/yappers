@@ -1010,3 +1010,73 @@ async fn a_crash_between_the_join_commits_leaves_the_seals_owed_until_the_next_s
     super::maintenance::pass(&owner.app, owner.device());
     assert_eq!(seals_for(&owner, room_id, channel_id, joiner_account), paid);
 }
+
+/// T5: an owed seal row that cannot be paid leaves after its tenth failed try, so it never holds
+/// the page (16 rows blocked the rest before).
+#[tokio::test(start_paused = true)]
+async fn an_unpayable_owed_seal_row_is_dropped_after_ten_failed_tries() {
+    let owner = TestAccount::create("t5-owner").await;
+    let joiner = TestAccount::create("t5-joiner").await;
+    let joiner_account = joiner.account_id();
+    let (room_id, _channel_id, ticket) =
+        owner_creates_space_with_history_and_invites(&owner, joiner_account, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let joiner_rooms = joiner.app.scoped_rooms();
+    joiner_rooms.register_account_authority(
+        owner_rooms
+            .local_account_authority(room_id)
+            .expect("owner local authority"),
+    );
+    owner_rooms.register_account_authority(
+        joiner_rooms
+            .local_account_authority(room_id)
+            .expect("joiner local authority"),
+    );
+    import_scope(&owner, &joiner, room_id, authoring::space_scope(room_id));
+    let request = joiner_rooms
+        .request_join(joiner.device(), &ticket, 1_050)
+        .expect("build the join request");
+    let acceptance = joiner_rooms
+        .accept_join(joiner.device(), &ticket, request, 1_060)
+        .expect("the joiner accepts its invite");
+    owner_rooms
+        .admit_batch_with_arrival(
+            room_id,
+            vec![acceptance],
+            Vec::new(),
+            super::admission::ScopedArrival::JoinAcceptance {
+                origin: joiner_account,
+            },
+        )
+        .expect("the issuer admits the acceptance");
+    let store = owner.app.store();
+    assert!(
+        store
+            .room_scoped_owes_join_seals(room_id, joiner_account)
+            .unwrap()
+    );
+    for _ in 1..hub_store::MAX_OWED_JOIN_SEAL_ATTEMPTS {
+        assert!(
+            !store
+                .record_room_scoped_owed_join_seal_failure(room_id, joiner_account)
+                .unwrap()
+        );
+    }
+    assert!(
+        store
+            .room_scoped_owes_join_seals(room_id, joiner_account)
+            .unwrap(),
+        "nine failures leave the debt"
+    );
+    assert!(
+        store
+            .record_room_scoped_owed_join_seal_failure(room_id, joiner_account)
+            .unwrap(),
+        "the tenth failure drops it"
+    );
+    assert!(
+        !store
+            .room_scoped_owes_join_seals(room_id, joiner_account)
+            .unwrap()
+    );
+}

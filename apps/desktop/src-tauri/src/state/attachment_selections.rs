@@ -29,7 +29,7 @@ use hub_crypto::{EntropySource, OsEntropy};
 use serde::Serialize;
 
 use super::scoped_spaces::decode_hex_32;
-use super::{DesktopState, DesktopStateError, now_ms};
+use super::{DesktopState, DesktopStateError, lock_unpoisoned, now_ms};
 
 const SELECTION_TTL_MS: u64 = 10 * 60 * 1_000;
 const MAX_SELECTIONS: usize = 32;
@@ -140,10 +140,7 @@ impl DesktopState {
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         let now_ms = now_ms()?;
-        let selection = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+        let selection = lock_unpoisoned(&self.attachment_selections)
             .register(
                 account_id,
                 self.session_id,
@@ -171,10 +168,7 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let selection = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+        let selection = lock_unpoisoned(&self.attachment_selections)
             .remove_file(
                 &selection_token,
                 account_id,
@@ -203,9 +197,7 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        self.attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+        lock_unpoisoned(&self.attachment_selections)
             .discard(
                 &selection_token,
                 account_id,

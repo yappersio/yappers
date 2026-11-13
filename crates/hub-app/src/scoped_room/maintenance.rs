@@ -4,9 +4,10 @@
 //! - M17: the join key seals this device owes as an issuer whose acceptance committed and whose
 //!   seals did not -- a crash between the two commits
 //!   ([`super::ScopedRoomUseCases::pay_owed_join_seals`]);
-//! - L4: one page of each room's deletion of purged and pruned content
-//!   ([`super::ScopedRoomUseCases::continue_moderation_deletion`]), which otherwise moves on only
-//!   when the room's next commit arrives.
+//! - L4: one page of the deletion work of each room a purge or prune marked
+//!   ([`super::ScopedRoomUseCases::continue_moderation_deletion`]); the durable set keeps the
+//!   pass off every other Space, so it no longer loads each known Space's governance. A room the
+//!   local account left is cleared from the set instead of visited (T4).
 //!
 //! Each pass runs on a blocking thread and does at most a page of work per room, so a large
 //! purge is deleted over several passes. One task runs beside each
@@ -49,16 +50,21 @@ async fn run(app: Arc<HubApp>, device: Arc<DeviceKeyBundle>, cancel: Cancellatio
     }
 }
 
-/// One pass: the owed join seals, then a deletion page of every room this device holds.
+/// One pass: the owed join seals, then one deletion page of each room with open deletion work.
+/// T4: only rooms a purge or prune marked are visited; loading every known Space's governance
+/// here made the pass scale with the account's whole Space list.
 pub(super) fn pass(app: &Arc<HubApp>, device: &DeviceKeyBundle) {
     let rooms = app.scoped_rooms();
     rooms.pay_owed_join_seals(device, hub_core::time::unix_now_ms_saturating());
-    match app.store().room_scoped_known_rooms() {
-        Ok(known) => {
-            for room_id in known {
+    match app.store().room_scoped_deletion_rooms() {
+        Ok(open) => {
+            for room_id in open {
                 rooms.continue_moderation_deletion(room_id);
             }
         }
-        Err(error) => tracing::warn!(?error, "scoped maintenance: reading the known rooms failed"),
+        Err(error) => tracing::warn!(
+            ?error,
+            "scoped maintenance: reading the open deletions failed"
+        ),
     }
 }

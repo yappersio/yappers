@@ -433,6 +433,11 @@ impl HubApp {
                 tracing::warn!(%error, "the deadhand wipe finds moved-aside folders at the next start");
             }
         }
+        // T3: the mobile build's old root goes too, keys first.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(old) = old_mobile_store_root(data_dir) {
+            destroy_moved_aside_keys(&old).await;
+        }
         Ok(())
     }
 
@@ -582,7 +587,9 @@ impl HubApp {
 /// finishes a wipe that was begun (by any trigger, or cut short by a crash),
 /// or wipes when the inactivity timer's period has passed. Everything in
 /// `data_dir` is deleted except the entries named in `keep` (files the
-/// calling process holds, such as its startup lock).
+/// calling process holds, such as its startup lock). D9b: once the keys are
+/// gone, an entry that still cannot be deleted is logged and left, never a
+/// start that fails forever.
 pub async fn deadhand_start(
     data_dir: &Path,
     now_ms: u64,
@@ -1029,6 +1036,20 @@ fn wipe_marker_present(data_dir: &Path) -> Result<bool, DeadhandError> {
 /// and those folders, and last the marker.
 async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
     destroy_keys(data_dir).await?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(old) = old_mobile_store_root(data_dir) {
+        // T3: the keys of the old root's vault records, then the known entries.
+        destroy_moved_aside_keys(&old).await;
+        if let Err(error) = remove_old_mobile_store(data_dir) {
+            // The live store moved away from this root (H3), but a leftover there is still this
+            // device's data and must not survive a wipe.
+            return Err(DeadhandError::Io {
+                operation: "delete the old mobile store",
+                path: data_dir.to_path_buf(),
+                source: error,
+            });
+        }
+    }
     let siblings = moved_aside_siblings(data_dir)?;
     for sibling in &siblings {
         destroy_moved_aside_keys(sibling).await;
@@ -1036,7 +1057,10 @@ async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError
     let mut attempt = 1;
     while let Err(error) = delete_data(data_dir, keep).and(delete_moved_aside(&siblings)) {
         if attempt == DELETE_ATTEMPTS {
-            return Err(error);
+            // The keys are already gone, so nothing this device can open survives. A file another
+            // process still holds must not dead-end every start: log it and finish the wipe (D9b).
+            tracing::warn!(%error, "the deadhand wipe could not delete an entry; the keys are gone");
+            break;
         }
         attempt += 1;
         tokio::time::sleep(DELETE_RETRY_DELAY).await;
@@ -1067,9 +1091,143 @@ async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
     remove_vault_directory(data_dir).map_err(DeadhandError::Store)
 }
 
+/// The known entries the mobile app kept at its old data root before H3: files and folders with
+/// literal, app-created names (T3). Anything else in that root is not ours and stays.
+const OLD_MOBILE_ROOT_FILES: &[&str] = &[
+    "hub.redb",
+    ".hub.lock",
+    "identity.current",
+    "connection-privacy.json",
+    "relay-settings.json",
+    "presence-settings.json",
+    "push-settings.json",
+    "link-previews.json",
+    "space-relay-trust.json",
+    "mirror-spaces.json",
+    "mirror-frees.json",
+    "syncing-spaces.json",
+    "device-book.json",
+    "device-cleanup.json",
+    "dm-call-log.json",
+    "backup-preferences.json",
+    "backup-settings.json",
+    "voice-settings.json",
+    "voice-peer-volumes.json",
+    "screen-share-settings.json",
+    "mailbox-settings.json",
+    "short-codes.v3",
+    "deadhand.bin",
+    "deadhand.activity",
+    "deadhand.armed",
+    "deadhand.bin.tmp",
+    "deadhand.activity.tmp",
+    "pairing-attempt.current",
+    "paired-identity.pending",
+];
+const OLD_MOBILE_ROOT_DIRECTORIES: &[&str] = &[
+    "content-blobs",
+    "scoped-content-staging",
+    "pasted-attachments",
+];
+
+/// T3: the app root the mobile build used before the store moved into a folder of its own:
+/// `<root>/files/yappers` on Android, `<root>/yappers` on iOS. `None` for any other layout.
+pub fn old_mobile_store_root(data_dir: &Path) -> Option<PathBuf> {
+    let name = data_dir.file_name()?;
+    if name != "yappers" {
+        return None;
+    }
+    let parent = data_dir.parent()?;
+    if parent.file_name()? == "files" {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// T3: deletes the known store entries left in the mobile app's old data root. Only literal,
+/// app-created names are touched, and a link is never followed. Called at every mobile start and
+/// by the wipe; a missing root is already clean.
+pub fn remove_old_mobile_store(data_dir: &Path) -> std::io::Result<()> {
+    let Some(root) = old_mobile_store_root(data_dir) else {
+        return Ok(());
+    };
+    let mut failure = None;
+    for name in OLD_MOBILE_ROOT_FILES {
+        if let Err(error) = remove_real_file(&root.join(name)) {
+            failure.get_or_insert(error);
+        }
+    }
+    for name in OLD_MOBILE_ROOT_DIRECTORIES {
+        if let Err(error) = remove_real_directory(&root.join(name)) {
+            failure.get_or_insert(error);
+        }
+    }
+    for name in ["app.log", "app.1.log", "app.2.log"] {
+        if let Err(error) = remove_real_file(&root.join("logs").join(name)) {
+            failure.get_or_insert(error);
+        }
+    }
+    if let Err(error) = remove_vault_files_in(&root.join("vault")) {
+        failure.get_or_insert(error);
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn remove_vault_files_in(directory: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if is_real_directory(&metadata) => {}
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let entries = fs::read_dir(directory)?;
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.ends_with(".vault") || name.ends_with(".vault.tmp") {
+            remove_real_file(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_real_file(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => fs::remove_file(path),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_real_directory(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if is_real_directory(&metadata) => fs::remove_dir_all(path),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A real directory, never a symlink or a Windows junction.
+fn is_real_directory(metadata: &fs::Metadata) -> bool {
+    let file_type = metadata.file_type();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        file_type.is_dir() && !file_type.is_symlink() && !file_type.is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        file_type.is_dir() && !file_type.is_symlink()
+    }
+}
+
 /// Whether `candidate` names a folder Start fresh moved aside from a data
-/// directory named `data_dir_name`: exactly `<data_dir_name>.moved-<stamp>`,
-/// where the stamp is digits in one to three dash-separated groups (the
+/// directory named `data_dir_name`: exactly `<data_dir_name>.moved-<stamp>`,/// where the stamp is digits in one to three dash-separated groups (the
 /// desktop's `20261006-141320`, the mobile builds' Unix seconds, and a `-2`,
 /// `-3` for a taken name). Anything else beside the data directory is not ours.
 pub fn is_moved_aside_name(data_dir_name: &OsStr, candidate: &OsStr) -> bool {
@@ -1099,15 +1257,9 @@ fn moved_aside_siblings(data_dir: &Path) -> Result<Vec<PathBuf>, DeadhandError> 
     };
     let entries = match fs::read_dir(parent) {
         Ok(entries) => entries,
-        // H3: a parent this app may not list (Android's `/data/user/0`) holds no folder of ours.
-        Err(source)
-            if matches!(
-                source.kind(),
-                ErrorKind::NotFound | ErrorKind::PermissionDenied
-            ) =>
-        {
-            return Ok(Vec::new());
-        }
+        // A parent the app may not list may hold a moved-aside folder this wipe must delete:
+        // it is unfinished, never "no folder of ours" (T3).
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => return Err(io_error("read directory", parent, source)),
     };
     let mut siblings = Vec::new();

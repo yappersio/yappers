@@ -1449,3 +1449,103 @@ async fn corrupt_settings_reset_requires_the_password_and_enabling_still_require
         assert!(!settings.exists());
     }
 }
+
+/// T3: the mobile build's old root loses only the literal, app-created store entries; a
+/// look-alike, an unrelated file and a link (with the file it names) stay.
+#[test]
+fn the_old_mobile_root_loses_only_known_store_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("app");
+    let store = old.join("files").join("yappers");
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(old.join("vault")).unwrap();
+    fs::write(old.join("vault").join("aa01.root.vault"), b"vault").unwrap();
+    fs::write(old.join("vault").join("aa01.root.vault.tmp"), b"stage").unwrap();
+    fs::write(old.join("vault").join("notes.txt"), b"keep").unwrap();
+    fs::write(old.join("hub.redb"), b"db").unwrap();
+    fs::write(old.join("identity.current"), b"id").unwrap();
+    fs::write(old.join("deadhand.bin"), b"settings").unwrap();
+    fs::write(old.join("deadhand.activity"), b"activity").unwrap();
+    fs::create_dir_all(old.join("content-blobs")).unwrap();
+    fs::write(old.join("content-blobs").join("blobs.db"), b"blobs").unwrap();
+    fs::create_dir_all(old.join("logs")).unwrap();
+    fs::write(old.join("logs").join("app.log"), b"log").unwrap();
+    fs::write(old.join("logs").join("app.1.log"), b"older").unwrap();
+    fs::write(old.join("keep.txt"), b"not ours").unwrap();
+    fs::create_dir_all(old.join("unrelated")).unwrap();
+    fs::write(old.join("unrelated").join("file"), b"keep").unwrap();
+
+    remove_old_mobile_store(&store).unwrap();
+
+    for gone in [
+        "vault/aa01.root.vault",
+        "vault/aa01.root.vault.tmp",
+        "hub.redb",
+        "identity.current",
+        "deadhand.bin",
+        "deadhand.activity",
+        "content-blobs/blobs.db",
+        "logs/app.log",
+        "logs/app.1.log",
+    ] {
+        assert!(!old.join(gone).exists(), "{gone} should be gone");
+    }
+    assert!(old.join("vault/notes.txt").exists());
+    assert!(old.join("keep.txt").exists());
+    assert!(old.join("unrelated/file").exists());
+    assert!(store.exists(), "the live store is never a target");
+}
+
+/// T3: a link at an old-root name is left as a link; its target is never followed or deleted.
+#[cfg(unix)]
+#[test]
+fn the_old_mobile_root_never_follows_links() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("app");
+    let store = old.join("yappers");
+    fs::create_dir_all(&store).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("hub.redb");
+    fs::write(&target, b"outside").unwrap();
+    std::os::unix::fs::symlink(&target, old.join("hub.redb")).unwrap();
+
+    remove_old_mobile_store(&store).unwrap();
+
+    assert_eq!(fs::read(&target).unwrap(), b"outside");
+    assert!(
+        fs::symlink_metadata(old.join("hub.redb"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+/// D9b: once the keys are gone, an entry the wipe cannot delete is logged and the wipe finishes;
+/// it never dead-ends every later start as unfinished. A handle that refuses share-delete keeps
+/// the file undeletable while the wipe runs.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wipe_finishes_past_an_entry_it_cannot_delete_once_the_keys_are_gone() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("yappers");
+    fs::create_dir_all(&data_dir).unwrap();
+    write_wipe_marker(&data_dir).unwrap();
+    let stuck = data_dir.join("stuck.txt");
+    fs::write(&stuck, b"cannot delete me").unwrap();
+    // No FILE_SHARE_DELETE: DeleteFile fails while this handle is open.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&stuck)
+        .unwrap();
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!data_dir.join(WIPE_MARKER_FILE).exists());
+    assert!(stuck.exists(), "the entry that could not be deleted stays");
+    drop(held);
+}

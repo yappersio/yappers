@@ -1049,9 +1049,11 @@ async fn macos_keychain_records_are_bounded_fail_closed_and_discardable() {
         .lock()
         .unwrap()
         .insert(credential_id, [0xff; 32]);
+    // The keychain released a key that does not authenticate the sealed payload: the payload is
+    // damaged, not the keychain (T1).
     assert_eq!(
         root_record.unlock_macos_raw_with(&store).await,
-        Err(VaultError::UnlockFailed)
+        Err(VaultError::InvalidPayload)
     );
     store
         .values
@@ -1087,6 +1089,7 @@ async fn macos_keychain_records_are_bounded_fail_closed_and_discardable() {
         .discard_macos_credential_with(&store)
         .await
         .unwrap();
+    // A discarded keychain item is missing, not a damaged payload (T1: Retry first).
     assert_eq!(
         root_record.unlock_macos_raw_with(&store).await,
         Err(VaultError::UnlockFailed)
@@ -1248,7 +1251,7 @@ fn a_device_vault_opens_with_its_data_key_and_never_with_another() {
     other[0] ^= 1;
     assert_eq!(
         record.unlock_device_with_dek(&other).unwrap_err(),
-        VaultError::UnlockFailed
+        VaultError::InvalidPayload
     );
 
     // A re-seal (a new password) changes the binding a biometric wrap is tied to.
@@ -1266,6 +1269,6 @@ fn a_device_vault_opens_with_its_data_key_and_never_with_another() {
     );
     assert_eq!(
         resealed.unlock_device_with_dek(&dek).unwrap_err(),
-        VaultError::UnlockFailed
+        VaultError::InvalidPayload
     );
 }

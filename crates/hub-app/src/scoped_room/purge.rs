@@ -172,6 +172,11 @@ impl ScopedRoomUseCases {
         let purge_operation_id = purge.unsigned.operation_id;
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
+        // T4: the room joins the durable deletion set before the purge commits, so a quiet Space
+        // is still visited and finished at the next start.
+        if let Err(error) = self.app.store().mark_room_scoped_deletion_open(room_id) {
+            tracing::warn!(room = ?room_id, ?error, "scoped purge: the deletion room was not recorded");
+        }
         self.commit_one(
             room_id,
             purge,
@@ -302,6 +307,9 @@ impl ScopedRoomUseCases {
         }));
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
+        if let Err(error) = self.app.store().mark_room_scoped_deletion_open(room_id) {
+            tracing::warn!(room = ?room_id, ?error, "scoped prune: the deletion room was not recorded");
+        }
         self.commit_operations(room_id, signed, Vec::new(), &authorities, invalidations)?;
         Ok(operation_ids)
     }
@@ -472,6 +480,19 @@ fn deletion_cursor_key(room_id: RoomId, job: Option<(RoomOperationId, RoomChanne
     key
 }
 
+/// T4: whether a just-admitted or just-authored batch contains a purge or a prune, so the room's
+/// durable deletion set gets it even when a peer's ban carried the purge.
+pub(super) fn batch_has_deletion_work(operations: &[super::SignedRoomScopedOperation]) -> bool {
+    use hub_core::room_scoped_control::DecodedRoomScopedControlAction;
+    operations.iter().any(|operation| {
+        matches!(
+            hub_core::room_scoped_control::decode_room_scoped_control_action(operation),
+            Ok(DecodedRoomScopedControlAction::MemberPurged(_)
+                | DecodedRoomScopedControlAction::ContentPruned(_))
+        )
+    })
+}
+
 /// The next page of the background deletion of `room_id`'s purged and
 /// pruned content (see the module doc), run after each admission and
 /// authored commit under the room lock, and at start and on a timer
@@ -495,6 +516,15 @@ pub(super) fn continue_moderation_deletion(app: &HubApp, room_id: RoomId) {
 /// most one row.
 fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let state = governance::state(app, room_id)?;
+    let store = app.store();
+    if let Ok(local) = app.scoped_room_runtime.local_account_id(store)
+        && state.has_joined(local)
+        && !state.is_member(local)
+    {
+        // T4: a Space this account left is never visited again.
+        store.clear_room_scoped_deletion_open(room_id)?;
+        return Ok(());
+    }
     let moderation = state.moderation();
     let mut jobs = Vec::new();
     for (channel_id, channel) in state.channels() {
@@ -524,6 +554,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         }
     }
     if jobs.is_empty() {
+        store.clear_room_scoped_deletion_open(room_id)?;
         return Ok(());
     }
     let mut fingerprint = blake3::Hasher::new();
@@ -532,13 +563,13 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         fingerprint.update(channel_id.as_bytes());
     }
     let fingerprint = fingerprint.finalize().as_bytes().to_vec();
-    let store = app.store();
     let done_key = deletion_cursor_key(room_id, None);
     if store
         .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &done_key)?
         .as_ref()
         == Some(&fingerprint)
     {
+        store.clear_room_scoped_deletion_open(room_id)?;
         return Ok(());
     }
     let mut budget = deletion_page();
@@ -584,5 +615,9 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
     store.delete_room_scoped_objects(&objects)?;
     store.commit_room_scoped_index(&reactions.into_delta()?)?;
     store.commit_room_scoped_index(&delta)?;
+    if !open {
+        // T4: every job is done; the maintenance pass no longer visits this room.
+        store.clear_room_scoped_deletion_open(room_id)?;
+    }
     Ok(())
 }

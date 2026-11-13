@@ -346,6 +346,10 @@ fn every_open_error_maps_to_a_startup_failure() {
             DesktopStartupFailure::NewerAppRequired,
         ),
         (
+            DesktopOpenError::Store(StoreError::VersionUnreadable("fixture")),
+            DesktopStartupFailure::StoreVersionUnreadable,
+        ),
+        (
             DesktopOpenError::Store(StoreError::DataDir(io())),
             DesktopStartupFailure::StoreIo,
         ),
@@ -432,8 +436,9 @@ fn every_open_error_maps_to_a_startup_failure() {
     }
 }
 
-/// M5: an account whose device vault the OS keystore no longer opens is a failed start that
-/// offers Start fresh, never a running app whose network can never start.
+/// M5/T1: an account whose device vault the OS keystore no longer opens is a failed start that
+/// offers Start fresh, never a running app whose network can never start. T2: the check runs
+/// after the state exists, with its own deadline.
 #[cfg(windows)]
 #[tokio::test]
 async fn an_unreadable_device_vault_fails_the_start_with_a_fresh_start() {
@@ -449,7 +454,9 @@ async fn an_unreadable_device_vault_fails_the_start_with_a_fresh_start() {
             Default::default(),
         )
     };
-    drop(reopen().await.expect("a readable vault opens"));
+    let open = reopen().await.expect("a readable vault opens");
+    assert_eq!(open.device_vault_check().await, None);
+    drop(open);
     let mut damaged = 0;
     for entry in std::fs::read_dir(directory.path().join("vault")).unwrap() {
         let path = entry.unwrap().path();
@@ -464,19 +471,63 @@ async fn an_unreadable_device_vault_fails_the_start_with_a_fresh_start() {
     }
     assert_eq!(damaged, 1);
     for _ in 0..2 {
-        let error = reopen()
+        let state = reopen().await.expect("the state still opens");
+        let failure = state
+            .device_vault_check()
             .await
-            .err()
             .expect("an unreadable vault fails the start");
-        assert!(
-            matches!(
-                error,
-                DesktopOpenError::DeviceVault(_) | DesktopOpenError::AccountActivation(_)
-            ),
-            "{error:?}"
-        );
-        assert!(DesktopStartupFailure::from_open_error(&error).allows_fresh_start());
+        assert!(failure.allows_fresh_start());
     }
+}
+
+/// T1: only a proven-permanent vault failure offers Start fresh; a keystore that refused or is
+/// missing right now is its own code and Retry comes first.
+#[test]
+fn a_keystore_refusal_is_retried_first_and_damage_offers_a_fresh_start() {
+    use hub_app::LocalDeviceUnlockError as Unlock;
+    use hub_crypto::VaultError;
+    use hub_store::VaultAccessError as Access;
+    let keystore = Unlock::Vault(Access::Vault(VaultError::ProtectorUnavailable));
+    assert_eq!(
+        device_vault_failure(&keystore),
+        Some(DesktopStartupFailure::KeystoreUnavailable)
+    );
+    let damage = Unlock::Vault(Access::Vault(VaultError::InvalidPayload));
+    assert_eq!(
+        device_vault_failure(&damage),
+        Some(DesktopStartupFailure::StoreCorrupt)
+    );
+    assert_eq!(
+        device_vault_failure(&Unlock::DeviceIdentityMismatch),
+        Some(DesktopStartupFailure::StoreCorrupt)
+    );
+    assert_eq!(device_vault_failure(&Unlock::AppPasswordLocked), None);
+    let dismissed = Unlock::Vault(Access::Vault(VaultError::UnlockFailed));
+    #[cfg(windows)]
+    assert_eq!(
+        device_vault_failure(&dismissed),
+        Some(DesktopStartupFailure::StoreCorrupt),
+        "a DPAPI refusal is permanent on Windows"
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        device_vault_failure(&dismissed),
+        Some(DesktopStartupFailure::KeystoreUnavailable),
+        "a dismissed keyring is retried first"
+    );
+}
+
+/// T2: the deadline passing is "not known yet", never a failure.
+#[tokio::test]
+async fn a_vault_check_past_its_deadline_is_not_known_yet() {
+    assert_eq!(
+        within_deadline(Duration::from_millis(1), std::future::pending::<bool>()).await,
+        None
+    );
+    assert_eq!(
+        within_deadline(Duration::from_secs(5), async { 7 }).await,
+        Some(7)
+    );
 }
 
 #[test]
@@ -497,6 +548,16 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_
             DesktopStartupFailure::WipeUnfinished,
             "deadhand_wipe_unfinished",
             false,
+        ),
+        (
+            DesktopStartupFailure::KeystoreUnavailable,
+            "keystore_unavailable",
+            false,
+        ),
+        (
+            DesktopStartupFailure::StoreVersionUnreadable,
+            "store_version_unreadable",
+            true,
         ),
         (DesktopStartupFailure::StoreIo, "store_io_failed", true),
         (DesktopStartupFailure::StoreCorrupt, "store_corrupt", true),

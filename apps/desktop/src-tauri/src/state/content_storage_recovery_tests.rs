@@ -95,6 +95,50 @@ async fn content_storage_that_opens_later_joins_the_running_network() {
     assert!(!revisions.is_empty());
 }
 
+/// D4: three corruption-class failures to open the content store move its folder aside and open
+/// an empty one; reconciliation then drops pins with no blob behind them.
+#[tokio::test]
+async fn a_corrupt_content_store_moves_aside_after_three_failures() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        state.create_account().await.unwrap();
+    }
+    let root = directory.path().join(CONTENT_BLOB_DIRECTORY);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("pin-journal-v1.redb"), b"not a redb journal").unwrap();
+
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    for attempt in 1..=3 {
+        let result = state.initialize_content_storage().await;
+        if attempt < 3 {
+            assert!(result.is_err(), "attempt {attempt} must fail");
+            assert!(state.content_blobs.lock().await.is_none());
+        } else {
+            result.expect("the third failure moves the folder aside and opens an empty one");
+            assert!(state.content_blobs.lock().await.is_some());
+        }
+    }
+    assert!(
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("content-blobs.moved-")),
+        "the damaged content store was moved aside"
+    );
+}
+
 /// A pin record whose blob-store pin a crash lost (the blob is complete)
 /// is pinned again at the next start, and the network starts.
 #[tokio::test]

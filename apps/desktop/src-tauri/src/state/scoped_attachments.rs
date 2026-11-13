@@ -41,7 +41,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, PoisonError},
+    sync::Arc,
 };
 
 use hub_app::{
@@ -68,7 +68,9 @@ use super::scoped_spaces::{
     parse_scoped_mentions, parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input,
     scoped_room_error_kind, scoped_stale_binding,
 };
-use super::{DesktopState, DesktopStateError, NetworkOperationContext, encode_id, now_ms};
+use super::{
+    DesktopState, DesktopStateError, NetworkOperationContext, encode_id, lock_unpoisoned, now_ms,
+};
 
 /// The media type an outgoing attachment claims when its extension is not
 /// one [`scoped_attachment_media_type`] recognises. The selection registry
@@ -673,10 +675,11 @@ impl DesktopState {
         // never author it again, and nothing after the commit reports it as
         // failed -- not even a poisoned registry lock.
         let retain = result.is_err();
-        self.attachment_selections
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .finish(&lease.token, retain, now_ms().unwrap_or(now));
+        lock_unpoisoned(&self.attachment_selections).finish(
+            &lease.token,
+            retain,
+            now_ms().unwrap_or(now),
+        );
         let sent = result?;
         self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
         Ok(ScopedSendAttachmentsResponse {

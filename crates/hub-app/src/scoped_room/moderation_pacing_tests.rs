@@ -1795,9 +1795,27 @@ fn a_quiet_room_finishes_its_deletion_on_the_maintenance_pass() {
         3,
         "the prune's commit takes one page"
     );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_deletion_rooms()
+            .unwrap()
+            .contains(&room_id),
+        "the durable deletion set names the unfinished room"
+    );
     super::maintenance::pass(&owner.app, owner.device());
     assert_eq!(held_objects(&owner, &sent), 1);
     super::maintenance::pass(&owner.app, owner.device());
     assert_eq!(held_objects(&owner, &sent), 0);
+    assert!(
+        !owner
+            .app
+            .store()
+            .room_scoped_deletion_rooms()
+            .unwrap()
+            .contains(&room_id),
+        "the finished room leaves the durable deletion set"
+    );
     purge::DELETION_PAGE_LIMIT.with(|limit| limit.set(None));
 }

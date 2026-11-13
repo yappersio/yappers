@@ -1612,6 +1612,13 @@ pub enum BlobStoreError {
         operation: &'static str,
         detail: String,
     },
+    /// The stored content (blob) store or its pin journal is damaged: opening it again cannot
+    /// help, so the desktop moves the folder aside after repeated failures (D4).
+    #[error("blob store {operation} is corrupt: {detail}")]
+    StoreCorrupt {
+        operation: &'static str,
+        detail: String,
+    },
     #[error("content GC is already running")]
     GcBusy,
     /// Stored content stayed in use (a serve, an open file, a transfer) for
@@ -1629,12 +1636,37 @@ pub enum BlobStoreError {
     GcTaskJoin(tokio::task::JoinError),
 }
 
+/// The corruption markers a lower crate's erased error message can carry.
+fn is_corruption_text(detail: &str) -> bool {
+    let detail = detail.to_ascii_lowercase();
+    detail.contains("corrupt")
+        || detail.contains("repair")
+        || detail.contains("inconsistent database")
+        || detail.contains("invalid data")
+        || detail.contains("unsupported pin journal version")
+}
+
 impl BlobStoreError {
-    fn upstream(operation: &'static str, error: impl std::fmt::Display) -> Self {
+    /// Wraps a lower crate's error as [`Self::Upstream`].
+    #[must_use]
+    pub fn upstream(operation: &'static str, error: impl std::fmt::Display) -> Self {
         Self::Upstream {
             operation,
             detail: error.to_string(),
         }
+    }
+
+    /// Whether this is a corruption-class load failure: redb found damaged pages or aborted a
+    /// repair, or the pin journal's bytes are not a journal this build can read. The underlying
+    /// crates erase their error types here, so the message is the only classification left (D4).
+    #[must_use]
+    pub fn is_corruption(&self) -> bool {
+        let detail = match self {
+            Self::StoreCorrupt { .. } => return true,
+            Self::Upstream { detail, .. } => detail,
+            _ => return false,
+        };
+        is_corruption_text(detail)
     }
 
     /// A collection that refused before touching anything: its claim is

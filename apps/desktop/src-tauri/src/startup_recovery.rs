@@ -16,7 +16,7 @@
 //! and may repair the database, which can take long on a slow disk.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
@@ -59,11 +59,16 @@ pub(crate) struct DesktopStartup {
     data_dir: Mutex<Option<PathBuf>>,
     resource_dir: Option<PathBuf>,
     failure: Mutex<Option<DesktopStartupFailure>>,
+    /// T2: a device-vault failure found after the state was managed. It is reported by
+    /// `get_app_snapshot` while the state itself stays managed, so Retry can check again.
+    vault_failure: Mutex<Option<DesktopStartupFailure>>,
     #[cfg(target_os = "ios")]
     backup_exclusion_failed: std::sync::atomic::AtomicBool,
     /// One open or move at a time: a double click never opens the store twice.
     pub(crate) busy: AsyncMutex<()>,
     pub(crate) initial_open_done: tokio::sync::watch::Sender<bool>,
+    /// T2: `start_services` runs once, whichever path turned the state ready.
+    services_started: AtomicBool,
     #[cfg(test)]
     pub(crate) open_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
@@ -74,10 +79,12 @@ impl DesktopStartup {
             data_dir: Mutex::new(data_dir),
             resource_dir,
             failure: Mutex::new(None),
+            vault_failure: Mutex::new(None),
             #[cfg(target_os = "ios")]
             backup_exclusion_failed: Default::default(),
             busy: AsyncMutex::new(()),
             initial_open_done: tokio::sync::watch::channel(false).0,
+            services_started: AtomicBool::new(false),
             #[cfg(test)]
             open_gate: Mutex::new(None),
         }
@@ -91,7 +98,16 @@ impl DesktopStartup {
 
     /// The open failure, or a managed vault proven unreadable by an authenticated unlock.
     pub(crate) fn failure(&self) -> Option<DesktopStartupFailure> {
-        *self.failure.lock().unwrap_or_else(PoisonError::into_inner)
+        self.vault_failure()
+            .or(*self.failure.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The device-vault failure found after the state was managed, if any (T2).
+    pub(crate) fn vault_failure(&self) -> Option<DesktopStartupFailure> {
+        *self
+            .vault_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn record_unlock_failure(&self, error: &crate::state::DesktopStateError) {
@@ -107,6 +123,27 @@ impl DesktopStartup {
 
     pub(crate) fn set_failure(&self, failure: Option<DesktopStartupFailure>) {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
+    }
+
+    /// T2: checks a managed state's device vault, with its own deadline (see
+    /// [`DesktopState::device_vault_check`]), and records what that means for the start.
+    pub(crate) async fn check_device_vault(
+        &self,
+        state: &DesktopState,
+    ) -> Option<DesktopStartupFailure> {
+        let failure = state.device_vault_check().await;
+        *self
+            .vault_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = failure;
+        failure
+    }
+
+    /// Runs the setup-after-open work once; a Retry that succeeds runs it too.
+    pub(crate) fn start_services_once(&self, app: &AppHandle) {
+        if !self.services_started.swap(true, Ordering::AcqRel) {
+            crate::start_services(app);
+        }
     }
 
     #[cfg(target_os = "ios")]
@@ -191,7 +228,12 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
     let startup = managed_startup(&app)?;
     startup.wait_for_open().await;
     let _busy = startup.busy.lock().await;
-    if app.try_state::<DesktopState>().is_some() {
+    if let Some(state) = app.try_state::<DesktopState>() {
+        // T2: the vault check ran after the state was managed; Retry runs it again.
+        if let Some(failure) = startup.check_device_vault(&state).await {
+            return Err(StartupCommandError::new(failure.code()));
+        }
+        startup.start_services_once(&app);
         return Ok(());
     }
     let state = startup
@@ -199,7 +241,7 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
         .await
         .map_err(|failure| StartupCommandError::new(failure.code()))?;
     app.manage(state);
-    crate::start_services(&app);
+    startup.start_services_once(&app);
     tracing::info!("desktop state opened on retry");
     Ok(())
 }
@@ -237,7 +279,7 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
             fs::File::create(data_dir.join(FRESH_START_MARKER))?.sync_all()?;
             Ok(None)
         } else {
-            move_data_aside(&data_dir, unix_seconds()).map(Some)
+            move_aside_for_fresh_start(&data_dir, unix_seconds()).map(Some)
         }
     })
     .await;
@@ -273,12 +315,33 @@ pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {
     }
 }
 
+/// D1: moves the data folder aside after releasing the process's log files; when the move fails
+/// the process continues, so its logs are reopened on the folder that stayed.
+fn move_aside_for_fresh_start(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
+    crate::log_capture::release();
+    match move_path_aside(data_dir, seconds) {
+        Ok(moved) => Ok(moved),
+        Err(error) => {
+            if crate::log_capture::persist(data_dir).is_err() {
+                tracing::warn!("persistent logs could not be reopened after a refused fresh start");
+            }
+            Err(error)
+        }
+    }
+}
+
 /// Renames `data_dir` to a sibling named after it and `seconds` (`yappers` becomes
 /// `yappers.moved-20261006-141320`; a taken name tries `-2`, `-3` and on), and answers the new
 /// path. Nothing is deleted, and an existing sibling is never replaced. A deadhand wipe deletes
 /// these siblings with the data folder: keep the name `hub_app::is_moved_aside_name` accepts.
 fn move_data_aside(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
-    let (Some(parent), Some(name)) = (data_dir.parent(), data_dir.file_name()) else {
+    move_path_aside(data_dir, seconds)
+}
+
+/// [`move_data_aside`] for any folder, such as the content store (D4): the same sibling name
+/// shape, prefix and stamp.
+pub(crate) fn move_path_aside(path: &Path, seconds: u64) -> io::Result<PathBuf> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let stamp = moved_aside_stamp(seconds);
@@ -292,13 +355,81 @@ fn move_data_aside(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
         match fs::symlink_metadata(&target) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::rename(data_dir, &target)?;
+                fs::rename(path, &target)?;
                 return Ok(target);
             }
             Err(error) => return Err(error),
         }
     }
     Err(io::Error::from(io::ErrorKind::AlreadyExists))
+}
+
+/// Keeps at most `keep` moved-aside folders for `base` in `parent`, named
+/// `<base>.moved-<stamp>` (see [`move_path_aside`]), deleting the older ones. Only real
+/// directories are deleted: a link or junction with an app-created name is left alone, never
+/// followed. Best effort: a folder that cannot be listed or deleted is logged.
+pub(crate) fn expire_moved_aside(parent: &Path, base: &OsStr, keep: usize) {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::debug!(%error, "moved-aside folders could not be listed for expiry");
+            return;
+        }
+    };
+    let mut moved = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        if !hub_app::is_moved_aside_name(base, &name) {
+            continue;
+        }
+        let path = entry.path();
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if is_real_directory(&metadata) => moved.push((name, path)),
+            Ok(_) => tracing::warn!("a moved-aside name is not a real folder; left alone"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "a moved-aside folder could not be read");
+            }
+        }
+    }
+    moved.sort_by(|left, right| left.0.cmp(&right.0));
+    let excess = moved.len().saturating_sub(keep);
+    for (_, path) in moved.into_iter().take(excess) {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "an old moved-aside folder was deleted")
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "an old moved-aside folder could not be deleted")
+            }
+        }
+    }
+}
+
+/// A real directory, not a symlink or a Windows junction: deletions never follow links.
+fn is_real_directory(metadata: &fs::Metadata) -> bool {
+    let file_type = metadata.file_type();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        file_type.is_dir() && !file_type.is_symlink() && !file_type.is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        file_type.is_dir() && !file_type.is_symlink()
+    }
+}
+
+/// Keeps at most the last two Start-fresh folders beside `data_dir`, and the last two moved-aside
+/// content stores inside it (D4).
+pub(crate) fn expire_old_moved_aside(data_dir: &Path) {
+    if let (Some(parent), Some(name)) = (data_dir.parent(), data_dir.file_name()) {
+        expire_moved_aside(parent, name, 2);
+    }
+    expire_moved_aside(data_dir, OsStr::new("content-blobs"), 2);
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -403,8 +534,69 @@ mod tests {
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     }
 
+    /// Item 12: only the newest two moved-aside folders stay; older ones go by their app-created
+    /// name, and a look-alike or a file is never touched.
+    #[test]
+    fn only_the_newest_two_moved_aside_folders_stay() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("yappers");
+        fs::create_dir_all(&data).unwrap();
+        for stamp in ["1790000001", "1790000002", "1790000003", "1790000004"] {
+            fs::create_dir_all(root.path().join(format!("yappers.moved-{stamp}"))).unwrap();
+        }
+        fs::create_dir_all(root.path().join("yappers.moved-backup")).unwrap();
+        fs::write(root.path().join("yappers.moved-1790000000"), b"a file").unwrap();
+
+        expire_moved_aside(root.path(), std::ffi::OsStr::new("yappers"), 2);
+
+        let names = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            names,
+            [
+                "yappers",
+                "yappers.moved-1790000003",
+                "yappers.moved-1790000004",
+                "yappers.moved-1790000000",
+                "yappers.moved-backup",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        );
+    }
+
     /// 2026-09-21 14:13:20 UTC.
     const MOVED_AT: u64 = 1_790_000_000;
+
+    /// D1: a Windows Start fresh from the error screen moves the data folder after a real
+    /// `open_runtime` left its log files open in this process. Without the release the rename
+    /// fails on `logs/app.log`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_runtime_open_releases_its_logs_before_fresh_start_moves_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("store");
+        let state = DesktopState::open_runtime_with_options(
+            Some(&data),
+            true,
+            hub_net::EndpointMode::LocalOnly,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        drop(state);
+        assert!(data.join("logs").join("app.log").is_file());
+
+        let moved = move_aside_for_fresh_start(&data, MOVED_AT).unwrap();
+
+        assert!(!data.exists());
+        assert!(moved.join("logs").join("app.log").is_file());
+        assert!(moved.join("hub.redb").exists());
+        crate::log_capture::release();
+    }
 
     #[cfg(windows)]
     #[test]

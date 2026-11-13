@@ -7,6 +7,10 @@
 //! again over the same window: the messages since the time the owner asked, never a window
 //! moved on by the restart. What was deleted already is no longer listed, so nothing is deleted
 //! twice.
+//!
+//! E3/T6: a cleanup only runs for a device the account list shows as revoked or whose removal
+//! this machine is running, never for the local device. An intent that fails that check, or names
+//! an unreadable id, can never run and is dropped.
 
 use hub_app::ScopedDeviceMessage;
 use hub_core::ids::{AccountId, DeliveryId};
@@ -47,6 +51,37 @@ const CLEANUP_PAUSE: std::time::Duration = std::time::Duration::from_millis(250)
 type DeviceMessages = (Vec<ScopedDeviceMessage>, Vec<(AccountId, DeliveryId)>);
 
 impl DesktopState {
+    /// E3: a cleanup only touches a device the account list shows as revoked, or one whose
+    /// removal this machine is running. The local device is never a target, whatever its status.
+    fn require_removed_device(
+        &self,
+        device_id: &str,
+        device_generation: u32,
+    ) -> Result<(), DesktopStateError> {
+        let parsed = super::device::parse_device_id(device_id)?;
+        let devices = self
+            .app
+            .devices()
+            .list_readonly()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let Some(device) = devices.devices.iter().find(|device| {
+            device.device_id == parsed && device.device_generation == device_generation
+        }) else {
+            return Err(DesktopStateError::DeviceCleanupNotRemoved);
+        };
+        if device.is_local {
+            return Err(DesktopStateError::CannotRevokeLocalDevice);
+        }
+        let removing = matches!(
+            self.device_book.removal(device_id, device_generation),
+            Some(super::DeviceRemoval::Removing | super::DeviceRemoval::Publishing)
+        );
+        if device.status != hub_app::DeviceAuthorityStatus::Revoked && !removing {
+            return Err(DesktopStateError::DeviceCleanupNotRemoved);
+        }
+        Ok(())
+    }
+
     /// How many messages the device `device_id` at `device_generation` wrote in the last
     /// `window_ms` that this device shows: what the removal's cleanup deletes.
     pub async fn count_device_messages(
@@ -72,6 +107,8 @@ impl DesktopState {
         device_generation: u32,
         window_ms: u64,
     ) -> Result<u32, DesktopStateError> {
+        // E3: never delete for a device that is not revoked or being removed here.
+        self.require_removed_device(&device_id, device_generation)?;
         let intent = CleanupIntent {
             device_id,
             device_generation,
@@ -106,9 +143,14 @@ impl DesktopState {
                                 resumed = Err(error);
                             }
                         }
-                        // A device id no build writes can never run: it is dropped.
-                        Err(DesktopStateError::InvalidDeviceId) => {
-                            tracing::warn!("device cleanup: an unreadable cleanup was dropped");
+                        // A device id no build writes can never run: it is dropped. So is a
+                        // device the list does not show as revoked or in removal (E3/T6).
+                        Err(DesktopStateError::InvalidDeviceId)
+                        | Err(DesktopStateError::DeviceCleanupNotRemoved)
+                        | Err(DesktopStateError::CannotRevokeLocalDevice) => {
+                            tracing::warn!(
+                                "device cleanup: an intent that can never run was dropped"
+                            );
                             if let Err(error) = self.finish_cleanup(&intent) {
                                 resumed = Err(error);
                             }
@@ -160,6 +202,9 @@ impl DesktopState {
     }
 
     async fn run_cleanup(&self, intent: &CleanupIntent) -> Result<u32, DesktopStateError> {
+        // T6: a resumed intent is re-checked, so one whose device is no longer revoked (or whose
+        // removal never happened) is dropped by the resume loop.
+        self.require_removed_device(&intent.device_id, intent.device_generation)?;
         let (spaces, dms) = self
             .device_messages(&intent.device_id, intent.device_generation, intent.since_ms)
             .await?;
@@ -240,10 +285,10 @@ fn window_start(window_ms: u64) -> Result<u64, DesktopStateError> {
 mod tests {
     use super::*;
 
-    /// L5: a cleanup a quit interrupted is still on disk at the next start, with the window the
-    /// owner asked for, and the resume finishes it and removes the intent.
+    /// T6: a durable intent whose device the list no longer shows as removed is dropped by the
+    /// resume loop, so it can never run again.
     #[tokio::test]
-    async fn an_interrupted_cleanup_resumes_over_the_same_window() {
+    async fn an_intent_for_a_device_not_being_removed_is_dropped() {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
@@ -264,19 +309,30 @@ mod tests {
         assert!(!directory.path().join(INTENT_FILE).exists());
     }
 
-    /// A finished cleanup leaves no intent behind.
+    /// E3: a device the account list does not show as revoked or being removed is refused, and
+    /// no durable intent is left for it. The local device is refused too, never cleaned.
     #[tokio::test]
-    async fn a_finished_cleanup_leaves_no_intent() {
+    async fn a_cleanup_for_a_live_device_is_refused_without_an_intent() {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
-        assert_eq!(
+        assert!(matches!(
             state
                 .delete_device_messages("22".repeat(32), 1, CLEANUP_WINDOWS_MS[0])
-                .await
-                .unwrap(),
-            0
-        );
+                .await,
+            Err(DesktopStateError::DeviceCleanupNotRemoved)
+        ));
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        assert!(matches!(
+            state
+                .delete_device_messages(
+                    encode_id(identity.device_id().as_bytes()),
+                    identity.device_generation(),
+                    CLEANUP_WINDOWS_MS[0],
+                )
+                .await,
+            Err(DesktopStateError::CannotRevokeLocalDevice)
+        ));
         assert!(state.cleanup_intents().is_empty());
         assert!(!directory.path().join(INTENT_FILE).exists());
     }

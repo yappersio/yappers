@@ -14,7 +14,7 @@ use super::{
         parse_room_id,
     },
     dm_attachments::DmAttachmentErrorKind,
-    now_ms, parse_account_id,
+    lock_unpoisoned, now_ms, parse_account_id,
     scoped_spaces::ScopedErrorKind,
 };
 
@@ -252,10 +252,7 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let selected = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+        let selected = lock_unpoisoned(&self.attachment_selections)
             .thumbnail_file(
                 &selection_token,
                 account_id,
@@ -276,10 +273,7 @@ impl DesktopState {
         if self.event_account_id() != Some(account_id) {
             return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
         }
-        let current = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+        let current = lock_unpoisoned(&self.attachment_selections)
             .thumbnail_file(
                 &selection_token,
                 account_id,
