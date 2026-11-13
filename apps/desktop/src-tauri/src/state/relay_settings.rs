@@ -306,6 +306,9 @@ impl DesktopState {
         if let Some(stubbed) = self.relay_settings.stubbed_probe(url.as_str()) {
             return stubbed;
         }
+        if !relay_host_is_public(&url).await {
+            return RelayTestResponse::failed("private_address");
+        }
         match probe_relay(&url, RELAY_TEST_TIMEOUT).await {
             Ok(connect_time) => RelayTestResponse::connected(connect_time),
             Err(error @ RelayProbeError::Unreachable { .. }) => {
@@ -317,6 +320,40 @@ impl DesktopState {
                 RelayTestResponse::failed("unavailable")
             }
         }
+    }
+}
+
+/// Whether every address `url`'s host names is public, the same rule link
+/// images follow (M10): the renderer cannot make this device probe its own
+/// network. A loopback relay (`iroh-relay --dev`) is allowed in debug builds
+/// only. The probe resolves the name again; this check is the guard against a
+/// typed or pasted private address, not against a name that changes answer.
+async fn relay_host_is_public(url: &reqwest::Url) -> bool {
+    let allowed = |address: std::net::IpAddr| {
+        crate::link_image::is_public_address(address)
+            || (cfg!(debug_assertions) && address.to_canonical().is_loopback())
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(address) = literal.parse::<std::net::IpAddr>() {
+        return allowed(address);
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    match tokio::net::lookup_host((host, port)).await {
+        Ok(addresses) => {
+            let mut any = false;
+            for address in addresses {
+                if !allowed(address.ip()) {
+                    return false;
+                }
+                any = true;
+            }
+            any
+        }
+        // Unresolvable: the probe reports it unreachable.
+        Err(_) => true,
     }
 }
 
@@ -678,6 +715,24 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(state.test_relay(url.to_owned()).await).unwrap(),
                 serde_json::json!({ "ok": false, "connectMs": null, "error": "invalid_url" })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relay_on_a_private_address_is_never_probed() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        for url in [
+            "https://10.0.0.1",
+            "https://192.168.1.10:8443",
+            "https://[fd00::1]",
+            "https://169.254.169.254",
+        ] {
+            assert_eq!(
+                serde_json::to_value(state.test_relay(url.to_owned()).await).unwrap(),
+                serde_json::json!({ "ok": false, "connectMs": null, "error": "private_address" }),
+                "{url}"
             );
         }
     }

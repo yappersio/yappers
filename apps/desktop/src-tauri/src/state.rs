@@ -192,7 +192,10 @@ mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
 mod connection_privacy;
 use connection_privacy::DesktopConnectionPrivacy;
+mod link_previews;
 pub use connection_privacy::{ConnectionPrivacy, ConnectionPrivacyResponse};
+use link_previews::DesktopLinkPreviews;
+pub use link_previews::LinkPreviewsResponse;
 mod last_resort_rebind;
 pub(crate) mod network_change;
 mod relay_settings;
@@ -395,6 +398,8 @@ pub struct DesktopState {
     /// The relay choice (plan slice N1; see `state/relay_settings.rs`).
     relay_settings: DesktopRelaySettings,
     connection_privacy: DesktopConnectionPrivacy,
+    /// Whether link previews may fetch (see `state/link_previews.rs`).
+    link_previews: DesktopLinkPreviews,
     /// What the account endpoint's relays do, for this whole process.
     relay_status: RelayStatusPublisher,
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
@@ -673,6 +678,7 @@ pub enum DesktopStateError {
     PushSettingsUnavailable,
     ConnectionPrivacyUnavailable,
     ConnectionPrivacyRestart,
+    LinkPreviewsUnavailable,
     InvalidPushToken,
     AccountExists,
     InvalidSeedPhrase,
@@ -1486,6 +1492,7 @@ impl DesktopState {
             .map_err(|_| DesktopOpenError::MailboxConfiguration)?;
         let mut connection_privacy = DesktopConnectionPrivacy::open(app.store().data_dir());
         connection_privacy.mode_override = network_config.as_ref().map(DesktopNetworkConfig::mode);
+        let link_previews = DesktopLinkPreviews::open(app.store().data_dir());
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
         let push_settings =
@@ -1589,6 +1596,7 @@ impl DesktopState {
             mailbox_settings,
             relay_settings,
             connection_privacy,
+            link_previews,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
             push_settings,
