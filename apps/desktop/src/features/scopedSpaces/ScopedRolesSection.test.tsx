@@ -16,6 +16,7 @@ const ROLES: ScopedSpaceRolesEntry = {
   status: "ready",
   requestGeneration: 1,
   errorCode: null,
+  offers: [],
   roles: [
     {
       roleId: "1".repeat(64),

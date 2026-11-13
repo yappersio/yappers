@@ -827,6 +827,8 @@ fn summary_permissions_follow_an_assignment_and_an_unassignment() {
         &[
             StateInvalidationScope::SpaceList,
             StateInvalidationScope::Space { room_id },
+            // ADR 0063: the role read carries the open ownership offers, so every role write wakes it.
+            StateInvalidationScope::SpaceRoles { room_id },
         ]
     );
     let owner_state = space_state(&owner, room_id);
@@ -2638,6 +2640,92 @@ fn an_heir_that_left_never_takes_the_space() {
     assert_owned_by(&owner, room_id, again, carol_account);
     assert_owned_by(&carol, room_id, again, carol_account);
     assert!(space_state(&owner, room_id).ownership_offers().is_empty());
+}
+
+/// ADR 0063: the roles read lists one open offer from each side's view --
+/// the owner's as `by_me`, the heir's as `mine` -- and drops it once the heir
+/// accepts or either side closes it. The offer stores no signing time, so
+/// the summary states none.
+#[test]
+fn the_roles_read_lists_open_ownership_offers_until_they_close() {
+    let owner = TestAccount::create("ownership-offers-owner");
+    let bob = TestAccount::create("ownership-offers-bob");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let bob_rooms = bob.app.scoped_rooms();
+
+    assert!(
+        owner_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    let offer = owner_rooms
+        .offer_ownership(
+            owner.device(),
+            owner.root().root(),
+            room_id,
+            bob_account,
+            2_000,
+        )
+        .expect("the owner offers the Space");
+    let owner_offers = owner_rooms.space_ownership_offers(room_id).unwrap();
+    assert_eq!(
+        owner_offers,
+        vec![hub_app::ScopedOwnershipOfferSummary {
+            offer_id: offer,
+            heir_account_id: bob_account,
+            mine: false,
+            by_me: true,
+        }]
+    );
+    import_space(&owner, &bob, room_id);
+    let bob_offers = bob_rooms.space_ownership_offers(room_id).unwrap();
+    assert_eq!(
+        bob_offers,
+        vec![hub_app::ScopedOwnershipOfferSummary {
+            offer_id: offer,
+            heir_account_id: bob_account,
+            mine: true,
+            by_me: false,
+        }]
+    );
+
+    // Declining closes it for both sides.
+    let closed = bob_rooms
+        .close_ownership_offer(bob.device(), bob.root().root(), room_id, offer, 2_100)
+        .expect("the heir declines");
+    assert_ne!(closed, offer);
+    assert!(
+        bob_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    import_space(&bob, &owner, room_id);
+    assert!(
+        owner_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+
+    // An acceptance takes the offer off the list too.
+    let transfer = hand_over(&owner, &bob, room_id, 3_000);
+    assert!(
+        owner_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        bob_rooms
+            .space_ownership_offers(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_owned_by(&owner, room_id, transfer, bob_account);
 }
 
 /// P-SPACE-AUTHZ section 4: a reduction states nothing in channels, so bob,

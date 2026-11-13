@@ -24,7 +24,10 @@ import type { ScopedChannelPermissions } from "../../bridge/scopedChannelPermiss
 import type { ScopedJoinRequestSummary } from "../../bridge/scopedJoinBridge";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
-import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type {
+  ScopedOwnershipOffer,
+  ScopedRoleSummary,
+} from "../../bridge/scopedRolesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
 import { dropSpacePhotoMarks } from "../../state/photos/personPhotos";
@@ -102,6 +105,8 @@ export interface ScopedSpaceRolesEntry extends ScopedEntryBase {
   spaceId: string;
   /** In the order the roles were defined. */
   roles: ScopedRoleSummary[];
+  /** The Space's open ownership offers (ADR 0063). */
+  offers: ScopedOwnershipOffer[];
 }
 
 export interface ScopedChannelAccessEntry extends ScopedEntryBase {

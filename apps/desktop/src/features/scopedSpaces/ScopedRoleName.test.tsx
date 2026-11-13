@@ -181,7 +181,7 @@ describe("the looks a Space scene hands its rows", () => {
   function loaded(roles: ScopedRoleSummary[], members: ScopedSpaceMember[]) {
     stub.entries = {
       [`members:${SPACE_ID}`]: { kind: "members", spaceId: SPACE_ID, status: "ready", members },
-      [`roles:${SPACE_ID}`]: { kind: "roles", spaceId: SPACE_ID, status: "ready", roles },
+      [`roles:${SPACE_ID}`]: { kind: "roles", spaceId: SPACE_ID, status: "ready", roles, offers: [] },
     };
   }
 

@@ -95,10 +95,13 @@ import {
   scopedUnbanMember,
 } from "../bridge/scopedModerationBridge";
 import {
+  scopedAcceptOwnership,
   scopedAppointAdmin,
   scopedAssignRole,
+  scopedCloseOwnershipOffer,
   scopedDefineRole,
   scopedDeleteRole,
+  scopedOfferOwnership,
   scopedRemoveAdmin,
   scopedSpaceRoles,
   scopedUnassignRole,
@@ -611,6 +614,32 @@ describe("preview scoped backend writes", () => {
         ?.isAdmin,
     ).toBe(true);
     await scopedRemoveAdmin(ISTANBUL, mert);
+  });
+
+  it("opens, closes and accepts an ownership offer through the real role read", async () => {
+    installScenario("default");
+    const mert = previewIds.account("mert");
+    const offered = await scopedOfferOwnership(ISTANBUL, mert, "pw");
+    let offers = (await scopedSpaceRoles(ISTANBUL)).offers;
+    expect(offers).toEqual([
+      { offerId: offered.operationId, heirAccountId: mert, mine: false, byMe: true },
+    ]);
+    await expect(scopedOfferOwnership(TOKYO, mert, "pw")).rejects.toEqual({
+      code: "ownership_offer_not_owner",
+    });
+    await scopedCloseOwnershipOffer(ISTANBUL, offers[0]!.offerId, "pw");
+    offers = (await scopedSpaceRoles(ISTANBUL)).offers;
+    expect(offers).toEqual([]);
+
+    installScenario("ownership-offer-heir");
+    offers = (await scopedSpaceRoles(TOKYO)).offers;
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({ mine: true, byMe: false });
+    await scopedAcceptOwnership(TOKYO, offers[0]!.offerId, "pw");
+    offers = (await scopedSpaceRoles(TOKYO)).offers;
+    expect(offers).toEqual([]);
+    const tokyo = (await scopedListSpaces()).spaces.find((space) => space.spaceId === TOKYO);
+    expect(tokyo?.isOwner).toBe(true);
   });
 
   it("keeps preview role assignments aligned with the owner and Admin hierarchy", async () => {

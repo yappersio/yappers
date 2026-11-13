@@ -33,6 +33,49 @@ export const SPACES_ADMIN_SCENARIOS = [
       { kind: "wait", ms: 700 },
     ],
   },
+  // ADR 0063: the owner's waiting offer in Space settings, and the heir's notice on the Space.
+  {
+    id: "ownership-offer-owner",
+    world: "ownership-offer-owner",
+    route: `/spaces/${spaceId("istanbul")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-nav"] [data-part="actions"] button[aria-haspopup="menu"]' },
+      { kind: "wait", ms: 300 },
+      { kind: "click", role: "menuitem", nameKey: "scopedSpaces.spaceSettings" },
+      { kind: "wait", ms: 700 },
+      { kind: "click-target", selector: '[data-space-settings] [data-section="members"]' },
+      { kind: "wait", ms: 700 },
+      { kind: "scroll-target", selector: '[data-part="offer"]' },
+      { kind: "wait", ms: 500 },
+    ],
+  },
+  {
+    id: "ownership-offer-heir",
+    world: "ownership-offer-heir",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [{ kind: "wait", ms: 700 }],
+  },
+  {
+    id: "ownership-offer-heir-inbox",
+    world: "ownership-offer-heir",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click-target", selector: "[data-inbox-bell]" },
+      { kind: "wait", ms: 700 },
+    ],
+  },
+  {
+    id: "ownership-accepted",
+    world: "ownership-accepted",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [{ kind: "wait", ms: 700 }],
+  },
+  {
+    id: "ownership-declined",
+    world: "ownership-declined",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [{ kind: "wait", ms: 700 }],
+  },
   {
     id: "space-relays-trust-changed",
     world: "space-relays-changed",
