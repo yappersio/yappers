@@ -4296,7 +4296,23 @@ impl<'a> IndexBatch<'a> {
     }
 
     fn release_epoch(&mut self, epoch: ChannelKeyEpochId) -> Result<(), ScopedRoomError> {
-        derived::release(&mut self.rows, self.room_id, epoch)?;
+        // S9: a key that arrives makes the content waiting for it readable, which changes what a
+        // reader's page shows below its after-cursor. Only a release that found something waiting
+        // changes a channel.
+        let mut changed = BTreeSet::new();
+        if derived::release(&mut self.rows, self.room_id, epoch)? {
+            let state = self.state()?;
+            changed.extend(
+                state
+                    .channels()
+                    .filter(|(channel, _)| {
+                        state
+                            .channel_key_epochs(*channel)
+                            .any(|candidate| candidate.epoch_id == epoch)
+                    })
+                    .map(|(channel, _)| channel),
+            );
+        }
         let state = self.state()?;
         if state.is_space_line_epoch(epoch) {
             for (channel, _) in state.channels() {
@@ -4304,9 +4320,14 @@ impl<'a> IndexBatch<'a> {
                     .channel_key_epochs(channel)
                     .filter(|e| e.audience.is_some_and(|b| b.epoch == epoch))
                 {
-                    derived::release(&mut self.rows, self.room_id, bound.epoch_id)?;
+                    if derived::release(&mut self.rows, self.room_id, bound.epoch_id)? {
+                        changed.insert(channel);
+                    }
                 }
             }
+        }
+        for channel in changed {
+            self.note_channel_changed(channel)?;
         }
         Ok(())
     }

@@ -1537,8 +1537,14 @@ impl DesktopState {
 
     /// B5/P2: only the messages newer than `after` (a page's `afterCursor`), with `gap` set when
     /// more than `limit` are newer or the channel changed at or below the cursor (an edit,
-    /// delete, reaction or late arrival) and the reader should load the newest page instead.
-    /// Unlocks the device, as a page read does.
+    /// delete, reaction, pin, unpin, approval, late arrival, or a message becoming readable when
+    /// its key arrives) and the reader should load the newest page instead. Unlocks the device,
+    /// as a page read does.
+    ///
+    /// S9: the channel's other view changes come through their own invalidations, not this
+    /// counter: a message a word filter holds (`blockedAuthor`), a delivery tick that changes a
+    /// pending attachment's state, and an attachment reference rename. The reader reloads those
+    /// from the invalidation they carry.
     pub async fn scoped_channel_messages_after(
         &self,
         space_id: String,

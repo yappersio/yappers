@@ -2003,10 +2003,10 @@ impl ScopedRoomUseCases {
     /// B5/P1/P2: only the messages of `channel_id` newer than `after.position`, from ONE forward
     /// range read bounded by `limit`, so a message admitted between that read and opening them is
     /// never dropped. `after.changes` is the channel's change counter when the reader's page was
-    /// taken; a different counter means an edit, delete, reaction or late arrival may sit at or
-    /// below the position, which this read cannot return, so `Ok(None)` asks for a reload.
-    /// `Ok(None)` also answers when more than `limit` are newer. Refused exactly as [`Self::messages`]
-    /// is.
+    /// taken; a different counter means an edit, delete, reaction, pin, unpin, approval, late
+    /// arrival or key release may sit at or below the position, which this read cannot return, so
+    /// `Ok(None)` asks for a reload. `Ok(None)` also answers when more than `limit` are newer.
+    /// Refused exactly as [`Self::messages`] is.
     pub fn messages_after(
         &self,
         device: &DeviceKeyBundle,

@@ -353,18 +353,19 @@ pub(super) fn release(
     rows: &mut Rows<'_>,
     room_id: RoomId,
     epoch: ChannelKeyEpochId,
-) -> Result<(), ScopedRoomError> {
+) -> Result<bool, ScopedRoomError> {
     let (start, end) = queue_range(room_id, AWAITING_KEY, Some(epoch));
-    if !rows.range(Table::DecryptQueue, &start, &end, 1)?.is_empty() {
-        let marker = decrypt_queue_key(
-            room_id,
-            RELEASED,
-            epoch,
-            RoomOperationId::from_bytes(ZERO_ID),
-        );
-        rows.put(Table::DecryptQueue, &marker, Vec::new());
+    if rows.range(Table::DecryptQueue, &start, &end, 1)?.is_empty() {
+        return Ok(false);
     }
-    Ok(())
+    let marker = decrypt_queue_key(
+        room_id,
+        RELEASED,
+        epoch,
+        RoomOperationId::from_bytes(ZERO_ID),
+    );
+    rows.put(Table::DecryptQueue, &marker, Vec::new());
+    Ok(true)
 }
 
 /// The message `target`, created at `created_at_ms`, no longer shows

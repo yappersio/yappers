@@ -973,6 +973,21 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0].create_operation_id, unreachable);
     assert_eq!(shown[0].content, ScopedMessageContent::KeyPending);
+    let after_key_pending = carol
+        .app
+        .scoped_rooms()
+        .messages(
+            carol.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read the key-pending page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
 
     owner.app.scoped_rooms().register_account_authority(
         carol
@@ -994,6 +1009,15 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
     import_scope(&owner, &carol, room_id, owner_lane);
     let expected = ["unreachable", "resealed"];
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+    assert!(
+        carol
+            .app
+            .scoped_rooms()
+            .messages_after(carol.device(), room_id, channel_id, after_key_pending, 10)
+            .expect("read after the key arrival")
+            .is_none(),
+        "the arriving key changes a message below the cursor and asks for the newest page"
+    );
 }
 
 /// A `manage_channels` holder whose governance holds no verifiable ORIGINAL
