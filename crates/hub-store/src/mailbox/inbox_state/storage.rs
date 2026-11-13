@@ -23,6 +23,79 @@ pub(crate) const RECEIVE: PoolLimit = PoolLimit {
     rows: 65536,
     bytes: 16 * 1024 * 1024,
 };
+/// MC-2: one peer's share of [`RECEIVE`]'s held identities, an eighth of it, so one friend's
+/// flood never pauses receiving from everyone else.
+pub(crate) fn peer_share(
+    account: hub_core::ids::AccountId,
+    peer: hub_core::ids::AccountId,
+) -> (PoolLimit, Vec<u8>) {
+    (
+        PoolLimit {
+            key: b"peer",
+            pool: MailboxPool::PeerShare,
+            rows: RECEIVE.rows / 8,
+            bytes: RECEIVE.bytes / 8,
+            ..RECEIVE
+        },
+        [b"peer/".as_slice(), account.as_bytes(), peer.as_bytes()].concat(),
+    )
+}
+
+/// Whether `key`'s scope of `limit` can take `rows` more rows and `bytes` more bytes.
+pub(crate) fn can_add_at(
+    tx: &WriteTransaction,
+    limit: PoolLimit,
+    key: &[u8],
+    rows: u32,
+    bytes: u64,
+) -> MailboxResult<bool> {
+    let usage = tx
+        .open_table(limit.usage)?
+        .get(key)?
+        .map(|raw| decode_canonical_body::<ClientReceiveUsage>(raw.value()))
+        .transpose()?;
+    Ok(usage.is_none_or(|usage| {
+        usage
+            .rows
+            .checked_add(rows)
+            .is_some_and(|n| n <= limit.rows)
+            && usage
+                .bytes
+                .checked_add(bytes)
+                .is_some_and(|n| n <= limit.bytes)
+    }))
+}
+
+/// MC-2: gives back one held identity's place in its peer's share. Own-history identities
+/// are never charged to it, so a missing or short share is left at zero rather than refused.
+pub(crate) fn release_peer_share(
+    tx: &WriteTransaction,
+    account: hub_core::ids::AccountId,
+    peer: hub_core::ids::AccountId,
+    key_bytes: usize,
+    value_bytes: usize,
+) -> MailboxResult<()> {
+    let (limit, key) = peer_share(account, peer);
+    let mut table = tx.open_table(limit.usage)?;
+    let Some(mut usage) = table
+        .get(key.as_slice())?
+        .map(|raw| decode_canonical_body::<ClientReceiveUsage>(raw.value()))
+        .transpose()?
+    else {
+        return Ok(());
+    };
+    usage.rows = usage.rows.saturating_sub(1);
+    usage.bytes = usage
+        .bytes
+        .saturating_sub(u64::try_from(key_bytes + value_bytes).unwrap_or(u64::MAX));
+    if usage.rows == 0 || usage.bytes == 0 {
+        table.remove(key.as_slice())?;
+    } else {
+        table.insert(key.as_slice(), encode_canonical_body(&usage)?.as_slice())?;
+    }
+    Ok(())
+}
+
 pub(crate) const RECEIPTS: PoolLimit = PoolLimit {
     key: b"global",
     usage: schema::MAILBOX_RECEIPT_USAGE,
@@ -108,7 +181,7 @@ pub(crate) fn charge_many(
     }
     Ok(())
 }
-fn updated(
+pub(crate) fn updated(
     tx: &WriteTransaction,
     limit: PoolLimit,
     key: &[u8],

@@ -23,7 +23,7 @@ pub(crate) mod storage;
 mod types;
 
 pub(crate) use acknowledgements::persist_ack;
-pub(crate) use commit::persist_held;
+pub(crate) use commit::{persist_held, persist_received_held};
 pub use maintenance::{ReceiveCleanupCursor, ReceiveCleanupPage};
 pub use planning::ReceivePlan;
 pub use types::{CopyIdentityKey, PreparedReceive, ReceiveCommit, ReceiveContent, ReceiveInput};
