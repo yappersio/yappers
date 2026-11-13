@@ -40,7 +40,7 @@ mod history;
 mod scan;
 mod worker;
 pub(crate) use history::adopt_history;
-use scan::unanswered_request;
+use scan::{crossed_request, unanswered_request};
 use worker::run_check;
 type ResyncError = Box<dyn std::error::Error + Send + Sync>;
 
