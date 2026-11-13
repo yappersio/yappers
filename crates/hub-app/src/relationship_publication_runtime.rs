@@ -541,11 +541,13 @@ async fn sweep(
             }
             match run_one(Arc::clone(worker), local_account, packet_id).await {
                 WorkResult::Completed => {
+                    worker.note_waiting(local_account, packet_id, false);
                     state.retries.remove(&packet_id);
                     state.fatal_markers.remove(&packet_id);
                     report.completed += 1;
                 }
                 WorkResult::Terminal => {
+                    worker.note_waiting(local_account, packet_id, false);
                     state.retries.remove(&packet_id);
                     state.fatal_markers.remove(&packet_id);
                     report.terminal += 1;
@@ -553,6 +555,7 @@ async fn sweep(
                 // AP-4: only the full network can complete this marker; it is not a retry of
                 // this runtime and does not degrade it.
                 WorkResult::Waiting => {
+                    worker.note_waiting(local_account, packet_id, true);
                     state.retries.remove(&packet_id);
                     state.fatal_markers.remove(&packet_id);
                     report.deferred += 1;
@@ -820,6 +823,8 @@ trait RecoveryWorker: Send + Sync {
         limit: usize,
     ) -> Result<WorkPage, WorkError>;
     fn reconcile(&self, local_account: AccountId, packet_id: PacketId) -> WorkResult;
+    /// F8: records whether `packet_id` is waiting for the network in this runtime.
+    fn note_waiting(&self, _local_account: AccountId, _packet_id: PacketId, _waiting: bool) {}
 }
 
 struct StoreRecoveryWorker {
@@ -878,6 +883,11 @@ impl RecoveryWorker for StoreRecoveryWorker {
                 WorkResult::Fatal(error.to_string())
             }
         }
+    }
+
+    fn note_waiting(&self, local_account: AccountId, packet_id: PacketId, waiting: bool) {
+        self.app
+            .note_network_waiting_publication(local_account, packet_id, waiting);
     }
 }
 
@@ -1224,6 +1234,7 @@ impl HubApp {
             local_account,
         )?
         else {
+            self.set_network_waiting_publications(local_account, std::collections::BTreeSet::new());
             return Ok(crate::RelationshipPublicationActivationRecoveryReport::default());
         };
         let _owner = self
@@ -1247,10 +1258,8 @@ impl HubApp {
         &self,
         local_account: AccountId,
     ) -> Result<(), crate::RelationshipPublicationActivationRecoveryError> {
-        let Some(packet_id) = crate::relationship_publication::first_blocking_for_activation(
-            self.store(),
-            local_account,
-        )?
+        let Some(packet_id) =
+            crate::relationship_publication::first_blocking_for_activation(self, local_account)?
         else {
             return Ok(());
         };

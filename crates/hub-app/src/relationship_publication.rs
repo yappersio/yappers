@@ -85,6 +85,7 @@ pub(crate) fn recover_pending_for_activation(
     let store = app.store();
     let recovery = RelationshipPublicationRecovery::new(app);
     let mut report = RelationshipPublicationActivationRecoveryReport::default();
+    let mut waiting = std::collections::BTreeSet::new();
     let mut cursor = None;
     loop {
         if report.pages >= MAX_ACTIVATION_RECOVERY_PAGES {
@@ -120,6 +121,7 @@ pub(crate) fn recover_pending_for_activation(
                 // stays with the publication runtime instead of holding the account.
                 RelationshipPublicationRecoveryDisposition::Waiting => {
                     report.deferred += 1;
+                    waiting.insert(record.packet_id);
                 }
                 // Startup goes on: the marker stays with the publication runtime, and the
                 // check below reports it as unresolved, which a start recovers from.
@@ -133,7 +135,10 @@ pub(crate) fn recover_pending_for_activation(
             }
         }
         let Some(next_cursor) = page.next_cursor else {
-            if let Some(packet_id) = first_blocking_for_activation(store, local_account)? {
+            // F8: the runtime's record is the one source of truth for which markers may stay
+            // for the network. Replace it with exactly this run's waiting markers.
+            app.set_network_waiting_publications(local_account, waiting);
+            if let Some(packet_id) = first_blocking_for_activation(app, local_account)? {
                 return Err(
                     RelationshipPublicationActivationRecoveryError::UnresolvedMarker { packet_id },
                 );
@@ -155,22 +160,24 @@ pub(crate) fn first_pending_for_activation(
         .map_err(|error| RelationshipPublicationActivationRecoveryError::Page(Box::new(error)))
 }
 
-/// The first marker that activation cannot leave for the network: a staged marker whose peer
-/// governance is missing waits there instead (AP-4).
+/// The first marker activation cannot leave for the network: every marker except the ones the
+/// publication runtime recorded as waiting for peer governance (F8).
 pub(crate) fn first_blocking_for_activation(
-    store: &Store,
+    app: &crate::HubApp,
     local_account: AccountId,
 ) -> Result<Option<PacketId>, RelationshipPublicationActivationRecoveryError> {
+    let waiting = app.network_waiting_publications(local_account);
     let mut cursor = None;
     loop {
-        let page = store
+        let page = app
+            .store()
             .relationships()
             .page_publications(local_account, cursor, ACTIVATION_RECOVERY_PAGE_LIMIT)
             .map_err(|error| {
                 RelationshipPublicationActivationRecoveryError::Page(Box::new(error))
             })?;
         for record in &page.records {
-            if !waits_for_peer_governance(store, local_account, record.packet_id)? {
+            if !waiting.contains(&record.packet_id) {
                 return Ok(Some(record.packet_id));
             }
         }
@@ -179,33 +186,6 @@ pub(crate) fn first_blocking_for_activation(
             None => return Ok(None),
         }
     }
-}
-
-/// Whether `packet_id`'s staged marker waits on its peer's governance, which only the full
-/// network can bring (AP-4): activation leaves it instead of holding the account.
-pub(crate) fn waits_for_peer_governance(
-    store: &Store,
-    local_account: AccountId,
-    packet_id: PacketId,
-) -> Result<bool, RelationshipPublicationActivationRecoveryError> {
-    let staged = store
-        .relationships()
-        .load_staged_publication(local_account, packet_id)
-        .map_err(|error| RelationshipPublicationActivationRecoveryError::Page(Box::new(error)))?;
-    let Some(staged) = staged else {
-        return Ok(false);
-    };
-    let peer = staged.staging.relationship_descriptor.peer_account;
-    let snapshot = store
-        .peer_governance()
-        .snapshot(local_account, peer)
-        .map_err(
-            |error| RelationshipPublicationActivationRecoveryError::Retryable {
-                packet_id,
-                error: error.to_string(),
-            },
-        )?;
-    Ok(snapshot.is_none_or(|snapshot| snapshot.frontier.refresh_required))
 }
 
 pub(crate) struct RelationshipPublicationRecovery<'app> {

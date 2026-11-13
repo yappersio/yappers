@@ -2006,3 +2006,63 @@ fn a_relationship_publication_in_flight_never_projects_the_account_without_its_p
         "the read never removes the publication gate"
     );
 }
+
+/// F8: activation's one source of truth is the runtime's waiting set. A marker it recorded as
+/// waiting is left; the same marker without that record blocks again.
+#[test]
+fn a_recorded_waiting_marker_is_the_only_one_activation_leaves() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 12);
+    let password = VaultPassword::new("waiting-marker-source-of-truth");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 13);
+    let staged = pair.stage_then_lose_governance(app.store(), 14);
+
+    let report = app
+        .recover_pending_relationship_publications_for_activation(pair.local.account_id())
+        .unwrap();
+    assert_eq!(report.deferred, 1);
+    assert!(
+        app.network_waiting_publications(pair.local.account_id())
+            .contains(&staged.packet_id)
+    );
+    app.ensure_no_pending_relationship_publications_for_activation(pair.local.account_id())
+        .expect("a recorded waiting marker does not block activation");
+
+    app.set_network_waiting_publications(
+        pair.local.account_id(),
+        std::collections::BTreeSet::new(),
+    );
+    assert!(matches!(
+        app.ensure_no_pending_relationship_publications_for_activation(pair.local.account_id()),
+        Err(crate::RelationshipPublicationActivationRecoveryError::MarkerAppeared { packet_id })
+            if packet_id == staged.packet_id
+    ));
+}
+
+/// F8: a marker outside the recorded waiting set is reported as blocking.
+#[test]
+fn a_marker_outside_the_waiting_set_blocks_activation() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 12);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 15);
+    app.set_network_waiting_publications(
+        pair.local.account_id(),
+        std::collections::BTreeSet::new(),
+    );
+    assert_eq!(
+        super::first_blocking_for_activation(&app, pair.local.account_id()).unwrap(),
+        Some(staged.packet_id)
+    );
+    app.set_network_waiting_publications(
+        pair.local.account_id(),
+        std::collections::BTreeSet::from([staged.packet_id]),
+    );
+    assert_eq!(
+        super::first_blocking_for_activation(&app, pair.local.account_id()).unwrap(),
+        None
+    );
+}

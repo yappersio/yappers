@@ -682,6 +682,10 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     relationship_publication_settlement:
         relationship_publication_settlement::RelationshipPublicationSettlement,
+    /// F8: markers the publication runtime left waiting for peer governance, per account. In
+    /// memory only; the runtime clears a marker's entry when it completes or ends.
+    network_waiting_publications:
+        Mutex<BTreeMap<hub_core::ids::AccountId, BTreeSet<hub_core::ids::PacketId>>>,
     /// Test round #32/#43: the relationship documents account sync skips, and when it retries.
     relationship_sync_failures: account_sync::RelationshipSyncFailures,
     /// Each sibling route's last clean catalog adoption: its catalog and the local evidence
@@ -916,6 +920,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             relationship_publication_settlement: Default::default(),
+            network_waiting_publications: Mutex::new(BTreeMap::new()),
             relationship_sync_failures: Default::default(),
             catalog_adoptions: Mutex::new(BTreeMap::new()),
             unverified_copy_wake: Mutex::new(None),
@@ -1240,6 +1245,59 @@ impl HubApp {
     /// Records `error` as this account's unowned relationship-publication failure, which the
     /// next publication runtime reports as its own degraded state; the host reads it back with
     /// [`Self::pending_relationship_publication_error`].
+    /// F8: replaces the account's set of markers the publication runtime reported waiting for
+    /// the network. In memory only.
+    pub(crate) fn set_network_waiting_publications(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        packet_ids: BTreeSet<hub_core::ids::PacketId>,
+    ) {
+        let mut waiting = self
+            .network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if packet_ids.is_empty() {
+            waiting.remove(&account_id);
+        } else {
+            waiting.insert(account_id, packet_ids);
+        }
+    }
+
+    /// F8: adds or removes one marker from the account's waiting set under one lock.
+    pub(crate) fn note_network_waiting_publication(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        packet_id: hub_core::ids::PacketId,
+        waiting: bool,
+    ) {
+        let mut waiting_map = self
+            .network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let set = waiting_map.entry(account_id).or_default();
+        if waiting {
+            set.insert(packet_id);
+        } else {
+            set.remove(&packet_id);
+        }
+        if set.is_empty() {
+            waiting_map.remove(&account_id);
+        }
+    }
+
+    /// F8: the account's markers currently waiting for the network.
+    pub(crate) fn network_waiting_publications(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> BTreeSet<hub_core::ids::PacketId> {
+        self.network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&account_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn signal_relationship_publication_failure(
         &self,
         account_id: hub_core::ids::AccountId,
