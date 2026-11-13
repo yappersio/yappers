@@ -698,6 +698,8 @@ pub enum RoomScopedControlShapeError {
     EmptyChannelUpdate,
     #[error("governance checkpoint covers no chain or holds no state row")]
     EmptyCheckpoint,
+    #[error("governance checkpoint names zero rules version")]
+    ZeroCheckpointRules,
     #[error("channel topic is padded or holds a control character other than a line feed")]
     InvalidChannelTopic,
     #[error("role colour is past 0xFFFFFF")]

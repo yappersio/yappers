@@ -1691,6 +1691,7 @@ fn committed_checkpoint(
     Ok(RoomScopedControlAction::governance_checkpoint(
         &RoomGovernanceCheckpointAction {
             version: WireVersion::new(),
+            rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
             previous: placeholder.previous,
             covered_chains: digest.covered_chains,
             covered_root: digest.covered_root,

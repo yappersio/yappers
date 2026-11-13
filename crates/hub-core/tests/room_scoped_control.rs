@@ -4042,6 +4042,7 @@ fn bodies_cut_before_their_trailing_fields_are_refused() {
 fn governance_checkpoint() -> RoomGovernanceCheckpointAction {
     RoomGovernanceCheckpointAction {
         version: WireVersion::new(),
+        rules: u16::MAX,
         previous: Some(RoomOperationId::from_bytes([0x41; 32])),
         covered_chains: u32::MAX,
         covered_root: [0x42; 32],
@@ -4085,6 +4086,10 @@ fn governance_checkpoint_is_kind_forty_fixed_size_and_governance_scoped() {
             ..body.clone()
         },
         RoomGovernanceCheckpointAction {
+            rules: 0,
+            ..body.clone()
+        },
+        RoomGovernanceCheckpointAction {
             covered_chains: 0,
             ..body.clone()
         },
@@ -4102,6 +4107,38 @@ fn governance_checkpoint_is_kind_forty_fixed_size_and_governance_scoped() {
         ..body
     };
     first.validate_shape().unwrap();
+}
+
+/// P-SPACE-CHECKPOINTS section 2: a checkpoint assembled field by field --
+/// V1 byte, rules version, previous checkpoint, and three count-root pairs.
+#[test]
+fn governance_checkpoint_matches_its_golden_bytes() {
+    let body = RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        rules: 1,
+        previous: Some(RoomOperationId::from_bytes([0x41; 32])),
+        covered_chains: 2,
+        covered_root: [0x42; 32],
+        state_rows: 3,
+        state_root: [0x43; 32],
+        stub_count: 0,
+        stub_root: [0x44; 32],
+        ext: Default::default(),
+    };
+    let mut expected = vec![0x01, 0x01, 0x01];
+    expected.extend([0x41; 32]);
+    expected.push(0x02);
+    expected.extend([0x42; 32]);
+    expected.push(0x03);
+    expected.extend([0x43; 32]);
+    expected.push(0x00);
+    expected.extend([0x44; 32]);
+    assert_eq!(expected.len(), 134);
+    assert_eq!(encode_canonical_body(&body).unwrap(), expected);
+    assert_eq!(
+        decode_canonical_body::<RoomGovernanceCheckpointAction>(&expected).unwrap(),
+        body
+    );
 }
 
 /// ADR 0062 R3, L5: `DEVICE_PAST_FIXED` assembled field by field -- V1 byte, account, device,

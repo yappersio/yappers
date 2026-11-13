@@ -50,12 +50,12 @@ use hub_core::{
         RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
         RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
         RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
-        RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomSpaceArchivedAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
         default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
     },
@@ -5867,6 +5867,7 @@ fn checkpoint_control(
     RoomScopedControlAction::governance_checkpoint(
         &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
             version: WireVersion::new(),
+            rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
             previous,
             covered_chains: digest.covered_chains,
             covered_root: digest.covered_root,
@@ -6083,6 +6084,7 @@ fn a_stored_digest_carries_its_member_count() {
     counted.members = 3_001;
     let action = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
         version: WireVersion::new(),
+        rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
         previous: None,
         covered_chains: digest.covered_chains,
         covered_root: digest.covered_root,
@@ -7137,6 +7139,7 @@ fn checkpoint_stub_commitments_are_bound_to_the_original_records() {
     assert!(digest.stub_count > 0);
     let original = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
         version: WireVersion::new(),
+        rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
         previous: None,
         covered_chains: digest.covered_chains,
         covered_root: digest.covered_root,

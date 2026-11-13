@@ -189,6 +189,7 @@ impl ScopedRoomUseCases {
             // causal past it gets there.
             let placeholder = RoomGovernanceCheckpointAction {
                 version: WireVersion::new(),
+                rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
                 previous,
                 covered_chains: 1,
                 covered_root: [0; 32],
