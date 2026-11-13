@@ -183,6 +183,7 @@ impl HubHandle {
             upload_memory,
             token,
         };
+        super::log::call_start("media", &key.log_id());
         let hub = ShareHub::new(scope, relay, inbound, publisher, stream_audio);
         let task = tokio::spawn(hub.run(
             inputs_rx,
@@ -564,6 +565,7 @@ impl ShareHub {
     /// earlier link, if any, gives way to it.
     fn link_up(&mut self, serial: u64, carrier: Arc<dyn StreamCarrier>, blocked: bool) {
         let peer = carrier.peer();
+        super::log::link_up(&super::log::short_peer(peer.peer));
         if let Some(previous) = self.peers.get(&peer.peer).copied() {
             self.link_down(previous);
         }
@@ -614,6 +616,7 @@ impl ShareHub {
             return;
         };
         let peer = link.peer.peer;
+        super::log::link_down(&super::log::short_peer(peer));
         if self.peers.get(&peer) == Some(&serial) {
             self.peers.remove(&peer);
         }
@@ -706,6 +709,7 @@ impl ShareHub {
             }
         };
         link.send(StreamControl::KeyGrant(grant));
+        super::log::key_grant_sent(&super::log::short_peer(peer), epoch);
         let sender = LinkSender::spawn(
             Arc::clone(&link.carrier),
             sealer,
@@ -987,13 +991,19 @@ impl ShareHub {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .install(grant, now_ms, Instant::now());
+        let peer = link.peer.peer;
         match installed {
             Ok(opened) => {
+                super::log::key_grant_installed(
+                    &super::log::short_peer(peer),
+                    grant.unsigned.aad.key_epoch,
+                );
                 for (header, plaintext) in opened {
                     super::receiver::deliver(serial, header, plaintext, &self.inbound);
                 }
             }
             Err(error) => {
+                super::log::key_grant_refused(&super::log::short_peer(peer));
                 tracing::debug!(?error, "screen share: a video key grant was refused");
             }
         }
@@ -1001,6 +1011,7 @@ impl ShareHub {
 
     /// The call is over for this device: its share and watch end.
     fn end(&mut self, share: ShareEnd, watch: WatchEnd) {
+        super::log::call_end("media", &self.scope.key.log_id());
         let _ = self.stop_share(share);
         let _ = self.stop_watches(watch);
         self.links.clear();

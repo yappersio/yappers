@@ -768,6 +768,7 @@ pub fn run() {
             dm_call_commands::dm_call_speakers,
             dm_call_commands::dm_call_log,
             screen_share_commands::screen_share_settings,
+            screen_share_commands::screen_share_report_media_error,
             screen_share_commands::screen_share_set_help_relay,
             screen_share_commands::screen_share_set_stream_volume,
             screen_share_commands::screen_share_state,

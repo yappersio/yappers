@@ -87,7 +87,7 @@ mod sound;
 pub(crate) use capture::CaptureGate;
 use dto::{CaptureDto, ViewerEventDto};
 pub use dto::{
-    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
     ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
     ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };
@@ -128,6 +128,8 @@ pub(crate) enum ScreenShareErrorKind {
     SoundUnavailable,
     /// A frame that is empty, too large, of another codec, or no frame message.
     InvalidFrame,
+    /// A page media error whose source, name or code is outside its bounds.
+    InvalidMediaReport,
     /// The settings could not be saved.
     SettingsUnavailable,
     /// This system has no native capture (macOS before 14).
@@ -159,6 +161,7 @@ impl ScreenShareErrorKind {
             Self::InvalidSettings => "screen_share_invalid_settings",
             Self::SoundUnavailable => "screen_share_sound_unavailable",
             Self::InvalidFrame => "screen_share_invalid_frame",
+            Self::InvalidMediaReport => "screen_share_invalid_media_report",
             Self::SettingsUnavailable => "screen_share_settings_unavailable",
             #[cfg(target_os = "macos")]
             Self::CaptureUnavailable => "screen_share_capture_unavailable",

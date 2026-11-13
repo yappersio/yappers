@@ -141,6 +141,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "screen_share_disarm_capture",
     "screen_share_push_frame",
     "screen_share_report_decoder",
+    "screen_share_report_media_error",
     "screen_share_settings",
     "screen_share_state",
     "screen_share_stop",

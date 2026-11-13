@@ -217,6 +217,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["screen_share_own_stream", "You cannot watch your own share here. Choose another person's share.", "Kendi yayınını burada izleyemezsin. Başka birinin yayınını seç."],
   ["screen_share_invalid_settings", "The share settings are invalid. Choose one of the offered settings.", "Paylaşım ayarları geçersiz. Sunulan ayarlardan birini seç."],
   ["screen_share_invalid_frame", "A screen frame is invalid. Stop the share and start it again.", "Ekran görüntüsü bozuk geldi. Paylaşımı durdurup yeniden başlat."],
+  ["screen_share_invalid_media_report", "The media error report is invalid. Try the action again.", "Medya hata bildirimi geçersiz. İşlemi tekrar dene."],
   ["screen_share_capture_cancelled", "Screen selection was cancelled. Choose a screen to share again.", "Ekran seçimi iptal edildi. Paylaşmak için yeniden bir ekran seç."],
   ["screen_share_capture_denied", "Screen recording is not allowed. Allow it in system privacy settings and retry.", "Ekran kaydı izni yok. Sistemin gizlilik ayarlarından izin verip tekrar dene."],
   ["screen_share_capture_unavailable", "This system cannot capture screens. Use a supported system to share.", "Bu sistem ekran paylaşımını desteklemiyor."],

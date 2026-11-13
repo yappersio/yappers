@@ -192,6 +192,72 @@ impl EncoderReportInput {
     }
 }
 
+/// Where a media error the page saw came from (slice M0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaErrorSourceDto {
+    Camera,
+    Microphone,
+    Screen,
+    Encoder,
+    Decoder,
+}
+
+impl MediaErrorSourceDto {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Camera => "camera",
+            Self::Microphone => "microphone",
+            Self::Screen => "screen",
+            Self::Encoder => "encoder",
+            Self::Decoder => "decoder",
+        }
+    }
+}
+
+/// One page media error for the lifecycle log: a closed source, the error's
+/// DOM name and its numeric code. The message never crosses the bridge: it is
+/// page text and may name a device.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaErrorInput {
+    source: MediaErrorSourceDto,
+    name: String,
+    code: Option<String>,
+}
+
+impl MediaErrorInput {
+    /// The longest a name or a code may be, and no byte outside a short
+    /// token: these reach a log line, so they stay a token, never text.
+    const TOKEN_BYTES: usize = 64;
+
+    pub(crate) fn validate(&self) -> Result<(), DesktopStateError> {
+        let token = |value: &str| {
+            !value.is_empty()
+                && value.len() <= Self::TOKEN_BYTES
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        };
+        if !token(&self.name) || self.code.as_deref().is_some_and(|code| !token(code)) {
+            return Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::InvalidMediaReport,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Logs the error without page text, keys or content.
+    pub(crate) fn log(&self) {
+        tracing::info!(
+            source = self.source.as_str(),
+            name = %self.name,
+            code = self.code.as_deref().unwrap_or(""),
+            "media: page error"
+        );
+    }
+}
+
 /// What going live, or changing a live share, asks for.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -759,6 +825,43 @@ mod tests {
                 "source": "camera"
             }
         })
+    }
+
+    #[test]
+    fn a_media_error_report_is_a_closed_source_and_short_tokens() {
+        let input = |name: &str, code: Option<&str>| {
+            serde_json::from_value::<MediaErrorInput>(json!({
+                "source": "camera",
+                "name": name,
+                "code": code,
+            }))
+            .unwrap()
+        };
+        input("NotAllowedError", Some("0")).validate().unwrap();
+        input("NotFoundError", None).validate().unwrap();
+        for name in ["", "a b", "a/b", "ünïcode", &"a".repeat(65)] {
+            assert!(input(name, None).validate().is_err(), "{name:?}");
+        }
+        for code in ["", "1 2", "a/b", &"9".repeat(65)] {
+            assert!(
+                input("AbortError", Some(code)).validate().is_err(),
+                "{code:?}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<MediaErrorInput>(json!({
+                "source": "window", "name": "AbortError"
+            }))
+            .is_err(),
+            "a source outside the registry does not parse"
+        );
+        assert!(
+            serde_json::from_value::<MediaErrorInput>(json!({
+                "source": "camera", "name": "AbortError", "message": "secret"
+            }))
+            .is_err(),
+            "the page's message text is not part of the report"
+        );
     }
 
     #[test]

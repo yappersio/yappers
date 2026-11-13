@@ -75,6 +75,7 @@ export const SCREEN_SHARE_ERROR_CODES = [
   "screen_share_own_stream",
   "screen_share_invalid_settings",
   "screen_share_invalid_frame",
+  "screen_share_invalid_media_report",
   "screen_share_settings_unavailable",
   "screen_share_sound_unavailable",
   "screen_share_capture_unavailable",
@@ -642,6 +643,39 @@ export async function setScreenShareStreamVolume(
 
 export async function getScreenShareState(): Promise<ScreenShareState> {
   return invoke<unknown>("screen_share_state").then(parseScreenShareState);
+}
+
+/** Where a page media error came from. */
+export type MediaErrorSource = "camera" | "microphone" | "screen" | "encoder" | "decoder";
+
+/**
+ * Forwards one page media error into the host's lifecycle log (slice M0): a closed source and the
+ * DOM error's name and code, never its message, keys or content.
+ */
+export async function reportMediaError(input: {
+  source: MediaErrorSource;
+  name: string;
+  code?: string;
+}): Promise<void> {
+  await invoke("screen_share_report_media_error", { error: input });
+}
+
+/** A page error's short token: its DOM name and numeric code, nothing else. */
+function mediaErrorToken(value: string): string | undefined {
+  const token = value.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64);
+  return token.length === 0 ? undefined : token;
+}
+
+/** Forwards a caught page media error without its message text or content. */
+export function reportPageMediaError(source: MediaErrorSource, error: unknown): void {
+  const name = error instanceof Error ? error.name : "UnknownError";
+  const raw = (error as { code?: unknown } | null)?.code;
+  const code = typeof raw === "number" || typeof raw === "string" ? String(raw) : undefined;
+  void reportMediaError({
+    source,
+    name: mediaErrorToken(name) ?? "UnknownError",
+    ...(code === undefined ? {} : { code: mediaErrorToken(code) ?? "unknown" }),
+  }).catch(() => undefined);
 }
 
 /**

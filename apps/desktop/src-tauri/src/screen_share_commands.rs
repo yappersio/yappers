@@ -8,7 +8,8 @@
 //!
 //! - Settings and state: `screen_share_settings`, `screen_share_set_help_relay`,
 //!   `screen_share_set_stream_volume`, `screen_share_state`,
-//!   `screen_share_streamers`.
+//!   `screen_share_streamers`, and `screen_share_report_media_error` for a
+//!   page media error the lifecycle log must name.
 //! - Capture: `screen_share_arm_capture` before the page calls
 //!   `getDisplayMedia`, `screen_share_disarm_capture` once that call settled.
 //! - Sharing: `screen_share_start` takes a channel for the share's events,
@@ -47,7 +48,7 @@ use tauri::{
 
 use crate::commands::CommandError;
 use crate::state::{
-    CaptureGate, CodecDto, DesktopState, EncoderReportInput, PushOutcomeDto,
+    CaptureGate, CodecDto, DesktopState, EncoderReportInput, MediaErrorInput, PushOutcomeDto,
     ScreenShareSettingsResponse, ScreenShareStartedResponse, ScreenShareStateResponse,
     ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
     ViewerMessage, ViewerSink,
@@ -58,6 +59,15 @@ pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
 #[tauri::command]
 pub fn screen_share_settings(state: State<'_, DesktopState>) -> ScreenShareSettingsResponse {
     state.screen_share_settings()
+}
+
+/// Forwards one page media error into the lifecycle log: a closed source and
+/// short error tokens only, never the page's message text.
+#[tauri::command]
+pub fn screen_share_report_media_error(error: MediaErrorInput) -> Result<(), CommandError> {
+    error.validate()?;
+    error.log();
+    Ok(())
 }
 
 #[tauri::command]

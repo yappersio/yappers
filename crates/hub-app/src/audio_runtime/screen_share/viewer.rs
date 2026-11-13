@@ -241,6 +241,10 @@ impl ShareHub {
             let _ = self.stop_watch(WatchEnd::Stopped);
         }
         let viewer = Viewer::new(sharer, decoders, events);
+        super::log::subscribe(
+            super::log::track_label(viewer.camera),
+            &super::log::short_peer(sharer),
+        );
         self.send_to(sharer, viewer.watch());
         self.viewer = Some(viewer);
         Ok(())
@@ -250,6 +254,11 @@ impl ShareHub {
     /// device relayed to are placed elsewhere by it.
     pub(super) fn stop_watch(&mut self, end: WatchEnd) -> Result<(), ScreenShareError> {
         let viewer = self.viewer.take().ok_or(ScreenShareError::NotWatching)?;
+        super::log::watch_stop(
+            super::log::track_label(viewer.camera),
+            &super::log::short_peer(viewer.sharer),
+            super::log::watch_reason(end),
+        );
         self.send_to(viewer.sharer, StreamControl::Stop);
         for child in &viewer.children {
             if let Some(link) = self.link_of_mut(*child) {
@@ -374,6 +383,7 @@ impl ShareHub {
             let Some(link) = self.links.get_mut(&serial) else {
                 return;
             };
+            super::log::media_error(&super::log::short_peer(link.peer.peer), "frame-signature");
             link.forged = link.forged.saturating_add(1);
             let from = link.peer.peer;
             if link.forged >= FORGED_LIMIT && parent == Some(Some(from)) {
@@ -684,13 +694,14 @@ impl ShareHub {
     }
 
     pub(super) fn viewer_refused(&mut self, from: StreamPeer, reason: StreamRefusal) {
-        if self
-            .viewer
-            .as_ref()
-            .is_none_or(|viewer| viewer.sharer != from)
-        {
+        let Some(viewer) = self.viewer.as_ref().filter(|viewer| viewer.sharer == from) else {
             return;
-        }
+        };
+        super::log::refused(
+            super::log::track_label(viewer.camera),
+            &super::log::short_peer(from),
+            super::log::refusal_reason(reason),
+        );
         let end = match reason {
             StreamRefusal::FULL => WatchEnd::Full,
             StreamRefusal::NOT_LIVE => WatchEnd::NotLive,

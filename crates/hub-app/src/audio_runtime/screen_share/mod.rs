@@ -60,6 +60,7 @@ mod carrier;
 mod frame;
 mod hub;
 mod keys;
+mod log;
 mod rate;
 mod receiver;
 mod sender;
@@ -462,6 +463,16 @@ impl PartialEq for ShareScopeKey {
 }
 
 impl Eq for ShareScopeKey {}
+
+impl ShareScopeKey {
+    /// A short prefix for the media lifecycle log: never a full id.
+    pub(super) fn log_id(self) -> String {
+        match self {
+            Self::Space { room_id, .. } => format!("space/{}", log::short_id(room_id.as_bytes())),
+            Self::Call { call_id } => format!("call/{}", log::short_id(call_id.as_bytes())),
+        }
+    }
+}
 
 /// Everything a hub needs to know about its call.
 #[derive(Clone)]

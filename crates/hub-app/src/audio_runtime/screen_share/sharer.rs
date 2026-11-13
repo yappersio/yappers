@@ -183,6 +183,8 @@ impl ShareHub {
         let generation = fresh_generation();
         let rate = RateControl::new(settings.quality);
         let bitrate = rate.bitrate_bps();
+        let track = super::log::track_label(settings.stream.source.is_camera());
+        super::log::local_start(track, track);
         let sharer = Sharer {
             generation,
             settings,
@@ -213,6 +215,7 @@ impl ShareHub {
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
         let info = sharer.info();
         self.sharer = Some(sharer);
+        super::log::publish_start(track, generation);
         for link in self.links.values() {
             link.send(StreamControl::Info(info.clone()));
         }
@@ -248,6 +251,8 @@ impl ShareHub {
             sharer.audio = ShareAudio::new();
         }
         let codec = settings.stream.codec;
+        let track = super::log::track_label(sharer.settings.stream.source.is_camera());
+        super::log::publish_replace(track, generation);
         let unsupported: Vec<StreamPeer> = sharer
             .decoders
             .iter()
@@ -280,6 +285,10 @@ impl ShareHub {
     /// Ends the share with `end`: every peer hears it ended.
     pub(super) fn stop_share(&mut self, end: ShareEnd) -> Result<(), ScreenShareError> {
         let sharer = self.sharer.take().ok_or(ScreenShareError::NotLive)?;
+        let track = super::log::track_label(sharer.is_camera());
+        let reason = super::log::share_reason(end);
+        super::log::publish_stop(track, sharer.generation, reason);
+        super::log::local_stop(track, track, reason);
         for link in self.links.values_mut() {
             link.send(StreamControl::Ended {
                 generation: sharer.generation,
@@ -311,12 +320,14 @@ impl ShareHub {
         ) {
             Ok(signed) => signed,
             Err(error) => {
+                super::log::media_error("local", "frame-signature");
                 tracing::debug!(?error, "screen share: a frame did not sign");
                 return;
             }
         };
         // Every camera watch would drop it on arrival, so it is not sent at all.
         if sharer.is_camera() && signed.len() > CAMERA_FRAME_MAX_BYTES {
+            super::log::media_error("local", "camera-frame-cap");
             tracing::debug!("screen share: a camera frame is past the camera cap");
             return;
         }
@@ -364,6 +375,7 @@ impl ShareHub {
         let signed = match ShareFrame::sign(device, scope, generation, sequence, encoded) {
             Ok(signed) => Arc::new(signed),
             Err(error) => {
+                super::log::media_error("local", "sound-signature");
                 tracing::debug!(?error, "screen share: a sound frame did not sign");
                 return;
             }
@@ -427,11 +439,16 @@ impl ShareHub {
     /// admission queue; its watch sent again while it waits is the same
     /// request.
     pub(super) fn sharer_watch(&mut self, from: StreamPeer, watch: StreamWatch) {
+        let peer = super::log::short_peer(from);
         let Some(sharer) = self.sharer.as_ref() else {
+            super::log::refused("unknown", &peer, "not-live");
             self.send_to(from, StreamControl::Refused(StreamRefusal::NOT_LIVE));
             return;
         };
+        let track = super::log::track_label(sharer.is_camera());
+        super::log::subscribe(track, &peer);
         if self.is_blocked(from) {
+            super::log::refused(track, &peer, "unavailable");
             self.send_to(from, StreamControl::Refused(StreamRefusal::UNAVAILABLE));
             return;
         }
@@ -439,6 +456,7 @@ impl ShareHub {
             if let Some(sharer) = self.sharer.as_mut() {
                 sharer.queue.retain(|queued| queued.viewer != from);
             }
+            super::log::refused(track, &peer, "unsupported-codec");
             self.send_to(
                 from,
                 StreamControl::Refused(StreamRefusal::UNSUPPORTED_CODEC),
@@ -459,6 +477,7 @@ impl ShareHub {
             return;
         }
         if sharer.is_camera() && sharer.tree.viewers().len() >= usize::from(CAMERA_VIEWERS) {
+            super::log::refused(track, &peer, "full");
             self.send_to(from, StreamControl::Refused(StreamRefusal::FULL));
             return;
         }
@@ -713,6 +732,10 @@ impl ShareHub {
 
     /// `viewer` stopped watching; its children are placed again first.
     pub(super) fn sharer_stop(&mut self, viewer: StreamPeer) {
+        let track = self.sharer.as_ref().map_or("unknown", |sharer| {
+            super::log::track_label(sharer.is_camera())
+        });
+        super::log::unsubscribe(track, &super::log::short_peer(viewer));
         self.remove_viewer(viewer);
     }
 
