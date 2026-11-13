@@ -755,7 +755,7 @@ fn message_archive_record_refuses_unknown_flags_and_other_versions() {
         account,
         LocalMessageDirection::Incoming,
         &original,
-        b"hello",
+        &DirectMessage::encode_text("hello", None).unwrap(),
         5_000,
     )
     .unwrap();

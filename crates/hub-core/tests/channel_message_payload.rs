@@ -28,31 +28,38 @@ fn vector(name: &str) -> Vec<u8> {
 }
 
 #[test]
-fn every_payload_opening_and_encoding_enforces_four_thousand_characters() {
-    for (characters, allowed) in [(4_000, true), (4_001, false)] {
-        for caption in [false, true] {
-            let value = payload(
-                Some(&"\u{754c}".repeat(characters)),
-                if caption {
-                    vec![reference_value()]
-                } else {
-                    vec![]
-                },
-            );
-            assert_eq!(
-                hub_core::codec::encode_canonical_body(&value).is_ok(),
-                allowed
-            );
-            for reply in [false, true] {
-                let mut raw = postcard::to_allocvec(&value).unwrap();
-                assert_eq!(raw.pop(), Some(0));
-                if reply {
-                    raw.extend_from_slice(&encode_canonical_body(&reply_value()).unwrap());
-                }
-                assert_eq!(ChannelMessageBody::decode(&raw).is_ok(), allowed);
-            }
+fn a_received_text_over_the_author_limit_decodes() {
+    let value = payload(Some(&"a".repeat(4_001)), vec![]);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn a_text_over_the_byte_bound_is_refused() {
+    let encoded = encode_canonical_body(&payload(
+        Some(&"a".repeat(CHANNEL_MESSAGE_TEXT_BYTES)),
+        vec![],
+    ))
+    .unwrap();
+    // Version, the `Some` tag, then the two-byte string length.
+    let mut over = encoded.clone();
+    let mut length = Vec::new();
+    let mut value = CHANNEL_MESSAGE_TEXT_BYTES + 1;
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            length.push(byte);
+            break;
         }
+        length.push(byte | 0x80);
     }
+    over.splice(2..4, length);
+    over.push(b'a');
+    assert!(decode_canonical_body::<ChannelMessagePayload>(&over).is_err());
 }
 
 fn reference_value() -> ChannelMessageAttachmentReference {

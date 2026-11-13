@@ -2684,16 +2684,6 @@ impl<'a> IndexBatch<'a> {
         created_at_ms: u64,
         original_anchor: Option<&RoomScopedAnchor>,
     ) -> Result<ContentStanding, ScopedRoomError> {
-        // Re-evaluate immutable plaintext when its key/object are available, including an
-        // index rebuild. The rule is identical to admission and opening; no stored marker.
-        if matches!(kind, ContentKind::Create | ContentKind::Edit)
-            && let Some(operation) = self.operation(chain.lane_scope, operation_id)?
-            && self.oversized_message_object(&operation, &BTreeMap::new())?
-        {
-            return Ok(ContentStanding::NoEffect(
-                ScopedRejectReason::InvalidPayload,
-            ));
-        }
         if self.waits_for_its_time(&chain, kind, created_at_ms)? {
             return Ok(ContentStanding::NotDue);
         }
@@ -5682,17 +5672,6 @@ impl<'a> IndexBatch<'a> {
 /// Whether a create stored as `standing`, with `tombstones` tombstones with
 /// effect, shows undeleted, as what this device's decrypt worker derives
 /// from it requires (ADR 0055 plan slice S46f, `super::derived`).
-// Read only the borrowed plaintext prefix. This keeps malformed-payload handling unchanged
-// while applying the same character rule regardless of arrival, storage or rebuild history.
-fn exceeds_text_limit(plaintext: &[u8]) -> bool {
-    let Ok(((_, Some(text)), _)) =
-        postcard::take_from_bytes::<(hub_core::wire::WireVersion, Option<&str>)>(plaintext)
-    else {
-        return false;
-    };
-    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS).is_err()
-}
-
 fn derives(standing: ContentStanding, tombstones: u32) -> bool {
     standing == ContentStanding::Effective && tombstones == 0
 }
@@ -5729,88 +5708,6 @@ impl<'a> IndexBatch<'a> {
         self.settle_counters()?;
         self.note_pin_changes();
         Ok(self.rows.into_delta(self.app))
-    }
-
-    /// Plaintext validity is deterministic. Recompute it whenever content can be opened;
-    /// no arrival-time marker or separate durable refusal table is needed.
-    pub(super) fn refuse_oversized_text(
-        &mut self,
-        operation_id: RoomOperationId,
-        plaintext: &[u8],
-    ) -> Result<bool, ScopedRoomError> {
-        let key = content_key(operation_id);
-        if !exceeds_text_limit(plaintext) {
-            return Ok(false);
-        }
-        let Some(mut row) = self
-            .content(operation_id)?
-            .filter(|row| matches!(row.kind, ContentKind::Create | ContentKind::Edit))
-        else {
-            return Ok(false);
-        };
-        row.standing = ContentStanding::NoEffect(ScopedRejectReason::InvalidPayload);
-        self.rows.put(Table::Content, &key, row.encode());
-        match row.kind {
-            ContentKind::Create => {
-                self.counter_stale(row.chain.lane.channel_id);
-                let mut message = self.message(operation_id, &row)?;
-                message.standing = row.standing;
-                self.rows.put(
-                    Table::Messages,
-                    &messages_key(operation_id),
-                    message.encode(),
-                );
-                let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-                self.rows.delete(
-                    Table::Timeline,
-                    &timeline_key(topic, row.created_at_ms, operation_id),
-                );
-                self.write_author_row(topic, operation_id, &row, false);
-                self.derive_message(operation_id, true)?;
-            }
-            ContentKind::Edit => self.recompute_touch(operation_id, &row)?,
-            _ => {}
-        }
-        Ok(true)
-    }
-
-    pub(super) fn oversized_message_object(
-        &mut self,
-        operation: &SignedRoomScopedOperation,
-        objects: &BTreeMap<ChannelObjectCommitmentDigest, hub_store::RoomScopedAdmissionObject>,
-    ) -> Result<bool, ScopedRoomError> {
-        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
-            return Ok(false);
-        }
-        let Ok(publication) = decode_scoped_channel_publication(operation) else {
-            return Ok(false);
-        };
-        if publication.kind == ChannelPublicationKind::ATTACHMENT {
-            return Ok(false);
-        }
-        let state = self.state()?;
-        let Some(channel) = operation.unsigned.id_body.scope.channel_id else {
-            return Ok(false);
-        };
-        let Some(key) =
-            super::cached_channel_epoch_key(self.app, &state, channel, publication.epoch_id)?
-        else {
-            return Ok(false);
-        };
-        let Some(plaintext) = derived::open_publication(operation, &key, |digest| {
-            if let Some(object) = objects.get(&digest) {
-                return Ok(Some(Cow::Borrowed(object.ciphertext.as_slice())));
-            }
-            Ok(self
-                .app
-                .store()
-                .room_scoped_object(digest)?
-                .map(|object| Cow::Owned(object.ciphertext)))
-        })?
-        else {
-            return Ok(false);
-        };
-        Ok(exceeds_text_limit(&plaintext))
     }
 
     /// Queues `operation_id` for the worker again: stored content whose
@@ -6020,9 +5917,6 @@ impl<'a> IndexBatch<'a> {
         else {
             return Ok(None);
         };
-        if self.refuse_oversized_text(operation_id, &plaintext)? {
-            return Ok(None);
-        }
         let body = ChannelMessageBody::decode(&plaintext).ok();
         let app = self.app;
         let room_id = self.room_id;
