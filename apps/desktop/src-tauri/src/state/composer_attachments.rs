@@ -140,7 +140,7 @@ pub enum PasteProgress {
 pub const PASTED_HEADER: &str = "x-yappers-paste";
 
 /// The most bytes one piece of a paste carries (the page sends 512 KiB).
-const PASTED_PIECE_MAX_BYTES: usize = 1024 * 1024;
+pub(crate) const PASTED_PIECE_MAX_BYTES: usize = 1024 * 1024;
 
 /// How many pastes may be arriving at once; a newer one ends the oldest.
 const PENDING_PASTES_KEPT: usize = 4;
