@@ -58,8 +58,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{
-        RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody,
-        derive_room_scope_id,
+        RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody, derive_room_scope_id,
     },
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
@@ -81,7 +80,7 @@ use hub_core::{
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
@@ -292,21 +291,10 @@ fn writer_scope(
     )
 }
 
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
-    }
-}
-
 fn space_authority(room: RoomId) -> RoomScopedOperationAuthority {
     RoomScopedOperationAuthority {
-        space_proof: proof(space_scope(room)),
-        channel_proof: None,
+        space_scope: space_scope(room),
+        channel_scope: None,
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_GENESIS,
             operation_id: None,
@@ -316,8 +304,8 @@ fn space_authority(room: RoomId) -> RoomScopedOperationAuthority {
 
 fn channel_grant_authority(room: RoomId, channel: RoomChannelId) -> RoomScopedOperationAuthority {
     RoomScopedOperationAuthority {
-        space_proof: proof(space_scope(room)),
-        channel_proof: Some(proof(channel_scope(room, channel))),
+        space_scope: space_scope(room),
+        channel_scope: Some(channel_scope(room, channel)),
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_GENESIS,
             operation_id: None,
@@ -331,8 +319,8 @@ fn writer_authority(
     membership: RoomOperationId,
 ) -> RoomScopedOperationAuthority {
     RoomScopedOperationAuthority {
-        space_proof: proof(space_scope(room)),
-        channel_proof: Some(proof(channel_scope(room, channel))),
+        space_scope: space_scope(room),
+        channel_scope: Some(channel_scope(room, channel)),
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_OPERATION,
             operation_id: Some(membership),

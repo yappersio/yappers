@@ -334,6 +334,18 @@ fn only_a_moderator_writes_the_word_filter_and_it_reaches_every_member() {
             actual: 1_001
         })
     ));
+    for hold_days in [0, hub_core::limits::ROOM_WORD_FILTER_MAX_HOLD_DAYS + 1] {
+        let mut invalid = entries_rule(Vec::new());
+        invalid.hold_days = hold_days;
+        assert!(matches!(
+            owner
+                .rooms()
+                .set_word_filter(owner.device(), room_id, &invalid, base + MINUTE_MS),
+            Err(ScopedRoomError::Limit(
+                hub_core::bounded::LimitError::Items { .. }
+            ))
+        ));
+    }
 
     // The owner's rule is one page, the default settings unwritten; the
     // same rule again writes nothing.

@@ -859,6 +859,40 @@ fn slow_mode_paces_members_but_not_moderators() {
     );
 }
 
+#[test]
+fn the_author_is_refused_a_slow_mode_above_the_limit() {
+    let owner = TestAccount::create("ms3-slow-limit-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    let limit = hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS;
+    let error = owner
+        .app
+        .scoped_rooms()
+        .set_channel_slow_mode(owner.device(), room_id, channel_id, limit + 1, 2_000)
+        .expect_err("one second over the product limit is refused");
+    assert!(matches!(
+        error,
+        ScopedRoomError::Limit(hub_core::bounded::LimitError::Items { actual, limit: bound })
+            if actual == limit as usize + 1 && bound == limit as usize
+    ));
+}
+
+#[test]
+fn the_author_is_refused_a_new_member_wait_above_the_limit() {
+    let owner = TestAccount::create("ms3-wait-limit-owner");
+    let (room_id, _channel_id) = room_with_members(&owner, &[], 1_000);
+    let limit = hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES;
+    let error = owner
+        .app
+        .scoped_rooms()
+        .set_new_member_wait(owner.device(), room_id, limit + 1, 2_000)
+        .expect_err("one minute over the product limit is refused");
+    assert!(matches!(
+        error,
+        ScopedRoomError::Limit(hub_core::bounded::LimitError::Items { actual, limit: bound })
+            if actual == limit as usize + 1 && bound == limit as usize
+    ));
+}
+
 /// P-MODERATION-SCALE section 6: a member's message within the new-member
 /// wait after it joined is refused by its client and hidden on every reader;
 /// once the wait passed it posts.

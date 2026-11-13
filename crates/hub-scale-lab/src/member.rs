@@ -23,9 +23,9 @@ use hub_core::{
     room_scoped_control::{RoomScopedControlAction, RoomTargetInviteAcceptanceAction},
     room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
-        RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
-        SignedRoomScopedOperation, derive_room_scoped_operation_id,
+        RoomScopedGrantKind, RoomScopedGrantReference, RoomScopedOperationAuthority,
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
     },
     room_target_join::RoomTargetJoinRequestUnsigned,
     wire::WireVersion,
@@ -216,16 +216,13 @@ pub fn genesis_generation(scope: &RoomScopeIdBody) -> LabResult<RoomScopeGenerat
     })
 }
 
-/// The envelope authority of a Space-scope governance record: the genesis
-/// scope proof and the public genesis grant.
+/// The envelope authority of a Space-scope governance record: the Space
+/// scope and the public genesis grant.
 fn space_authority(room_id: RoomId) -> LabResult<RoomScopedOperationAuthority> {
     let scope = space_scope(room_id);
     Ok(RoomScopedOperationAuthority {
-        space_proof: RoomScopeProofReference {
-            scope,
-            generation: genesis_generation(&scope)?,
-        },
-        channel_proof: None,
+        space_scope: scope,
+        channel_scope: None,
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_GENESIS,
             operation_id: None,

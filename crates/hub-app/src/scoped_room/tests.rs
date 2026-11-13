@@ -596,10 +596,10 @@ fn owner_creates_space_and_channel_and_sends_text() {
 }
 
 #[test]
-fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
+fn modified_peer_space_content_shows_four_thousand_and_one_characters() {
     for defer in [false, true] {
         for edit in [false, true] {
-            for (length, accepted) in [(4_000, true), (4_001, false)] {
+            for length in [4_000, 4_001] {
                 let owner = TestAccount::create("limits-peer-text");
                 let rooms = owner.app.scoped_rooms();
                 let room = rooms
@@ -693,9 +693,8 @@ fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
                         }],
                     )
                     .unwrap();
-                assert_eq!(
-                    report.admitted.contains(&id),
-                    accepted || defer,
+                assert!(
+                    report.admitted.contains(&id) || defer,
                     "{length}: {report:?}"
                 );
                 if defer {
@@ -707,22 +706,12 @@ fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
                         }
                         let target = if edit { sent.operation_id } else { id };
                         let resolved = rooms.resolve_message(room, channel, target).unwrap();
-                        if accepted {
-                            assert_eq!(
-                                resolved.unwrap().current.unwrap().unsigned.operation_id,
-                                id
-                            );
-                        } else if edit {
-                            assert_eq!(
-                                resolved.unwrap().current.unwrap().unsigned.operation_id,
-                                sent.operation_id
-                            );
-                        } else {
-                            assert!(resolved.is_none());
-                        }
+                        assert_eq!(
+                            resolved.unwrap().current.unwrap().unsigned.operation_id,
+                            id,
+                            "{length}: {edit}"
+                        );
                     }
-                } else if !accepted {
-                    assert!(report.rejected.iter().any(|r| r.operation_id == id));
                 }
             }
         }

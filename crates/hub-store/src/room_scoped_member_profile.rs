@@ -12,13 +12,15 @@
 //! name its members, and reads named members' cards to serve them to peers
 //! that ask. These tables check only a card's shape, never its signature or
 //! membership, and enforce on their own that a row's card names the row's
-//! room and account and that a row yields only to a card of a higher profile
-//! revision ([`RoomScopedMemberProfilePut`]): a member's shown name never
+//! room and account and that a row yields only to a card of a newer manifest
+//! generation, or within one generation a higher profile revision
+//! ([`RoomScopedMemberProfilePut`]): a member's shown name never
 //! goes back, and re-greetings never ripple through a Space. Two cards of one
-//! revision that name different things (concurrent profile edits on the
-//! member's devices) settle on the one whose names row sorts last, whatever
-//! order they arrive in, so every device shows the same name and photo. A
-//! card and its names row are written and deleted in one transaction.
+//! generation and revision that name different things (concurrent profile
+//! edits on the member's devices) settle on the one whose names row sorts
+//! last, whatever order they arrive in, so every device shows the same name
+//! and photo. A card and its names row are written and deleted in one
+//! transaction.
 //!
 //! A put is committed without waiting for the disk (redb's
 //! `Durability::None`), riding the next immediately durable commit to this
@@ -50,10 +52,11 @@ const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
 const VALUE_VERSION: u16 = 2;
 /// The version; the canonical signed card fills the rest of the value.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>();
-const NAME_VALUE_VERSION: u16 = 1;
-/// A names row's version, profile revision and photo flag; the photo's hash
-/// and length follow when the flag is set, then the display name's UTF-8.
-const NAME_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u64>() + 1;
+const NAME_VALUE_VERSION: u16 = 2;
+/// A names row's version, manifest generation, profile revision and photo
+/// flag; the photo's hash and length follow when the flag is set, then the
+/// display name's UTF-8.
+const NAME_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u32>() + size_of::<u64>() + 1;
 const NAME_PHOTO_BYTES: usize = 32 + size_of::<u32>();
 
 /// The member cards this store keeps before it evicts the oldest (see the
@@ -87,6 +90,7 @@ pub struct RoomScopedMemberProfilePuts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedMemberName {
     pub account_id: AccountId,
+    pub manifest_generation: u32,
     pub profile_revision: u64,
     pub display_name: String,
     pub photo: Option<MemberPhoto>,
@@ -98,6 +102,7 @@ impl RoomScopedMemberName {
     pub fn of(card: &RoomMemberProfileCardUnsigned) -> Self {
         Self {
             account_id: card.account_id,
+            manifest_generation: card.manifest_generation,
             profile_revision: card.profile_revision,
             display_name: card.display_name.as_str().to_owned(),
             photo: card.ext.photo,
@@ -341,12 +346,18 @@ fn evict_oldest(
     Ok(())
 }
 
-/// Whether `card` replaces `held` (see the module doc): a higher profile
-/// revision, or at the same revision a names row that sorts after the held
-/// one's -- a total order on what the cards name, so devices that receive two
-/// such cards in either order keep the same, and a card naming the same as
-/// the held one (a re-greeting) never replaces it.
+/// Whether `card` replaces `held` (see the module doc): a newer manifest
+/// generation, or at the same generation a higher profile revision, or at the
+/// same generation and revision a names row that sorts after the held one's --
+/// a total order on what the cards name, so devices that receive two such
+/// cards in either order keep the same, and a card naming the same as the held
+/// one (a re-greeting) never replaces it.
 fn supersedes(card: &RoomMemberProfileCardUnsigned, held: &RoomMemberProfileCardUnsigned) -> bool {
+    match card.manifest_generation.cmp(&held.manifest_generation) {
+        std::cmp::Ordering::Greater => return true,
+        std::cmp::Ordering::Less => return false,
+        std::cmp::Ordering::Equal => {}
+    }
     match card.profile_revision.cmp(&held.profile_revision) {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
@@ -407,6 +418,7 @@ fn encode_name(name: &RoomScopedMemberName) -> Vec<u8> {
     let mut value =
         Vec::with_capacity(NAME_FIXED_BYTES + NAME_PHOTO_BYTES + name.display_name.len());
     value.extend_from_slice(&NAME_VALUE_VERSION.to_be_bytes());
+    value.extend_from_slice(&name.manifest_generation.to_be_bytes());
     value.extend_from_slice(&name.profile_revision.to_be_bytes());
     match &name.photo {
         Some(photo) => {
@@ -432,8 +444,9 @@ fn decode_name(
     if value[..2] != NAME_VALUE_VERSION.to_be_bytes() {
         return Err(corrupt());
     }
-    let profile_revision = u64::from_be_bytes(value[2..10].try_into().map_err(|_| corrupt())?);
-    let (photo, rest) = match value[10] {
+    let manifest_generation = u32::from_be_bytes(value[2..6].try_into().map_err(|_| corrupt())?);
+    let profile_revision = u64::from_be_bytes(value[6..14].try_into().map_err(|_| corrupt())?);
+    let (photo, rest) = match value[14] {
         0 => (None, &value[NAME_FIXED_BYTES..]),
         1 if value.len() >= NAME_FIXED_BYTES + NAME_PHOTO_BYTES => {
             let photo = &value[NAME_FIXED_BYTES..NAME_FIXED_BYTES + NAME_PHOTO_BYTES];
@@ -453,6 +466,7 @@ fn decode_name(
     let account: [u8; 32] = key[RoomId::BYTE_LEN..].try_into().map_err(|_| corrupt())?;
     Ok(RoomScopedMemberName {
         account_id: AccountId::from_bytes(account),
+        manifest_generation,
         profile_revision,
         display_name,
         photo,
@@ -505,6 +519,7 @@ mod tests {
     use hub_core::{
         domain::ProfileDisplayName,
         ids::{DeviceId, ManifestId},
+        limits::MAX_JS_SAFE_INTEGER,
         room_member_profile_card::MemberCardExt,
         wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
     };
@@ -530,6 +545,18 @@ mod tests {
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),
         }
+    }
+
+    fn card_of_generation(
+        room: u8,
+        account: u8,
+        generation: u32,
+        revision: u64,
+        name: &str,
+    ) -> RoomMemberProfileCard {
+        let mut card = card(room, account, revision, name);
+        card.unsigned.manifest_generation = generation;
+        card
     }
 
     fn names(store: &Store, room: u8) -> Vec<(AccountId, String)> {
@@ -645,6 +672,52 @@ mod tests {
     }
 
     #[test]
+    fn a_member_card_under_a_newer_manifest_generation_replaces_a_higher_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([3; 32]);
+        assert_eq!(
+            store
+                .put_room_scoped_member_profile(&card_of_generation(
+                    1,
+                    3,
+                    1,
+                    MAX_JS_SAFE_INTEGER,
+                    "Ada"
+                ))
+                .unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+
+        let proposed = card_of_generation(1, 3, 2, 5, "Grace");
+        assert_eq!(
+            store.put_room_scoped_member_profile(&proposed).unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+        assert_eq!(names(&store, 1), vec![(account, "Grace".to_owned())]);
+        assert_eq!(
+            store
+                .room_scoped_member_cards(RoomId::from_bytes([1; 32]), &[account])
+                .unwrap(),
+            vec![proposed]
+        );
+    }
+
+    #[test]
+    fn a_names_row_of_the_old_version_does_not_decode() {
+        let source = card(1, 3, 2, "Ada");
+        let name = RoomScopedMemberName::of(&source.unsigned);
+        let key = encode_key(source.unsigned.room_id, name.account_id);
+        let mut value = encode_name(&name);
+        value[..2].copy_from_slice(&1_u16.to_be_bytes());
+        assert!(matches!(
+            decode_name(&key, &value),
+            Err(RoomScopedMemberProfileError::Corrupt)
+        ));
+    }
+
+    /// A member's shown name only moves to a higher revision.
+    #[test]
     fn a_member_s_name_only_moves_to_a_higher_revision() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
@@ -721,6 +794,7 @@ mod tests {
             after[1],
             RoomScopedMemberName {
                 account_id: AccountId::from_bytes([4; 32]),
+                manifest_generation: 1,
                 profile_revision: 2,
                 display_name: "Grace".to_owned(),
                 photo: Some(photo),

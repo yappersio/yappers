@@ -119,7 +119,7 @@ use crate::{
         RoomJoinLinkProof, RoomJoinLinkWork, RoomJoinLinkWorkAsk, SignedRoomJoinLinkRequest,
     },
     room_member_profile_card::RoomMemberProfileCard,
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
     room_scoped_reaction::{ROOM_SCOPED_REACTION_STATE_BYTES, RoomScopedReactionState},
     room_scoped_support_fetch::{

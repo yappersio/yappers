@@ -172,27 +172,32 @@ pub(crate) fn find_pending<T>(
     Ok(None)
 }
 
+#[cfg(test)]
 pub(crate) fn owned_removals(
     app: &HubApp,
     device: &DeviceKeyBundle,
     account: AccountId,
 ) -> Result<BTreeMap<AccountId, hub_core::ids::DeliveryId>, AcceptFriendRequestError> {
+    let (view, _) = app.friend_view(account, crate::SettleWait::Wait)?;
+    owned_removals_for_view(app, device, account, view.checkpoint())
+}
+
+/// [`owned_removals`] against a view its caller already has, so a route build does not wait on
+/// a relationship publication left for the network (AP-4/T8).
+pub(crate) fn owned_removals_for_view(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    view: &hub_core::account_view::AccountViewCheckpoint,
+) -> Result<BTreeMap<AccountId, hub_core::ids::DeliveryId>, AcceptFriendRequestError> {
     let mut peers = BTreeMap::new();
     let authority = app.current_manifest_authority(account)?;
-    let (view, _) = app.friend_view(account, crate::SettleWait::Wait)?;
     // One bad delivery is skipped, never the whole route build; it stays Pending.
     find_pending(app, account, |delivery| {
         if !is_owned_removal_candidate(account, device, &delivery) {
             return Ok(None::<()>);
         }
-        match owned_removal_with(
-            app,
-            device,
-            account,
-            &delivery,
-            &authority,
-            view.checkpoint(),
-        ) {
+        match owned_removal_with(app, device, account, &delivery, &authority, view) {
             Ok(true) => {
                 peers
                     .entry(delivery.envelope.to_account)

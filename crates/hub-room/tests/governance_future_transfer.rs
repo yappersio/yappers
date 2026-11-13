@@ -19,7 +19,7 @@ use hub_core::{
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelType, RoomOwnershipAcceptedAction,
@@ -30,7 +30,7 @@ use hub_core::{
     },
     room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
@@ -213,15 +213,8 @@ impl Space {
             previous_operation_id: previous,
             causal_parents: BoundedVec::new(parents).unwrap(),
             authority: RoomScopedOperationAuthority {
-                space_proof: RoomScopeProofReference {
-                    scope: space,
-                    generation: RoomScopeGenerationIdBody {
-                        version: WireVersion::new(),
-                        scope_id: derive_room_scope_id(&space).unwrap(),
-                        frontier_commitment: [7; 32],
-                    },
-                },
-                channel_proof: None,
+                space_scope: space,
+                channel_scope: None,
                 authorizing_grant: RoomScopedGrantReference {
                     kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                     operation_id: None,

@@ -17,14 +17,11 @@ use hub_core::{
         ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room_operation::RoomOperationKind,
-    room_scope::{
-        RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody,
-        derive_room_scope_id,
-    },
+    room_scope::{RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody},
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
-        RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
-        SignedRoomScopedOperation, derive_room_scoped_operation_id,
+        RoomScopedGrantKind, RoomScopedGrantReference, RoomScopedOperationAuthority,
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
     },
     room_scoped_writer::*,
     wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion},
@@ -66,17 +63,6 @@ fn opened() -> RoomScopedWriterOpenedAction {
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment(1, Vec::new()),
         ext: Default::default(),
-    }
-}
-
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [5; 32],
-        },
     }
 }
 
@@ -132,8 +118,8 @@ fn envelope_body(
         previous_operation_id: None,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(public),
-            channel_proof: Some(proof(channel)),
+            space_scope: public,
+            channel_scope: Some(channel),
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: scope.authority_grant_id,
@@ -547,8 +533,8 @@ fn scoped_writer_open_matches_independent_golden_vectors() {
         previous_operation_id: Some(RoomOperationId::from_bytes([10; 32])),
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(public),
-            channel_proof: Some(proof(channel)),
+            space_scope: public,
+            channel_scope: Some(channel),
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: selected_scope.authority_grant_id,
@@ -577,6 +563,73 @@ fn scoped_writer_open_matches_independent_golden_vectors() {
         device_signature: Ed25519Signature::from_bytes([0; 64]),
     };
     assert_eq!(decode_room_scoped_writer_opened(&signed).unwrap(), action);
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_scoped_writer_open_operation_vectors() {
+    let mut opened_segment = segment(1, Vec::new());
+    opened_segment.writer_lane.device_generation = u32::MAX;
+    opened_segment.branch_nonce = [9; 32];
+    let action = RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: opened_segment,
+        ext: Default::default(),
+    };
+    let action_bytes = encode_canonical_body(&action).unwrap();
+    let selected_scope = writer_scope();
+    let public = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: selected_scope.room_id,
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let channel = RoomScopeIdBody {
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        channel_id: selected_scope.channel_id,
+        ..public
+    };
+    let operation_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        scope: selected_scope,
+        author_account_id: AccountId::from_bytes([3; 32]),
+        author_device_id: DeviceId::from_bytes([6; 32]),
+        author_device_generation: u32::MAX,
+        author_manifest_id: ManifestId::from_bytes([8; 32]),
+        author_seq: 2,
+        previous_operation_id: Some(RoomOperationId::from_bytes([10; 32])),
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_scope: public,
+            channel_scope: Some(channel),
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+                operation_id: selected_scope.authority_grant_id,
+            },
+        },
+        created_at_ms: 1_000,
+        operation_kind: RoomOperationKind::WRITER_LANE_CONTROL,
+        operation_body: BoundedBytes::new(action_bytes).unwrap(),
+    };
+    let operation_id = derive_room_scoped_operation_id(&operation_body).unwrap();
+    let unsigned = RoomScopedOperationUnsigned {
+        version: WireVersion::new(),
+        operation_id,
+        id_body: operation_body,
+    };
+    println!(
+        "opened.operation_body={}",
+        hex(&encode_canonical_body(&unsigned.id_body).unwrap())
+    );
+    println!("opened.operation_id={}", hex(operation_id.as_bytes()));
+    println!(
+        "opened.unsigned={}",
+        hex(&encode_canonical_body(&unsigned).unwrap())
+    );
 }
 
 /// The retired `KEYS_SEALED` kind 4 (ADR 0055 plan slice S46a's signed

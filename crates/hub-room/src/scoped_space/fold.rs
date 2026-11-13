@@ -3945,7 +3945,7 @@ fn authorize_target_invite_accepted(
     }
     let Some(invitation) = state.admitted.get(&action.invite_operation_id) else {
         return ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, action.invite_operation_id)],
+            missing: vec![(body.authority.space_scope, action.invite_operation_id)],
         };
     };
     // An invite a loss of its issuer left without effect is judged at the
@@ -4233,7 +4233,7 @@ fn authorize_target_invite_cancelled(
     let body = &operation.unsigned.id_body;
     let Some(invitation) = state.admitted.get(&action.invite_operation_id) else {
         return ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, action.invite_operation_id)],
+            missing: vec![(body.authority.space_scope, action.invite_operation_id)],
         };
     };
     let Some(invite) = state.invites.get(&action.invite_operation_id) else {
@@ -4413,7 +4413,7 @@ fn granted_role_standing(
     role_id: RoomOperationId,
 ) -> Result<(), ScopedAuthorization> {
     let Some(definition) = state.admitted.get(&role_id) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, role_id)],
         });
@@ -4527,7 +4527,7 @@ fn grant_membership(
     membership: RoomOperationId,
 ) -> Result<(), ScopedAuthorization> {
     let Some(founding) = state.admitted.get(&membership) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, membership)],
         });
@@ -6923,7 +6923,7 @@ fn authorize_denial(
     if let Some(membership) = action.grant_operation_id {
         if !state.admitted.contains_key(&membership) {
             return ScopedAuthorization::Pending {
-                missing: vec![(body.authority.space_proof.scope, membership)],
+                missing: vec![(body.authority.space_scope, membership)],
             };
         }
         if !is_incarnation_of(state, membership, action.subject_account_id) {
@@ -6990,7 +6990,7 @@ fn authorize_observed_unban(
     let mut missing = Vec::new();
     for ban_id in action.observed_ban_ids.as_slice() {
         let Some(ban) = state.admitted.get(ban_id) else {
-            missing.push((body.authority.space_proof.scope, *ban_id));
+            missing.push((body.authority.space_scope, *ban_id));
             continue;
         };
         let bans_subject = matches!(
@@ -7056,7 +7056,7 @@ fn authorize_revocation_cutoff(
     }
     let Some(revocation) = state.admitted.get(&action.revocation_id) else {
         return ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, action.revocation_id)],
+            missing: vec![(body.authority.space_scope, action.revocation_id)],
         };
     };
     if validate_revocation_cutoff_context(revocation, operation).is_err() {
@@ -7305,7 +7305,7 @@ fn removal_standing(
     binds: impl Fn(&SignedRoomScopedOperation) -> bool,
 ) -> Result<ScopedSpacePlace, ScopedAuthorization> {
     let Some(grant) = state.admitted.get(&grant_id) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, grant_id)],
         });
@@ -7338,7 +7338,7 @@ fn role_standing(
     place: &ScopedSpacePlace,
 ) -> Result<ScopedRoleRecord, ScopedAuthorization> {
     let Some(definition) = state.admitted.get(&role_id) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, role_id)],
         });
@@ -7476,7 +7476,7 @@ fn writer_lane_context(
     };
     if !state.admitted.contains_key(&membership) {
         return Err(ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, membership)],
+            missing: vec![(body.authority.space_scope, membership)],
         });
     }
     if !is_incarnation_of(state, membership, account_id) {
@@ -7975,10 +7975,7 @@ fn authorize_message_edited(
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
     let Some(original) = state.admitted.get(&create_operation_id) else {
-        let scope = body
-            .authority
-            .channel_proof
-            .map_or(body.scope, |proof| proof.scope);
+        let scope = body.authority.channel_scope.unwrap_or(body.scope);
         return ScopedAuthorization::Pending {
             missing: vec![(scope, create_operation_id)],
         };
@@ -8028,7 +8025,7 @@ fn authorize_message_edited(
 ///    The scope named in the `Pending` tuple is the best this reducer can
 ///    state without the very evidence it is waiting for: the channel
 ///    authority scope every `WRITER_LANE` operation's own authority already
-///    proves (`body.authority.channel_proof`, guaranteed `Some` for a
+///    proves (`body.authority.channel_scope`, guaranteed `Some` for a
 ///    `WRITER_LANE` operation by `RoomScopedOperationAuthority::validate_shape`),
 ///    not the exact writer lane the create turns out to live in -- this
 ///    reducer cannot name that lane yet because it does not yet know the
@@ -8083,10 +8080,7 @@ fn authorize_moderation(
     let body = &operation.unsigned.id_body;
     let create_operation_id = tombstone.original_create_operation_id;
     let Some(original) = state.admitted.get(&create_operation_id) else {
-        let scope = body
-            .authority
-            .channel_proof
-            .map_or(body.scope, |proof| proof.scope);
+        let scope = body.authority.channel_scope.unwrap_or(body.scope);
         return ScopedAuthorization::Pending {
             missing: vec![(scope, create_operation_id)],
         };

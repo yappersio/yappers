@@ -44,10 +44,8 @@ fn envelope_with_parents(
     logical_height: u64,
 ) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,

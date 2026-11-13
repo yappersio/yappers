@@ -47,7 +47,6 @@ fn heads(room: RoomId, ids: Vec<RoomOperationId>) -> RoomScopedFrameKind {
     let scope = authoring::space_scope(room);
     RoomScopedFrameKind::Heads {
         scope,
-        generation: authoring::genesis_scope_proof(scope).unwrap().generation,
         heads: RoomScopedHeadsList::new(ids).unwrap(),
         page: 0,
     }

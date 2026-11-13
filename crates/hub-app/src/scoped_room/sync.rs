@@ -4648,7 +4648,6 @@ pub(super) fn frontier_frames(
     ancestors: usize,
 ) -> Result<Vec<RoomScopedFrame>, ScopedSyncError> {
     let scope_id = derive_room_scope_id(&scope)?;
-    let generation = authoring::genesis_scope_proof(scope)?.generation;
     let generation_id = authoring::genesis_generation_id(scope_id)?;
     let mut heads = store
         .room_scoped_heads(scope_id, generation_id)
@@ -4703,7 +4702,6 @@ pub(super) fn frontier_frames(
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::Heads {
                 scope,
-                generation,
                 heads: RoomScopedHeadsList::new(chunk.to_vec())?,
                 page,
             },
@@ -4719,7 +4717,6 @@ fn empty_heads_frame(scope: RoomScopeIdBody) -> Result<RoomScopedFrame, ScopedSy
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::Heads {
             scope,
-            generation: authoring::genesis_scope_proof(scope)?.generation,
             heads: RoomScopedHeadsList::new(Vec::new())?,
             page: 0,
         },

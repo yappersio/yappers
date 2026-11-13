@@ -34,6 +34,7 @@ use hub_net::{
 };
 use hub_store::PeerGovernanceSnapshot;
 use hub_viewbase::validate_complete_governance;
+use iroh::Watcher;
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
@@ -317,69 +318,159 @@ impl<'app> PeerGovernanceUseCases<'app> {
             request_id: request.request_id,
             completed: false,
         };
-        let authority =
-            local_authority.for_peer_governance_request(local_device, request.request_id)?;
-        let pages = self
-            .client
-            .fetch(
-                endpoint,
-                destination,
-                &request,
-                &authority.carrier,
-                &authority.pages,
-            )
-            .await?;
-        let mut operations = Vec::new();
-        for page in &pages {
-            if page.unsigned.responder_device_id != responder_device_id
-                || page.unsigned.responder_device_generation != responder_device_generation
-                || page.unsigned.responder_manifest_id != current_manifest.manifest_id
+        // F9: the attempt counts when it finishes, whether it succeeds, fails, times out or
+        // finds the peer unreachable, but only with local connectivity or a peer answer. An
+        // attempt that never begins (begin above fails, or no network runs the call) never
+        // reaches this guard.
+        let connected = endpoint
+            .home_relay_status()
+            .get()
+            .iter()
+            .any(|status| status.is_connected());
+        let mut attempt = RefreshAttempt::new(
+            self.app,
+            request.unsigned.local_account,
+            peer_account,
+            connected,
+        );
+        let outcome: Result<PeerGovernanceRefreshResult, PeerGovernanceError> = async {
+            let authority =
+                local_authority.for_peer_governance_request(local_device, request.request_id)?;
+            let pages = self
+                .client
+                .fetch(
+                    endpoint,
+                    destination,
+                    &request,
+                    &authority.carrier,
+                    &authority.pages,
+                )
+                .await?;
+            // Any answer from the peer proves the attempt had connectivity.
+            attempt.peer_answered = true;
+            let mut operations = Vec::new();
+            for page in &pages {
+                if page.unsigned.responder_device_id != responder_device_id
+                    || page.unsigned.responder_device_generation != responder_device_generation
+                    || page.unsigned.responder_manifest_id != current_manifest.manifest_id
+                {
+                    return Err(PeerGovernanceError::InvalidClosure);
+                }
+                verify_peer_governance_page_signature(responder.signing_public_key, page)?;
+                operations.extend(page.unsigned.envelopes.as_slice().iter().cloned());
+            }
+            let closure = closure_body(&request, &operations)?;
+            let closure_id = derive_peer_governance_closure_id(&closure)?;
+            if pages
+                .iter()
+                .any(|page| page.unsigned.closure_id != closure_id)
             {
                 return Err(PeerGovernanceError::InvalidClosure);
             }
-            verify_peer_governance_page_signature(responder.signing_public_key, page)?;
-            operations.extend(page.unsigned.envelopes.as_slice().iter().cloned());
-        }
-        let closure = closure_body(&request, &operations)?;
-        let closure_id = derive_peer_governance_closure_id(&closure)?;
-        if pages
-            .iter()
-            .any(|page| page.unsigned.closure_id != closure_id)
-        {
-            return Err(PeerGovernanceError::InvalidClosure);
-        }
-        ensure_governance_frontier(self.app, account_id, &before)?;
-        for page in &pages {
             ensure_governance_frontier(self.app, account_id, &before)?;
-            self.app
+            for page in &pages {
+                ensure_governance_frontier(self.app, account_id, &before)?;
+                self.app
+                    .store()
+                    .peer_governance_refresh()
+                    .stage_page(page)?;
+            }
+            ensure_governance_frontier(self.app, account_id, &before)?;
+            let manifest_id = self
+                .app
                 .store()
                 .peer_governance_refresh()
-                .stage_page(page)?;
+                .complete(
+                    request.unsigned.local_account,
+                    peer_account,
+                    &closure,
+                    &before,
+                )
+                .map_err(map_refresh_completion_error)?;
+            begun.completed = true;
+            attempt.completed = true;
+            let frontier = self
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(request.unsigned.local_account, peer_account)?
+                .ok_or(PeerGovernanceError::Unavailable)?
+                .frontier;
+            Ok(PeerGovernanceRefreshResult {
+                manifest_id,
+                frontier,
+            })
         }
-        ensure_governance_frontier(self.app, account_id, &before)?;
-        let manifest_id = self
-            .app
-            .store()
-            .peer_governance_refresh()
-            .complete(
-                request.unsigned.local_account,
-                peer_account,
-                &closure,
-                &before,
+        .await;
+        attempt.finish().await;
+        outcome
+    }
+}
+
+/// F9: counts one online refresh attempt when it finishes, by success or by any failure. Drop
+/// runs on every return path after the refresh marker began, including a timed-out future.
+struct RefreshAttempt<'app> {
+    app: &'app HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    completed: bool,
+    /// The endpoint had a connected home relay when the attempt began.
+    connected: bool,
+    /// The peer answered the refresh request at all.
+    peer_answered: bool,
+    /// The normal return path already recorded the attempt.
+    finished: bool,
+}
+
+impl<'app> RefreshAttempt<'app> {
+    const fn new(
+        app: &'app HubApp,
+        local_account: AccountId,
+        peer_account: AccountId,
+        connected: bool,
+    ) -> Self {
+        Self {
+            app,
+            local_account,
+            peer_account,
+            completed: false,
+            connected,
+            peer_answered: false,
+            finished: false,
+        }
+    }
+
+    /// F9: an attempt with no local connectivity and no peer answer did not really run.
+    const fn counted(&self) -> bool {
+        self.connected || self.peer_answered
+    }
+
+    /// F9: records the attempt off the async workers on the normal return path.
+    async fn finish(mut self) {
+        self.app
+            .note_peer_governance_refresh_attempt_finished(
+                self.local_account,
+                self.peer_account,
+                self.completed,
+                self.counted(),
             )
-            .map_err(map_refresh_completion_error)?;
-        begun.completed = true;
-        let frontier = self
-            .app
-            .store()
-            .peer_governance()
-            .snapshot(request.unsigned.local_account, peer_account)?
-            .ok_or(PeerGovernanceError::Unavailable)?
-            .frontier;
-        Ok(PeerGovernanceRefreshResult {
-            manifest_id,
-            frontier,
-        })
+            .await;
+        self.finished = true;
+    }
+}
+
+impl Drop for RefreshAttempt<'_> {
+    fn drop(&mut self) {
+        // Cancellation is the only path that reaches here, because `finish` consumes the guard
+        // and runs the blocking-pool write first.
+        if !self.finished {
+            self.app.note_peer_governance_refresh_attempt_finished_now(
+                self.local_account,
+                self.peer_account,
+                self.completed,
+                self.counted(),
+            );
+        }
     }
 }
 

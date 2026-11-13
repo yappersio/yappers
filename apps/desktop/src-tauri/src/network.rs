@@ -563,7 +563,8 @@ impl DesktopNetwork {
             return Err(DesktopRecoveryNetworkError::CleanupAmbiguous);
         }
 
-        let runtime = RelationshipPublicationRuntime::spawn(
+        // AP-4: no network runs while the account recovers.
+        let runtime = RelationshipPublicationRuntime::spawn_without_network(
             app,
             account_id,
             RelationshipPublicationRuntimeConfig::default(),
@@ -622,26 +623,6 @@ impl DesktopNetwork {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Recovery { account_id, .. }) => Some(*account_id),
             _ => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn wake_recovery(&self, account_id: AccountId) -> Result<(), DesktopRecoveryNetworkError> {
-        match self.owner.as_ref() {
-            Some(DesktopNetworkOwner::Recovery {
-                account_id: active_account,
-                runtime,
-            }) if *active_account == account_id => runtime.wake().map_err(Into::into),
-            Some(DesktopNetworkOwner::Recovery { .. }) => {
-                Err(DesktopRecoveryNetworkError::AccountMismatch)
-            }
-            Some(DesktopNetworkOwner::Full(_)) => {
-                Err(DesktopRecoveryNetworkError::FullNetworkActive)
-            }
-            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
-                Err(DesktopRecoveryNetworkError::ShuttingDown)
-            }
-            None => Err(DesktopRecoveryNetworkError::RecoveryNotRunning),
         }
     }
 
@@ -1277,9 +1258,6 @@ pub enum DesktopRecoveryNetworkError {
     ShuttingDown,
     #[error("a previous network owner did not prove clean shutdown")]
     CleanupAmbiguous,
-    #[cfg(test)]
-    #[error("relationship recovery is not running")]
-    RecoveryNotRunning,
     #[error(transparent)]
     Runtime(#[from] RelationshipPublicationRuntimeError),
 }

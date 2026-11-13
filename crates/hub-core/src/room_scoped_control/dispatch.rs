@@ -591,7 +591,7 @@ pub fn decode_room_scoped_control_action(
     let decoded = record.decode_action()?;
     let public = operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
     let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
-    let channel = channel_scope && operation.authority.channel_proof.is_some();
+    let channel = channel_scope && operation.authority.channel_scope.is_some();
     let allowed = match &decoded {
         // A denial ends a Space membership and lives in the Space scope only,
         // naming no writer lane: its cutoffs cover only the subject's own
@@ -617,9 +617,9 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::TargetInviteAccepted(_)
         | DecodedRoomScopedControlAction::TargetInviteCancelled(_) => public,
         DecodedRoomScopedControlAction::SpaceCreated(_) => public,
-        // The first operation of a channel scope carries no channel proof yet.
+        // The first operation of a channel scope carries no channel scope yet.
         DecodedRoomScopedControlAction::ChannelCreated(_) => {
-            channel_scope && operation.authority.channel_proof.is_none()
+            channel_scope && operation.authority.channel_scope.is_none()
         }
         // P-KEY-BUNDLE section 1: an epoch of one channel's line lives in
         // that channel's scope; one of the Space's line, which keys every

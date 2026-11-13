@@ -719,6 +719,86 @@ fn restart_invalidates_process_leases_and_rearms_unreferenced_content() {
     );
 }
 
+/// D5: one record a clock that once ran ahead last used never stops the refresh: the record
+/// waits for its own time and the other records of the page are refreshed.
+#[test]
+fn a_record_used_ahead_of_the_clock_never_stops_the_refresh() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let ahead = NOW_MS + 60_000;
+    store
+        .content_pins()
+        .add_reference(
+            content(1),
+            hash(2),
+            1_024,
+            reference(1, ContentPinReason::Reseed, Some(ahead + 1), ahead),
+            ahead,
+        )
+        .unwrap();
+    store
+        .content_pins()
+        .add_reference(
+            content(3),
+            hash(4),
+            1_024,
+            reference(2, ContentPinReason::Reseed, Some(NOW_MS + 1), NOW_MS),
+            NOW_MS,
+        )
+        .unwrap();
+    store.content_gc().refresh_eligibility(NOW_MS + 2).unwrap();
+    let behind = store.content_pins().get(content(3)).unwrap().unwrap();
+    assert!(
+        behind.references.is_empty(),
+        "the page went on past the record used ahead"
+    );
+    let ahead_record = store.content_pins().get(content(1)).unwrap().unwrap();
+    assert_eq!(ahead_record.last_used_at_ms, ahead);
+}
+
+/// F10: refresh expiry is judged by the real clock, not by a last use a clock that once ran
+/// ahead stamped. Only the really expired reference goes; the live one stays.
+#[test]
+fn a_record_used_ahead_of_the_clock_keeps_its_live_references() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let ahead = NOW_MS + 24 * 60 * 60 * 1_000;
+    let expired = ContentPinReference {
+        owner_id: ContentPinOwnerId::from_bytes([1; 16]),
+        reason: ContentPinReason::Reseed,
+        created_at_ms: NOW_MS - 10,
+        expires_at_ms: Some(NOW_MS - 1),
+        retain_until_ms: NOW_MS,
+    };
+    let live = ContentPinReference {
+        owner_id: ContentPinOwnerId::from_bytes([2; 16]),
+        reason: ContentPinReason::Reseed,
+        created_at_ms: NOW_MS - 10,
+        expires_at_ms: Some(ahead + 60 * 60 * 1_000),
+        retain_until_ms: NOW_MS,
+    };
+    store
+        .content_pins()
+        .add_reference(content(1), hash(2), 1_024, expired, NOW_MS - 2)
+        .unwrap();
+    store
+        .content_pins()
+        .add_reference(content(1), hash(2), 1_024, live, ahead)
+        .unwrap();
+    store.content_gc().refresh_eligibility(NOW_MS).unwrap();
+    let record = store.content_pins().get(content(1)).unwrap().unwrap();
+    assert_eq!(record.references.len(), 1, "the live reference stays");
+    assert_eq!(
+        record.references[0].owner_id,
+        ContentPinOwnerId::from_bytes([2; 16])
+    );
+    assert_eq!(record.last_used_at_ms, ahead, "recency never moves back");
+    assert!(
+        record.eligible_after_ms.is_none(),
+        "a live reference keeps it"
+    );
+}
+
 #[test]
 fn refresh_prunes_expired_refs_while_permanent_owner_remains() {
     let directory = tempfile::tempdir().unwrap();
@@ -770,8 +850,11 @@ fn refresh_prunes_expired_refs_while_permanent_owner_remains() {
         .unwrap();
 }
 
+/// D5: a clock behind the last use a record stamped -- once ahead, since set back -- is taken
+/// at that last use: the write goes on, recency never moves back. (This was refused, which
+/// stopped content GC and every re-download of the content for good.)
 #[test]
-fn regressing_operation_time_fails_closed() {
+fn an_operation_behind_the_last_use_is_taken_at_it() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let reference = reference(1, ContentPinReason::User, None, NOW_MS);
@@ -779,12 +862,13 @@ fn regressing_operation_time_fails_closed() {
         .content_pins()
         .add_reference(content(1), hash(2), 1_024, reference.clone(), NOW_MS)
         .unwrap();
-    assert!(matches!(
-        store
-            .content_pins()
-            .remove_reference(content(1), &reference, NOW_MS - 1),
-        Err(ContentPinStoreError::TimeRegression)
-    ));
+    store
+        .content_pins()
+        .remove_reference(content(1), &reference, NOW_MS - 1)
+        .unwrap();
+    let record = store.content_pins().get(content(1)).unwrap().unwrap();
+    assert!(record.references.is_empty());
+    assert_eq!(record.last_used_at_ms, NOW_MS);
 }
 
 /// A serve's release and heartbeat read the wall clock before redb orders

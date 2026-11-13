@@ -659,14 +659,15 @@ impl SessionMemberProfiles {
         );
         if self.peer != self.local_account_id {
             let profiles = self.app.scoped_room_runtime.member_profiles();
-            let held_revision = profiles.with_held(&self.app, self.room_id, |names| {
-                names
-                    .by_account
-                    .get(&self.peer)
-                    .map_or(0, |name| name.profile_revision)
-            });
+            let (held_manifest_generation, held_revision) =
+                profiles.with_held(&self.app, self.room_id, |names| {
+                    names.by_account.get(&self.peer).map_or((0, 0), |name| {
+                        (name.manifest_generation, name.profile_revision)
+                    })
+                });
             let wanted = RoomScopedWantedCards::new(vec![RoomScopedWantedCard {
                 account_id: self.peer,
+                held_manifest_generation,
                 held_revision,
             }]);
             if let Ok(wanted) = wanted {
@@ -807,7 +808,10 @@ impl SessionMemberProfiles {
                         && names
                             .by_account
                             .get(&wanted.account_id)
-                            .is_some_and(|name| name.profile_revision > wanted.held_revision)
+                            .is_some_and(|name| {
+                                (name.manifest_generation, name.profile_revision)
+                                    > (wanted.held_manifest_generation, wanted.held_revision)
+                            })
                 })
                 .map(|wanted| wanted.account_id)
                 .collect()
@@ -825,7 +829,13 @@ impl SessionMemberProfiles {
             .find(|wanted| wanted.account_id == self.local_account_id);
         if let Some(own_wanted) = own_wanted
             && let Some(card) = local_card(&self.app, self.room_id, &self.device)
-            && card.unsigned.profile_revision > own_wanted.held_revision
+            && (
+                card.unsigned.manifest_generation,
+                card.unsigned.profile_revision,
+            ) > (
+                own_wanted.held_manifest_generation,
+                own_wanted.held_revision,
+            )
         {
             cards.push(card);
         }
@@ -1015,6 +1025,10 @@ impl ScopedRoomUseCases {
                 .iter()
                 .map(|account_id| RoomScopedWantedCard {
                     account_id: *account_id,
+                    held_manifest_generation: names
+                        .by_account
+                        .get(account_id)
+                        .map_or(0, |name| name.manifest_generation),
                     held_revision: names
                         .by_account
                         .get(account_id)
@@ -1740,6 +1754,7 @@ mod tests {
         let photo = MemberPhoto::of(b"photo").unwrap();
         let row = |account_id, photo| RoomScopedMemberName {
             account_id,
+            manifest_generation: 1,
             profile_revision: 1,
             display_name: "name".to_owned(),
             photo,
@@ -1762,6 +1777,7 @@ mod tests {
         let mut names = HeldNames::default();
         let row = |byte, name: &str| RoomScopedMemberName {
             account_id: account(byte),
+            manifest_generation: 1,
             profile_revision: 1,
             display_name: name.to_owned(),
             photo: None,
@@ -1810,6 +1826,7 @@ mod tests {
             let mut names = HeldNames::default();
             names.insert(RoomScopedMemberName {
                 account_id: account(1),
+                manifest_generation: 1,
                 profile_revision: 1,
                 display_name: "Caner".to_owned(),
                 photo: None,
@@ -1850,6 +1867,7 @@ mod tests {
         let mut names = HeldNames::default();
         names.insert(RoomScopedMemberName {
             account_id: account(1),
+            manifest_generation: 1,
             profile_revision: 1,
             display_name: "Aydın İlker".into(),
             photo: None,

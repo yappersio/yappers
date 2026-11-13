@@ -54,7 +54,7 @@ pub struct ScopedSpaceModerationResponse {
     can_purge: bool,
     can_prune: bool,
     can_set_new_member_wait: bool,
-    new_member_wait_minutes: u16,
+    new_member_wait_minutes: u32,
 }
 
 /// #93: the Space's bans for the bans page of Space settings.
@@ -87,8 +87,8 @@ pub struct ScopedPrunePreviewResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSendPacingResponse {
-    slow_mode_seconds: u16,
-    new_member_wait_minutes: u16,
+    slow_mode_seconds: u32,
+    new_member_wait_minutes: u32,
     exempt: bool,
     wait: Option<ScopedSendWaitDto>,
     newcomer_until_ms: Option<u64>,
@@ -321,7 +321,7 @@ impl DesktopState {
         &self,
         space_id: String,
         channel_id: String,
-        seconds: u16,
+        seconds: u32,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
@@ -337,7 +337,7 @@ impl DesktopState {
     pub async fn scoped_set_new_member_wait(
         &self,
         space_id: String,
-        minutes: u16,
+        minutes: u32,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let scoped = self.app.scoped_rooms();

@@ -51,16 +51,6 @@ fn publication(name: &str) -> ChannelObjectPublication {
         epoch_id: ChannelKeyEpochId::from_bytes([14; 32]),
     }
 }
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
-    }
-}
 fn envelope(value: &ChannelObjectPublication) -> SignedRoomScopedOperation {
     let identity = &value.commitment.identity;
     let public = RoomScopeIdBody {
@@ -88,8 +78,8 @@ fn envelope(value: &ChannelObjectPublication) -> SignedRoomScopedOperation {
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(public),
-            channel_proof: Some(proof(channel)),
+            space_scope: public,
+            channel_scope: Some(channel),
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: Some(
@@ -159,6 +149,26 @@ fn publication_vectors_and_scoped_unsigned_match_independent_bytes() {
         vector("create.operation_id")
     );
 }
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_channel_publication_scoped_vectors() {
+    let op = envelope(&publication("create"));
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    println!(
+        "create.operation_id={}",
+        hex(op.unsigned.operation_id.as_bytes())
+    );
+    println!(
+        "create.unsigned={}",
+        hex(&encode_canonical_body(&op.unsigned).unwrap())
+    );
+}
+
 #[test]
 fn publication_rejects_unknown_encodings_and_wrong_options() {
     let raw = vector("create.publication");
@@ -236,7 +246,7 @@ fn envelope_context_mismatches_fail_after_valid_id_recomputation() {
                     ..changed.unsigned.id_body.scope
                 };
                 changed.unsigned.id_body.scope = scope;
-                changed.unsigned.id_body.authority.channel_proof = Some(proof(scope));
+                changed.unsigned.id_body.authority.channel_scope = Some(scope);
             }
         }
         rehash(&mut changed);

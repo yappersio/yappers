@@ -1229,6 +1229,7 @@ mod tests {
                 requested_at_ms,
                 display_name: Some(BoundedString::new(name.to_owned()).unwrap()),
                 note: None,
+                ext: Default::default(),
             },
             device_signature: Ed25519Signature::from_bytes([14; 64]),
             device_authorization: GovernanceEnvelope {
@@ -1249,7 +1250,7 @@ mod tests {
                 },
                 signature: Ed25519Signature::from_bytes([16; 64]),
             },
-            ext: Default::default(),
+            device_activation: None,
         }
     }
 

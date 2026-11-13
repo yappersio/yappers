@@ -135,7 +135,7 @@ pub fn validate_channel_created_context(
     let expected_channel_id = derive_room_channel_id(&action.channel)?;
     if body.scope.channel_id != Some(expected_channel_id)
         || action.channel.room_id != body.scope.room_id
-        || body.authority.channel_proof.is_some()
+        || body.authority.channel_scope.is_some()
     {
         return Err(RoomChannelCreatedContextError::BindingMismatch);
     }

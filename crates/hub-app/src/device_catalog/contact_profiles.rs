@@ -52,6 +52,7 @@ pub(super) fn known_revisions(app: &HubApp, local: AccountId) -> Option<CatalogP
         .into_iter()
         .map(|(account_id, card)| CatalogProfileRevision {
             account_id,
+            manifest_generation: card.unsigned.manifest_generation,
             profile_revision: card.unsigned.profile_revision,
         })
         .take(hub_core::device_catalog::MAX_CATALOG_PROFILE_REVISIONS)
@@ -65,17 +66,25 @@ pub(crate) fn cards_for(
     local: AccountId,
     known: &CatalogProfileRevisions,
 ) -> Result<Vec<BoundedBytes<PROFILE_CARD_BYTES>>, crate::DeviceCatalogError> {
-    let known: BTreeMap<AccountId, u64> = known
+    let known: BTreeMap<AccountId, (u32, u64)> = known
         .as_slice()
         .iter()
-        .map(|entry| (entry.account_id, entry.profile_revision))
+        .map(|entry| {
+            (
+                entry.account_id,
+                (entry.manifest_generation, entry.profile_revision),
+            )
+        })
         .collect();
     let mut cards = Vec::new();
     for (account, card) in cached_cards(app, local)? {
-        if known
-            .get(&account)
-            .is_some_and(|revision| *revision >= card.unsigned.profile_revision)
-        {
+        if known.get(&account).is_some_and(|held| {
+            *held
+                >= (
+                    card.unsigned.manifest_generation,
+                    card.unsigned.profile_revision,
+                )
+        }) {
             continue;
         }
         cards.push(BoundedBytes::new(encode_canonical_body(&card)?)?);
@@ -258,5 +267,86 @@ mod tests {
         eprintln!(
             "LIMIT-05 friends=3000 old_visibility_loads=3000 new_visibility_loads=1 old_visibility_contact_visits=9000000 new_visibility_contact_visits=3000 before={before:?} after={after:?}"
         );
+    }
+
+    #[test]
+    fn a_newer_manifest_generation_wins_over_a_higher_revision() {
+        use hub_core::{
+            domain::ProfileDisplayName, ids::IrohEndpointId, profile_card::ProfileCardUnsigned,
+            wire::WireVersion,
+        };
+        use hub_crypto::{
+            AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy,
+            verify_profile_card,
+        };
+
+        struct SeedEntropy([u8; 32]);
+        impl EntropySource for SeedEntropy {
+            fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+                for (n, byte) in destination.iter_mut().enumerate() {
+                    *byte = self.0[n % 32];
+                }
+                Ok(())
+            }
+        }
+
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let root = AccountMnemonic::generate(&mut SeedEntropy([7; 32]))
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                IrohEndpointId::from_bytes([40; 32]),
+                Default::default(),
+                0,
+            )
+            .unwrap();
+        let operations = [authorization];
+        let manifest = hub_viewbase::reduce_governance(root.account_id(), &operations)
+            .unwrap()
+            .manifest
+            .unwrap();
+        assert!(manifest.id_body.generation > 0);
+        let card = device
+            .sign_profile_card(ProfileCardUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                manifest_id: manifest.manifest_id,
+                manifest_generation: manifest.id_body.generation,
+                signer_device_id: device.device_id(),
+                signer_device_generation: device.generation(),
+                signer_public_key: device.signing_key().public_key(),
+                profile_revision: 1,
+                display_name: ProfileDisplayName::new("Newer".to_owned()).unwrap(),
+                about: None,
+                status: None,
+                issued_at_ms: 1,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let verified = verify_profile_card(&card, &manifest).unwrap();
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        let (_dir, app, local) =
+            crate::limits_test_support::contacts_with_accounts(vec![root.account_id()]);
+        app.store()
+            .profile_cache()
+            .put(
+                local,
+                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+                &verified,
+                1,
+            )
+            .unwrap();
+
+        let known = CatalogProfileRevisions::new(vec![CatalogProfileRevision {
+            account_id: root.account_id(),
+            manifest_generation: manifest.id_body.generation - 1,
+            profile_revision: u64::MAX,
+        }])
+        .unwrap();
+        assert_eq!(cards_for(&app, local, &known).unwrap().len(), 1);
     }
 }

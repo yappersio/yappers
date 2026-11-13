@@ -13,7 +13,19 @@ const DIRTY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("dirty");
 const BLOBS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("dirty_blobs");
 const DOWNLOADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("downloads");
 const HASHES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hash_pins");
+/// E1/F7: hashes whose stored bytes failed the unclean-start check. Rows stay until the blob
+/// is really gone; while a row is here no pin may name the hash again.
+const BAD_BLOBS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("bad_blobs");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// E1: the `hash_pins` keys naming `hash`: hash bytes followed by a content id.
+fn hash_content_range(hash: CiphertextBlobHash) -> ([u8; 64], [u8; 64]) {
+    let mut start = [0_u8; 64];
+    start[..32].copy_from_slice(hash.as_bytes());
+    let mut end = start;
+    end[32..].fill(0xff);
+    (start, end)
+}
 
 pub(super) struct PinJournal {
     database: Mutex<Option<Arc<redb::Database>>>,
@@ -73,6 +85,7 @@ impl PinJournal {
             write.open_table(HASHES)?;
             write.open_table(BLOBS)?;
             write.open_table(DOWNLOADS)?;
+            write.open_table(BAD_BLOBS)?;
             write.commit()?;
             Ok(Arc::new(Self {
                 database: Mutex::new(Some(database)),
@@ -182,6 +195,174 @@ impl PinJournal {
         }
         Ok(())
     }
+    /// E1: every blob the last session recorded and did not acknowledge, as the unclean start
+    /// left them.
+    pub(super) async fn unacknowledged_hashes(
+        &self,
+    ) -> std::result::Result<Vec<CiphertextBlobHash>, BlobStoreError> {
+        self.work("list unacknowledged blobs", |db| {
+            let read = db.begin_read()?;
+            let table = read.open_table(BLOBS)?;
+            table
+                .iter()?
+                .map(|row| {
+                    let (key, _) = row?;
+                    let bytes: [u8; 32] = key.value().try_into()?;
+                    Ok(CiphertextBlobHash::from_bytes(bytes))
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// E1: the content ids whose durable pin names `hash`, for dropping an import that failed
+    /// its unclean-start hash check.
+    pub(super) async fn content_ids_for_hash(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<Vec<ContentId>, BlobStoreError> {
+        self.work("list content pins for a blob", move |db| {
+            let read = db.begin_read()?;
+            let table = read.open_table(HASHES)?;
+            let (start, end) = hash_content_range(hash);
+            let mut content_ids = Vec::new();
+            for row in table.range(start.as_slice()..=end.as_slice())? {
+                let (key, _) = row?;
+                let key = key.value();
+                let content: [u8; 32] = key[32..].try_into()?;
+                content_ids.push(ContentId::from_bytes(content));
+            }
+            Ok(content_ids)
+        })
+        .await
+    }
+
+    /// E1/F7: forgets every journal row naming `hash` after the unclean-start check is done
+    /// with it. When `condemn` is set its bytes failed the check, and the hash is recorded in
+    /// `bad_blobs` in the same write so no later pin or reconciliation names the corrupt blob
+    /// again while it is being collected. An absent download has no bytes to condemn.
+    pub(super) async fn forget_unacknowledged_blob(
+        &self,
+        hash: CiphertextBlobHash,
+        condemn: bool,
+    ) -> std::result::Result<(), BlobStoreError> {
+        self.work("forget an unacknowledged blob", move |db| {
+            let write = db.begin_write()?;
+            let (start, end) = hash_content_range(hash);
+            let keys = {
+                let hashes = write.open_table(HASHES)?;
+                let mut keys = Vec::new();
+                for row in hashes.range(start.as_slice()..=end.as_slice())? {
+                    let (key, _) = row?;
+                    keys.push(key.value().to_vec());
+                }
+                keys
+            };
+            {
+                let mut pins = write.open_table(PINS)?;
+                let mut hashes = write.open_table(HASHES)?;
+                for key in keys {
+                    let content = ContentId::from_bytes(key[32..].try_into()?);
+                    if pins
+                        .get(content.as_bytes().as_slice())?
+                        .is_some_and(|value| value.value() == hash.as_bytes())
+                    {
+                        pins.remove(content.as_bytes().as_slice())?;
+                    }
+                    hashes.remove(key.as_slice())?;
+                }
+            }
+            {
+                let mut dirty = write.open_table(DIRTY)?;
+                let mut stale = Vec::new();
+                for row in dirty.iter()? {
+                    let (key, value) = row?;
+                    if value.value() == hash.as_bytes() {
+                        stale.push(key.value().to_vec());
+                    }
+                }
+                for key in stale {
+                    dirty.remove(key.as_slice())?;
+                }
+            }
+            write
+                .open_table(BLOBS)?
+                .remove(hash.as_bytes().as_slice())?;
+            write
+                .open_table(DOWNLOADS)?
+                .remove(hash.as_bytes().as_slice())?;
+            if condemn {
+                write
+                    .open_table(BAD_BLOBS)?
+                    .insert(hash.as_bytes().as_slice(), [].as_slice())?;
+            }
+            write.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Whether `hash` is condemned: its stored bytes failed the unclean-start check and have
+    /// not been collected yet.
+    pub(super) async fn is_bad(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<bool, BlobStoreError> {
+        self.work("read a condemned blob", move |db| {
+            let read = db.begin_read()?;
+            Ok(read
+                .open_table(BAD_BLOBS)?
+                .get(hash.as_bytes().as_slice())?
+                .is_some())
+        })
+        .await
+    }
+
+    /// Up to 64 condemned hashes after `after`, with the next cursor.
+    pub(super) async fn bad_page(
+        &self,
+        after: Option<CiphertextBlobHash>,
+    ) -> std::result::Result<(Vec<CiphertextBlobHash>, Option<CiphertextBlobHash>), BlobStoreError>
+    {
+        self.work("page condemned blobs", move |db| {
+            let read = db.begin_read()?;
+            let table = read.open_table(BAD_BLOBS)?;
+            let mut start = after.map_or(Vec::new(), |hash| hash.as_bytes().to_vec());
+            if after.is_some() {
+                start.push(0);
+            }
+            let mut page = table
+                .range(start.as_slice()..)?
+                .take(65)
+                .map(|row| -> Result<CiphertextBlobHash> {
+                    let (key, _) = row?;
+                    Ok(CiphertextBlobHash::from_bytes(key.value().try_into()?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let more = page.len() > 64;
+            page.truncate(64);
+            let next = more.then(|| *page.last().expect("a full page has a last hash"));
+            Ok((page, next))
+        })
+        .await
+    }
+
+    /// Stops refusing `hash` once its bytes are really gone.
+    pub(super) async fn clear_bad(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<(), BlobStoreError> {
+        self.work("clear a condemned blob", move |db| {
+            let write = db.begin_write()?;
+            write
+                .open_table(BAD_BLOBS)?
+                .remove(hash.as_bytes().as_slice())?;
+            write.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Whether this store recorded `hash`'s download lease for at least `expected_bytes` less
     /// than [`DOWNLOAD_LEASE_REFRESH`] ago.
     pub(super) fn lease_is_fresh(&self, hash: CiphertextBlobHash, expected_bytes: u64) -> bool {
@@ -618,8 +799,9 @@ impl PinJournal {
                 if value.len() != 16 {
                     return Err(std::io::Error::other("invalid download lease").into());
                 }
-                let until = u64::from_be_bytes(value[8..].try_into()?);
-                if until > hub_core::time::unix_now_ms_saturating() {
+                let now = hub_core::time::unix_now_ms_saturating();
+                let until = resume_deadline(u64::from_be_bytes(value[8..].try_into()?), now);
+                if until > now {
                     return Ok(());
                 }
             }
@@ -737,6 +919,13 @@ impl FilesystemBlobStore {
 /// An interrupted download may resume for one hour; live transfers also hold the
 /// operation barrier, so expiry never collects a GET still writing.
 const DOWNLOAD_RESUME_MS: u64 = 60 * 60 * 1_000;
+
+/// E2: a stored resume deadline as it stands at `now_ms`: never past one resume window from
+/// now. A deadline written while the wall clock ran ahead would otherwise hold the partial
+/// download from collection, and keep it unacknowledged, for as long as the clock was ahead.
+fn resume_deadline(stored_ms: u64, now_ms: u64) -> u64 {
+    stored_ms.min(now_ms.saturating_add(DOWNLOAD_RESUME_MS))
+}
 /// How long a recorded download lease serves the ranges after it without a durable write of
 /// their own (test 0.0.1 #213): each would cost a disk sync, and the lease runs on for most of
 /// its hour.
@@ -770,7 +959,10 @@ impl FilesystemBlobStore {
                         return Err(std::io::Error::other("invalid download lease").into());
                     }
                     expected_bytes = expected_bytes.max(u64::from_be_bytes(value[..8].try_into()?));
-                    until = until.max(u64::from_be_bytes(value[8..].try_into()?));
+                    until = until.max(resume_deadline(
+                        u64::from_be_bytes(value[8..].try_into()?),
+                        hub_core::time::unix_now_ms_saturating(),
+                    ));
                 }
                 let value = [expected_bytes.to_be_bytes(), until.to_be_bytes()].concat();
                 write
@@ -805,7 +997,10 @@ impl FilesystemBlobStore {
                         }
                         Ok((
                             u64::from_be_bytes(bytes[..8].try_into()?),
-                            u64::from_be_bytes(bytes[8..].try_into()?),
+                            resume_deadline(
+                                u64::from_be_bytes(bytes[8..].try_into()?),
+                                hub_core::time::unix_now_ms_saturating(),
+                            ),
                         ))
                     })
                     .transpose()
@@ -879,5 +1074,56 @@ impl FilesystemBlobStore {
             .await
             .map_err(|e| BlobStoreError::upstream("import partial test blob", e))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod resume_deadline_tests {
+    use super::{BLOBS, DOWNLOAD_RESUME_MS, DOWNLOADS, resume_deadline};
+    use crate::blobs::FilesystemBlobStore;
+    use hub_core::ids::CiphertextBlobHash;
+
+    /// E2: a deadline stored while the clock ran a day ahead counts one resume window from
+    /// now at most; one within the window stands.
+    #[test]
+    fn a_deadline_from_a_clock_ahead_is_held_to_one_window() {
+        let now = 1_000_000_000;
+        let ahead = now + 24 * 60 * 60 * 1_000;
+        assert_eq!(resume_deadline(ahead, now), now + DOWNLOAD_RESUME_MS);
+        assert_eq!(resume_deadline(now + 5, now), now + 5);
+        assert_eq!(resume_deadline(0, now), 0);
+    }
+
+    /// E2: the stored deadline is clamped on the read other code makes, not only in the helper:
+    /// a partial held by a clock that once ran ahead becomes collectable within one window.
+    #[tokio::test]
+    async fn a_stored_deadline_from_a_clock_ahead_is_read_within_one_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let hash = CiphertextBlobHash::from_bytes([232; 32]);
+        let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+        let ahead = hub_core::time::unix_now_ms_saturating() + 24 * 60 * 60 * 1_000;
+        let value = [1_024_u64.to_be_bytes(), ahead.to_be_bytes()].concat();
+        store
+            .pin_journal
+            .work("write a lease from a clock ahead", move |db| {
+                let write = db.begin_write()?;
+                write
+                    .open_table(DOWNLOADS)?
+                    .insert(hash.as_bytes().as_slice(), value.as_slice())?;
+                write
+                    .open_table(BLOBS)?
+                    .insert(hash.as_bytes().as_slice(), [].as_slice())?;
+                write.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let (expected_bytes, until) = store.download_lease(hash).await.unwrap().unwrap();
+        assert_eq!(expected_bytes, 1_024);
+        let read_at = hub_core::time::unix_now_ms_saturating();
+        assert!(until > read_at);
+        assert!(until <= read_at + DOWNLOAD_RESUME_MS);
+        store.shutdown().await.unwrap();
     }
 }

@@ -43,7 +43,6 @@ pub enum RoomScopedFrameKind {
     },
     Heads {
         scope: RoomScopeIdBody,
-        generation: RoomScopeGenerationIdBody,
         heads: RoomScopedHeadsList,
         page: u16,
     },
@@ -686,22 +685,12 @@ impl RoomScopedFrameKind {
             }
             Self::Heads {
                 scope,
-                generation,
                 heads,
                 page: _,
             } => {
                 scope
                     .validate_shape()
                     .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
-                generation
-                    .validate_shape()
-                    .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
-                if generation.scope_id
-                    != derive_room_scope_id(scope)
-                        .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?
-                {
-                    return Err(RoomScopedSessionShapeError::InvalidScope);
-                }
                 if heads.as_slice().iter().any(|id| all_zero(id.as_bytes()))
                     || heads.as_slice().windows(2).any(|pair| pair[0] >= pair[1])
                 {
