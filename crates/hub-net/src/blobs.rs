@@ -405,8 +405,10 @@ impl FilesystemBlobStore {
             )
             .stream();
         let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
-        if result.is_err() {
-            stalled_connection.close(1_u8.into(), b"Space Blob GET failed");
+        // A failed GET stops its own stream. Only an idle GET closes the
+        // connection: its stream may still be held by the provider.
+        if matches!(result, Err(BlobStoreError::SpaceBlobFetchIdleTimeout)) {
+            stalled_connection.close(1_u8.into(), b"Space Blob GET idle");
         }
         result?;
         self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
@@ -555,8 +557,10 @@ impl FilesystemBlobStore {
             )
             .stream();
         let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
-        if result.is_err() {
-            stalled_connection.close(1_u8.into(), b"Space Blob GET failed");
+        // A failed GET stops its own stream. Only an idle GET closes the
+        // connection: its stream may still be held by the provider.
+        if matches!(result, Err(BlobStoreError::SpaceBlobFetchIdleTimeout)) {
+            stalled_connection.close(1_u8.into(), b"Space Blob GET idle");
         }
         result
     }
