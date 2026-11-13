@@ -23,14 +23,17 @@
 //! Argon2 the device spends a cheap rate check: each requester account gets
 //! [`VERIFICATIONS_PER_REQUESTER`] verifications a minute in each Space, and
 //! the whole device may start [`VERIFICATIONS_PER_WINDOW`] a minute across
-//! every Space; past either the session closes `BUSY`. F2: every Space with
-//! live join links reserves a share of the device's minute -- `ceil(window /
+//! every Space; past either the session closes `BUSY`. F2/G3: every Space
+//! with live join links reserves a share of the device's minute -- `ceil(window /
 //! active Spaces)`, at least [`MIN_SPACE_RESERVED`] where that fits -- so a
 //! Space flooded with garbage proofs spends its own share and the leftover
 //! capacity beyond every Space's reservation, never another Space's reserved
-//! share, and no single Space spends more than
-//! [`MAX_SPACE_VERIFICATIONS`] in a window: the other half stays for Spaces
-//! touched later in it. A proof that fails verification refuses that requester and the
+//! share. One Space may spend at most `window / (active + 1)`
+//! ([`space_cap`]), at least [`MIN_SPACE_RESERVED`], so one share always
+//! stays free for a Space touched later. As a known limit, a flooded Space
+//! slows its own honest joiners: its cap falls as more Spaces become active,
+//! and its used starts do not fall with it. A proof that fails verification
+//! refuses that requester and the
 //! endpoint it came from for the rest of the minute, never the Space: an
 //! honest joiner of the same Space still verifies, and because a failed
 //! requester or source is refused, the device's remaining starts stay for
@@ -92,9 +95,6 @@ pub const VERIFICATIONS_PER_WINDOW: usize = 120;
 /// F2: the least share of a window a Space with live join links reserves,
 /// where the active Spaces leave room for it.
 const MIN_SPACE_RESERVED: usize = 8;
-/// F2: the most one Space may spend in a window, however few Spaces are
-/// active when it floods; the other half stays for Spaces touched later.
-const MAX_SPACE_VERIFICATIONS: usize = VERIFICATIONS_PER_WINDOW / 2;
 const SHORT_WINDOW_MS: u64 = 10 * 60 * 1_000;
 const LONG_WINDOW_MS: u64 = 60 * 60 * 1_000;
 const SEED_PERIOD_MS: u64 = 60 * 60 * 1_000;
@@ -161,6 +161,13 @@ fn space_reserve(active: usize) -> usize {
     } else {
         (VERIFICATIONS_PER_WINDOW / active).max(1)
     }
+}
+
+/// G3: the most one Space may spend in a window, `VERIFICATIONS_PER_WINDOW /
+/// (active + 1)`, at least [`MIN_SPACE_RESERVED`]; the extra share always
+/// stays free for a Space touched later.
+fn space_cap(active: usize) -> usize {
+    (VERIFICATIONS_PER_WINDOW / active.saturating_add(1)).max(MIN_SPACE_RESERVED)
 }
 
 /// A count over one verification window.
@@ -305,12 +312,13 @@ impl JoinGuard {
         // leftover capacity beyond every active Space's reservation -- never
         // another Space's reserved share.
         let active = state.active_spaces(now_ms).max(1);
-        let reserve = space_reserve(active);
+        let cap = space_cap(active);
+        let reserve = space_reserve(active).min(cap);
         let shared = VERIFICATIONS_PER_WINDOW.saturating_sub(reserve.saturating_mul(active));
         let shared_used = state.shared_used;
         let room = state.room(room_id, now_ms);
         room.verifications.roll(now_ms);
-        if room.verifications.window.count >= MAX_SPACE_VERIFICATIONS {
+        if room.verifications.window.count >= cap {
             return Ok(WorkCheck::Busy);
         }
         let within_reserve = room.verifications.window.count < reserve;
@@ -902,10 +910,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            spent, MAX_SPACE_VERIFICATIONS,
-            "one Space may spend only half the window"
-        );
+        assert_eq!(spent, space_cap(1), "one Space may spend only its cap");
     }
 
     /// R3: garbage proofs refuse the requester and the source they came
@@ -1023,19 +1028,19 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
-        assert_eq!(verified, VERIFICATIONS_PER_WINDOW / 2);
+        assert_eq!(verified, space_cap(2));
         assert!(
             matches!(check(clean, 250, clean_work), WorkCheck::Verify { .. }),
             "the clean Space lost its reserved share"
         );
-        assert_eq!(guard.verifications(), VERIFICATIONS_PER_WINDOW / 2 + 1);
+        assert_eq!(guard.verifications(), space_cap(2) + 1);
     }
 
-    /// F2: a Space alone when it is flooded may spend at most half the
-    /// device window; a first honest joiner of another Space, touched later
+    /// G3: a Space alone when it is flooded may spend only its cap
+    /// (`window / 2`); a first honest joiner of another Space, touched later
     /// in the same minute, still verifies.
     #[test]
-    fn a_lone_flooded_space_spends_at_most_half_the_window() {
+    fn a_lone_flooded_space_spends_at_most_its_cap() {
         let guard = JoinGuard::default();
         let start = 10 * SEED_PERIOD_MS;
         let flooded = room();
@@ -1072,7 +1077,7 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
-        assert_eq!(verified, MAX_SPACE_VERIFICATIONS);
+        assert_eq!(verified, space_cap(1));
         // Space B is touched only now, after the flood.
         let seed = match guard
             .check(later, link(), requester(250), source(250), None, start)
@@ -1100,6 +1105,60 @@ mod tests {
             ),
             "a Space touched later got no share"
         );
+    }
+
+    /// G3: two Spaces flooded in the same minute each spend only their cap;
+    /// a third Space first touched afterwards still verifies an honest joiner.
+    #[test]
+    fn two_flooded_spaces_leave_a_share_for_a_third() {
+        let guard = JoinGuard::default();
+        let start = 10 * SEED_PERIOD_MS;
+        let first = room();
+        let second = RoomId::from_bytes([4; 32]);
+        let third = RoomId::from_bytes([5; 32]);
+        let work = |room_id| {
+            let seed = match guard
+                .check(room_id, link(), requester(1), source(1), None, start)
+                .unwrap()
+            {
+                WorkCheck::Ask(ask) => ask.seed,
+                other => panic!("expected an ask, got {other:?}"),
+            };
+            Some(RoomJoinLinkWork {
+                seed,
+                work: RequestWork { nonce: [7; 16] },
+            })
+        };
+        let first_work = work(first);
+        let second_work = work(second);
+        let check = |room_id, byte, work| {
+            guard
+                .check(room_id, link(), requester(byte), source(byte), work, start)
+                .unwrap()
+        };
+        for (room_id, bytes, promised) in [
+            (first, 10..=60_u8, first_work),
+            (second, 61..=120_u8, second_work),
+        ] {
+            let mut verified = 0;
+            for byte in bytes {
+                match check(room_id, byte, promised) {
+                    WorkCheck::Verify { .. } => {
+                        guard.note_failed(requester(byte), source(byte), start);
+                        verified += 1;
+                    }
+                    WorkCheck::Busy => break,
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            assert_eq!(verified, space_cap(2));
+        }
+        // The third Space arrives after both floods.
+        let third_work = work(third);
+        assert!(matches!(
+            check(third, 250, third_work),
+            WorkCheck::Verify { .. }
+        ));
     }
 
     /// R3: the Argon2 ceiling is the device's, across every Space.
