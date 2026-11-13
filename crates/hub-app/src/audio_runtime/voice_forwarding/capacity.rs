@@ -26,7 +26,8 @@ pub(crate) const SPEAKER_COPY_BPS: u64 = 122_000;
 /// for its own media and control.
 const UPLOAD_SHARE_PERCENT: u64 = 80;
 /// What one forwarder's listeners behind one relay server may take of the
-/// relay's 1 MiB/s per client (`docs/operations/relay-deployment.md`).
+/// relay's 2 MiB/s per client (`docs/operations/relay-deployment.md`),
+/// sized when the limit was 1 MiB/s; not raised since.
 pub(crate) const RELAY_VOICE_BUDGET_BPS: u64 = 3_000_000;
 /// The relay's own framing over TLS and TCP, in percent of a slot.
 const RELAY_OVERHEAD_PERCENT: u64 = 15;
