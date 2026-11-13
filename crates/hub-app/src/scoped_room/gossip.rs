@@ -104,8 +104,12 @@
 //! ## Duplicates before verification
 //!
 //! [`GossipSeen`], one per room and shared by the driver and the room's
-//! sessions, keeps a verdict for up to 64 Ki operation ids -- in flight,
-//! pending, admitted or rejected -- the least recently used leaving first. A
+//! sessions, keeps a verdict for up to 8 Ki operation ids -- in flight,
+//! pending, admitted or rejected -- the least recently used leaving first,
+//! and none past [`ROOM_GOSSIP_DUPLICATE_WINDOW`] since it was last used: a
+//! verdict older than that prunes nobody, and the store answers for it. What
+//! anti-entropy pulled is not entered, only an entry already there updated,
+//! and the table empties when the room's driver ends. A
 //! session consults it, then the store, for every pushed operation before
 //! any signature is verified and before the room lock is taken: a known one
 //! is never admitted again, and is reported to the core as a duplicate,
@@ -233,8 +237,9 @@ use super::{
     sync::{self, ScopedSyncError, WeakWriterQueue, WriterQueue},
 };
 
-/// Operation ids one room's [`GossipSeen`] keeps a verdict for (64 Ki).
-const GOSSIP_SEEN_CAPACITY: usize = 64 * 1024;
+/// Operation ids one room's [`GossipSeen`] keeps a verdict for (8 Ki): more
+/// than a busy room admits within [`ROOM_GOSSIP_DUPLICATE_WINDOW`].
+const GOSSIP_SEEN_CAPACITY: usize = 8 * 1024;
 
 /// Bound on the channel a room's sessions hand the driver their gossip
 /// frames over; a frame the full channel cannot take is dropped, never
@@ -352,11 +357,14 @@ struct SeenEntry {
     arrival: Option<GossipArrival>,
     /// Its key in [`GossipSeen::uses`].
     last_use: u64,
+    /// When it was last used.
+    used_at: Instant,
 }
 
 /// One room's duplicate table (see the module doc): a verdict for every
 /// operation id it was told of, at most [`GOSSIP_SEEN_CAPACITY`] of them, the
-/// least recently used leaving first.
+/// least recently used leaving first, and none unused for
+/// [`ROOM_GOSSIP_DUPLICATE_WINDOW`].
 #[derive(Debug, Default)]
 struct GossipSeen {
     entries: HashMap<RoomOperationId, SeenEntry>,
@@ -366,14 +374,31 @@ struct GossipSeen {
 }
 
 impl GossipSeen {
-    /// `operation`'s state, which counts as a use.
-    fn state(&mut self, operation: RoomOperationId) -> Option<SeenState> {
+    /// `operation`'s state at `now`, which counts as a use.
+    fn state(&mut self, operation: RoomOperationId, now: Instant) -> Option<SeenState> {
+        self.age(now);
         let entry = self.entries.get_mut(&operation)?;
         self.uses.remove(&entry.last_use);
         entry.last_use = self.next_use;
+        entry.used_at = now;
         self.uses.insert(self.next_use, operation);
         self.next_use += 1;
         Some(entry.state)
+    }
+
+    /// Forgets, oldest first, the entries unused for
+    /// [`ROOM_GOSSIP_DUPLICATE_WINDOW`] at `now`.
+    fn age(&mut self, now: Instant) {
+        while let Some((&last_use, oldest)) = self.uses.first_key_value()
+            && self
+                .entries
+                .get(oldest)
+                .is_none_or(|entry| !within_duplicate_window(now, entry.used_at))
+        {
+            if let Some(oldest) = self.uses.remove(&last_use) {
+                self.entries.remove(&oldest);
+            }
+        }
     }
 
     /// `operation`'s state, without counting as a use.
@@ -381,29 +406,37 @@ impl GossipSeen {
         self.entries.get(operation).map(|entry| entry.state)
     }
 
-    /// Records `state` for `operation`, keeping an arrival already known over
-    /// `arrival`, and makes room past [`GOSSIP_SEEN_CAPACITY`].
+    /// Records `state` for `operation` at `now`, keeping an arrival already
+    /// known over `arrival`, and makes room past [`GOSSIP_SEEN_CAPACITY`].
+    /// With `enter` false, only an entry already there is updated.
     fn record(
         &mut self,
         operation: RoomOperationId,
         state: SeenState,
         arrival: Option<GossipArrival>,
+        enter: bool,
+        now: Instant,
     ) {
+        self.age(now);
         let last_use = self.next_use;
-        self.next_use += 1;
         if let Some(entry) = self.entries.get_mut(&operation) {
             self.uses.remove(&entry.last_use);
             entry.state = state;
             entry.arrival = entry.arrival.or(arrival);
             entry.last_use = last_use;
-        } else {
+            entry.used_at = now;
+        } else if enter {
             let entry = SeenEntry {
                 state,
                 arrival,
                 last_use,
+                used_at: now,
             };
             self.entries.insert(operation, entry);
+        } else {
+            return;
         }
+        self.next_use += 1;
         self.uses.insert(last_use, operation);
         while self.entries.len() > GOSSIP_SEEN_CAPACITY
             && let Some((_, oldest)) = self.uses.pop_first()
@@ -412,10 +445,15 @@ impl GossipSeen {
         }
     }
 
-    /// Records `operation` as admitted at `at`, and returns the eager push it
-    /// first arrived by, if any.
-    fn admitted(&mut self, operation: RoomOperationId, at: Instant) -> Option<GossipArrival> {
-        self.record(operation, SeenState::Admitted { at }, None);
+    /// Records `operation` as admitted at `at` -- entering it unless `enter`
+    /// is false -- and returns the eager push it first arrived by, if any.
+    fn admitted(
+        &mut self,
+        operation: RoomOperationId,
+        at: Instant,
+        enter: bool,
+    ) -> Option<GossipArrival> {
+        self.record(operation, SeenState::Admitted { at }, None, enter, at);
         self.entries.get(&operation).and_then(|entry| entry.arrival)
     }
 
@@ -1212,10 +1250,10 @@ impl SessionGossip {
                 from: self.peer,
                 round: entry.round,
             };
-            match seen.state(operation_id) {
+            match seen.state(operation_id, now) {
                 None if held.contains(&operation_id) => {}
                 None => {
-                    seen.record(operation_id, SeenState::InFlight, Some(arrival));
+                    seen.record(operation_id, SeenState::InFlight, Some(arrival), true, now);
                     triage.fresh.push(entry);
                 }
                 Some(SeenState::InFlight) => triage.waiting.push((operation_id, arrival)),
@@ -1313,7 +1351,8 @@ impl SessionGossip {
 
     /// Records the verdicts of `report` in the room's table: the admission of
     /// `in_flight`, the operations this session marked, or of pulled ones
-    /// (`in_flight` empty); `None` when that admission failed. An operation
+    /// (`in_flight` empty), which update only entries already there; `None`
+    /// when that admission failed. An operation
     /// of `in_flight` the report does not name, or rejected without a verdict
     /// on it ([`is_verdict`]), is forgotten rather than left in flight or
     /// taken for rejected.
@@ -1371,19 +1410,32 @@ impl SessionGossip {
         }
         {
             let mut seen = self.room.shared.seen();
+            let enter = !in_flight.is_empty();
             if let Some(report) = report {
                 for operation_id in &report.admitted {
-                    seen.record(*operation_id, SeenState::Admitted { at: now }, None);
+                    seen.record(
+                        *operation_id,
+                        SeenState::Admitted { at: now },
+                        None,
+                        enter,
+                        now,
+                    );
                 }
                 for pending in &report.pending {
-                    seen.record(pending.operation_id, SeenState::Pending, None);
+                    seen.record(pending.operation_id, SeenState::Pending, None, enter, now);
                 }
                 // A rejection for want of room or of the sender's budget is
                 // no verdict on the operation: an honest copy must still
                 // pass, so the entry is forgotten.
                 for rejection in &report.rejected {
                     if is_verdict(&rejection.reason) {
-                        seen.record(rejection.operation_id, SeenState::Rejected, None);
+                        seen.record(
+                            rejection.operation_id,
+                            SeenState::Rejected,
+                            None,
+                            enter,
+                            now,
+                        );
                     } else {
                         seen.forget(&rejection.operation_id);
                     }
@@ -1926,7 +1978,11 @@ impl GossipDriver {
                 DriverStep::Event(Some(event)) => self.handle(event),
                 // Every sender is gone: the app and every session of the
                 // room.
-                DriverStep::Event(None) => return,
+                DriverStep::Event(None) => {
+                    // B6: the room's duplicate table goes with its driver.
+                    *self.shared.seen() = GossipSeen::default();
+                    return;
+                }
                 // Applied above.
                 DriverStep::Sessions => {}
                 DriverStep::Timers => self.fire_timers(),
@@ -2138,7 +2194,11 @@ impl GossipDriver {
         self.expire_awaiting();
         for live in admission.operations {
             let id = live.operation.unsigned.operation_id;
-            let arrival = self.shared.seen().admitted(id, now);
+            // What anti-entropy pulled is not entered (B6).
+            let arrival =
+                self.shared
+                    .seen()
+                    .admitted(id, now, live.path != ScopedAdmissionPath::Pulled);
             #[cfg(feature = "scale-lab")]
             match live.path {
                 ScopedAdmissionPath::Pushed { from, .. } => {
@@ -3730,5 +3790,51 @@ mod lane_reader_cache_tests {
             .unwrap();
             assert!(lane_absent_from_peer_cache(&peers, topic, missing));
         }
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::*;
+
+    fn id(index: u32) -> RoomOperationId {
+        let mut bytes = [0x5e; 32];
+        bytes[..4].copy_from_slice(&index.to_be_bytes());
+        RoomOperationId::from_bytes(bytes)
+    }
+
+    /// B6: the duplicate table forgets verdicts unused for the duplicate
+    /// window, holds at most its capacity, and enters nothing anti-entropy
+    /// pulled, only updating what it holds.
+    #[test]
+    fn the_duplicate_table_ages_is_bounded_and_skips_pulled_operations() {
+        let start = Instant::now();
+        let mut seen = GossipSeen::default();
+        for index in 0..100 {
+            seen.record(id(index), SeenState::InFlight, None, true, start);
+        }
+        assert_eq!(seen.entries.len(), 100);
+        // Used again inside the window, one stays.
+        let later = start + ROOM_GOSSIP_DUPLICATE_WINDOW / 2;
+        assert_eq!(seen.state(id(7), later), Some(SeenState::InFlight));
+        let past = start + ROOM_GOSSIP_DUPLICATE_WINDOW;
+        seen.record(id(1_000), SeenState::Pending, None, true, past);
+        assert_eq!(seen.entries.len(), 2, "the unused ones aged out");
+        assert_eq!(seen.peek(&id(7)), Some(SeenState::InFlight));
+
+        // Pulled: an unknown operation is not entered, a known one updated.
+        seen.admitted(id(2_000), past, false);
+        assert_eq!(seen.peek(&id(2_000)), None);
+        seen.admitted(id(1_000), past, false);
+        assert!(matches!(
+            seen.peek(&id(1_000)),
+            Some(SeenState::Admitted { .. })
+        ));
+
+        for index in 0..u32::try_from(GOSSIP_SEEN_CAPACITY).unwrap() + 10 {
+            seen.record(id(10_000 + index), SeenState::Pending, None, true, past);
+        }
+        assert_eq!(seen.entries.len(), GOSSIP_SEEN_CAPACITY);
+        assert_eq!(seen.uses.len(), GOSSIP_SEEN_CAPACITY);
     }
 }

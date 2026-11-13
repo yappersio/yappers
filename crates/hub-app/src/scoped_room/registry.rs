@@ -2518,6 +2518,8 @@ impl ScopedRoomRuntime {
         {
             return Ok(room.clone());
         }
+        // B6: rooms whose driver ended let go of their tables.
+        rooms.retain(|_, room| room.is_running());
         let room = gossip::ScopedGossipRoom::start(app, room_id)?;
         rooms.insert(room_id, room.clone());
         Ok(room)
