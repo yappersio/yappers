@@ -1173,6 +1173,94 @@ fn forged_opened_by(
         .expect("sign the forged operation")
 }
 
+/// H2: forks of an account's lane, each adding a head to the lane scope every
+/// device chain of the account shares, are refused one by one past the lane's
+/// head bound -- alone or in one batch, from any of its devices -- and never
+/// fail a commit, so the scope stays within what the store takes.
+#[test]
+fn forks_past_the_lane_head_bound_are_refused_alone_and_never_fail_a_commit() {
+    use hub_core::room_scope::derive_room_scope_id;
+    const BOUND: usize = 4;
+    let owner = TestAccount::create("h2-owner");
+    let member = TestAccount::create("h2-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let generation = authoring::genesis_generation_id(scope_id).unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_lane_fork_heads(BOUND);
+    let heads = |account: &TestAccount| {
+        account
+            .app
+            .store()
+            .room_scoped_heads(scope_id, generation)
+            .unwrap()
+            .len()
+    };
+    let fork = |index: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            1,
+            None,
+            [index; 32],
+            Vec::new(),
+        )
+    };
+    // One at a time: forks add heads up to the bound, then are refused.
+    let mut admitted = 0;
+    let mut refused = 0;
+    for index in 0..6u8 {
+        let operation = fork(100 + index);
+        let operation_id = operation.unsigned.operation_id;
+        let report = owner
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![operation], Vec::new())
+            .expect("a fork never fails the admission");
+        if report.admitted.contains(&operation_id) {
+            admitted += 1;
+        } else {
+            refused += 1;
+            assert!(
+                report
+                    .rejected
+                    .iter()
+                    .any(|rejection| rejection.operation_id == operation_id
+                        && rejection.reason == ScopedAdmissionRejectReason::HostileChainCapacity),
+                "{report:?}"
+            );
+        }
+    }
+    assert!(
+        admitted > 0 && refused > 0,
+        "{admitted} admitted, {refused} refused"
+    );
+    assert!(heads(&owner) <= BOUND, "{} heads", heads(&owner));
+    // Many forks in one batch: the batch commits, the bound holds.
+    let batch: Vec<_> = (0..20u8).map(|index| fork(150 + index)).collect();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, batch, Vec::new())
+        .expect("a batch of forks never fails the admission");
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(heads(&owner) <= BOUND, "{} heads", heads(&owner));
+}
+
 #[test]
 fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
     use hub_core::{

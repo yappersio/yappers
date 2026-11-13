@@ -182,6 +182,11 @@ pub(super) type IndexRowSnapshot = BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec
 /// section 3.2, decision 94), beyond any a statement's cutoff keeps.
 const STORE_BOUND: u64 = 256;
 const HOSTILE_RETAINED_ROWS: usize = 256;
+/// H2: the most heads one writer lane scope (one account in one channel)
+/// holds while forks are admitted into it: a fork adds a head, and the
+/// store refuses a whole commit past its own head bound (1,024), which every
+/// device chain of the account shares. Honest chains hold one head each.
+const MAX_LANE_FORK_HEADS: usize = 256;
 
 /// The fallout rows an admission's own transaction writes (design section 5.8).
 const FIRST_CHUNK_ROWS: usize = 1_024;
@@ -1947,6 +1952,16 @@ fn store_bound(app: &HubApp) -> u64 {
     STORE_BOUND
 }
 
+/// The lane fork head bound a test lowers (see [`IndexTestKnobs`]).
+fn lane_fork_heads(app: &HubApp) -> usize {
+    #[cfg(test)]
+    if let Some(bound) = app.scoped_room_runtime.index_knobs().lane_fork_heads() {
+        return bound;
+    }
+    let _ = app;
+    MAX_LANE_FORK_HEADS
+}
+
 /// What [`IndexBatch::finish`] hands the commit: the rows its transaction
 /// writes, and whether fallout is left queued once it commits, for
 /// [`drain`] to apply -- none left, the drain after the commit reads nothing
@@ -1975,6 +1990,9 @@ pub(super) struct IndexBatch<'a> {
     chains: BTreeMap<IndexChain, ChainState>,
     /// Fork verdicts of forked chains.
     forks: BTreeMap<IndexChain, LaneForks>,
+    /// H2: each lane scope's heads as this batch judged them: those stored
+    /// as the scope was first read, plus the forks the batch stores.
+    lane_heads: BTreeMap<RoomScopeId, usize>,
     /// The writer-lane operations this batch stores.
     stored: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
     /// The local account's read marker of each channel a stored create's
@@ -2125,6 +2143,7 @@ impl<'a> IndexBatch<'a> {
             permission_reconciling: false,
             chains: BTreeMap::new(),
             forks: BTreeMap::new(),
+            lane_heads: BTreeMap::new(),
             stored: BTreeMap::new(),
             read_markers: BTreeMap::new(),
             own_read_candidates: BTreeSet::new(),
@@ -2597,12 +2616,12 @@ impl<'a> IndexBatch<'a> {
         chain_state: &ChainState,
         seq: u64,
         operation_id: RoomOperationId,
-    ) -> Result<(bool, bool), ScopedRoomError> {
+    ) -> Result<(bool, bool, bool), ScopedRoomError> {
         if chain_state.fork_floor.is_none() && chain_state.tip.is_none_or(|(tip, _)| seq > tip) {
-            return Ok((false, false));
+            return Ok((false, false, false));
         }
         if self.content(operation_id)?.is_some() {
-            return Ok((false, false));
+            return Ok((false, false, false));
         }
         let (at_start, at_end) = chain.positions(seq, seq);
         let alternatives = self
@@ -2610,11 +2629,18 @@ impl<'a> IndexBatch<'a> {
             .range(Table::ChainPositions, &at_start, &at_end, 1)?;
         self.note_fork_scan(alternatives.len());
         let forks_here = !alternatives.is_empty();
+        // M2: evidence that lowers the fork floor is never refused for the
+        // budget: the floor, and the quarantine its verdicts read from it
+        // ([`Self::forks`]), then end the same whatever order the chain's
+        // operations arrived in.
+        if forks_here && chain_state.fork_floor.is_some_and(|floor| seq < floor) {
+            return Ok((false, false, true));
+        }
         let floor = match (chain_state.fork_floor, forks_here) {
             (Some(floor), true) => floor.min(seq),
             (Some(floor), false) => floor,
             (None, true) => seq,
-            (None, false) => return Ok((false, false)),
+            (None, false) => return Ok((false, false, false)),
         };
         let (start, end) = chain.positions(floor, u64::MAX);
         let retained = self.rows.range(
@@ -2627,7 +2653,28 @@ impl<'a> IndexBatch<'a> {
         Ok((
             chain_state.fork_floor.is_some() && retained.len() >= HOSTILE_RETAINED_ROWS,
             chain_state.fork_floor.is_none() && retained.len() >= HOSTILE_RETAINED_ROWS,
+            forks_here,
         ))
+    }
+
+    /// H2: whether one more fork would take `lane_scope` past
+    /// [`MAX_LANE_FORK_HEADS`]; the scope's stored heads are read once a batch.
+    fn lane_heads_full(&mut self, lane_scope: RoomScopeId) -> Result<bool, ScopedRoomError> {
+        let heads = match self.lane_heads.get(&lane_scope) {
+            Some(heads) => *heads,
+            None => {
+                let generation = authoring::genesis_generation_id(lane_scope)?;
+                let heads = self
+                    .app
+                    .store()
+                    .room_scoped_heads(lane_scope, generation)
+                    .map_err(ScopedRoomError::from)?
+                    .len();
+                self.lane_heads.insert(lane_scope, heads);
+                heads
+            }
+        };
+        Ok(heads >= lane_fork_heads(self.app))
     }
 
     /// J_reach for one operation (design section 3.2): its chain's `Reach` verdict
@@ -3136,12 +3183,15 @@ impl<'a> IndexBatch<'a> {
         let chain = IndexChain::of(self.room_id, lane)?;
         let chain_state = self.chain_state(chain, &state)?;
         let seq = body.author_seq;
-        let (at_capacity, first_oversized_fork) = if self.judging == Judging::Admission {
+        let (at_capacity, first_oversized_fork, fork) = if self.judging == Judging::Admission {
             self.retained_fork_capacity(&chain, &chain_state, seq, operation.unsigned.operation_id)?
         } else {
-            (false, false)
+            (false, false, false)
         };
-        if at_capacity {
+        // H2: a fork adds a head to its lane scope, which every device chain
+        // of the account shares; past the bound it is refused alone, so no
+        // commit ever reaches the store's head bound.
+        if at_capacity || (fork && self.lane_heads_full(chain.lane_scope)?) {
             return Ok(ContentJudgment::HostileCapacity);
         }
         // The store bound comes before the dependencies: a position above it
@@ -3199,6 +3249,9 @@ impl<'a> IndexBatch<'a> {
             body.created_at_ms,
             anchor_of(operation).as_ref(),
         )?;
+        if fork && let Some(heads) = self.lane_heads.get_mut(&chain.lane_scope) {
+            *heads += 1;
+        }
         if first_oversized_fork {
             // Preserve the first opposing signature, but never temporarily
             // show it as effective while bounded fallout quarantines history.
@@ -8040,27 +8093,50 @@ pub(super) fn history_seed(
     spend(work)?;
     let floor =
         store.room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?;
-    let start = chain.position_key(
-        floor.map_or(0, |floor| floor.seq),
-        RoomOperationId::from_bytes(ZERO_ID),
-    );
-    let mut ceiling = chain
-        .position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID))
-        .to_vec();
-    loop {
+    let floor_seq = floor.map_or(0, |floor| floor.seq);
+    let start = chain.position_key(floor_seq, RoomOperationId::from_bytes(ZERO_ID));
+    // M9: the highest recorded anchor at or below `at`, with when it was made.
+    let mut anchor_at = |at: u64| -> Result<Option<(u64, RoomOperationId, u64)>, ScopedRoomError> {
         spend(work)?;
+        let ceiling = match at.checked_add(1) {
+            Some(next) => chain.position_key(next, RoomOperationId::from_bytes(ZERO_ID)),
+            None => chain.position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+        };
         let Some((key, _)) = store
             .room_scoped_index_range_reverse(Table::LaneAnchors, &start, &ceiling, 1)?
             .pop()
         else {
-            break;
+            return Ok(None);
         };
         let (seq, operation_id) = position_of(&key)?;
         let created = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
+        Ok(Some((seq, operation_id, created)))
+    };
+    // M9: the anchor is sought by time, halving the chain's positions, so a
+    // chain anchoring at every operation costs a bounded number of reads
+    // rather than one per anchor above the window. A writer's anchors are
+    // made in order; where their times are not, an anchor found is still at
+    // or below the window's start, a lower seed than the highest at worst.
+    let mut found = None;
+    if let Some((seq, operation_id, created)) = anchor_at(u64::MAX)? {
         if created <= since_ms {
             return Ok(Some((seq, operation_id)));
         }
-        ceiling = before(&key);
+        let (mut low, mut high) = (floor_seq, seq);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match anchor_at(middle)? {
+                Some((seq, operation_id, created)) if created <= since_ms => {
+                    found = Some((seq, operation_id));
+                    low = middle + 1;
+                }
+                Some((seq, _, _)) => high = seq,
+                None => low = middle + 1,
+            }
+        }
+    }
+    if found.is_some() {
+        return Ok(found);
     }
     match floor {
         Some(floor) => {
@@ -8199,6 +8275,31 @@ pub(super) fn history_successor(
 /// start must be.
 pub(super) fn carries_anchor(operation: &SignedRoomScopedOperation) -> bool {
     anchor_of(operation).is_some()
+}
+
+/// L4: the lanes of `channel_id` this device indexes for `account_id` alone
+/// (one per membership incarnation): one range read of the account's rows,
+/// never of every member's.
+pub(super) fn account_channel_lanes(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let (start, end) = (
+        lanes_key(topic, account_id, RoomOperationId::from_bytes(ZERO_ID)),
+        lanes_key(topic, account_id, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    let mut memberships = BTreeSet::new();
+    for (key, _) in store.room_scoped_index_range(Table::Lanes, &start, &end, usize::MAX)? {
+        let mut key_input = RowReader(&key);
+        key_input.id()?;
+        key_input.id()?;
+        memberships.insert(RoomOperationId::from_bytes(key_input.id()?));
+        key_input.finish()?;
+    }
+    Ok(memberships)
 }
 
 pub(super) fn channel_lanes(
@@ -9912,6 +10013,7 @@ pub(super) struct IndexTestKnobs {
     /// One more than the drain transactions a drain runs.
     drain_transactions: std::sync::atomic::AtomicUsize,
     store_bound: std::sync::atomic::AtomicUsize,
+    lane_fork_heads: std::sync::atomic::AtomicUsize,
     /// The most rows one drain transaction wrote, and how many drain
     /// transactions wrote any, since the last [`Self::take_drains`].
     drain_rows: std::sync::atomic::AtomicUsize,
@@ -10021,6 +10123,16 @@ impl IndexTestKnobs {
 
     fn store_bound(&self) -> Option<u64> {
         Self::read(&self.store_bound).map(|bound| bound as u64)
+    }
+
+    fn lane_fork_heads(&self) -> Option<usize> {
+        Self::read(&self.lane_fork_heads)
+    }
+
+    /// H2: lowers [`MAX_LANE_FORK_HEADS`].
+    pub(super) fn lower_lane_fork_heads(&self, bound: usize) {
+        self.lane_fork_heads
+            .store(bound, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn note_drain(&self, rows: usize) {
