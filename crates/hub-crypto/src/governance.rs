@@ -233,6 +233,25 @@ impl fmt::Debug for CryptographicallyVerifiedManifestProof<'_> {
     }
 }
 
+/// ADR 0063: `operation`, an ownership offer, acceptance or close, carries
+/// its author account's root signature over the digest of its whole id body
+/// with the signature zeroed. AccountId is the root public key, so the
+/// operation alone settles it. An operation that is no title record is
+/// refused.
+pub fn verify_space_title_record(
+    operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
+) -> Result<(), CryptoError> {
+    let (signed, signature) =
+        hub_core::room_scoped_control::SpaceTitleRecordSigned::of_operation(operation)
+            .ok_or(CryptoError::InvalidProtocolBody)?;
+    crate::signing::verify_canonical(
+        hub_core::wire::Ed25519PublicKey::from_bytes(*signed.author_account_id.as_bytes()),
+        hub_core::domains::SignatureDomain::SpaceTitleRecord,
+        &signed,
+        signature,
+    )
+}
+
 pub fn verify_manifest_governance_proof(
     proof: &ManifestGovernanceProof,
 ) -> Result<CryptographicallyVerifiedManifestProof<'_>, CryptoError> {

@@ -72,39 +72,46 @@
 //!
 //! # Ownership
 //!
-//! The Space's ownership is a chain of records (plan slice S38): its
-//! genesis makes the founder owner, and each effective
-//! `OWNERSHIP_TRANSFERRED` naming the record before as its author's
-//! authority hands it on. The transfers of one record write the `OWNER`
-//! subject (`SPACE_FIELD(owner)`), and of those taking part -- due, every
-//! parent admitted, signed by a device no loss cut, as for an acceptance or
-//! cancellation racing others of its invite -- and standing on their own --
-//! the author owns the record, and the new owner's named incarnation has
-//! effect, no denial in the transfer's own causal past took it and no leave
-//! that had not seen the transfer ended it -- one that had seen another has
-//! no effect, its author having handed the Space
-//! over already, and the conflict order picks one of the rest, which are
-//! concurrent: every device picks the same owner. [`GovernanceEvaluator::owner`]
-//! and the snapshot's view report the owner the chain ends with.
+//! The Space's ownership is a chain of records (ADR 0063): its genesis
+//! makes the founder owner, and each handover hands it on. The owner offers
+//! the Space (`OWNERSHIP_OFFERED`, naming its ownership record first, the
+//! heir and the heir's incarnation); the heir's `OWNERSHIP_ACCEPTED` of the
+//! offer is the new owner's ownership record and the old owner's loss;
+//! either side closes an open offer (`OWNERSHIP_OFFER_CLOSED`). All three
+//! write the `OWNER` subject (`SPACE_FIELD(owner)`), and no clock a record
+//! states and no timestamp decides an owner: "had seen" is the frontier of a
+//! loss or the causal past.
+//!
+//! An acceptance stands when it and its offer bind -- the offer's author
+//! owns the link it names, the named incarnation founds one of the heir,
+//! the acceptance's author is the heir -- both are due, and it had seen no
+//! close of the offer. One that had seen another standing acceptance of the
+//! same link is late. The rest are the link's contenders: one is the
+//! handover; several are a dispute, in which none has effect and the Space
+//! has no owner until all but one heir step back (a close of its own offer
+//! that had seen its acceptance and a rival). Once a link has a contender
+//! it is spent: ownership never flows back to its old owner. None of this
+//! reads a verdict of a membership, a denial or a permission. The handover
+//! itself has effect unless a kick, ban or leave of the heir's incarnation
+//! lies in its frontier. [`GovernanceEvaluator::owner`] and the snapshot's
+//! view report the owner of the chain's last unspent link.
 //!
 //! An owner names its ownership record first. It stands at a record while
-//! the transfer handing it over keeps the record: inside the transfer's
-//! frontier in the Space scope, inside the frontiers of its records in a
-//! channel -- a transfer is its author's loss of ownership, and reaches a
-//! channel as every loss does. Where it is taken the author stands as a
-//! member of the incarnation the record names, having held every bit, and
-//! for the content judge the ownership counts as an Admin appointment the
-//! transfer removed. A denial of an owner it faces -- the owner of the
-//! latest link it had seen, or of a later link whose frontier does not hold
-//! it, so a lagging chain's kick of the new owner meets the owner too (ADR
-//! 0055 owner decision 91). No denial races a handover: by causal facts a
-//! lagging or backdated denial is one concurrent with it, so every denial
-//! concurrent with the transfer is kept from the join it rests on and none
-//! voids a handover; a
-//! leave, only the owner it had seen, since a leave racing a transfer to its
-//! author voids the transfer -- and a role assigned to the owner the assignment had seen through its read of
-//! `OWNER`, have no effect; Admin appointments and removals and the Space's
-//! deletion need the author's ownership to stand at the record.
+//! every contender of its handover keeps the record: inside the
+//! contender's frontier in the Space scope, inside the frontiers of its
+//! records in a channel -- an acceptance reaches a channel as every loss
+//! does. The owner keeps every right until the acceptance. Where its
+//! ownership is taken the author stands as a member of the incarnation the
+//! record names, having held every bit, and for the content judge the
+//! ownership counts as an Admin appointment the acceptance removed. A
+//! denial of an owner it faces -- the owner of the latest link it had seen,
+//! or of a later link whose frontier does not hold it, so a lagging chain's
+//! kick of the new owner, or a leave from the heir's own lagging device,
+//! meets the owner too (ADR 0055 owner decision 91 as amended) -- and a role
+//! assigned to the owner the assignment had seen have no effect. No loss
+//! cuts an acceptance, and an acceptance keeps the join it rests on from
+//! every denial it had not seen. Admin appointments and removals, offers and
+//! the Space's deletion need the author's ownership to stand at the record.
 //!
 //! An acceptance also rests on its invite's issuer's right to invite (plan
 //! slice S39): the invite's named sources are judged again at the
@@ -198,17 +205,19 @@
 //! 6. A reference that names no operation -- a channel, a category, an epoch
 //!    id, the Space's genesis -- waits (`Pending`) instead of being refused,
 //!    since it may still arrive.
-//! 7. Concurrent transfers of one ownership are decided by the conflict
-//!    order, not canonical order (plan slice S38).
+//! 7. Concurrent acceptances of one ownership are a dispute with no owner
+//!    (ADR 0063), not settled by canonical order.
 //! 8. An acceptance weighs only the sources its invite names, again
 //!    difference 1: a grant or role write the invite did not name keeps no
 //!    issuer's `invite` right at the acceptance (plan slice S39).
 //! 9. The fold has no ownership chain like this one: it reads the owner of
 //!    whatever its passes admitted, positionally in the Space scope and as
-//!    the final owner in channels (plan slice S38). Plan slice S46h removes
-//!    the fold, so the oracle test leaves histories with transfers out whole
-//!    instead of chasing parity; the evaluator's own order-independence,
-//!    fixed-point and frontier tests still run over them.
+//!    the final owner in channels, and it has no disputes or spent links
+//!    (ADR 0063). Plan slice S46h removes the fold, so the oracle test
+//!    leaves histories with ownership offers, acceptances and closes out
+//!    whole instead of chasing parity; the evaluator's own
+//!    order-independence, fixed-point and frontier tests still run over
+//!    them.
 //!
 //! Pins keep today's set semantics and a role deletion stays final (erratum
 //! E12).
@@ -293,7 +302,8 @@ pub use input::governance_chain_ref;
 pub use member_count_cache::{MEMBER_COUNT_CACHE_BYTES, MemberCountCache};
 pub use state::{
     BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceLossRecord,
-    GovernanceState, GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
+    GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
@@ -1089,72 +1099,83 @@ impl GovernanceEvaluator {
         let mut history: BTreeMap<NodeId, Vec<GovernanceVerdict>> = BTreeMap::new();
         let mut causes: BTreeMap<NodeId, BTreeMap<NodeId, u32>> = BTreeMap::new();
         let mut oscillation = None;
-        while let Some((_, node)) = dirty.pop_first() {
-            if self.deferred.contains(&node) {
-                continue;
-            }
-            let (verdict, summary, reads) = {
-                let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
-                #[cfg(test)]
-                self.graph
-                    .judgments
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let verdict = ctx.judge(node);
-                let summary = if self.graph.nodes[node].is_present() {
-                    ctx.member_summary(node, &verdict).ok()
-                } else {
-                    None
+        // Only admitted or held losses are ranked, by the precedence their
+        // named authority proves (see `cuts`): every verdict change of a
+        // batch reseeds the cut graph once, not once per record, so many
+        // self-losses on one key do not recompute their component N times.
+        let mut cut_seeds = BTreeSet::new();
+        loop {
+            while let Some((_, node)) = dirty.pop_first() {
+                if self.deferred.contains(&node) {
+                    continue;
+                }
+                let (verdict, summary, reads) = {
+                    let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
+                    #[cfg(test)]
+                    self.graph
+                        .judgments
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let verdict = ctx.judge(node);
+                    let summary = if self.graph.nodes[node].is_present() {
+                        ctx.member_summary(node, &verdict).ok()
+                    } else {
+                        None
+                    };
+                    (verdict, summary, ctx.into_reads())
                 };
-                (verdict, summary, ctx.into_reads())
-            };
-            self.replace_reads(node, reads);
-            let summary_changed = self.graph.nodes[node]
-                .member_summary
-                .as_ref()
-                .map(|summary| (summary.fingerprint, summary.complete))
-                != summary
+                self.replace_reads(node, reads);
+                let summary_changed = self.graph.nodes[node]
+                    .member_summary
                     .as_ref()
-                    .map(|summary| (summary.fingerprint, summary.complete));
-            self.graph.nodes[node].member_summary = summary;
-            if self.graph.nodes[node].verdict == verdict {
-                if summary_changed {
-                    for reader in self.dependents(node) {
-                        dirty.insert((self.graph.nodes[reader].depth, reader));
+                    .map(|summary| (summary.fingerprint, summary.complete))
+                    != summary
+                        .as_ref()
+                        .map(|summary| (summary.fingerprint, summary.complete));
+                self.graph.nodes[node].member_summary = summary;
+                if self.graph.nodes[node].verdict == verdict {
+                    if summary_changed {
+                        for reader in self.dependents(node) {
+                            dirty.insert((self.graph.nodes[reader].depth, reader));
+                        }
                     }
+                    continue;
                 }
-                continue;
-            }
-            let count = changes.entry(node).or_insert(0);
-            if *count >= MAX_VERDICT_CHANGES {
-                self.deferred.insert(node);
-                if oscillation.is_none() {
-                    oscillation = Some(self.oscillation(node, &history, &causes));
+                let count = changes.entry(node).or_insert(0);
+                if *count >= MAX_VERDICT_CHANGES {
+                    self.deferred.insert(node);
+                    if oscillation.is_none() {
+                        oscillation = Some(self.oscillation(node, &history, &causes));
+                    }
+                    continue;
                 }
-                continue;
+                *count += 1;
+                let recent = history.entry(node).or_default();
+                recent.push(verdict.clone());
+                if recent.len() > 6 {
+                    recent.remove(0);
+                }
+                if verdict == GovernanceVerdict::Pending(GovernanceWait::FutureDated) {
+                    self.future_dated.insert(node);
+                } else {
+                    self.future_dated.remove(&node);
+                }
+                self.graph.nodes[node].verdict = verdict;
+                changed.insert(self.graph.nodes[node].id());
+                touch(&mut self.tracker, &self.graph, node);
+                cut_seeds.insert(node);
+                for reader in self.dependents(node) {
+                    *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
+                    dirty.insert((self.graph.nodes[reader].depth, reader));
+                }
             }
-            *count += 1;
-            let recent = history.entry(node).or_default();
-            recent.push(verdict.clone());
-            if recent.len() > 6 {
-                recent.remove(0);
+            if cut_seeds.is_empty() {
+                break;
             }
-            if verdict == GovernanceVerdict::Pending(GovernanceWait::FutureDated) {
-                self.future_dated.insert(node);
-            } else {
-                self.future_dated.remove(&node);
-            }
-            self.graph.nodes[node].verdict = verdict;
-            changed.insert(self.graph.nodes[node].id());
-            touch(&mut self.tracker, &self.graph, node);
-            for reader in self.dependents(node) {
-                *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
-                dirty.insert((self.graph.nodes[reader].depth, reader));
-            }
-            // Only admitted or held losses are ranked, by the precedence
-            // their named authority proves (see `cuts`): a verdict change
-            // may form, split or rank a component again.
-            for loss in self.cuts.refresh(&self.graph, node) {
-                *causes.entry(loss).or_default().entry(node).or_insert(0) += 1;
+            for loss in self
+                .cuts
+                .refresh_many(&self.graph, std::mem::take(&mut cut_seeds))
+            {
+                *causes.entry(loss).or_default().entry(loss).or_insert(0) += 1;
                 dirty.insert((self.graph.nodes[loss].depth, loss));
                 touch(&mut self.tracker, &self.graph, loss);
             }

@@ -385,21 +385,81 @@ impl DesktopState {
         .map(scoped_operations_response)
     }
 
-    /// Owner-only; hands the Space to another current member, which the
-    /// local account then stays a member beside (ADR 0055 plan slice S38).
-    pub async fn scoped_transfer_ownership(
+    /// Owner-only; offers the Space to another current member (ADR 0063),
+    /// signed by the account root, which `root_password` unlocks (or the
+    /// platform user, without one). Nothing moves until the heir accepts.
+    pub async fn scoped_offer_ownership(
         &self,
         space_id: String,
         account_id: String,
+        root_password: Option<String>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let account_id = parse_scoped_account_id(&account_id)?;
+        let root = self.unlock_title_root(root_password).await?;
         let scoped = self.app.scoped_rooms();
         self.scoped_role_write(|device, now| {
-            scoped.transfer_ownership(device, room_id, account_id, now)
+            scoped.offer_ownership(device, root.root(), room_id, account_id, now)
         })
         .await
         .map(ScopedOperationResponse::new)
+    }
+
+    /// The heir accepts the open offer `offer_id` (ADR 0063), signed by the
+    /// account root as [`Self::scoped_offer_ownership`] is.
+    pub async fn scoped_accept_ownership(
+        &self,
+        space_id: String,
+        offer_id: String,
+        root_password: Option<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let offer_id = parse_scoped_operation_id(&offer_id)?;
+        let root = self.unlock_title_root(root_password).await?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.accept_ownership(device, root.root(), room_id, offer_id, now)
+        })
+        .await
+        .map(ScopedOperationResponse::new)
+    }
+
+    /// Withdraws, declines or steps back from the offer `offer_id` (ADR
+    /// 0063), signed by the account root as [`Self::scoped_offer_ownership`]
+    /// is.
+    pub async fn scoped_close_ownership_offer(
+        &self,
+        space_id: String,
+        offer_id: String,
+        root_password: Option<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let offer_id = parse_scoped_operation_id(&offer_id)?;
+        let root = self.unlock_title_root(root_password).await?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.close_ownership_offer(device, root.root(), room_id, offer_id, now)
+        })
+        .await
+        .map(ScopedOperationResponse::new)
+    }
+
+    /// The local account's root for a title record (ADR 0063 F7): the
+    /// password ceremony the account backup uses.
+    async fn unlock_title_root(
+        &self,
+        root_password: Option<String>,
+    ) -> Result<hub_crypto::RootVaultSession, DesktopStateError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .ok_or(DesktopStateError::DeviceUnlock)?;
+        self.unlock_backup_root(identity, root_password.map(zeroize::Zeroizing::new))
+            .await
+            .map_err(|_| DesktopStateError::DeviceUnlock)
     }
 
     /// The writes' shared order (see this module's own doc):
@@ -972,57 +1032,77 @@ mod tests {
         );
     }
 
-    /// ADR 0055 plan slice S38: the owner hands the Space to a member, which
+    /// ADR 0063: the owner offers the Space to a member, which accepts and
     /// every list then shows as the owner; each refusal maps to its kind --
-    /// the old owner transferring again or a member transferring
-    /// (`scoped_rejected`), a transfer to oneself (`scoped_rejected`), a new
-    /// owner that is no member (`scoped_not_member`) and malformed ids
-    /// (`scoped_invalid_input`).
+    /// the old owner offering again or a member offering
+    /// (`scoped_rejected`), an offer to oneself (`scoped_rejected`), an heir
+    /// that is no member (`scoped_not_member`) and malformed ids
+    /// (`scoped_invalid_input`). The account root unlocks through the
+    /// platform user, as these accounts were made.
     #[tokio::test]
-    async fn the_owner_transfers_the_space_and_each_refusal_maps_to_its_kind() {
+    async fn the_owner_hands_the_space_over_and_each_refusal_maps_to_its_kind() {
         let (_owner_directory, owner) = ready_state().await;
         let (_member_directory, member) = ready_state().await;
         let owner_account_id = account_id_of(&owner);
         let member_account_id = account_id_of(&member);
         let space_id = space_with_member(&owner, &member).await;
 
-        assert_refused(
-            owner
-                .scoped_transfer_ownership(space_id.clone(), owner_account_id.clone())
-                .await,
-            ScopedErrorKind::Rejected,
-        );
-        assert_refused(
-            owner
-                .scoped_transfer_ownership(space_id.clone(), "5a".repeat(32))
-                .await,
-            ScopedErrorKind::NotMember,
-        );
-        assert_refused(
-            member
-                .scoped_transfer_ownership(space_id.clone(), owner_account_id.clone())
-                .await,
-            ScopedErrorKind::Rejected,
-        );
-        assert_refused(
-            owner
-                .scoped_transfer_ownership("short".to_owned(), member_account_id.clone())
-                .await,
-            ScopedErrorKind::InvalidInput,
-        );
-        assert_refused(
-            owner
-                .scoped_transfer_ownership(space_id.clone(), "B".repeat(64))
-                .await,
-            ScopedErrorKind::InvalidInput,
-        );
+        for (state, space, account, kind) in [
+            (
+                &owner,
+                space_id.clone(),
+                owner_account_id.clone(),
+                ScopedErrorKind::Rejected,
+            ),
+            (
+                &owner,
+                space_id.clone(),
+                "5a".repeat(32),
+                ScopedErrorKind::NotMember,
+            ),
+            (
+                &member,
+                space_id.clone(),
+                owner_account_id.clone(),
+                ScopedErrorKind::Rejected,
+            ),
+            (
+                &owner,
+                "short".to_owned(),
+                member_account_id.clone(),
+                ScopedErrorKind::InvalidInput,
+            ),
+            (
+                &owner,
+                space_id.clone(),
+                "B".repeat(64),
+                ScopedErrorKind::InvalidInput,
+            ),
+        ] {
+            assert_refused(
+                state.scoped_offer_ownership(space, account, None).await,
+                kind,
+            );
+        }
 
-        let transferred = owner
-            .scoped_transfer_ownership(space_id.clone(), member_account_id.clone())
+        let offered = owner
+            .scoped_offer_ownership(space_id.clone(), member_account_id.clone(), None)
             .await
             .unwrap();
-        let transferred = serde_json::to_value(transferred).unwrap();
-        assert_eq!(transferred["operationId"].as_str().unwrap().len(), 64);
+        let offered = serde_json::to_value(offered).unwrap();
+        let offer_id = offered["operationId"].as_str().unwrap().to_owned();
+        assert_eq!(offer_id.len(), 64);
+        import_space_scope(&owner, &member, &space_id);
+        let accepted = member
+            .scoped_accept_ownership(space_id.clone(), offer_id, None)
+            .await
+            .unwrap();
+        let accepted = serde_json::to_value(accepted).unwrap();
+        assert_eq!(accepted["operationId"].as_str().unwrap().len(), 64);
+        let summary = space_summary(&member, &space_id).await;
+        assert_eq!(summary["isOwner"], true);
+        assert_eq!(summary["permissions"], json!(ALL_PERMISSIONS));
+        import_space_scope(&member, &owner, &space_id);
         let row = member_row(&owner, &space_id, &member_account_id).await;
         assert_eq!(row["isOwner"], true);
         let row = member_row(&owner, &space_id, &owner_account_id).await;
@@ -1030,14 +1110,9 @@ mod tests {
         let summary = space_summary(&owner, &space_id).await;
         assert_eq!(summary["isOwner"], false);
         assert_eq!(summary["ownerAccountId"], member_account_id.as_str());
-
-        import_space_scope(&owner, &member, &space_id);
-        let summary = space_summary(&member, &space_id).await;
-        assert_eq!(summary["isOwner"], true);
-        assert_eq!(summary["permissions"], json!(ALL_PERMISSIONS));
         assert_refused(
             owner
-                .scoped_transfer_ownership(space_id.clone(), member_account_id.clone())
+                .scoped_offer_ownership(space_id.clone(), member_account_id.clone(), None)
                 .await,
             ScopedErrorKind::Rejected,
         );

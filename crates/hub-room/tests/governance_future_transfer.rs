@@ -1,7 +1,8 @@
 //! Reviews R2-01 and S9: a record that cannot have effect -- dated ahead of
 //! the clock, resting on a record that is not admitted, or signed without
 //! the right it needs -- takes no part in a race of competing records, so
-//! it never voids the one with effect: a transfer, an acceptance, or the
+//! it never voids the one with effect: an ownership acceptance (or, once
+//! due, disputes it: ADR 0063), an invite acceptance, or the
 //! creation of a channel or category whose id any member may copy. Once
 //! its time comes it is judged like any other, the same whatever the
 //! arrival order.
@@ -21,10 +22,11 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelType, RoomOwnershipTransferredAction,
-        RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction, SpaceKind,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelCreatedKind, RoomChannelType, RoomOwnershipAcceptedAction,
+        RoomOwnershipOfferedAction, RoomScopedControlAction, RoomScopedGenesisIdBody,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, SpaceKind, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
@@ -284,26 +286,48 @@ impl Space {
         )
     }
 
-    /// The founder's transfer of the Space to MEMBER's `membership`, at its
-    /// chain's third position: two of these are forks of one chain at one
-    /// position, each naming the genuine prior ownership.
-    fn transfer(
-        &self,
-        membership: RoomOperationId,
-        parents: Vec<RoomOperationId>,
-        at: u64,
-    ) -> SignedRoomScopedOperation {
+    /// The founder's offer of the Space to MEMBER's `membership`, at its
+    /// chain's third position (ADR 0063).
+    fn offer(&self, membership: RoomOperationId, at: u64) -> SignedRoomScopedOperation {
         self.sign(
             &self.owner,
             OWNER,
             3,
             Some(self.invite),
-            parents,
+            vec![membership],
             at,
-            RoomScopedControlAction::ownership_transferred(&RoomOwnershipTransferredAction {
+            RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
                 version: WireVersion::new(),
                 new_owner_account_id: MEMBER,
                 new_owner_membership_operation_id: membership,
+                account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+    }
+
+    /// MEMBER's acceptance of `offer`, at its chain's second position after
+    /// `membership`: two of these are forks of one chain at one position,
+    /// each naming the genuine offer.
+    fn acceptance_of(
+        &self,
+        offer: RoomOperationId,
+        membership: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+        at: u64,
+    ) -> SignedRoomScopedOperation {
+        self.sign(
+            &self.member,
+            MEMBER,
+            2,
+            Some(membership),
+            parents,
+            at,
+            RoomScopedControlAction::ownership_accepted(&RoomOwnershipAcceptedAction {
+                version: WireVersion::new(),
+                offer_operation_id: offer,
+                account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
                 ext: Default::default(),
             })
             .unwrap(),
@@ -459,12 +483,19 @@ fn verdict(evaluator: &GovernanceEvaluator, operation_id: RoomOperationId) -> Go
 }
 
 #[test]
-fn future_dated_transfer_must_not_restore_the_previous_owner() {
+fn future_dated_acceptance_must_not_restore_the_previous_owner() {
     let (mut space, membership) = Space::joined();
-    // Both records name the genuine prior ownership. The second is a signed fork
-    // made from the same pre-transfer state, not a forged identity or header.
-    let legitimate = space.transfer(membership, vec![membership], 400);
-    let future = space.transfer(membership, vec![membership], NOW + 1_000_000_000_000);
+    let offer = space.offer(membership, 350);
+    let offer_id = space.add(offer);
+    // Both acceptances name the genuine offer. The second is a signed fork
+    // made from the same state, not a forged identity or header.
+    let legitimate = space.acceptance_of(offer_id, membership, vec![offer_id], 400);
+    let future = space.acceptance_of(
+        offer_id,
+        membership,
+        vec![offer_id],
+        NOW + 1_000_000_000_000,
+    );
     let legitimate_id = space.add(legitimate);
     assert_eq!(space.drafts.owner(), Some(MEMBER));
     assert_eq!(
@@ -479,7 +510,7 @@ fn future_dated_transfer_must_not_restore_the_previous_owner() {
     assert_eq!(
         space.drafts.owner(),
         Some(MEMBER),
-        "a pending future transfer must not resurrect the founder's owner privileges"
+        "a pending future acceptance must not resurrect the founder's owner privileges"
     );
     assert_eq!(
         space.drafts.verdict(legitimate_id),
@@ -487,16 +518,19 @@ fn future_dated_transfer_must_not_restore_the_previous_owner() {
     );
 }
 
-/// Once the clock reaches a future-dated fork of the transfer, the fork
-/// races the transfer as any concurrent one does, and the conflict order
-/// picks it for its later time: two evaluators fed the records in opposite
-/// orders whose clocks move to its date, and one that is past it from the
-/// start, reach the same verdicts.
+/// ADR 0063 test T3: once the clock reaches a future-dated fork of the
+/// acceptance, the two stand and neither had seen the other, so ownership is
+/// disputed: neither has effect, the Space has no owner, and the founder
+/// does not get it back. Two evaluators fed the records in opposite orders
+/// whose clocks move to its date, and one that is past it from the start,
+/// reach the same verdicts.
 #[test]
-fn a_future_transfer_once_due_is_judged_in_every_order() {
+fn a_future_acceptance_once_due_disputes_the_handover_in_every_order() {
     let (mut space, membership) = Space::joined();
-    let legitimate = space.transfer(membership, vec![membership], 400);
-    let future = space.transfer(membership, vec![membership], DUE);
+    let offer = space.offer(membership, 350);
+    let offer_id = space.add(offer);
+    let legitimate = space.acceptance_of(offer_id, membership, vec![offer_id], 400);
+    let future = space.acceptance_of(offer_id, membership, vec![offer_id], DUE);
     let legitimate_id = legitimate.unsigned.operation_id;
     let future_id = future.unsigned.operation_id;
     space.history.extend([legitimate, future]);
@@ -521,25 +555,28 @@ fn a_future_transfer_once_due_is_judged_in_every_order() {
     backward.set_now(DUE);
     let fresh = evaluate(space.room, DUE, &space.history);
     for evaluator in [&forward, &backward, &fresh] {
-        assert_eq!(verdict(evaluator, future_id), GovernanceVerdict::Effective);
-        assert_eq!(
-            verdict(evaluator, legitimate_id),
-            GovernanceVerdict::NoEffect(ScopedRejectReason::ConcurrentOwnershipTransfer)
-        );
-        assert_eq!(evaluator.owner(), Some(MEMBER));
+        for acceptance in [future_id, legitimate_id] {
+            assert_eq!(
+                verdict(evaluator, acceptance),
+                GovernanceVerdict::NoEffect(ScopedRejectReason::OwnershipDisputed)
+            );
+        }
+        assert_eq!(evaluator.owner(), None);
     }
     assert_eq!(verdicts(&forward), verdicts(&backward));
     assert_eq!(verdicts(&forward), verdicts(&fresh));
 }
 
-/// A fork of the transfer resting on a record that is not admitted -- one
-/// the founder's other device dated ahead, and so dated ahead itself (ADR
-/// 0062 R4) -- waits, and takes no part
-/// in the race meanwhile, in either arrival order; once that record is due,
-/// the fork races as any concurrent transfer.
+/// A fork of the acceptance resting on a record that is not admitted -- one
+/// MEMBER's other device dated ahead, and so dated ahead itself (ADR 0062
+/// R4) -- waits, and takes no part in the race meanwhile, in either arrival
+/// order; once that record is due, the fork disputes the handover as any
+/// concurrent acceptance does.
 #[test]
-fn a_transfer_waiting_for_a_parent_does_not_race() {
+fn an_acceptance_waiting_for_a_parent_does_not_race() {
     let (mut space, membership) = Space::joined();
+    let offer = space.offer(membership, 350);
+    let offer_id = space.add(offer);
     let second = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
     let waiting = space.sign(
         &second,
@@ -562,12 +599,12 @@ fn a_transfer_waiting_for_a_parent_does_not_race() {
         verdict(&space.drafts, waiting_id),
         GovernanceVerdict::Pending(GovernanceWait::FutureDated)
     );
-    let legitimate = space.transfer(membership, vec![membership], 400);
+    let legitimate = space.acceptance_of(offer_id, membership, vec![offer_id], 400);
     // Causal parents are a strictly ascending id set.
-    let mut parents = vec![membership, waiting_id];
+    let mut parents = vec![offer_id, waiting_id];
     parents.sort_unstable();
     // ADR 0062 R4: a record is never dated before a parent it names.
-    let resting = space.transfer(membership, parents, DUE + 1);
+    let resting = space.acceptance_of(offer_id, membership, parents, DUE + 1);
     let legitimate_id = legitimate.unsigned.operation_id;
     let resting_id = resting.unsigned.operation_id;
     space.history.extend([legitimate, resting]);
@@ -586,7 +623,7 @@ fn a_transfer_waiting_for_a_parent_does_not_race() {
         assert_eq!(
             evaluator.owner(),
             Some(MEMBER),
-            "a transfer waiting for a parent must not resurrect the founder's owner privileges"
+            "an acceptance waiting for a parent must not resurrect the founder's owner privileges"
         );
     }
     assert_eq!(verdicts(&forward), verdicts(&backward));
@@ -595,12 +632,13 @@ fn a_transfer_waiting_for_a_parent_does_not_race() {
     backward.set_now(DUE);
     for evaluator in [&forward, &backward] {
         assert!(verdict(evaluator, waiting_id).is_admitted());
-        assert_eq!(verdict(evaluator, resting_id), GovernanceVerdict::Effective);
-        assert_eq!(
-            verdict(evaluator, legitimate_id),
-            GovernanceVerdict::NoEffect(ScopedRejectReason::ConcurrentOwnershipTransfer)
-        );
-        assert_eq!(evaluator.owner(), Some(MEMBER));
+        for acceptance in [resting_id, legitimate_id] {
+            assert_eq!(
+                verdict(evaluator, acceptance),
+                GovernanceVerdict::NoEffect(ScopedRejectReason::OwnershipDisputed)
+            );
+        }
+        assert_eq!(evaluator.owner(), None);
     }
     assert_eq!(verdicts(&forward), verdicts(&backward));
 }

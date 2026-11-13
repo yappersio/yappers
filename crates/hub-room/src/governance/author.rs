@@ -223,7 +223,9 @@ fn draft_writes(
             )],
             _ => return Err(GovernanceDraftError::UnknownReference),
         },
-        Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
+        Action::OwnershipOffered(_)
+        | Action::OwnershipAccepted(_)
+        | Action::OwnershipOfferClosed(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
         Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
         Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
         Action::MessageApproved(approval) => vec![SubjectKey::Approval {
@@ -612,17 +614,18 @@ pub fn acceptance_header(
 }
 
 /// Whether `draft` needs no standing of its author at all: a sibling's fix
-/// of a removed device's past (ADR 0062 R3), and a subject's own record of
-/// its leave.
+/// of a removed device's past (ADR 0062 R3), a close of an ownership offer
+/// (ADR 0063), and a subject's own record of its leave or of the
+/// acceptance that took its ownership.
 fn needs_no_standing(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> bool {
     match draft.action {
-        Action::DevicePastFixed(_) => true,
+        Action::DevicePastFixed(_) | Action::OwnershipOfferClosed(_) => true,
         Action::RevocationCutoff(record) => {
             let own_chains = ctx.lookup(record.revocation_id).is_some_and(|loss| {
                 matches!(
                     &ctx.record(loss).action,
                     Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-                )
+                ) || matches!(ctx.record(loss).action, Action::OwnershipAccepted(_))
             });
             record.subject_account_id == draft.author_account_id && own_chains
         }
@@ -651,6 +654,17 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         .collect();
     if needs_no_standing(ctx, draft) {
         return genesis;
+    }
+    // ADR 0063: an acceptance names the incarnation its offer names, then
+    // the offer.
+    if let Action::OwnershipAccepted(acceptance) = draft.action
+        && let Some(offer) = ctx.lookup(acceptance.offer_operation_id)
+        && let Action::OwnershipOffered(offered) = &ctx.record(offer).action
+    {
+        return vec![
+            offered.new_owner_membership_operation_id,
+            acceptance.offer_operation_id,
+        ];
     }
     let author = draft.author_account_id;
     if let Some(last) = chain.last()

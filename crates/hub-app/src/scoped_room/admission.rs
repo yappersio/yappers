@@ -656,7 +656,8 @@ fn object_for_operation(
 
 /// Whether `action` defines, updates or deletes a role, assigns or unassigns
 /// one, appoints or removes a system Admin (ADR 0055 plan slice S33a, owner
-/// decision 30), or hands the Space's ownership on (plan slice S38): what
+/// decision 30), or offers, hands on or closes the Space's ownership (ADR
+/// 0063): what
 /// changes a member's permissions.
 /// B4: what part of its Space a governance record changes, for the scope its
 /// admission publishes: one member, the roles, the channels, the moderation
@@ -709,7 +710,8 @@ fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::RoleUnassigned(_)
             | DecodedRoomScopedControlAction::AdminAppointed(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
-            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::OwnershipOffered(_)
+            | DecodedRoomScopedControlAction::OwnershipOfferClosed(_)
     )
 }
 
@@ -1008,9 +1010,22 @@ fn signed_before_removal(
 /// `batch_tops`, the tops the verified fixes of the same batch name -- so a batch in any order
 /// strands no fix's content (H5). A governance record signed before the removal is stored, with
 /// effect only within the fixes, which the evaluator judges.
+type TitleChainKey = (AccountId, DeviceId, u32);
+type TitleTopKey = (AccountId, DeviceId, u32, RoomOperationId);
+type TitleChainCache = BTreeMap<TitleTopKey, BTreeSet<RoomOperationId>>;
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The refusal check needs the batch's fixes, title chain, floors and cache."
+)]
 fn removed_device_refusal(
+    store: &hub_store::Store,
     state: &GovernanceState,
     batch_tops: &BTreeSet<RoomOperationId>,
+    batch_titles: &BTreeMap<TitleChainKey, (u64, RoomOperationId)>,
+    batch_chain: &BTreeMap<RoomOperationId, (u64, Option<RoomOperationId>)>,
+    floors: &BTreeMap<TitleChainKey, u64>,
+    title_chains: &mut TitleChainCache,
     authority: &AcceptedRoomAccountAuthority,
     operation: &SignedRoomScopedOperation,
 ) -> Result<Option<ScopedAdmissionRejectReason>, ScopedRoomError> {
@@ -1022,6 +1037,32 @@ fn removed_device_refusal(
         return Ok(None);
     }
     let (account, device, generation) = signer_of(operation);
+    // ADR 0063 F7: a root-signed title record vouches for its own device
+    // chain at and below it in the Space scope -- stored, or in this batch --
+    // so no removal refuses any record on that actual chain. A fork at or
+    // below the title record's position is not on it.
+    if body.scope.kind == RoomScopeKind::SPACE_GOVERNANCE {
+        let tops = state
+            .title_top(account, device, generation)
+            .into_iter()
+            .chain(batch_titles.get(&(account, device, generation)).copied());
+        for (top_seq, top_id) in tops {
+            if body.author_seq <= top_seq
+                && on_title_chain(
+                    store,
+                    body.scope,
+                    batch_chain,
+                    floors,
+                    title_chains,
+                    (account, device, generation),
+                    top_id,
+                    operation.unsigned.operation_id,
+                )?
+            {
+                return Ok(None);
+            }
+        }
+    }
     if !signed_before_removal(authority, operation) {
         return Ok(Some(
             ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
@@ -1047,6 +1088,70 @@ fn removed_device_refusal(
         .then_some(ScopedAdmissionRejectReason::RefusedAboveCut))
 }
 
+/// ADR 0063 F7, OWN-5: whether `operation` lies on the title record `top`'s
+/// actual device chain. The chain is walked once per (device chain, top) and
+/// batch down to the lowest candidate position on that chain, then cached;
+/// a fork at the same or a lower position is a different chain.
+#[allow(clippy::too_many_arguments)]
+fn on_title_chain(
+    store: &hub_store::Store,
+    scope: RoomScopeIdBody,
+    batch_chain: &BTreeMap<RoomOperationId, (u64, Option<RoomOperationId>)>,
+    floors: &BTreeMap<TitleChainKey, u64>,
+    title_chains: &mut TitleChainCache,
+    chain: TitleChainKey,
+    top: RoomOperationId,
+    operation: RoomOperationId,
+) -> Result<bool, ScopedRoomError> {
+    let key = (chain.0, chain.1, chain.2, top);
+    if let std::collections::btree_map::Entry::Vacant(entry) = title_chains.entry(key) {
+        let floor = floors.get(&chain).copied().unwrap_or(0);
+        let scope_id = derive_room_scope_id(&scope)?;
+        let mut ids = BTreeSet::new();
+        let mut current = Some(top);
+        while let Some(id) = current {
+            ids.insert(id);
+            let (seq, previous) = match batch_chain.get(&id) {
+                Some(step) => *step,
+                None => match store.room_scoped_durable_operation(scope_id, id)? {
+                    Some(operation) => {
+                        let body = &operation.unsigned.id_body;
+                        (body.author_seq, body.previous_operation_id)
+                    }
+                    None => break,
+                },
+            };
+            if seq <= floor {
+                break;
+            }
+            current = previous;
+        }
+        entry.insert(ids);
+    }
+    Ok(title_chains
+        .get(&key)
+        .is_some_and(|ids| ids.contains(&operation)))
+}
+
+/// The lowest Space-scope candidate position of each device chain in a call.
+fn title_floors<'a>(
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
+) -> BTreeMap<TitleChainKey, u64> {
+    let mut floors = BTreeMap::new();
+    for operation in operations {
+        let body = &operation.unsigned.id_body;
+        if body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
+            continue;
+        }
+        let (account, device, generation) = signer_of(operation);
+        let floor = floors
+            .entry((account, device, generation))
+            .or_insert(body.author_seq);
+        *floor = (*floor).min(body.author_seq);
+    }
+    floors
+}
+
 /// The fixes of removed devices' pasts among `operations` (ADR 0062 R3).
 fn device_past_fixes<'a>(
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
@@ -1060,6 +1165,42 @@ fn device_past_fixes<'a>(
 }
 
 /// The chain tops the fixes among `operations` name (ADR 0062 H5).
+/// ADR 0063 F7: the highest Space-scope title record of each device chain
+/// among `operations`, by (account, device, generation).
+fn title_tops<'a>(
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
+) -> BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)> {
+    let mut tops = BTreeMap::new();
+    for operation in operations {
+        if !hub_core::room_scoped_control::is_title_record(operation) {
+            continue;
+        }
+        let body = &operation.unsigned.id_body;
+        let candidate = (body.author_seq, operation.unsigned.operation_id);
+        let top = tops.entry(signer_of(operation)).or_insert(candidate);
+        if candidate > *top {
+            *top = candidate;
+        }
+    }
+    tops
+}
+
+/// The chain steps of the batch's operations, by id (ADR 0063 F7, OWN-5).
+fn batch_chain<'a>(
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
+) -> BTreeMap<RoomOperationId, (u64, Option<RoomOperationId>)> {
+    operations
+        .into_iter()
+        .map(|operation| {
+            let body = &operation.unsigned.id_body;
+            (
+                operation.unsigned.operation_id,
+                (body.author_seq, body.previous_operation_id),
+            )
+        })
+        .collect()
+}
+
 fn fix_tops<'a>(
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
 ) -> BTreeSet<RoomOperationId> {
@@ -1079,7 +1220,8 @@ impl ScopedRoomUseCases {
     /// devices' content of the batch is judged again against the fixes the room holds now --
     /// what the fix named passed before it landed, and stays only if the fix took effect, and
     /// nothing above a first fix's top passes -- and the room forgets what it refused, so what
-    /// the fix covers is fetched again.
+    /// the fix covers is fetched again. ADR 0063 F7: the same holds once a batch stores a
+    /// root-signed title record, which covers the records on its own device chain below it.
     fn refuse_unfixed_content(
         &self,
         room_id: RoomId,
@@ -1091,11 +1233,23 @@ impl ScopedRoomUseCases {
         let repairs = self.app.scoped_room_runtime.repairs();
         repairs.forgive_refused(room_id);
         let state = governance::state(&self.app, room_id)?;
+        let floors = title_floors(waiting.iter());
+        let mut title_chains = TitleChainCache::new();
         let none = BTreeSet::new();
         let mut refused = Vec::new();
         for operation in std::mem::take(waiting) {
             let reason = match authorities.get(&operation.unsigned.id_body.author_account_id) {
-                Some(authority) => removed_device_refusal(&state, &none, authority, &operation)?,
+                Some(authority) => removed_device_refusal(
+                    self.app.store(),
+                    &state,
+                    &none,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &floors,
+                    &mut title_chains,
+                    authority,
+                    &operation,
+                )?,
                 None => None,
             };
             match reason {
@@ -1680,6 +1834,7 @@ impl ScopedRoomUseCases {
                     hub_room::verify_scoped_support_signature(&record, &operation, authority)
                         .and_then(|verified| {
                             hub_room::verify_device_past_fix_provenance(&operation, authority)?;
+                            hub_room::verify_space_title_record_provenance(&operation)?;
                             Ok(verified.into_owned_token())
                         });
                 match verified {
@@ -1744,12 +1899,24 @@ impl ScopedRoomUseCases {
         // ADR 0062: a removed device's operations, judged once every candidate's signature is
         // checked, so the verified fixes of the batch count (H5).
         let batch_tops = fix_tops(signature_passed.values());
+        let batch_titles = title_tops(signature_passed.values());
+        let batch_chain = batch_chain(signature_passed.values());
+        let floors = title_floors(signature_passed.values());
+        let mut title_chains = TitleChainCache::new();
         let mut removed = Vec::new();
         for (operation_id, operation) in &signature_passed {
             let authority = &resolved_authorities[&operation.unsigned.id_body.author_account_id];
-            if let Some(reason) =
-                removed_device_refusal(&removal_state, &batch_tops, authority, operation)?
-            {
+            if let Some(reason) = removed_device_refusal(
+                self.app.store(),
+                &removal_state,
+                &batch_tops,
+                &batch_titles,
+                &batch_chain,
+                &floors,
+                &mut title_chains,
+                authority,
+                operation,
+            )? {
                 removed.push((*operation_id, reason));
             }
         }
@@ -1878,7 +2045,9 @@ impl ScopedRoomUseCases {
         // the whole buffer.
         let governance_moved = !stored_governance.is_empty() || !governance_changed.is_empty();
         let mut waiting = content;
-        if device_past_fixes(&stored_governance).next().is_some() {
+        if device_past_fixes(&stored_governance).next().is_some()
+            || !title_tops(&stored_governance).is_empty()
+        {
             self.refuse_unfixed_content(
                 room_id,
                 &resolved_authorities,
@@ -2816,6 +2985,8 @@ impl ScopedRoomUseCases {
         origins: &mut BTreeMap<RoomOperationId, AccountId>,
     ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
         let store = self.app.store();
+        let floors = title_floors(entries.iter().map(|entry| &entry.operation));
+        let mut title_chains = TitleChainCache::new();
         let mut woken = Vec::new();
         for entry in entries {
             let operation_id = entry.operation.unsigned.operation_id;
@@ -2842,8 +3013,18 @@ impl ScopedRoomUseCases {
                 },
             };
             let state = governance::state(&self.app, room_id)?;
-            if removed_device_refusal(&state, &BTreeSet::new(), &authority, &entry.operation)?
-                .is_some()
+            if removed_device_refusal(
+                self.app.store(),
+                &state,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &floors,
+                &mut title_chains,
+                &authority,
+                &entry.operation,
+            )?
+            .is_some()
             {
                 continue;
             }
@@ -3175,11 +3356,11 @@ impl ScopedRoomUseCases {
                     space_summary_changed = true;
                     every_channel = true;
                 }
-                // ADR 0055 plan slice S38: the owner reads every channel
-                // whatever a grant says, so a transfer changes who reads each
-                // one, and it holds back what the old owner did in each until
-                // a record there states it, as a denial does.
-                Ok(DecodedRoomScopedControlAction::OwnershipTransferred(_)) => {
+                // ADR 0063: the owner reads every channel whatever a grant
+                // says, so a handover changes who reads each one, and it
+                // holds back what the old owner did in each until a record
+                // there states it, as a denial does.
+                Ok(DecodedRoomScopedControlAction::OwnershipAccepted(_)) => {
                     roles_changed = true;
                     every_channel = true;
                 }

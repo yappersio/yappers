@@ -325,6 +325,19 @@ impl Device {
         self.identity.account_id()
     }
 
+    /// The account's root, unlocked with its password (ADR 0063 F7).
+    fn root(&self) -> hub_crypto::RootVaultSession {
+        self.app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(self.account_id(), hub_crypto::VaultRecordKind::Root),
+                &VaultPassword::new(&self.password),
+                1_000,
+            )
+            .expect("unlock the account root")
+    }
+
     fn endpoint_id(&self) -> IrohEndpointId {
         self.identity.iroh_endpoint_id()
     }
@@ -3365,6 +3378,498 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     assert!(!space_state(&third, room_id).is_effective(revoked_rename));
 }
 
+/// ADR 0063 OWN-1: a title record without its author account's valid root
+/// signature is refused at admission, both an offer and an unsigned close,
+/// even though the device signature itself verifies.
+#[tokio::test(start_paused = true)]
+async fn an_unsigned_title_record_is_refused_at_admission() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        codec::encode_canonical_body,
+        room_scoped_control::{DecodedRoomScopedControlAction, RoomScopedControlAction},
+        room_scoped_governance::decode_governance_record,
+        room_scoped_operation::{RoomScopedOperationUnsigned, derive_room_scoped_operation_id},
+        wire::{Ed25519Signature, WireVersion},
+    };
+
+    let seed = fresh_seed();
+    let owner = Device::import("title-unsigned-owner", &seed).await;
+    let member = Device::create("title-unsigned-member").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&owner, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    let offer_id = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            member.account_id(),
+            test_now_ms(),
+        )
+        .expect("the owner offers");
+    let offer = authoring::find_scope_operation(owner.app.store(), space, offer_id)
+        .expect("read the Space scope")
+        .expect("the offer");
+
+    let unsigned = |operation: &SignedRoomScopedOperation,
+                    change: &dyn Fn(&mut DecodedRoomScopedControlAction)| {
+        let mut record = decode_governance_record(operation).expect("decode the record");
+        let mut action = record.decode_action().expect("decode the action");
+        change(&mut action);
+        record.action = match action {
+            DecodedRoomScopedControlAction::OwnershipOffered(offered) => {
+                RoomScopedControlAction::ownership_offered(&offered).expect("encode the offer")
+            }
+            DecodedRoomScopedControlAction::OwnershipAccepted(accepted) => {
+                RoomScopedControlAction::ownership_accepted(&accepted)
+                    .expect("encode the acceptance")
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(closed) => {
+                RoomScopedControlAction::ownership_offer_closed(&closed).expect("encode the close")
+            }
+            other => panic!("not a title record: {other:?}"),
+        };
+        let mut id_body = operation.unsigned.id_body.clone();
+        id_body.operation_body =
+            BoundedBytes::new(encode_canonical_body(&record).expect("encode the record"))
+                .expect("bound the record");
+        let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+        owner
+            .device
+            .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                version: WireVersion::new(),
+                operation_id,
+                id_body,
+            })
+            .expect("sign the record")
+    };
+    let forged_offer = unsigned(&offer, &|action| {
+        let DecodedRoomScopedControlAction::OwnershipOffered(offered) = action else {
+            panic!("an offer");
+        };
+        offered.account_signature = Ed25519Signature::from_bytes([0; 64]);
+    });
+    let report = import_operations_report(&owner, &member, room_id, vec![forged_offer]);
+    assert!(
+        report.rejected.iter().any(|rejection| matches!(
+            rejection.reason,
+            admission::ScopedAdmissionRejectReason::Signature(
+                hub_room::ScopedSupportSignatureError::InvalidTitleRecordSignature
+            )
+        )),
+        "{report:?}"
+    );
+
+    let close_id = owner
+        .app
+        .scoped_rooms()
+        .close_ownership_offer(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            offer_id,
+            test_now_ms(),
+        )
+        .expect("the owner closes");
+    let close = authoring::find_scope_operation(owner.app.store(), space, close_id)
+        .expect("read the Space scope")
+        .expect("the close");
+    let unsigned_close = unsigned(&close, &|action| {
+        let DecodedRoomScopedControlAction::OwnershipOfferClosed(closed) = action else {
+            panic!("a close");
+        };
+        closed.account_signature = Ed25519Signature::from_bytes([0; 64]);
+    });
+    let report = import_operations_report(&owner, &member, room_id, vec![unsigned_close]);
+    assert!(
+        report.rejected.iter().any(|rejection| matches!(
+            rejection.reason,
+            admission::ScopedAdmissionRejectReason::Signature(
+                hub_room::ScopedSupportSignatureError::InvalidTitleRecordSignature
+            )
+        )),
+        "{report:?}"
+    );
+    assert!(!space_state(&member, room_id).is_admitted(close_id));
+}
+
+/// OWN-5: a fork of a removed device's chain below its root-signed title
+/// record is refused, while the title record's real chain is admitted, in one
+/// batch or in an earlier batch than the offer.
+#[tokio::test(start_paused = true)]
+async fn a_fork_below_a_title_record_of_a_removed_device_is_refused() {
+    use hub_core::room_scoped_operation::{
+        RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
+    };
+    use hub_core::wire::WireVersion;
+
+    let seed = fresh_seed();
+    let first = Device::import("title-chain-first", &seed).await;
+    let second = Device::import("title-chain-second", &seed).await;
+    let member = Device::create("title-chain-member").await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&first, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    register(&second, &member, room_id);
+    import_scope(&first, &second, room_id, space);
+    let mut last = None;
+    for step in 1..=3 {
+        last = Some(
+            second
+                .app
+                .scoped_rooms()
+                .rename_space(
+                    &second.device,
+                    room_id,
+                    &format!("Chain {step}"),
+                    base + 1_000 + step,
+                )
+                .expect("the device writes its chain"),
+        );
+    }
+    let offer = second
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &second.device,
+            second.root().root(),
+            room_id,
+            member.account_id(),
+            base + 2_000,
+        )
+        .expect("the removed device offers");
+    import_scope(&second, &first, room_id, space);
+    revoke(&first, &second);
+    let after_removal = test_now_ms() + 60_000;
+
+    let real_three =
+        authoring::find_scope_operation(first.app.store(), space, last.expect("three records"))
+            .expect("read the Space scope")
+            .expect("the real seq three");
+    let mut fork_body = real_three.unsigned.id_body.clone();
+    fork_body.created_at_ms = after_removal;
+    let fork_id = derive_room_scoped_operation_id(&fork_body).expect("derive the fork id");
+    let fork = second
+        .device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: fork_id,
+            id_body: fork_body,
+        })
+        .expect("the patched device signs the fork");
+
+    let real =
+        authoring::fetch_scope_operations(first.app.store(), space).expect("read the real chain");
+    let peer = Device::create("title-chain-peer").await;
+    register(&peer, &first, room_id);
+    register(&peer, &member, room_id);
+    let report = import_operations_report(&first, &peer, room_id, real.clone());
+    assert!(
+        report.rejected.is_empty() && report.admitted.contains(&offer),
+        "{report:?}"
+    );
+    assert!(space_state(&peer, room_id).is_effective(offer));
+    let report = import_operations_report(&second, &peer, room_id, vec![fork]);
+    assert!(
+        report.rejected.iter().any(|rejection| {
+            rejection.operation_id == fork_id
+                && matches!(
+                    rejection.reason,
+                    admission::ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
+                )
+        }),
+        "{report:?}"
+    );
+
+    let later = Device::create("title-chain-later").await;
+    register(&later, &first, room_id);
+    register(&later, &member, room_id);
+    let (before, after): (Vec<_>, Vec<_>) = real
+        .into_iter()
+        .partition(|operation| operation.unsigned.operation_id != offer);
+    let report = import_operations_report(&first, &later, room_id, before);
+    assert!(report.rejected.is_empty(), "{report:?}");
+    let report = import_operations_report(&first, &later, room_id, after);
+    assert!(
+        report.rejected.is_empty() && report.admitted.contains(&offer),
+        "{report:?}"
+    );
+    assert!(space_state(&later, room_id).is_effective(offer));
+}
+
+/// F6: an honest double accept from two heir devices, then the old owner's
+/// cut records every sibling in every channel, so none of the old owner's
+/// channel standing is left awaiting a record.
+#[tokio::test(start_paused = true)]
+async fn f6_the_old_owner_cuts_every_sibling_acceptance_in_every_channel() {
+    let owner = Device::create("f6-owner").await;
+    let heir_seed = fresh_seed();
+    let heir_a = Device::import("f6-heir-a", &heir_seed).await;
+    let heir_b = Device::import("f6-heir-b", &heir_seed).await;
+    pair(&heir_a, &heir_b);
+    let base = test_now_ms() - 60_000;
+    let (room_id, general, _) = room_with_members(&owner, &[&heir_a], base);
+    let quiet = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "quiet", base + 100)
+        .expect("create the second channel");
+    register(&heir_b, &owner, room_id);
+    import_room(&owner, &heir_b, room_id, general);
+
+    let general_before = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, general, "before", base + 200)
+        .expect("the old owner writes general")
+        .operation_id;
+    let quiet_before = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, quiet, "before", base + 210)
+        .expect("the old owner writes quiet")
+        .operation_id;
+
+    let offer = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            heir_a.account_id(),
+            base + 300,
+        )
+        .expect("the owner offers the Space");
+    let space = authoring::space_scope(room_id);
+    import_scope(&owner, &heir_a, room_id, space);
+    import_scope(&owner, &heir_b, room_id, space);
+
+    // Neither device saw the other's acceptance: two siblings of one link.
+    let a = heir_a
+        .app
+        .scoped_rooms()
+        .accept_ownership(
+            &heir_a.device,
+            heir_a.root().root(),
+            room_id,
+            offer,
+            base + 400,
+        )
+        .expect("the first heir device accepts");
+    let b = heir_b
+        .app
+        .scoped_rooms()
+        .accept_ownership(
+            &heir_b.device,
+            heir_b.root().root(),
+            room_id,
+            offer,
+            base + 410,
+        )
+        .expect("the second heir device accepts");
+
+    import_scope(&heir_a, &owner, room_id, space);
+    assert!(space_state(&owner, room_id).is_effective(a));
+    let first_cuts = owner
+        .app
+        .scoped_rooms()
+        .cut_member_use(&owner.device, room_id, owner.account_id(), base + 500)
+        .expect("the old owner cuts the first sibling");
+    assert!(!first_cuts.is_empty());
+
+    import_scope(&heir_b, &owner, room_id, space);
+    let state = space_state(&owner, room_id);
+    assert!(state.is_effective(a) && state.is_effective(b));
+    assert_eq!(state.owner_account_id(), Some(heir_a.account_id()));
+    let losses = state.statement_free_losses_of(owner.account_id());
+    assert!(losses.contains(&a), "{losses:?}");
+    assert!(losses.contains(&b), "{losses:?}");
+    let second_cuts = owner
+        .app
+        .scoped_rooms()
+        .cut_member_use(&owner.device, room_id, owner.account_id(), base + 510)
+        .expect("the old owner cuts the second sibling");
+    assert!(!second_cuts.is_empty());
+
+    let state = space_state(&owner, room_id);
+    for channel in [general, quiet] {
+        for sibling in [a, b] {
+            assert!(
+                state
+                    .revocation_record(sibling, channel, owner.account_id())
+                    .is_some(),
+                "the old owner has no cutoff of {sibling:?} in {channel:?}"
+            );
+        }
+    }
+    for before in [general_before, quiet_before] {
+        assert_eq!(
+            index::stored_standing(owner.app.store(), before).expect("read the content index"),
+            Some(index::ContentStanding::Effective),
+            "the old owner's channel standing still awaits a record: {before:?}"
+        );
+    }
+}
+
+/// R1/OWN-5: storing a title record forgets what the room refused below it,
+/// so the records on its real chain admitted then are offered again cleanly.
+#[tokio::test(start_paused = true)]
+async fn storing_a_title_record_forgets_what_the_room_refused_below_it() {
+    let seed = fresh_seed();
+    let first = Device::import("title-forget-first", &seed).await;
+    let second = Device::import("title-forget-second", &seed).await;
+    let member = Device::create("title-forget-member").await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&first, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    register(&second, &member, room_id);
+    import_scope(&first, &second, room_id, space);
+    revoke(&first, &second);
+
+    let after = test_now_ms() + 10_000;
+    let mut chain = Vec::new();
+    for step in 1..=3 {
+        chain.push(
+            second
+                .app
+                .scoped_rooms()
+                .rename_space(
+                    &second.device,
+                    room_id,
+                    &format!("Removed {step}"),
+                    after + step,
+                )
+                .expect("the removed device writes its chain"),
+        );
+    }
+    let offer = second
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &second.device,
+            second.root().root(),
+            room_id,
+            member.account_id(),
+            after + 10,
+        )
+        .expect("the removed device offers");
+    let operations =
+        authoring::fetch_scope_operations(second.app.store(), space).expect("read the chain");
+    let all = operations.clone();
+    let refused: Vec<_> = operations
+        .iter()
+        .filter(|operation| chain.contains(&operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let peer = Device::create("title-forget-peer").await;
+    register(&peer, &first, room_id);
+    register(&peer, &member, room_id);
+    let own: Vec<_> = all
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.author_device_id == second.device_id())
+        .cloned()
+        .collect();
+    let base: Vec<_> = all
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_device_id != second.device_id())
+        .collect();
+    let report = import_operations_report(&second, &peer, room_id, base);
+    assert!(
+        report.rejected.is_empty() && report.pending.is_empty(),
+        "{report:?}"
+    );
+    let report = import_operations_report(&second, &peer, room_id, refused.clone());
+    assert_eq!(report.rejected.len(), 3, "{report:?}");
+    assert!(
+        report.rejected.iter().all(|rejection| matches!(
+            rejection.reason,
+            admission::ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
+        )),
+        "{report:?}"
+    );
+    // Store the title record with its own signer chain.
+    let report = import_operations_report(&second, &peer, room_id, own);
+    assert!(
+        report.rejected.is_empty() && report.admitted.contains(&offer),
+        "{report:?}"
+    );
+    assert!(space_state(&peer, room_id).is_effective(offer));
+    // The chain alone, without the offer, now passes on the forgotten
+    // refusals.
+    let report = import_operations_report(&second, &peer, room_id, refused);
+    assert!(
+        report.rejected.is_empty() && chain.iter().all(|id| report.admitted.contains(id)),
+        "{report:?}"
+    );
+}
+
+/// ADR 0063 sweep rule: the owner's device closes its own open offer when
+/// the heir is kicked, so the offer does not linger on an account that can no
+/// longer accept it.
+#[tokio::test(start_paused = true)]
+async fn the_sweep_closes_an_offer_to_a_kicked_heir() {
+    let seed = fresh_seed();
+    let owner = Device::import("sweep-close-owner", &seed).await;
+    let member = Device::create("sweep-close-member").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&owner, &[&member], base);
+    let offer_id = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            member.account_id(),
+            test_now_ms(),
+        )
+        .expect("the owner offers");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, member.account_id(), test_now_ms())
+        .expect("the owner kicks the heir");
+    assert_eq!(
+        space_state(&owner, room_id)
+            .ownership_offers()
+            .first()
+            .map(|offer| offer.operation_id),
+        Some(offer_id)
+    );
+    let target = SweepTarget {
+        channels: SweptChannels::Only(BTreeSet::new()),
+        losses: Some(BTreeSet::new()),
+        accounts: Some(BTreeSet::new()),
+        seal_others: false,
+    };
+    // No root session is open: the close cannot be signed, but the sweep
+    // still runs and leaves the offer for the owner's next action.
+    owner
+        .app
+        .scoped_rooms()
+        .sweep_channels(&owner.device, room_id, &target, test_now_ms())
+        .expect("a sweep without a root session still runs");
+    assert_eq!(
+        space_state(&owner, room_id)
+            .ownership_offers()
+            .first()
+            .map(|offer| offer.operation_id),
+        Some(offer_id)
+    );
+    owner.app.replace_app_password_open_root(Some(owner.root()));
+    owner
+        .app
+        .scoped_rooms()
+        .sweep_channels(&owner.device, room_id, &target, test_now_ms())
+        .expect("the sweep closes the offer");
+    assert!(space_state(&owner, room_id).ownership_offers().is_empty());
+}
+
 /// ADR 0062 N2: a removed device's ownership transfer signed after its removal, which an
 /// unaware sibling admitted before it learned of the removal, has no effect anywhere once that
 /// sibling learns and fixes: the fix names only records signed before the removal and rests on
@@ -3388,11 +3893,12 @@ async fn a_post_removal_transfer_an_unaware_sibling_held_has_no_effect_anywhere(
     import_scope(&first, &third, room_id, space);
 
     revoke(&first, &second);
+    // An owner-only record that no title record vouches for (ADR 0063 F7).
     let transfer = second
         .app
         .scoped_rooms()
-        .transfer_ownership(&second.device, room_id, member.account_id(), test_now_ms())
-        .expect("the removed device transfers the Space");
+        .appoint_admin(&second.device, room_id, member.account_id(), test_now_ms())
+        .expect("the removed device appoints an Admin");
     import_scope(&second, &third, room_id, space);
     assert!(space_state(&third, room_id).is_admitted(transfer));
     merge_governance(&third, &first);

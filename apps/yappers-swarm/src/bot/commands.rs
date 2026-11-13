@@ -330,9 +330,28 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "space_moderation" => Ok(to_json(
             &bot.state.scoped_space_moderation(a.str("spaceId")?).await?,
         )?),
-        "transfer_owner" => Ok(to_json(
+        // ADR 0063: the owner offers, the heir accepts, either closes.
+        "offer_owner" => Ok(to_json(
             &bot.state
-                .scoped_transfer_ownership(a.str("spaceId")?, a.str("accountId")?)
+                .scoped_offer_ownership(
+                    a.str("spaceId")?,
+                    a.str("accountId")?,
+                    a.opt_str("rootPassword"),
+                )
+                .await?,
+        )?),
+        "accept_owner" => Ok(to_json(
+            &bot.state
+                .scoped_accept_ownership(
+                    a.str("spaceId")?,
+                    a.str("offerId")?,
+                    a.opt_str("rootPassword"),
+                )
+                .await?,
+        )?),
+        "close_owner_offer" => Ok(to_json(
+            &bot.state
+                .scoped_close_ownership_offer(a.str("spaceId")?, a.str("offerId")?)
                 .await?,
         )?),
         "report_submit" => {

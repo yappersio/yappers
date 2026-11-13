@@ -1793,7 +1793,8 @@ fn moderated_channels(
 
 /// Whether a governance operation is a loss (design section 5.5), which the
 /// transaction first storing it snapshots: an ownership transfer is its
-/// author's loss of the Space's ownership (ADR 0055 plan slice S38).
+/// offering account's loss of the Space's ownership at its heir's acceptance
+/// (ADR 0063).
 fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
@@ -1803,7 +1804,7 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::RoleDeleted(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::OwnershipAccepted(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
             | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
             | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_))
@@ -4607,7 +4608,7 @@ impl<'a> IndexBatch<'a> {
                 }
                 Ok(
                     DecodedRoomScopedControlAction::RoleUpdated(_)
-                    | DecodedRoomScopedControlAction::OwnershipTransferred(_),
+                    | DecodedRoomScopedControlAction::OwnershipAccepted(_),
                 ) => None,
                 _ => continue,
             };

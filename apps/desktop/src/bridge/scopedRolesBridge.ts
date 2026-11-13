@@ -7,7 +7,8 @@ import { BridgeValidationError } from "./commandErrors";
 // in `src-tauri/src/state/scoped_roles.rs`: `scoped_space_roles`,
 // `scoped_define_role`, `scoped_update_role`, `scoped_delete_role`,
 // `scoped_assign_role`, `scoped_unassign_role`, `scoped_appoint_admin`,
-// `scoped_remove_admin` and `scoped_transfer_ownership`.
+// `scoped_remove_admin`, `scoped_offer_ownership`, `scoped_accept_ownership`
+// and `scoped_close_ownership_offer`.
 //
 // A permission mask crosses as the list of its names (`ScopedPermission`),
 // never as raw bits: every list this sends is canonical -- names from the
@@ -380,15 +381,64 @@ export async function scopedRemoveAdmin(
   );
 }
 
-/** Owner-only: hands the Space to another current member. */
+/**
+ * Owner-only (ADR 0063): offers the Space to another current member, signed
+ * by the account root that `rootPassword` unlocks (the platform user without
+ * one). Nothing moves until the heir accepts.
+ */
+export async function scopedOfferOwnership(
+  spaceId: string,
+  accountId: string,
+  rootPassword?: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(accountId, "accountId");
+  return invoke<unknown>("scoped_offer_ownership", {
+    spaceId,
+    accountId,
+    rootPassword: rootPassword ?? null,
+  }).then(parseScopedOperationResponse);
+}
+
+/**
+ * Interim for the UI lane: the one-step transfer is gone (ADR 0063); this
+ * makes the offer. Replace its call sites with `scopedOfferOwnership`, then
+ * delete it.
+ */
 export async function scopedTransferOwnership(
   spaceId: string,
   accountId: string,
 ): Promise<ScopedOperationResponse> {
+  return scopedOfferOwnership(spaceId, accountId);
+}
+
+/** The heir accepts the open offer `offerId` (ADR 0063), root-signed. */
+export async function scopedAcceptOwnership(
+  spaceId: string,
+  offerId: string,
+  rootPassword?: string,
+): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
-  assertScopedId(accountId, "accountId");
+  assertScopedId(offerId, "offerId");
   suppressInboxChange(`ownershipTransferred:${spaceId}`);
-  return invoke<unknown>("scoped_transfer_ownership", { spaceId, accountId }).then(
-    parseScopedOperationResponse,
-  );
+  return invoke<unknown>("scoped_accept_ownership", {
+    spaceId,
+    offerId,
+    rootPassword: rootPassword ?? null,
+  }).then(parseScopedOperationResponse);
+}
+
+/** Withdraws, declines or steps back from the offer `offerId` (ADR 0063), root-signed. */
+export async function scopedCloseOwnershipOffer(
+  spaceId: string,
+  offerId: string,
+  rootPassword?: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(offerId, "offerId");
+  return invoke<unknown>("scoped_close_ownership_offer", {
+    spaceId,
+    offerId,
+    rootPassword: rootPassword ?? null,
+  }).then(parseScopedOperationResponse);
 }

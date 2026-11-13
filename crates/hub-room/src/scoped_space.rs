@@ -592,14 +592,32 @@ pub enum ScopedRejectReason {
     /// ADR 0062 R3: a past fix that is not a sibling's fix of a removed device.
     #[error("a device's past is fixed only by another active device of its account")]
     InvalidDevicePastFix,
-    #[error("ownership transfer names its own author as the new owner")]
-    InvalidOwnershipTransferContext,
-    #[error("only the Space owner hands over its ownership, and only once")]
-    OwnershipTransferNotOwner,
-    #[error("the new owner's named membership was no current membership at the transfer")]
+    #[error("an ownership offer names its own author as the heir, or no incarnation of it")]
+    InvalidOwnershipOfferContext,
+    #[error("only the Space owner offers its ownership")]
+    OwnershipOfferNotOwner,
+    /// ADR 0063: a kick, ban or leave of the heir's named incarnation lies in
+    /// the acceptance's frontier.
+    #[error("the heir's named membership had ended when it accepted")]
     OwnershipTargetNotMember,
-    #[error("a concurrent transfer of the same ownership wins the conflict order")]
-    ConcurrentOwnershipTransfer,
+    /// ADR 0063: an acceptance that does not bind its offer, heir or room.
+    #[error("an ownership acceptance does not bind its offer")]
+    InvalidOwnershipAcceptanceContext,
+    /// ADR 0063: a close by neither the offering account nor the heir.
+    #[error("an ownership offer is closed only by its author or its heir")]
+    InvalidOwnershipClosureContext,
+    /// ADR 0063: the acceptance had seen a close of its offer, or its heir
+    /// stepped back from a dispute.
+    #[error("the ownership offer was closed")]
+    OwnershipOfferClosed,
+    /// ADR 0063: the acceptance had seen another standing acceptance of the
+    /// same ownership.
+    #[error("the Space's ownership was already handed over")]
+    OwnershipAlreadyHandedOver,
+    /// ADR 0063: several acceptances of one ownership stand and none had seen
+    /// another; the Space has no owner until all but one step back.
+    #[error("the Space's ownership is disputed")]
+    OwnershipDisputed,
     #[error("the invite's issuer lost the right to invite before or while it was accepted")]
     InviteIssuerLostRight,
     #[error("issuer lacks moderate_messages permission for the word filter")]
@@ -706,7 +724,7 @@ impl ScopedRejectReason {
                 | Self::PinPermissionDenied
                 | Self::ReactionPermissionDenied
                 | Self::AttachPermissionDenied
-                | Self::OwnershipTransferNotOwner
+                | Self::OwnershipOfferNotOwner
                 | Self::WordFilterPermissionDenied
                 | Self::MessageApprovalPermissionDenied
                 | Self::PurgePermissionDenied

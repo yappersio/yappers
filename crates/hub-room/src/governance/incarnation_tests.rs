@@ -469,7 +469,7 @@ fn an_ex_owners_transfer_does_not_revive_a_stale_join() {
     let old_invite = story.invite(0, MEMBER, vec![member]);
     let invite_third = story.invite(0, THIRD, vec![old_invite]);
     let third = story.accept(4, invite_third, vec![invite_third]);
-    let handover = story.transfer(0, THIRD, third, vec![third]);
+    let handover = story.hand_over(0, 4, THIRD, third, vec![third]);
     let kick = story.deny(
         4,
         RoomScopedDenialKind::GRANT_REVOKED,
@@ -478,7 +478,7 @@ fn an_ex_owners_transfer_does_not_revive_a_stale_join() {
         vec![handover],
     );
     let stale = story.accept(3, old_invite, vec![old_invite, kick]);
-    let late = story.transfer(1, MEMBER, stale, vec![handover]);
+    let late = story.hand_over(1, 2, MEMBER, stale, vec![handover]);
     let evaluator = assert_order_independent(&story, 9803);
     assert_eq!(verdict(&evaluator, handover), GovernanceVerdict::Effective);
     assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
@@ -494,37 +494,52 @@ fn an_ex_owners_transfer_does_not_revive_a_stale_join() {
 /// Adversarial review 2026-11-12, G7: MEMBER accepts two invites from two
 /// devices, neither acceptance having seen the other, and leaves from the
 /// first device naming its first incarnation, never having seen the second.
-/// The owner then hands MEMBER the Space under the second incarnation,
-/// without having seen the leave. The leave ends the second incarnation too
-/// (it is concurrent with it), so the transfer goes to no member and has no
-/// effect, in every order: the Space never passes to an owner that left.
+/// The owner then offers MEMBER the Space under the second incarnation,
+/// without having seen the leave. ADR 0063 F6 (decision 91 as amended): the
+/// heir's second device, which never saw the leave, accepts; the leave
+/// meets the new owner and has no effect, in every order. Accepted from the
+/// first device, whose chain holds the leave, the acceptance has no effect
+/// and the link is spent: nobody owns the Space.
 #[test]
-fn a_transfer_under_an_incarnation_a_concurrent_leave_ended_has_no_effect() {
+fn a_leave_the_acceptance_had_not_seen_meets_the_new_owner() {
     let cast = cast();
-    let mut story = Story::new(&cast, 9804, member_bits());
-    let genesis = story.genesis;
-    let invite_first = story.invite(0, MEMBER, vec![genesis]);
-    let invite_second = story.invite(1, MEMBER, vec![genesis]);
-    let first = story.accept(2, invite_first, vec![invite_first]);
-    let left = story.deny(
-        2,
-        RoomScopedDenialKind::MEMBER_LEFT,
-        MEMBER,
-        Some(first),
-        vec![first],
-    );
-    let second = story.accept(3, invite_second, vec![invite_second]);
-    let transfer = story.transfer(0, MEMBER, second, vec![second, invite_first]);
+    let story_with = |heir: usize| {
+        let mut story = Story::new(&cast, 9804, member_bits());
+        let genesis = story.genesis;
+        let invite_first = story.invite(0, MEMBER, vec![genesis]);
+        let invite_second = story.invite(1, MEMBER, vec![genesis]);
+        let first = story.accept(2, invite_first, vec![invite_first]);
+        let left = story.deny(
+            2,
+            RoomScopedDenialKind::MEMBER_LEFT,
+            MEMBER,
+            Some(first),
+            vec![first],
+        );
+        let second = story.accept(3, invite_second, vec![invite_second]);
+        let offer = story.offer(0, MEMBER, second, vec![second, invite_first]);
+        let accepted = story.accept_offer(heir, offer, vec![offer]);
+        (story, [first, second, left, accepted])
+    };
+    let (story, [first, second, left, accepted]) = story_with(3);
     let evaluator = assert_order_independent(&story, 9804);
-    for effective in [first, second, left] {
+    for effective in [first, second, accepted] {
         assert_eq!(verdict(&evaluator, effective), GovernanceVerdict::Effective);
     }
     assert_eq!(
-        verdict(&evaluator, transfer),
+        verdict(&evaluator, left),
+        no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+    );
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+
+    let (story, [_, _, left, removed]) = story_with(2);
+    let evaluator = assert_order_independent(&story, 9805);
+    assert_eq!(verdict(&evaluator, left), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, removed),
         no_effect(ScopedRejectReason::OwnershipTargetNotMember)
     );
-    assert_eq!(evaluator.owner(), Some(OWNER));
-    assert_eq!(evaluator.membership(MEMBER), None);
+    assert_eq!(evaluator.owner(), None);
 }
 
 /// Deep audit 2026-11-12, M3 (ADR 0055 decision 92 as amended): no signed

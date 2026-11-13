@@ -323,9 +323,12 @@ impl DesktopState {
             "remove_admin" => {
                 GroupActionDto::Many(self.scoped_remove_admin(group_id, account()?).await?)
             }
-            "transfer" => {
-                GroupActionDto::One(self.scoped_transfer_ownership(group_id, account()?).await?)
-            }
+            // ADR 0063: an offer the heir accepts; the platform user
+            // unlocks the root (groups pass no password).
+            "transfer" => GroupActionDto::One(
+                self.scoped_offer_ownership(group_id, account()?, None)
+                    .await?,
+            ),
             "delete" => GroupActionDto::One(self.scoped_delete_space(group_id).await?),
             _ => return Err(super::scoped_spaces::scoped_invalid_input()),
         };
