@@ -540,9 +540,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   // F2: a channel marked stale while off screen reads again once it is shown.
   useEffect(() => {
-    if (shownId === null || messagesEntry?.kind !== "messages" || messagesEntry.stale !== true) return;
+    if (!active || shownId === null || messagesEntry?.kind !== "messages" || messagesEntry.stale !== true) return;
     void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, shownId);
-  }, [messagesEntry, shownId, spaceId]);
+  }, [active, messagesEntry, shownId, spaceId]);
 
   // -- arrival: once the channel on screen has what it shows -------------------
   const messagesPhase = scopedListPhase(
