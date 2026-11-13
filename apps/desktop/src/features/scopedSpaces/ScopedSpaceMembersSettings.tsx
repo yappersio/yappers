@@ -41,7 +41,7 @@ import {
   mergeMemberSearch,
   type MemberView,
 } from "./memberSections";
-import { memberStatus, type MemberRowContext } from "./ScopedMemberRow";
+import { memberStatus, useMinuteNow, type MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { SectionHead } from "./ScopedMemberPanel";
 import { useScopedModeration } from "./ScopedModerationDialog";
@@ -168,7 +168,7 @@ export function ScopedSpaceMembersSection({
   const moderate = useScopedModeration(spaceId);
   const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
   const personPresenceOf = usePersonPresenceLookup(accountId);
-  const nowMs = useMemo(() => Date.now(), [presence]);
+  const nowMs = useMinuteNow();
   const standing = useMemo(
     () => ({ isOwner, isAdmin, permissions }),
     [isAdmin, isOwner, permissions],
@@ -212,7 +212,6 @@ export function ScopedSpaceMembersSection({
       rolesEntry,
       held: permissions,
       hidingSelf: presence !== null && !presence.sharing,
-      nowMs,
       onModerate: moderate,
       onTransfer: transfer.start,
       // Settings members act through the Space's management actions, not the person menu.
@@ -229,7 +228,6 @@ export function ScopedSpaceMembersSection({
       confirmRoleToggle,
       moderation,
       moderate,
-      nowMs,
       permissions,
       presence,
       rolesEntry,
@@ -264,7 +262,7 @@ export function ScopedSpaceMembersSection({
   const alone = !searching && loadedMembers.length <= 1;
 
   const statusOf = (view: MemberView) =>
-    memberStatus(view, context, personPresenceOf, localeTag, admin).status;
+    memberStatus(view, context, personPresenceOf, localeTag, admin, nowMs).status;
 
   return (
     <div data-scope="space-settings" data-part="section-body"

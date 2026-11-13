@@ -27,6 +27,8 @@ interface Watch {
   spaceId: string;
   views: number;
   presence: ScopedSpacePresence | null;
+  /** F5: the header's counts, kept only when they change, so it never reads the full list. */
+  header: SpaceHeaderCounts | null;
   /** Bumped per fetch, so only the newest answer lands. */
   generation: number;
 }
@@ -50,6 +52,13 @@ function refresh(watch: Watch): void {
       if (watches.get(watchKey(watch.accountId, watch.spaceId)) !== watch) return;
       if (watch.generation !== generation) return;
       watch.presence = presence;
+      const counts = headerCounts(withLocalPresence(presence, watch.accountId));
+      if (watch.header === null || watch.header.online !== counts.online ||
+        watch.header.peers.direct !== counts.peers.direct ||
+        watch.header.peers.relayed !== counts.peers.relayed ||
+        watch.header.peers.unknown !== counts.peers.unknown) {
+        watch.header = counts;
+      }
       notify();
     },
     () => undefined,
@@ -80,7 +89,7 @@ export function watchSpacePresence(accountId: string, spaceId: string): () => vo
   const key = watchKey(accountId, spaceId);
   let watch = watches.get(key);
   if (watch === undefined) {
-    watch = { accountId, spaceId, views: 0, presence: null, generation: 0 };
+    watch = { accountId, spaceId, views: 0, presence: null, header: null, generation: 0 };
     watches.set(key, watch);
     refresh(watch);
   }
@@ -159,6 +168,25 @@ export interface SpacePeerFacts {
   unknown: number;
 }
 
+/** F5: what a Space header needs from presence, without the full member list. */
+export interface SpaceHeaderCounts {
+  online: number;
+  peers: SpacePeerFacts;
+}
+
+/** The header's counts from one presence answer (pure). */
+export function headerCounts(presence: ScopedSpacePresence | null): SpaceHeaderCounts {
+  if (presence === null) return { online: 0, peers: { direct: 0, relayed: 0, unknown: 0 } };
+  const peers: SpacePeerFacts = { direct: 0, relayed: 0, unknown: 0 };
+  let online = 0;
+  for (const member of presence.members) {
+    if (!member.online) continue;
+    online += 1;
+    if (member.link !== null) peers[member.link.path] += 1;
+  }
+  return { online, peers };
+}
+
 /**
  * What a Space header may state about its Space: only what the app can
  * prove. No last-sync time is among them: no DTO reports one.
@@ -181,16 +209,11 @@ export interface SpaceHeaderFacts {
 export function spaceHeaderFacts(
   syncing: ScopedSyncingState | null,
   members: number | null,
-  presence: ScopedSpacePresence | null,
+  presence: ScopedSpacePresence | SpaceHeaderCounts | null,
 ): SpaceHeaderFacts {
   if (presence === null) return { syncing, members, online: null, peers: null };
-  const peers: SpacePeerFacts = { direct: 0, relayed: 0, unknown: 0 };
-  let online = 0;
-  for (const member of presence.members) {
-    if (!member.online) continue;
-    online += 1;
-    if (member.link !== null) peers[member.link.path] += 1;
-  }
+  if (!("members" in presence)) return { syncing, members, ...presence };
+  const { online, peers } = headerCounts(presence);
   return { syncing, members, online, peers };
 }
 
@@ -203,6 +226,16 @@ export function useSpaceHeaderFacts(accountId: string, spaceId: string): SpaceHe
   const paging = useScopedMemberPaging(spaceId);
   const members = roster?.kind === "members" && roster.status !== "loading"
     ? paging?.total ?? roster.members.length : null;
-  const presence = useSpacePresence(accountId, spaceId);
-  return useMemo(() => spaceHeaderFacts(syncing, members, presence), [syncing, members, presence]);
+  const counts = useSpaceHeaderCounts(accountId, spaceId);
+  return useMemo(() => spaceHeaderFacts(syncing, members, counts), [syncing, members, counts]);
+}
+
+/** F5: the header's counts only; it re-renders when the numbers change, not on every presence event. */
+export function useSpaceHeaderCounts(accountId: string, spaceId: string): SpaceHeaderCounts | null {
+  useEffect(() => watchSpacePresence(accountId, spaceId), [accountId, spaceId]);
+  return useSyncExternalStore(
+    subscribe,
+    () => watches.get(watchKey(accountId, spaceId))?.header ?? null,
+    () => null,
+  );
 }

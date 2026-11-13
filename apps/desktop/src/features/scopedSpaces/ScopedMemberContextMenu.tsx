@@ -134,7 +134,6 @@ export function useScopedMemberMenuItems(
       rolesEntry,
       held: permissions,
       hidingSelf: false,
-      nowMs: 0,
       register: () => undefined,
       onModerate: moderate,
       onTransfer: transfer.start,

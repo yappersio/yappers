@@ -37,7 +37,6 @@ export interface MemberRowContext {
   held: readonly ScopedPermission[];
   /** Whether the reader hides its own status from others (the presence opt-out). */
   hidingSelf: boolean;
-  nowMs: number;
   /** A row's element for the list's FLIP moves, by item key (`null` when it unmounts). */
   register(key: string, element: HTMLElement | null): void;
   onModerate(target: ScopedModerationTarget, name: string): void;
