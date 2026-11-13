@@ -13,6 +13,7 @@ use hub_core::{
     limits::{STREAM_CONNECTION_RECEIVE_WINDOW_BYTES, STREAM_MAX_UNI_STREAMS},
     voice_link::{VOICE_LINK_ALPN, VoiceLinkCloseReason},
 };
+use iroh::Watcher;
 use iroh::endpoint::{Connection, PathList, SendDatagramError, VarInt};
 use n0_future::StreamExt;
 use tokio::{
@@ -101,6 +102,13 @@ pub trait VoiceLinkDialer: Send + Sync {
         &self,
         remote: IrohEndpointAddr,
     ) -> ScopedLinkFuture<'_, Result<Arc<dyn VoiceLinkTransport>, ScopedLinkError>>;
+
+    /// V1/F4: whether this device's own endpoint currently has a network
+    /// path -- a connected home relay or a direct address. Test transports
+    /// have one.
+    fn network_up(&self) -> bool {
+        true
+    }
 }
 
 /// Dials voice links over a real Iroh endpoint.
@@ -126,6 +134,22 @@ impl VoiceLinkDialer for IrohVoiceLinkDialer {
                 crate::peer_protocol::connect_alpn(&self.endpoint, remote, VOICE_LINK_ALPN).await?;
             Ok(Arc::new(IrohVoiceLink::new(connection)) as Arc<dyn VoiceLinkTransport>)
         })
+    }
+
+    /// F4: a connected home relay, or a direct address this endpoint still
+    /// holds, is this device's own network being up.
+    fn network_up(&self) -> bool {
+        self.endpoint
+            .home_relay_status()
+            .get()
+            .iter()
+            .any(|status| status.is_connected())
+            || self
+                .endpoint
+                .addr()
+                .addrs
+                .iter()
+                .any(|address| matches!(address, iroh::TransportAddr::Ip(_)))
     }
 }
 

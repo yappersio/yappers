@@ -33,16 +33,17 @@
 //!
 //! ## Connection lost
 //!
-//! V1: a call that cannot be heard does not stay open. While other
+//! V1/F4: a call that cannot be heard does not stay open. While other
 //! participants are expected -- live in the voice book with standing -- and
-//! no link to any of them is up, or, once that happened, the book lost them
-//! all with no session left in the Space (the network is down), the call
-//! shows [`ScopedVoiceCallNotice::LinksDown`]. A link coming up within
-//! [`LINKLESS_DEADLINE`] resumes it as before; past it the device leaves the
-//! call through [`ScopedRoomUseCases::leave_voice`], which stops the media and
-//! with it the microphone, and the call shows
-//! [`ScopedVoiceCallNotice::ConnectionLost`]. A device alone in its channel
-//! is not linkless: its call never ends this way.
+//! no link to any of them is up, or, once that happened, this device's own
+//! endpoint has no network path (a connected home relay or a direct
+//! address), the call shows [`ScopedVoiceCallNotice::LinksDown`]. A link
+//! coming up within [`LINKLESS_DEADLINE`] resumes it as before; past it the
+//! device leaves the call through [`ScopedRoomUseCases::leave_voice`], which
+//! stops the media and with it the microphone, and the call shows
+//! [`ScopedVoiceCallNotice::ConnectionLost`]. When the expected peers' voice
+//! states expire ([`VOICE_STATE_EXPIRY_MS`]) nobody is expected, so the call
+//! is solo and never ends this way; nor does a device alone in its channel.
 //!
 //! ## Inbound
 //!
@@ -2325,10 +2326,10 @@ impl LinkManager {
         self.call.reconnecting = false;
     }
 
-    /// V1: whether no link is up while others are expected (see the module
-    /// doc's "Connection lost"), noting since when, and showing it in the
-    /// call's status when that changed; the deadline past which the call is
-    /// left, if so.
+    /// V1/F4: whether no link is up while others are expected (see the
+    /// module doc's "Connection lost"), noting since when, and showing it in
+    /// the call's status when that changed; the deadline past which the call
+    /// is left, if so.
     fn note_linkless(&mut self) -> Option<Instant> {
         let app = self.app.upgrade()?;
         let linked = self
@@ -2336,14 +2337,13 @@ impl LinkManager {
             .values()
             .any(|peer| matches!(peer.state, PeerState::Linked(_)));
         let expected = !self.channel.is_empty();
-        // Once linkless, a book that lost every other participant with no
-        // session left in the Space is the network being down, not their
-        // leaving.
-        let cut_off = self.linkless_since.is_some()
-            && !app
-                .scoped_room_runtime
-                .voice_presence()
-                .has_session(self.local.room_id);
+        let network_up = app
+            .scoped_voice_links
+            .dialer()
+            .is_none_or(|dialer| dialer.network_up());
+        // Once linkless, this device's own endpoint losing its path keeps the
+        // call linkless even when the peers' voice states have expired.
+        let cut_off = self.linkless_since.is_some() && !network_up;
         let linkless = !linked && (expected || cut_off);
         let was = self.linkless_since.is_some();
         if linkless != was {

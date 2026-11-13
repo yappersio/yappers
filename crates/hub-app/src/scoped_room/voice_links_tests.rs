@@ -2049,6 +2049,29 @@ async fn a_short_outage_resumes_the_call() {
     }
 }
 
+/// V1/F4: the only other participant vanishes and its voice state expires
+/// while this device's network is fine: nobody is expected, so the call is
+/// solo and never ends.
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_only_other_participant_vanishes_never_ends() {
+    let (a, b, _, _, a_media, _b_media, sessions) = linked_pair("v1-vanish", (46, 47)).await;
+    b.app.scoped_rooms().leave_voice().expect("B leaves");
+    tokio::time::sleep(Duration::from_millis(
+        voice_presence::VOICE_STATE_EXPIRY_MS + 1,
+    ))
+    .await;
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert!(!a_media.is_stopped(), "the solo call ended");
+    assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    assert_ne!(
+        call_notice(&a),
+        Some(voice_links::ScopedVoiceCallNotice::ConnectionLost)
+    );
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
 /// V1: a device alone in its channel has no link to lose; its call never
 /// ends.
 #[tokio::test(start_paused = true)]
