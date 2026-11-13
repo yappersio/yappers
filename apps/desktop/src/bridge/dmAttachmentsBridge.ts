@@ -66,7 +66,7 @@ import {
 export type { DmAttachmentSnapshot, DmAttachmentState } from "./backend";
 
 /** The longest caption a DM with files carries, in UTF-8 bytes (`DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES`). */
-export const DM_ATTACHMENTS_TEXT_BYTES = 8 * 1024;
+export const DM_ATTACHMENTS_TEXT_BYTES = 16 * 1024;
 
 /**
  * Whether `text` fits a DM's caption as `dm_send_attachments` checks it: at most

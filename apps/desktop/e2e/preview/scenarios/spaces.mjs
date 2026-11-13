@@ -114,6 +114,16 @@ export const SPACES_SCENARIOS = [
     ],
   },
   {
+    id: "composer-long-draft",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="space-composer"] textarea' },
+      { kind: "fill", selector: '[data-scope="space-composer"] textarea', value: "\u{1f600}".repeat(4_000) },
+      { kind: "wait", ms: 500 },
+    ],
+  },
+  {
     id: "spaces-text-shared",
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,

@@ -415,10 +415,12 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         break;
       }
       case "fill": {
-        const target = document.querySelector<HTMLInputElement>(step.selector);
+        const target = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(step.selector);
         if (target !== null) {
           // React reads the native setter's value; a plain assignment would be skipped as unchanged.
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(target, step.value);
+          const prototype = target instanceof HTMLTextAreaElement
+            ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(target, step.value);
           target.dispatchEvent(new Event("input", { bubbles: true }));
         }
         break;

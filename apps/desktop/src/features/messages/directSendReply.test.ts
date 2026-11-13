@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { sendDirectMessage, sendPacket, type PacketDeliveryResponse } from "../../bridge/backend";
+import { sendDirectMessage, type PacketDeliveryResponse } from "../../bridge/backend";
 import { dmSendAttachments } from "../../bridge/dmAttachmentsBridge";
 import { createSendQueue } from "../../state/sendQueue";
 import type { ComposerReply } from "../composer/replyModel";
@@ -17,7 +17,6 @@ import {
 vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
-  sendPacket: vi.fn(),
   sendDirectMessage: vi.fn(),
 }));
 vi.mock("../../bridge/dmAttachmentsBridge", () => ({ dmSendAttachments: vi.fn() }));
@@ -63,7 +62,6 @@ async function settle() {
 }
 
 beforeEach(() => {
-  vi.mocked(sendPacket).mockReset();
   vi.mocked(sendDirectMessage).mockReset();
   vi.mocked(dmSendAttachments).mockReset();
 });
@@ -73,14 +71,12 @@ describe("a direct message that answers another (test round 1, T20)", () => {
     vi.mocked(sendDirectMessage).mockResolvedValue(delivered("d1"));
     await sendDirect({ ...TARGET, replyTo: REPLY }, "yes, I did");
     expect(sendDirectMessage).toHaveBeenCalledWith(PEER, "yes, I did", REPLY.targetId, null);
-    expect(sendPacket).not.toHaveBeenCalled();
   });
 
-  it("goes out as a text packet without one, as it always did", async () => {
-    vi.mocked(sendPacket).mockResolvedValue(delivered("d2"));
+  it("goes out through sendDirectMessage without one, as a text DM now does", async () => {
+    vi.mocked(sendDirectMessage).mockResolvedValue(delivered("d2"));
     await sendDirect(TARGET, "hello");
-    expect(sendPacket).toHaveBeenCalledTimes(1);
-    expect(sendDirectMessage).not.toHaveBeenCalled();
+    expect(sendDirectMessage).toHaveBeenCalledWith(PEER, "hello", null, null);
   });
 
   it("refuses a draft that does not encode, an answer too, before anything is sent", async () => {
