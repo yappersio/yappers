@@ -2901,13 +2901,34 @@ impl RepairSession {
     /// chain's tip waits for the live path's reordering first, by this
     /// session's round trip ([`reorder_grace`]). The peer's push showed each
     /// gap, so it lifts the hold of a range given up that the peer did not
-    /// fail ([`RepairState::held_back`]).
+    /// fail ([`RepairState::held_back`]). L6: a gap stored meanwhile -- after
+    /// its chain's tip was read, its admission's landing reported before the
+    /// range opened -- is found stored once the range is open, which closes
+    /// it, rather than waiting for a landing that already happened.
     pub(super) fn want_lanes(
         &self,
         store: &Store,
         gaps: &[&ScopedLaneGap],
         advertised: impl Fn(&ScopedLaneGap) -> bool,
         arriving: impl Fn(&RoomOperationId) -> bool,
+    ) -> Result<(), ScopedSyncError> {
+        self.want_lanes_checked(store, gaps, advertised, arriving, |chain, operation_id| {
+            Ok(store
+                .room_scoped_durable_operation(chain.lane_scope, operation_id)
+                .map_err(ScopedRoomError::from)?
+                .is_some())
+        })
+    }
+
+    /// [`Self::want_lanes`], with `stored` telling whether a gap's operation
+    /// is stored now.
+    fn want_lanes_checked(
+        &self,
+        store: &Store,
+        gaps: &[&ScopedLaneGap],
+        advertised: impl Fn(&ScopedLaneGap) -> bool,
+        arriving: impl Fn(&RoomOperationId) -> bool,
+        stored: impl Fn(&LaneChain, RoomOperationId) -> Result<bool, ScopedRoomError>,
     ) -> Result<(), ScopedSyncError> {
         if gaps.is_empty() {
             return Ok(());
@@ -2967,6 +2988,11 @@ impl RepairSession {
                 tips.insert(key, chain.stored_tip(store)?);
             }
         }
+        let opened: Vec<(LaneChain, (u64, RoomOperationId))> = wants
+            .iter()
+            .filter(|(chain, ..)| fresh.contains(&chain.key()))
+            .map(|(chain, _, position, ..)| (*chain, *position))
+            .collect();
         self.room.change(|state, now| {
             let srtt = state.sessions.get(&session[0]).and_then(|peer| peer.srtt);
             for (chain, topic, position, advertised, arriving) in wants {
@@ -3001,6 +3027,16 @@ impl RepairSession {
             }
             state.dispatch(now);
         });
+        let mut filled = Vec::new();
+        for (chain, position) in opened {
+            if stored(&chain, position.1)? {
+                filled.push((Some(chain.key()), position.0, position.1));
+            }
+        }
+        if !filled.is_empty() {
+            self.room
+                .change(|state, now| state.admitted(now, &filled, None));
+        }
         Ok(())
     }
 
@@ -3555,6 +3591,42 @@ mod not_held_tests {
         assert!(junk.iter().all(|key| !state.repairs.contains_key(key)));
         assert!(junk.iter().all(|key| state.abandoned.contains_key(key)));
         assert_eq!(state.sessions.get(&honest).expect("live").backoff, 0);
+    }
+
+    /// L6: the gap a pending operation waits for is stored after its chain's
+    /// tip was read, and its landing reported before the range opened. The
+    /// range finds the gap stored once open and closes, instead of asking for
+    /// what is held until it is given up.
+    #[tokio::test]
+    async fn a_range_for_a_gap_filled_meanwhile_closes() {
+        let dir = tempfile::tempdir().expect("a store directory");
+        let store = Store::open(Some(dir.path())).expect("open a store");
+        let (queue, _frames) = WriterQueue::new_for_test();
+        let repairs = Repairs::default();
+        let room_id = RoomId::from_bytes([1; 32]);
+        let session = repairs.join(room_id, AccountId::from_bytes([2; 32]), &queue, None);
+        let gap = ScopedLaneGap {
+            scope: super::super::authoring::writer_scope(
+                room_id,
+                hub_core::ids::RoomChannelId::from_bytes([3; 32]),
+                AccountId::from_bytes([4; 32]),
+                RoomOperationId::from_bytes([5; 32]),
+            ),
+            device_id: DeviceId::from_bytes([6; 32]),
+            device_generation: 1,
+            seq: 3,
+            operation_id: RoomOperationId::from_bytes([7; 32]),
+        };
+        // Its chain's tip reads as nothing stored; the gap is stored by the
+        // time the range opened.
+        session
+            .want_lanes_checked(&store, &[&gap], |_| true, |_| false, |_, _| Ok(true))
+            .expect("want the gap");
+        assert_eq!(repairs.stats(room_id).opened, 1, "the range opened");
+        assert!(
+            repairs.room(room_id).lock().repairs.is_empty(),
+            "and closed at once"
+        );
     }
 
     /// M1: a floor answer counts only from the session the range's flight is
