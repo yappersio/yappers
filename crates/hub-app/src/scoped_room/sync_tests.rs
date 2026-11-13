@@ -1490,6 +1490,53 @@ async fn ordinary_message_does_not_grow_visible_scopes() {
     );
 }
 
+/// B9: an anti-entropy round digests the same topics the peer's visible
+/// scopes span -- a member with access, one without, a stranger, before and
+/// after a channel and the Space are deleted -- without listing a lane.
+#[tokio::test]
+async fn digest_topics_equal_the_visible_scopes_topics_and_read_no_lane() {
+    use crate::scoped_room::index;
+    let owner = TestAccount::create("b9-owner").await;
+    let member = TestAccount::create("b9-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let private = rooms
+        .create_channel_with_access(owner.device(), room_id, "private", &[], 1_100)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, private, 1_110)
+        .expect("open a lane there");
+    let stranger = AccountId::from_bytes([0xee; 32]);
+    let peers = [owner.account_id(), member.account_id(), stranger];
+    let check = |label: &str| {
+        for peer in peers {
+            let reads = index::CHANNEL_LANES_READS.with(std::cell::Cell::get);
+            let topics = sync::digest_topics(&owner.app, room_id, peer).expect("digest topics");
+            assert_eq!(
+                index::CHANNEL_LANES_READS.with(std::cell::Cell::get),
+                reads,
+                "{label}: no lane read"
+            );
+            let mut expected = std::collections::BTreeSet::new();
+            for scope in sync::visible_scopes_for_peer(&owner.app, room_id, peer).unwrap() {
+                expected.extend(
+                    hub_core::room_scoped_session::derive_room_scoped_gossip_topic(&scope).unwrap(),
+                );
+            }
+            assert_eq!(topics, expected, "{label}: {peer:?}");
+        }
+    };
+    check("live");
+    rooms
+        .archive_channel(owner.device(), room_id, channel_id, 1_200)
+        .expect("delete a channel");
+    check("channel deleted");
+    rooms
+        .archive_space(owner.device(), room_id, 1_300)
+        .expect("delete the Space");
+    check("Space deleted");
+}
+
 /// A message whose text sits exactly at `CHANNEL_MESSAGE_TEXT_BYTES` -- the
 /// largest text `send_text` will ever accept now that a message's plaintext
 /// is a framed `ChannelMessagePayload` rather than bare UTF-8 (ADR 0055 plan

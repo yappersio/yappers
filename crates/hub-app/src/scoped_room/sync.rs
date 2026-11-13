@@ -4300,6 +4300,21 @@ fn scope_topics(scopes: &[RoomScopeIdBody]) -> Result<BTreeSet<RoomScopeId>, Sco
     Ok(topics)
 }
 
+/// B9: the topics of the scopes `peer_account_id` may see
+/// ([`visible_scopes_for_peer`]), read off the Space's state alone: a writer
+/// lane's topic is its channel's, and every channel whose lanes the peer may
+/// see has its authority scope among the governance scopes, so the lanes add
+/// no topic and are not listed -- an anti-entropy round costs no lane read,
+/// whatever the Space's size.
+pub(super) fn digest_topics(
+    app: &HubApp,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) -> Result<BTreeSet<RoomScopeId>, ScopedSyncError> {
+    let state = governance::state(app, room_id)?;
+    scope_topics(&visible_governance_scopes(&state, room_id, peer_account_id))
+}
+
 /// ADR 0055 plan slice S46g: the digest of `topic` held by a device that
 /// holds nothing of it ([`derive_room_scoped_heads_digest`] over no heads).
 fn empty_topic_digest(topic: RoomScopeId) -> RoomScopedHeadsDigest {
@@ -4308,7 +4323,8 @@ fn empty_topic_digest(topic: RoomScopeId) -> RoomScopedHeadsDigest {
 
 /// ADR 0055 plan slice M11e: one anti-entropy round (module doc step 5) --
 /// one `HeadsDigest`, `request` unset, per topic of the scopes the peer may
-/// see, each digest from the room's cache ([`gossip::SessionGossip::heads_digest`]).
+/// see ([`digest_topics`]), each digest from the room's cache
+/// ([`gossip::SessionGossip::heads_digest`]).
 /// On the control class: a digest the class drops only waits for the next
 /// round. Each digest sent is noted in `peer`, so the heads answering it are
 /// never taken for a nudge (plan slice P1).
@@ -4320,8 +4336,7 @@ fn send_all_digests(
     gossip: &gossip::SessionGossip,
     peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
-    let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
-    for topic in scope_topics(&visible)? {
+    for topic in digest_topics(app, room_id, peer_account_id)? {
         let digest = gossip.heads_digest(app.store(), room_id, topic)?;
         if queue.enqueue_control(heads_digest_frame(topic, digest, false))? {
             peer.digest_sent(topic);
