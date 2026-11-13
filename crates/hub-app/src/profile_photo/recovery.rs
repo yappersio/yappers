@@ -134,6 +134,7 @@ fn relevant(event: &crate::StateInvalidation, account: AccountId) -> bool {
                 scope,
                 crate::StateInvalidationScope::AccountProjection
                     | crate::StateInvalidationScope::NetworkRoutes
+                    | crate::StateInvalidationScope::ContactProfiles
             )
         })
 }
@@ -417,4 +418,24 @@ pub(super) async fn recover_photos(
         .chain(state.next_retention)
         .chain(unresolved.then(|| Instant::now() + RECOVERY_TICK))
         .min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contact_profiles_event_is_relevant() {
+        let account = AccountId::from_bytes([1; 32]);
+        let event = crate::StateInvalidation {
+            sequence: 1,
+            account_id: account,
+            scopes: crate::state_invalidation::BoundedInvalidationScopes::try_from_scopes([
+                crate::StateInvalidationScope::ContactProfiles,
+            ])
+            .unwrap(),
+        };
+        assert!(relevant(&event, account));
+        assert!(!relevant(&event, AccountId::from_bytes([2; 32])));
+    }
 }

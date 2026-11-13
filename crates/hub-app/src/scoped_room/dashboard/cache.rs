@@ -144,6 +144,7 @@ impl DashboardCache {
         });
         if scopes.contains(&Scope::SpacesDashboard)
             || scopes.contains(&Scope::AccountProjection)
+            || scopes.contains(&Scope::ContactProfiles)
             || (!named && scopes.contains(&Scope::SpaceList))
         {
             self.entries.clear();
@@ -191,5 +192,19 @@ impl DashboardCache {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contact_profiles_event_clears_the_dashboard_cache() {
+        let mut cache = DashboardCache::default();
+        cache.bytes = 7;
+        cache.invalidate(&[Scope::ContactProfiles]);
+        assert_eq!(cache.bytes, 0);
+        assert!(cache.entries.is_empty());
     }
 }
