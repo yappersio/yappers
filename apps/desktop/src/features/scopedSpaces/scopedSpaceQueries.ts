@@ -260,19 +260,14 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
     errorCode: null,
   });
   try {
-    const loaded: ScopedSpaceMember[] = [];
-    let after: string | null = null;
-    let total = 0;
-    do {
-      const page = await scopedSpaceMembersPage(spaceId, after, MEMBER_PAGE);
-      if (!isLatestGeneration(store, key, generation)) return;
-      loaded.push(...page.members);
-      after = page.next;
-      total = page.total;
-    } while (after !== null && loaded.length < members.length);
+    // F4: a refresh reads the first page; the tail the reader had loaded goes back to
+    // "load on scroll", so a busy Space never re-reads every page on each membership change.
+    const page = await scopedSpaceMembersPage(spaceId, null, MEMBER_PAGE);
+    if (!isLatestGeneration(store, key, generation)) return;
+    const loaded = page.members;
     // Every avatar of these people learns whether, and at which revision, a photo is held.
     publishPhotoMarks(marksOfMembers(spaceId, loaded));
-    setScopedMemberPaging(spaceId, { next: after, total });
+    setScopedMemberPaging(spaceId, { next: page.next, total: page.total });
     store.getState().replace(key, {
       kind: "members",
       spaceId,
