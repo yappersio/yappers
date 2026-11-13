@@ -2584,8 +2584,8 @@ struct GivenUp {
 
 /// SR-A1: a member storing the first three of twenty messages of the
 /// owner's lane wants the range up to the tenth of its one session, whose
-/// peer (`0x63`) never answers. F1: that one advertiser fails it once, so
-/// the range is given up at its first timeout rather than retried.
+/// peer (`0x63`) never answers: the range is asked of it again, its timeout
+/// doubling, until it is given up after `REPAIR_MAX_ATTEMPTS` failures.
 async fn a_range_given_up_by_its_lone_candidate(name: &str) -> GivenUp {
     const MESSAGES: u64 = 20;
     let owner = TestAccount::create(&format!("{name}-owner")).await;
@@ -2628,13 +2628,17 @@ async fn a_range_given_up_by_its_lone_candidate(name: &str) -> GivenUp {
     let lone = repairs.join(room_id, AccountId::from_bytes([0x63; 32]), &queue, None);
     lone.want_lanes(member.app.store(), &[&gap], |_| true, |_| false)
         .expect("want the range");
-    // One failed attempt -- 2 seconds -- and F1 gives the range up.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Timeouts of 2, 4, 8 and then 16 seconds: 78 seconds for seven.
+    tokio::time::sleep(Duration::from_secs(100)).await;
     let asked = wants_written(&mut frames);
-    assert_eq!(asked.len(), 1, "asked once, then given up");
+    assert_eq!(
+        asked.len(),
+        7,
+        "asked once, and again after each of six failures"
+    );
     assert!(asked.iter().all(|ids| *ids == named), "{asked:?}");
     let stats = repairs.stats(room_id);
-    assert_eq!((stats.timeouts, stats.given_up), (1, 1));
+    assert_eq!((stats.timeouts, stats.given_up), (7, 1));
     GivenUp {
         owner,
         member,
@@ -2660,8 +2664,7 @@ async fn a_lone_failing_candidate_is_given_up_and_held_back() {
     let repairs = given_up.member.app.scoped_room_runtime.repairs();
     let opened = repairs.stats(given_up.room_id).opened;
     let store = given_up.member.app.store();
-    // Given up about a second into the helper's three: its 30-second hold
-    // still runs.
+    // Given up 78 seconds into the helper's 100: 22 seconds of its 30 held.
     given_up
         .lone
         .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
@@ -2672,7 +2675,7 @@ async fn a_lone_failing_candidate_is_given_up_and_held_back() {
         "a range given up lately is not asked for again within its hold"
     );
     assert_eq!(repairs.stats(given_up.room_id).opened, opened);
-    tokio::time::sleep(Duration::from_secs(24)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     given_up
         .lone
         .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
@@ -2762,13 +2765,10 @@ async fn a_forged_position_is_asked_for_again_only_as_its_hold_doubles() {
             _ => rounds.push(vec![at]),
         }
     }
-    assert!(
-        rounds.len() >= 2,
-        "the range should open again after more than one hold: {rounds:?}"
-    );
-    assert!(
-        rounds.iter().all(|round| round.len() == 1),
-        "F1 asks each reopened range once before giving it up: {rounds:?}"
+    assert_eq!(
+        rounds.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![7, 7, 7],
+        "one round of requests past each of three holds: {rounds:?}"
     );
     // The helper's round was the first; the first seen here is the second,
     // given up once more before each later one.
@@ -3280,7 +3280,13 @@ async fn a_sessions_backoff_doubles_and_resets() {
     let account = AccountId::from_bytes([0x61; 32]);
     let (queue, mut frames) = sync::WriterQueue::new_for_test();
     let lone = repairs.join(fixture.room_id, account, &queue, None);
-    lone.want_operations([(Some(fixture.lane), fixture.chain[9].unsigned.operation_id)]);
+    lone.want_lanes(
+        fixture.member.app.store(),
+        &[&fixture.gap(9)],
+        |_| true,
+        |_| false,
+    )
+    .expect("want the range");
     assert_eq!(lone.timeout(), Duration::from_secs(2));
     tokio::time::sleep(Duration::from_millis(2_100)).await;
     assert_eq!(lone.timeout(), Duration::from_secs(4));

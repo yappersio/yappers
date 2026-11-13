@@ -342,26 +342,6 @@ fn advertiser_accounts(
         .collect()
 }
 
-/// Whether every live session of `account` has failed `repair`: the account
-/// has been asked and cannot be asked again until it shows the gap anew.
-fn advertiser_failed_out(
-    sessions: &BTreeMap<SessionKey, RepairPeer>,
-    repair: &Repair,
-    account: AccountId,
-) -> bool {
-    let mut any = false;
-    for (key, session) in sessions {
-        if session.peer != account {
-            continue;
-        }
-        any = true;
-        if !repair.failed.contains(key) {
-            return false;
-        }
-    }
-    any
-}
-
 /// L7: a random index below `count` (at least one), or `0` when the
 /// operating system gives no entropy: which of equally fit sessions a repair
 /// goes to is then the first, as before.
@@ -1922,19 +1902,11 @@ impl RepairState {
             repair.fail(flight.session);
             backed_off.insert(flight.session);
             let give_up = repair.attempts > REPAIR_MAX_ATTEMPTS;
-            // F1: every advertiser has failed the range; give it up rather
-            // than ask a session that never showed it.
-            let failed_out = matches!(repair.target, RepairTarget::Lane { .. })
-                && !repair.advertisers.is_empty()
-                && repair
-                    .advertisers
-                    .iter()
-                    .all(|account| advertiser_failed_out(&self.sessions, repair, *account));
             #[cfg(test)]
             {
                 self.stats.timeouts += 1;
             }
-            if give_up || failed_out {
+            if give_up {
                 self.abandon(key, now);
             }
         }
@@ -2057,13 +2029,7 @@ impl RepairState {
             .retain(|candidate| candidate.session != session);
         repair.fail(session);
         let give_up = repair.attempts > REPAIR_MAX_ATTEMPTS;
-        let failed_out = matches!(repair.target, RepairTarget::Lane { .. })
-            && !repair.advertisers.is_empty()
-            && repair
-                .advertisers
-                .iter()
-                .all(|account| advertiser_failed_out(&self.sessions, repair, *account));
-        if give_up || failed_out {
+        if give_up {
             self.abandon(key, now);
         }
     }
@@ -2294,13 +2260,12 @@ impl RepairState {
                 .collect();
             return ties.get(random_below(ties.len())).copied();
         }
-        if advertised {
-            return None;
-        }
         repair.failed.iter().copied().find(|key| {
-            self.sessions
-                .get(key)
-                .is_some_and(|session| reads(key, session) && session.fits(operations))
+            allowed(key)
+                && self
+                    .sessions
+                    .get(key)
+                    .is_some_and(|session| reads(key, session) && session.fits(operations))
         })
     }
 
@@ -3695,9 +3660,8 @@ mod not_held_tests {
     /// P-RANGED-HISTORY D3: a peer that answers it holds a chain only from a
     /// floor above what a range wants ends that range's flight there, is no
     /// candidate of it any more and counts failed, and the next request goes
-    /// to another advertiser at once. F1: once every advertiser failed it,
-    /// the range is given up. A range wanting nothing below the floor is left
-    /// alone.
+    /// to another peer at once; past its attempts the range is given up. A
+    /// range wanting nothing below the floor is left alone.
     #[tokio::test]
     async fn a_range_below_a_peer_s_floor_goes_to_another_peer() {
         let (first_queue, _first_frames) = WriterQueue::new_for_test();
@@ -3745,11 +3709,17 @@ mod not_held_tests {
         assert!(repair.failed.contains(&first));
         assert_eq!(repair.attempts, 1);
 
-        // Every advertiser has now failed it: no session that did not show
-        // the range is asked, and the range is given up.
-        state.not_held(now, second, chain.key(), 15);
-        state.dispatch(now);
-        assert!(!state.repairs.contains_key(&key));
+        for _ in 0..REPAIR_MAX_ATTEMPTS {
+            let Some(asked) = flying(&state, key) else {
+                break;
+            };
+            state.not_held(now, asked, chain.key(), 15);
+            state.dispatch(now);
+        }
+        assert!(
+            !state.repairs.contains_key(&key),
+            "given up past its attempts"
+        );
         assert!(state.abandoned.contains_key(&key));
     }
 
@@ -4071,7 +4041,7 @@ mod not_held_tests {
     /// F1: account X opens far-ahead ranges and account Y shows the same
     /// chains. Only their sessions are asked, never an honest session that
     /// did not show the gap, and every flight charges both accounts' own
-    /// budgets. Once both have failed a range it is given up; an honest peer
+    /// budgets. A range is given up only after its attempts; an honest peer
     /// that shows the gap later opens it again.
     #[tokio::test]
     async fn a_range_is_asked_only_of_its_advertisers_and_charges_each() {
@@ -4139,8 +4109,8 @@ mod not_held_tests {
             "the per-account budget left a range waiting"
         );
 
-        // X and Y each fail their turn: the range is given up once both
-        // have, and the honest session is never asked meanwhile.
+        // X and Y each fail their turn; the range is given up only after its
+        // attempts, and the honest session is never asked meanwhile.
         for _ in 0..64 {
             now += REPAIR_TIMEOUT_MAX;
             state.expire(now);
@@ -4160,6 +4130,57 @@ mod not_held_tests {
             state.repairs.contains_key(&RepairKey::Lane(chain.key())),
             "the honest advertiser did not reopen the range"
         );
+    }
+
+    /// G1: one honest advertiser that drops the first answer and answers the
+    /// second ask completes the range; the range keeps its attempt budget and
+    /// is not given up into a hold after a single timeout.
+    #[tokio::test]
+    async fn a_lone_advertiser_answers_its_second_ask() {
+        let (queue, _frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let advertiser = session(&mut state, 1, &queue);
+        let account = AccountId::from_bytes([1; 32]);
+        let chain = LaneChain {
+            lane_scope: RoomScopeId::from_bytes([6; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        };
+        let key = RepairKey::Lane(chain.key());
+        let lowest = (5, RoomOperationId::from_bytes([5; 32]));
+        let mut now = Instant::now();
+        state.want_lane(
+            now,
+            chain,
+            Some(RoomScopeId::from_bytes([5; 32])),
+            None,
+            lowest,
+            lowest,
+            &[advertiser],
+            now,
+        );
+        state.dispatch(now);
+        assert_eq!(flying(&state, key), Some(advertiser));
+
+        // The first ask goes unanswered: one attempt, still no hold.
+        now += REPAIR_TIMEOUT_MAX;
+        state.expire(now);
+        assert_eq!(
+            state.repairs.get(&key).expect("open").attempts,
+            1,
+            "one timeout, one attempt"
+        );
+        assert!(!state.abandoned.contains_key(&key), "given up too early");
+        assert_eq!(flying(&state, key), Some(advertiser), "asked again");
+
+        // The second ask is answered: the range completes at once.
+        state.admitted(
+            now,
+            &[(Some(chain.key()), lowest.0, lowest.1)],
+            Some(account),
+        );
+        assert!(!state.repairs.contains_key(&key), "the range completed");
+        assert!(!state.abandoned.contains_key(&key));
     }
 
     /// F3: a two-member Space whose other member has two devices has one
