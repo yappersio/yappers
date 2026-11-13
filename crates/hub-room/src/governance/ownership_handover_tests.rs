@@ -261,22 +261,12 @@ fn own2_two_acceptances_by_one_heir_are_one_contender() {
     let first = story.accept_offer(2, offer, vec![offer]);
     let second = story.accept_offer(3, offer, vec![offer]);
     let evaluator = assert_order_independent(&story, 6330);
-    let (handover, duplicate) = if first < second {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    effective(&evaluator, handover);
-    without_effect(
-        &evaluator,
-        duplicate,
-        ScopedRejectReason::OwnershipAlreadyHandedOver,
-    );
-    assert_eq!(evaluator.owner(), Some(MEMBER));
-    assert!(evaluator.state().ownership_dispute().is_empty());
     for acceptance in [first, second] {
+        effective(&evaluator, acceptance);
         assert_eq!(evaluator.cut_component_size(acceptance), 1);
     }
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert!(evaluator.state().ownership_dispute().is_empty());
 }
 
 /// OWN-2: a former heir's fork from another of its devices cannot dispute
@@ -293,15 +283,37 @@ fn own2_a_former_heirs_fork_cannot_dispute() {
     let evaluator = assert_order_independent(&story, 6331);
     assert_eq!(evaluator.owner(), Some(MEMBER));
     assert!(evaluator.state().ownership_dispute().is_empty());
-    assert!(
-        verdict(&evaluator, handover).is_effective() ^ verdict(&evaluator, fork).is_effective()
-    );
     for acceptance in [handover, fork] {
-        assert_ne!(
-            verdict(&evaluator, acceptance),
-            no_effect(ScopedRejectReason::OwnershipDisputed)
-        );
+        effective(&evaluator, acceptance);
     }
+}
+
+/// R1: an owner record naming a sibling acceptance of the heir's logical
+/// link has owner standing, even when that acceptance is not the group's
+/// least-id name.
+#[test]
+fn r1_a_record_naming_a_sibling_acceptance_has_owner_standing() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6332, member_bits());
+    let (member, third) = join_both(&mut story);
+    let offer = story.offer(0, MEMBER, member, vec![member, third]);
+    let a = story.accept_offer(2, offer, vec![offer]);
+    let b = story.accept_offer(3, offer, vec![offer]);
+    let (device, non_least) = if a < b { (3, b) } else { (2, a) };
+    let appointment = story.appoint(device, THIRD, third, vec![non_least]);
+    let mut inputs = story.inputs();
+    let input = inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == appointment)
+        .expect("the appointment");
+    input.header.authority = BoundedVec::new(vec![non_least]).unwrap();
+    let evaluator = evaluate(&inputs);
+    effective(&evaluator, appointment);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    inputs.reverse();
+    let reversed = evaluate(&inputs);
+    effective(&reversed, appointment);
+    assert_eq!(reversed.owner(), Some(MEMBER));
 }
 
 /// T8: a step back that had not seen the rival acceptance, and one outside
@@ -460,9 +472,10 @@ fn t13_the_old_owner_holds_what_the_acceptance_had_seen() {
 }
 
 /// T14: two hops. MEMBER hands the Space on to THIRD; then the founder and
-/// MEMBER's other device dispute the genesis link. The first handover is
-/// disputed, THIRD's acceptance rests on a link without effect, and nobody
-/// owns the Space.
+/// MEMBER's other device sign a second acceptance of the genesis link. Both
+/// acceptances are the same heir's logical link, so they are both effective,
+/// THIRD's acceptance still rests on an effective link, and THIRD owns the
+/// Space: the ex-owner never owns the Space again.
 #[test]
 fn t14_a_dispute_of_an_earlier_link_leaves_the_space_without_owner() {
     let cast = cast();
@@ -470,10 +483,125 @@ fn t14_a_dispute_of_an_earlier_link_leaves_the_space_without_owner() {
     let (member, third) = join_both(&mut story);
     let first = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
     let second = story.hand_over(2, 4, THIRD, third, vec![first]);
-    let evaluator = assert_order_independent(&story, 6319);
-    effective(&evaluator, first);
-    effective(&evaluator, second);
+    let forged = story.offer(1, MEMBER, member, vec![member, third]);
+    let rival = story.accept_offer(3, forged, vec![forged]);
+    let mut inputs = story.inputs();
+    let second_offer = inputs
+        .iter()
+        .find_map(|input| {
+            let operation = &input.operation;
+            (operation.unsigned.operation_id == second)
+                .then(|| {
+                    hub_core::room_scoped_governance::decode_governance_record_body(
+                        operation.unsigned.id_body.operation_body.as_slice(),
+                    )
+                    .ok()?
+                    .decode_action()
+                    .ok()
+                })
+                .flatten()
+                .and_then(|action| match action {
+                    Action::OwnershipAccepted(accepted) => Some(accepted.offer_operation_id),
+                    _ => None,
+                })
+        })
+        .expect("the second acceptance names its offer");
+    inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == second_offer)
+        .expect("the second offer")
+        .header
+        .authority = BoundedVec::new(vec![first]).unwrap();
+    let evaluator = assert_order_independent_with(&story, inputs, 6319);
+    for acceptance in [first, rival, second] {
+        effective(&evaluator, acceptance);
+    }
     assert_eq!(evaluator.owner(), Some(THIRD));
+    assert!(evaluator.state().ownership_dispute().is_empty());
+}
+
+/// R1: a former heir's lower-id fork of its old acceptance, signed after a
+/// later handover, is another member of the same logical link and changes
+/// nothing: THIRD still owns the Space.
+#[test]
+fn r1_an_ex_owners_lower_id_fork_after_a_later_handover_changes_nothing() {
+    let cast = cast();
+    let mut lower = Vec::new();
+    let mut higher = Vec::new();
+    for offset in 0..64_usize {
+        let mut story = Story::new(&cast, 6350, member_bits());
+        story.builder.step += offset;
+        let (member, third) = join_both(&mut story);
+        let offer = story.offer(0, MEMBER, member, vec![member, third]);
+        let first = story.accept_offer(2, offer, vec![offer]);
+        let second = story.hand_over(2, 4, THIRD, third, vec![first]);
+        let fork = story.accept_offer(3, offer, vec![offer]);
+        if fork < first {
+            lower.push(offset);
+        } else if fork > first {
+            higher.push(offset);
+        }
+        let _ = second;
+    }
+    assert!(
+        !lower.is_empty() && !higher.is_empty(),
+        "the helper produced no lower and higher fork ids in 64 tries"
+    );
+    for offset in [lower[0], higher[0]] {
+        let mut story = Story::new(&cast, 6350, member_bits());
+        story.builder.step += offset;
+        let (member, third) = join_both(&mut story);
+        let offer = story.offer(0, MEMBER, member, vec![member, third]);
+        let first = story.accept_offer(2, offer, vec![offer]);
+        let second = story.hand_over(2, 4, THIRD, third, vec![first]);
+        let fork = story.accept_offer(3, offer, vec![offer]);
+        assert_ne!(fork, first, "a different acceptance");
+        let mut inputs = story.inputs();
+        let second_offer = inputs
+            .iter()
+            .find_map(|input| {
+                let operation = &input.operation;
+                (operation.unsigned.operation_id == second)
+                    .then(|| {
+                        hub_core::room_scoped_governance::decode_governance_record_body(
+                            operation.unsigned.id_body.operation_body.as_slice(),
+                        )
+                        .ok()?
+                        .decode_action()
+                        .ok()
+                    })
+                    .flatten()
+                    .and_then(|action| match action {
+                        Action::OwnershipAccepted(accepted) => Some(accepted.offer_operation_id),
+                        _ => None,
+                    })
+            })
+            .expect("the second acceptance names its offer");
+        inputs
+            .iter_mut()
+            .find(|input| input.operation.unsigned.operation_id == second_offer)
+            .expect("the second offer")
+            .header
+            .authority = BoundedVec::new(vec![first]).unwrap();
+        let evaluator = assert_order_independent_with(&story, inputs, 6350);
+        effective(&evaluator, second);
+        assert_eq!(evaluator.owner(), Some(THIRD));
+        assert_ne!(evaluator.owner(), Some(MEMBER));
+        assert!(evaluator.state().ownership_dispute().is_empty());
+        assert!(verdict(&evaluator, fork).is_effective());
+    }
+}
+
+/// T14b: two hops, and a distinct account disputes the first link. Then the
+/// first handover is disputed, the second acceptance rests on a link without
+/// effect, and nobody owns the Space.
+#[test]
+fn t14b_a_distinct_heirs_dispute_of_an_earlier_link_leaves_the_space_without_owner() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6320, member_bits());
+    let (member, third) = join_both(&mut story);
+    let first = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    let second = story.hand_over(2, 4, THIRD, third, vec![first]);
 
     // MEMBER's lagging other device offers link A1 back to the founder; the
     // founder accepts it without having seen the second handover. The two

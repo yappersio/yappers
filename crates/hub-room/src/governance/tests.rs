@@ -4265,7 +4265,17 @@ fn unassignment_without_owner_read_is_valid_and_protects_transferred_owner() {
 /// insertion in random batch splits gives the same verdicts, frontiers and
 /// cut components (design test 1 over one story).
 fn assert_order_independent(story: &Story<'_>, seed: u64) -> GovernanceEvaluator {
-    let inputs = story.inputs();
+    assert_order_independent_with(story, story.inputs(), seed)
+}
+
+/// [`assert_order_independent`] over explicitly derived inputs, for a test
+/// whose header authority the fold cannot derive (a later handover naming an
+/// acceptance that an earlier same-account fork makes concurrent).
+fn assert_order_independent_with(
+    story: &Story<'_>,
+    inputs: Vec<GovernanceInput>,
+    seed: u64,
+) -> GovernanceEvaluator {
     let evaluator = evaluate(&inputs);
     let expected = outcome(&evaluator);
     let records = Records::of(story.history());

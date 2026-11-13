@@ -346,6 +346,74 @@ impl Graph {
         self.by_id.get(&operation_id).copied()
     }
 
+    /// The raw link of the offer `offer`: the record its `authority[0]`
+    /// names, once present.
+    pub(super) fn offer_link(&self, offer: NodeId) -> Option<NodeId> {
+        let first = self.nodes[offer].header.authority.as_slice().first()?;
+        self.get(*first)
+            .filter(|link| self.nodes[*link].is_present())
+    }
+
+    /// One account's acceptances of one logical link (ADR 0063 R1): walk the
+    /// acceptance chain upward without recursion until an offer or raw link
+    /// is missing or the record is not an acceptance, then resolve the
+    /// groups top down. Every present acceptance of the same author whose
+    /// offer names a member of the parent group joins this group.
+    pub(super) fn link_group(&self, node: NodeId) -> Vec<NodeId> {
+        let mut chain = Vec::new();
+        let mut current = node;
+        let mut seen = BTreeSet::new();
+        loop {
+            if !seen.insert(current) {
+                return vec![node];
+            }
+            if !matches!(
+                self.nodes[current].action,
+                DecodedRoomScopedControlAction::OwnershipAccepted(_)
+            ) {
+                break;
+            }
+            let Some((offer, _)) = super::cuts::accepted_offer(self, current) else {
+                return vec![node];
+            };
+            if !self.nodes[offer].is_present() {
+                return vec![node];
+            }
+            let Some(link) = self.offer_link(offer) else {
+                return vec![node];
+            };
+            chain.push(current);
+            current = link;
+        }
+        let mut group = BTreeSet::from([current]);
+        for acceptance in chain.into_iter().rev() {
+            let author = self.nodes[acceptance].author();
+            let mut members = BTreeSet::from([acceptance]);
+            for link in &group {
+                let Some(offers) = self.offers_by_link.get(&self.nodes[*link].id()) else {
+                    continue;
+                };
+                for offer in offers {
+                    if !self.nodes[*offer].is_present() {
+                        continue;
+                    }
+                    let Some(acceptances) = self.acceptances_by_offer.get(&self.nodes[*offer].id())
+                    else {
+                        continue;
+                    };
+                    for other in acceptances {
+                        if self.nodes[*other].is_present() && self.nodes[*other].author() == author
+                        {
+                            members.insert(*other);
+                        }
+                    }
+                }
+            }
+            group = members;
+        }
+        group.into_iter().collect()
+    }
+
     /// The key of a self-loss (OWN-7): one subject's leave of itself, or one
     /// of its cutoffs naming that same leave.
     pub(super) fn self_loss_key(&self, node: NodeId) -> Option<(u8, AccountId, RoomOperationId)> {

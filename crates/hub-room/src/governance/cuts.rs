@@ -813,9 +813,16 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
             };
             let offer = &graph.nodes[offer];
             let from = offer.header.authority.as_slice().first();
+            let group = from
+                .and_then(|from| graph.get(*from))
+                .map(|from| graph.link_group(from))
+                .unwrap_or_default();
             offer.author() == body.author_account_id
-                && from.is_some()
-                && authority.first() == from
+                && authority.first().is_some_and(|first| {
+                    group
+                        .iter()
+                        .any(|member| graph.nodes[*member].id() == *first)
+                })
                 && !matches!(record.action, Action::OwnershipOffered(_))
         }
         // One hop only: a record naming a record is refused by rule and gets

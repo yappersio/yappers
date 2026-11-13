@@ -6,6 +6,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
 };
 
 use hub_core::{
@@ -31,7 +32,7 @@ use hub_core::{
 
 use super::{
     FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait, checkpoint,
-    cuts::{Cuts, Precedence, named_precedence, ownership_of},
+    cuts::{Cuts, Precedence, accepted_offer, named_precedence, ownership_of},
     graph::{Derived, Graph, Node, NodeId, Presence, Watch},
     member_count::{
         EndedIncarnations, Incarnation, MemberBranch, MemberFrontierView, MemberSummary,
@@ -333,6 +334,7 @@ pub(super) struct Ctx<'a> {
     cuts: &'a Cuts,
     now_ms: u64,
     reads: RefCell<BTreeSet<Watch>>,
+    link_groups: RefCell<BTreeMap<NodeId, Rc<[NodeId]>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -342,6 +344,7 @@ impl<'a> Ctx<'a> {
             cuts,
             now_ms,
             reads: RefCell::new(BTreeSet::new()),
+            link_groups: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -1514,33 +1517,117 @@ impl<'a> Ctx<'a> {
         self.lookup(*first)
     }
 
-    /// Every present acceptance of an offer handing on `link`.
+    /// One account's acceptances of one logical link (ADR 0063 R1), built
+    /// upward in a loop so a long handover chain never recurses, then
+    /// resolved top down and memoized for this judgment.
+    fn link_group(&self, node: NodeId) -> Rc<[NodeId]> {
+        if let Some(group) = self.link_groups.borrow().get(&node) {
+            return Rc::clone(group);
+        }
+        let mut pending = Vec::new();
+        let mut current = node;
+        let mut base = loop {
+            if let Some(group) = self.link_groups.borrow().get(&current) {
+                break Rc::clone(group);
+            }
+            if !matches!(self.record(current).action, Action::OwnershipAccepted(_)) {
+                let group: Rc<[NodeId]> = Rc::from([current]);
+                self.link_groups
+                    .borrow_mut()
+                    .insert(current, Rc::clone(&group));
+                break group;
+            }
+            let Some((offer, _)) = accepted_offer(self.graph, current) else {
+                return self.single_link_group(node, &pending);
+            };
+            if !self.record(offer).is_present() {
+                return self.single_link_group(node, &pending);
+            }
+            let Some(link) = self.graph.offer_link(offer) else {
+                return self.single_link_group(node, &pending);
+            };
+            pending.push(current);
+            current = link;
+        };
+        for acceptance in pending.into_iter().rev() {
+            let author = self.record(acceptance).author();
+            let mut members = BTreeSet::from([acceptance]);
+            for link in base.iter().copied() {
+                self.read(Watch::OwnershipLink(self.record(link).id()));
+                let Some(offers) = self.graph.offers_by_link.get(&self.record(link).id()) else {
+                    continue;
+                };
+                for offer in offers {
+                    if !self.record(*offer).is_present() {
+                        continue;
+                    }
+                    self.read(Watch::OwnershipOffer(self.record(*offer).id()));
+                    let Some(acceptances) = self
+                        .graph
+                        .acceptances_by_offer
+                        .get(&self.record(*offer).id())
+                    else {
+                        continue;
+                    };
+                    for other in acceptances {
+                        if self.record(*other).is_present()
+                            && self.record(*other).author() == author
+                        {
+                            members.insert(*other);
+                        }
+                    }
+                }
+            }
+            base = Rc::from(members.into_iter().collect::<Vec<_>>());
+            self.link_groups
+                .borrow_mut()
+                .insert(acceptance, Rc::clone(&base));
+        }
+        base
+    }
+
+    /// A missing offer or raw link makes each pending acceptance its own
+    /// one-member group (ADR 0063 R1).
+    fn single_link_group(&self, node: NodeId, pending: &[NodeId]) -> Rc<[NodeId]> {
+        for acceptance in pending {
+            let group: Rc<[NodeId]> = Rc::from([*acceptance]);
+            self.link_groups.borrow_mut().insert(*acceptance, group);
+        }
+        let group: Rc<[NodeId]> = Rc::from([node]);
+        self.link_groups
+            .borrow_mut()
+            .insert(node, Rc::clone(&group));
+        group
+    }
+
+    /// Every present acceptance of an offer handing on any member of
+    /// `link`'s logical link (ADR 0063 R1).
     fn acceptances_of(&self, link: NodeId) -> Vec<NodeId> {
-        let link_id = self.record(link).id();
-        self.read(Watch::OwnershipLink(link_id));
-        self.graph
-            .offers_by_link
-            .get(&link_id)
-            .into_iter()
-            .flatten()
-            .filter(|offer| self.record(**offer).is_present())
-            .flat_map(|offer| {
+        let mut acceptances = BTreeSet::new();
+        for member in self.link_group(link).iter().copied() {
+            let member_id = self.record(member).id();
+            self.read(Watch::OwnershipLink(member_id));
+            let Some(offers) = self.graph.offers_by_link.get(&member_id) else {
+                continue;
+            };
+            for offer in offers {
+                if !self.record(*offer).is_present() {
+                    continue;
+                }
                 let offer_id = self.record(*offer).id();
                 self.read(Watch::OwnershipOffer(offer_id));
-                self.graph
-                    .acceptances_by_offer
-                    .get(&offer_id)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-            })
-            .filter(|acceptance| self.record(*acceptance).is_present())
-            .filter(|acceptance| {
-                self.offer_named(*acceptance)
-                    .and_then(|offer| self.link_of(offer))
-                    == Some(link)
-            })
-            .collect()
+                acceptances.extend(
+                    self.graph
+                        .acceptances_by_offer
+                        .get(&offer_id)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|acceptance| self.record(*acceptance).is_present()),
+                );
+            }
+        }
+        acceptances.into_iter().collect()
     }
 
     /// Every effective close of `offer` that binds to it: authored by the
@@ -1717,20 +1804,39 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// The handover of `link`: its one contender, if exactly one exists.
-    fn handover(&self, link: NodeId) -> Option<NodeId> {
-        match self.contenders(link).as_slice() {
-            [handover] => Some(*handover),
-            _ => None,
-        }
-    }
-
-    /// The Space's ownership records in order: its effective genesis, then
-    /// each effective handover of the one before.
+    /// The Space's ownership records in order: its genesis, then each
+    /// logical link whose one contending heir has at least one effective
+    /// acceptance of the previous link. The link's name is the least
+    /// operation id among that heir's open acceptances (ADR 0063 R1).
     pub(super) fn ownership_chain(&self) -> Vec<NodeId> {
         let mut chain: Vec<NodeId> = self.genesis().into_iter().collect();
-        while let Some(next) = chain.last().and_then(|last| self.handover(*last)) {
-            if chain.contains(&next) || !self.verdict(next).is_effective() {
+        loop {
+            let Some(last) = chain.last().copied() else {
+                break;
+            };
+            let contenders = self.contenders(last);
+            let [contender] = contenders.as_slice() else {
+                break;
+            };
+            let heir = self.record(*contender).author();
+            let open: Vec<NodeId> = self
+                .open_acceptance_list(last)
+                .into_iter()
+                .filter(|acceptance| self.record(*acceptance).author() == heir)
+                .collect();
+            if !open
+                .iter()
+                .any(|acceptance| self.verdict(*acceptance).is_effective())
+            {
+                break;
+            }
+            let Some(next) = open
+                .into_iter()
+                .min_by_key(|acceptance| self.record(*acceptance).id())
+            else {
+                break;
+            };
+            if chain.contains(&next) {
                 break;
             }
             chain.push(next);
@@ -1754,12 +1860,13 @@ impl<'a> Ctx<'a> {
         let Some(link) = self.owned_link() else {
             return Vec::new();
         };
+        let group = self.link_group(link);
         self.subject(OWNER)
             .iter()
             .copied()
             .filter(|offer| {
                 matches!(self.record(*offer).action, Action::OwnershipOffered(_))
-                    && self.link_of(*offer) == Some(link)
+                    && self.link_of(*offer).is_some_and(|raw| group.contains(&raw))
                     && self.verdict(*offer).is_effective()
                     && self.closes_of(*offer).next().is_none()
             })
@@ -1796,9 +1903,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// The membership incarnation the owner owns the Space under now: the
-    /// genesis for the founder, else the one the offer it accepted names.
+    /// genesis for the founder, else the one named by the least-id effective
+    /// acceptance of the owning logical link (ADR 0063 R1).
     pub(super) fn owner_incarnation(&self) -> Option<NodeId> {
-        let (_, membership) = ownership_of(self.graph, self.owned_link()?)?;
+        let group = self.link_group(self.owned_link()?);
+        let owning = group
+            .iter()
+            .copied()
+            .filter(|member| self.verdict(*member).is_effective())
+            .min_by_key(|member| self.record(*member).id())?;
+        let (_, membership) = ownership_of(self.graph, owning)?;
         self.lookup(membership)
     }
 
@@ -4044,7 +4158,7 @@ impl<'a> Ctx<'a> {
                 && self
                     .offer_named(*acceptance)
                     .and_then(|offer| self.link_of(offer))
-                    .is_some_and(|link| self.open_acceptances(link).contains(acceptance))
+                    .is_some_and(|link| self.open_acceptance_list(link).contains(acceptance))
         })
     }
 
@@ -5578,11 +5692,11 @@ impl<'a> Ctx<'a> {
         {
             return Ok(no_effect(Reason::OwnershipOfferClosed));
         }
-        if !self.open_acceptances(link).contains(&node) {
+        if !self.open_acceptance_list(link).contains(&node) {
             return Ok(no_effect(Reason::OwnershipAlreadyHandedOver));
         }
         match self.contenders(link).as_slice() {
-            [handover] if *handover == node => {}
+            [contender] if self.record(*contender).author() == record.author() => {}
             [_] => return Ok(no_effect(Reason::OwnershipOfferClosed)),
             _ => return Ok(no_effect(Reason::OwnershipDisputed)),
         }
