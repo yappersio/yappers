@@ -1,6 +1,7 @@
 import { Save } from "lucide-react";
 import { ClearCacheGroup } from "./ClearCacheGroup";
 import { DownloadsPanel } from "./DownloadsPanel";
+import { StorageCompactionGroup } from "./StorageCompactionGroup";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { AutoDownloadSettings } from "./AutoDownloadSettings";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
@@ -357,6 +358,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           />
         </form>
       )}
+      <StorageCompactionGroup />
       <AutoDownloadSettings />
       <ClearCacheGroup session={session} version={cacheVersion}
         onCleared={() => { setCacheVersion((n) => n + 1); setListVersion((n) => n + 1); }} />
