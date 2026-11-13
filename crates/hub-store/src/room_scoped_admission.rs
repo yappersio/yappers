@@ -2291,10 +2291,10 @@ mod tests {
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,
         room_operation::RoomOperationKind,
-        room_scope::{RoomScopeGenerationIdBody, RoomScopeKind},
+        room_scope::RoomScopeKind,
         room_scoped_operation::{
-            RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
-            RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
+            RoomScopedGrantKind, RoomScopedGrantReference, RoomScopedOperationAuthority,
+            RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
             derive_room_scoped_operation_id,
         },
         room_scoped_support::RoomScopedSupportOperation,
@@ -2329,17 +2329,9 @@ mod tests {
     }
 
     fn scoped_operation_authority(room_id: RoomId) -> RoomScopedOperationAuthority {
-        let scope = scope_log_scope(room_id);
         RoomScopedOperationAuthority {
-            space_proof: RoomScopeProofReference {
-                scope,
-                generation: RoomScopeGenerationIdBody {
-                    version: WireVersion::new(),
-                    scope_id: derive_room_scope_id(&scope).unwrap(),
-                    frontier_commitment: [7; 32],
-                },
-            },
-            channel_proof: None,
+            space_scope: scope_log_scope(room_id),
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -4151,14 +4143,7 @@ mod tests {
                 ..scope_log_scope(ROOM)
             };
             let mut operation_authority = scoped_operation_authority(ROOM);
-            operation_authority.channel_proof = Some(RoomScopeProofReference {
-                scope: channel_scope,
-                generation: RoomScopeGenerationIdBody {
-                    version: WireVersion::new(),
-                    scope_id: derive_room_scope_id(&channel_scope).unwrap(),
-                    frontier_commitment: [7; 32],
-                },
-            });
+            operation_authority.channel_scope = Some(channel_scope);
             operation_authority.authorizing_grant = RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: Some(membership),

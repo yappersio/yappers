@@ -16,7 +16,7 @@ use hub_core::{
         COMPACT_KEY_GRANT_AAD_BYTES,
     },
     room_operation::RoomOperationKind,
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::*,
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
@@ -35,17 +35,6 @@ fn scope(
         channel_id,
         subject_account_id: None,
         authority_grant_id: None,
-    }
-}
-
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
     }
 }
 
@@ -112,8 +101,8 @@ fn epoch_announcement_operation(
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: Some(proof(channel_scope)),
+            space_scope,
+            channel_scope: Some(channel_scope),
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::CHANNEL_OPERATION,
                 operation_id: Some(RoomOperationId::from_bytes([50; 32])),
@@ -240,7 +229,7 @@ fn space_epoch_announcement_operation(
     let mut operation = epoch_announcement_operation(action);
     let body = &mut operation.unsigned.id_body;
     body.scope = scope(RoomScopeKind::SPACE_GOVERNANCE, action.epoch.room_id, None);
-    body.authority.channel_proof = None;
+    body.authority.channel_scope = None;
     body.authority.authorizing_grant = RoomScopedGrantReference {
         kind: RoomScopedGrantKind::PUBLIC_OPERATION,
         operation_id: Some(RoomOperationId::from_bytes([51; 32])),
@@ -310,7 +299,7 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
     // rejected by shape alone, which would mask the allow-list check this
     // case exists to exercise.
     let mut no_proof = valid.clone();
-    no_proof.unsigned.id_body.authority.channel_proof = None;
+    no_proof.unsigned.id_body.authority.channel_scope = None;
     no_proof.unsigned.id_body.authority.authorizing_grant = RoomScopedGrantReference {
         kind: RoomScopedGrantKind::PUBLIC_OPERATION,
         operation_id: Some(RoomOperationId::from_bytes([51; 32])),
@@ -331,7 +320,7 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
         Some(other_channel_id),
     );
     wrong_channel.unsigned.id_body.scope = other_channel_scope;
-    wrong_channel.unsigned.id_body.authority.channel_proof = Some(proof(other_channel_scope));
+    wrong_channel.unsigned.id_body.authority.channel_scope = Some(other_channel_scope);
     wrong_channel.unsigned.operation_id =
         derive_room_scoped_operation_id(&wrong_channel.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -349,8 +338,8 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
         Some(channel_id),
     );
     wrong_room.unsigned.id_body.scope = foreign_channel_scope;
-    wrong_room.unsigned.id_body.authority.space_proof = proof(foreign_space_scope);
-    wrong_room.unsigned.id_body.authority.channel_proof = Some(proof(foreign_channel_scope));
+    wrong_room.unsigned.id_body.authority.space_scope = foreign_space_scope;
+    wrong_room.unsigned.id_body.authority.channel_scope = Some(foreign_channel_scope);
     wrong_room.unsigned.operation_id =
         derive_room_scoped_operation_id(&wrong_room.unsigned.id_body).unwrap();
     assert!(matches!(

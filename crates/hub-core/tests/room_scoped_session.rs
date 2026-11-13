@@ -58,7 +58,7 @@ use hub_core::{
         MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
     },
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_scoped_recovery::RoomScopedRecoveryTarget,
     room_scoped_session::*,
     room_scoped_support_fetch::{
@@ -670,6 +670,52 @@ fn space_topic() -> RoomScopeId {
 /// control operation, which belongs to the Space topic and to no channel.
 fn space_operation() -> SignedRoomScopedOperation {
     decode_canonical_body(&session_vector("push.operation")).unwrap()
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_gossip_push_vectors() {
+    let control = |name: &str| -> Vec<u8> {
+        let value = include_str!("../../../testdata/wire-v1/room-scoped-control-vectors.txt")
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(name)
+                    .and_then(|rest| rest.strip_prefix('='))
+            })
+            .unwrap();
+        (0..value.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&value[index..index + 2], 16).unwrap())
+            .collect()
+    };
+    let unsigned: RoomScopedOperationUnsigned =
+        decode_canonical_body(&control("role_define.unsigned")).unwrap();
+    let operation = SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes(
+            control("role_define.signature").try_into().unwrap(),
+        ),
+    };
+    let push = RoomScopedFrameKind::GossipPush {
+        topic: space_topic(),
+        entries: push_entries(operation.clone(), 300),
+        objects: RoomScopedObjectBatch::new(Vec::new()).unwrap(),
+    };
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    println!(
+        "push.operation={}",
+        hex(&encode_canonical_body(&operation).unwrap())
+    );
+    println!(
+        "push.frame={}",
+        hex(&encode_canonical_body(&frame(push)).unwrap())
+    );
 }
 
 fn push_entries(operation: SignedRoomScopedOperation, round: u16) -> RoomScopedGossipPushEntries {

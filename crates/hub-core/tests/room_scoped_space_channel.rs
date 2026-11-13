@@ -20,7 +20,7 @@ use hub_core::{
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::*,
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
@@ -40,17 +40,6 @@ fn scope(
         channel_id,
         subject_account_id: None,
         authority_grant_id: None,
-    }
-}
-
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
     }
 }
 
@@ -125,8 +114,8 @@ fn space_created_operation(
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: None,
+            space_scope,
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -192,10 +181,10 @@ fn space_created_rejects_wrong_scope_author_grant_or_room() {
             };
         },
         |op| {
-            // Keep the space proof's scope consistent with the mutated scope
+            // Keep the space scope consistent with the mutated scope
             // so this fails on the room-id binding, not general operation shape.
             op.unsigned.id_body.scope.room_id = RoomId::from_bytes([1; 32]);
-            op.unsigned.id_body.authority.space_proof = proof(op.unsigned.id_body.scope);
+            op.unsigned.id_body.authority.space_scope = op.unsigned.id_body.scope;
         },
         |op| {
             op.unsigned.id_body.author_seq = 2;
@@ -294,8 +283,8 @@ fn channel_created_operation(
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: None,
+            space_scope,
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -329,7 +318,7 @@ fn channel_created_round_trips_and_binds_channel_scope() {
 }
 
 #[test]
-fn channel_created_rejects_channel_proof_and_foreign_room() {
+fn channel_created_rejects_channel_scope_and_foreign_room() {
     let room_id = RoomId::from_bytes([1; 32]);
     let channel = channel_body(room_id, [4; 32]);
     let action = channel_action(channel);
@@ -344,7 +333,7 @@ fn channel_created_rejects_channel_proof_and_foreign_room() {
     // caller that skips that allow-list.
     let mut with_proof = valid.clone();
     let channel_scope = with_proof.unsigned.id_body.scope;
-    with_proof.unsigned.id_body.authority.channel_proof = Some(proof(channel_scope));
+    with_proof.unsigned.id_body.authority.channel_scope = Some(channel_scope);
     with_proof.unsigned.operation_id =
         derive_room_scoped_operation_id(&with_proof.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -414,8 +403,8 @@ fn category_created_operation(
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: None,
+            space_scope,
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -453,8 +442,8 @@ fn channel_placement_operation(
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: Some(proof(channel_scope)),
+            space_scope,
+            channel_scope: Some(channel_scope),
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -494,7 +483,7 @@ fn category_created_round_trips_and_binds_room() {
         Some(RoomChannelId::from_bytes([6; 32])),
     );
     wrong_scope.unsigned.id_body.scope = channel_scope;
-    wrong_scope.unsigned.id_body.authority.channel_proof = Some(proof(channel_scope));
+    wrong_scope.unsigned.id_body.authority.channel_scope = Some(channel_scope);
     wrong_scope.unsigned.operation_id =
         derive_room_scoped_operation_id(&wrong_scope.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -635,7 +624,7 @@ fn category_archived_rejects_zero_id_and_round_trips() {
 }
 
 #[test]
-fn channel_placement_set_rejects_zero_category_id_and_requires_channel_proof() {
+fn channel_placement_set_rejects_zero_category_id_and_requires_channel_scope() {
     let room_id = RoomId::from_bytes([1; 32]);
     let channel_id = RoomChannelId::from_bytes([6; 32]);
 
@@ -679,7 +668,7 @@ fn channel_placement_set_rejects_zero_category_id_and_requires_channel_proof() {
     // lives only in the channel's own CHANNEL_AUTHORITY scope.
     let mut wrong_scope = operation.clone();
     wrong_scope.unsigned.id_body.scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
-    wrong_scope.unsigned.id_body.authority.channel_proof = None;
+    wrong_scope.unsigned.id_body.authority.channel_scope = None;
     wrong_scope.unsigned.operation_id =
         derive_room_scoped_operation_id(&wrong_scope.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -691,7 +680,7 @@ fn channel_placement_set_rejects_zero_category_id_and_requires_channel_proof() {
     // CHANNEL_PLACEMENT_SET either: a placement is never a channel's own
     // founding record, unlike CHANNEL_CREATED.
     let mut no_proof = operation;
-    no_proof.unsigned.id_body.authority.channel_proof = None;
+    no_proof.unsigned.id_body.authority.channel_scope = None;
     no_proof.unsigned.operation_id =
         derive_room_scoped_operation_id(&no_proof.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -726,8 +715,8 @@ fn invite_operation() -> SignedRoomScopedOperation {
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: None,
+            space_scope,
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -787,8 +776,8 @@ fn acceptance_operation(
         previous_operation_id: Some(RoomOperationId::from_bytes([20; 32])),
         causal_parents: BoundedVec::new(vec![invite_operation_id]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: None,
+            space_scope,
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: Some(RoomOperationId::from_bytes([14; 32])),

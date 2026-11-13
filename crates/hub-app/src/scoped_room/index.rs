@@ -3124,7 +3124,7 @@ impl<'a> IndexBatch<'a> {
         let state = self.state()?;
         if !state.is_admitted(lane.membership) {
             return Ok(ContentJudgment::Pending(vec![(
-                body.authority.space_proof.scope,
+                body.authority.space_scope,
                 lane.membership,
             )]));
         }

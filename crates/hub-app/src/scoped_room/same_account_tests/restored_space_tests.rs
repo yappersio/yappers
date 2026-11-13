@@ -188,9 +188,10 @@ async fn a_restored_device_admits_no_history_that_lacks_its_listed_membership() 
         &mut send,
         RoomScopedFrameKind::Heads {
             scope,
-            generation: authoring::genesis_scope_proof(scope)
-                .expect("the genesis proof")
-                .generation,
+            generation: authoring::genesis_generation_body(
+                derive_room_scope_id(&scope).expect("the scope id"),
+            )
+            .expect("the genesis proof"),
             heads: RoomScopedHeadsList::new(vec![genesis.unsigned.operation_id]).unwrap(),
             page: 0,
         },

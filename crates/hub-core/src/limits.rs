@@ -201,8 +201,9 @@ pub const ROOM_OPERATION_CAUSAL_PARENTS: usize = 32;
 pub const ROOM_SCOPE_BODY_BYTES: usize = 160;
 pub const ROOM_SCOPE_GENERATION_BODY_BYTES: usize = 80;
 pub const ROOM_SCOPED_WRITER_LANE_BODY_BYTES: usize = 192;
-pub const ROOM_SCOPE_PROOF_REF_BYTES: usize = 144;
-pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 280;
+/// Space scope (at most 39) + option tag (1) + channel scope (at most 71) +
+/// grant reference (at most 36) = 147, rounded up.
+pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 160;
 pub const ROOM_SCOPED_CONTROL_BODY_BYTES: usize = 8 * 1024;
 pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
 /// Exact maximum canonical `OBSERVED_UNBAN` body: V1 byte + 32-byte subject +

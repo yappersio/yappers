@@ -39,7 +39,7 @@
 //! Parsing rejects a ticket whose explicit `room_id` disagrees with the
 //! `room_id` the `invite_operation` itself binds
 //! (`invite_operation.unsigned.id_body.scope.room_id`, validated as equal
-//! to the operation's own `authority.space_proof` room id by
+//! to the operation's own `authority.space_scope` room id by
 //! `RoomScopedOperationIdBody::validate_shape`): an invite link is
 //! attacker-supplied input, and this is the one cheap structural
 //! consistency check the operation's own shape affords at this boundary.
