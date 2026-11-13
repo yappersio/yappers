@@ -532,6 +532,18 @@ fn an_attachment_with_an_unknown_critical_field_makes_the_message_unknown() {
 }
 
 #[test]
+fn a_received_attachment_with_an_unknown_critical_field_is_unknown() {
+    let value = payload_with_attachment_region(attachment_region(60_001, 8));
+    let encoded = hub_core::codec::encode_canonical_body_preserving_unknown(&value).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::CriticalField(60_001)
+        ))
+    ));
+}
+
+#[test]
 fn an_attachment_region_over_its_cap_is_refused() {
     let value = payload_with_attachment_region(attachment_region(
         60_000,
