@@ -2,6 +2,7 @@ use hub_core::{
     domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId},
+    limits::MAX_JS_SAFE_INTEGER,
     profile_card::{ProfileCardExt, ProfileCardUnsigned},
     wire::WireVersion,
 };
@@ -107,6 +108,55 @@ impl Fixture {
         let validated = catalog.validated_manifest(manifest.manifest_id).unwrap();
         (validated, verified)
     }
+
+    /// One card signed under a manifest of a newer generation, with the same
+    /// signer device (still active in that manifest).
+    fn profile_under_newer_generation(
+        &self,
+        revision: u64,
+        display_name: &str,
+        issued_at_ms: u64,
+    ) -> (ValidatedManifest, CryptographicallyVerifiedProfileCard) {
+        let second = device(11);
+        let authorization = self
+            .root
+            .authorize_device(
+                &second,
+                IrohEndpointId::from_bytes([41; 32]),
+                GovernanceRefs::new(vec![self.governance.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let operations = [self.governance.clone(), authorization];
+        let manifest = reduce_governance(self.root.account_id(), &operations)
+            .unwrap()
+            .manifest
+            .unwrap();
+        assert!(manifest.id_body.generation > 1);
+        let card = self
+            .device
+            .sign_profile_card(ProfileCardUnsigned {
+                version: WireVersion::new(),
+                account_id: self.root.account_id(),
+                manifest_id: manifest.manifest_id,
+                manifest_generation: manifest.id_body.generation,
+                signer_device_id: self.device.device_id(),
+                signer_device_generation: self.device.generation(),
+                signer_public_key: self.device.signing_key().public_key(),
+                profile_revision: revision,
+                display_name: ProfileDisplayName::new(display_name.to_owned()).unwrap(),
+                about: Some(ProfileText::new("math and machines".to_owned()).unwrap()),
+                status: None,
+                issued_at_ms,
+                ext: ProfileCardExt::default(),
+            })
+            .unwrap();
+        let verified = verify_profile_card(&card, &manifest).unwrap();
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        let validated = catalog.validated_manifest(manifest.manifest_id).unwrap();
+        (validated, verified)
+    }
 }
 
 #[test]
@@ -187,6 +237,58 @@ fn profile_revision_rollback_and_same_revision_conflict_are_rejected() {
             .profile_cache()
             .put(account_id, &manifest, &conflict, 400),
         Err(ProfileCacheStoreError::ConflictingProfile)
+    ));
+}
+
+#[test]
+fn a_card_under_a_newer_manifest_generation_replaces_a_higher_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let account_id = fixture.root.account_id();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let (manifest, held) = fixture.profile(MAX_JS_SAFE_INTEGER, "Ada", 100);
+    store
+        .profile_cache()
+        .put(account_id, &manifest, &held, 200)
+        .unwrap();
+
+    let (manifest, proposed) = fixture.profile_under_newer_generation(5, "Grace", 300);
+    assert_eq!(
+        store
+            .profile_cache()
+            .put(account_id, &manifest, &proposed, 400)
+            .unwrap(),
+        ProfileCachePutOutcome::Updated
+    );
+    assert_eq!(
+        store
+            .profile_cache()
+            .get(account_id, account_id)
+            .unwrap()
+            .unwrap()
+            .card(),
+        proposed.card()
+    );
+}
+
+#[test]
+fn a_card_under_the_same_generation_never_goes_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let account_id = fixture.root.account_id();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let (manifest, current) = fixture.profile(5, "Ada", 100);
+    store
+        .profile_cache()
+        .put(account_id, &manifest, &current, 200)
+        .unwrap();
+
+    let (manifest, stale) = fixture.profile(4, "Ada", 200);
+    assert!(matches!(
+        store
+            .profile_cache()
+            .put(account_id, &manifest, &stale, 300),
+        Err(ProfileCacheStoreError::StaleProfile)
     ));
 }
 
