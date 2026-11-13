@@ -8,7 +8,7 @@ describe("Workspace persistence boundary", () => {
     let workspace = document.workspaces[id];
     workspace = insertWindow(workspace, { id: "a", source: { kind: "channel", spaceId: "space", channelId: "channel" } });
     workspace = insertWindow(workspace, { id: "b", source: { kind: "dm", peerId: "elif" } });
-    document.workspaces[id] = { ...promoteWindow(workspace, "b"), name: "  İyi Akşamlar 🌙  " };
+    document.workspaces[id] = { ...promoteWindow(workspace, "b"), name: "  İyi Akşamlar 🌙  ", navCollapsed: true };
     expect(parseWorkspaceDocument(JSON.stringify(document))).toEqual(document);
   });
   it("rejects duplicate leaves, invalid ratios, unknown sources and prototype keys atomically", () => {

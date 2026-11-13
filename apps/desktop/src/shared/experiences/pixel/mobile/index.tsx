@@ -12,6 +12,7 @@ import "./mobile.css";
 const GLYPHS = {
   people: "M5 3h5v5H5z M3 10h9v10H3z M15 5h4v4h-4z M14 11h7v9h-7z",
   messages: "M2 4h18v14H10v2H8v2H4v-4H2z M6 8v2h10V8z M6 12v2h6v-2z",
+  home: "M2 9h3v12H2z M19 9h3v12h-3z M5 5h4v4H5z M15 5h4v4h-4z M9 1h6v4H9z M5 9h14v14H5z M10 14h4v9h-4z",
   settings: "M10 1h4v3h-4z M10 20h4v3h-4z M1 10h3v4H1z M20 10h3v4h-3z M3 3h3v3H3z M18 3h3v3h-3z M3 18h3v3H3z M18 18h3v3h-3z M6 5h12v14H6z M10 10v4h4v-4z",
   spaces: "M2 10h6v12H2z M10 2h6v20h-6z M18 8h4v14h-4z M4 12h2v2H4z M4 16h2v2H4z M12 4h2v2h-2z M12 8h2v2h-2z M12 12h2v2h-2z M12 18h2v4h-2z M20 10h1v2h-1z M20 14h1v2h-1z",
 } as const;

@@ -27,13 +27,14 @@
   .hub-scope-messages-nav .chat-row-line { display: flex; align-items: center; gap: var(--hub-space-2); min-inline-size: 0; }
   .hub-scope-messages-nav .chat-row-line:first-child { align-items: baseline; }
   .hub-scope-messages-nav .chat-row-line > .hub-scope-messages-nav { flex: 1; }
-  .hub-scope-messages-nav .chat-row-line > :is(.chat-row-time, .chat-row-marks) { min-inline-size: var(--hub-control-sm); transition: opacity var(--hub-motion-micro) linear; }
+  .hub-scope-messages-nav .chat-row-line > :is(.chat-row-time, .chat-row-badge) { min-inline-size: var(--hub-control-sm); transition: opacity var(--hub-motion-micro) linear; }
   .chat-row-time { color: var(--hub-text-tertiary); text-align: end; font-variant-numeric: tabular-nums; }
-  .chat-row-marks { display: flex; align-items: center; justify-content: end; gap: var(--hub-space-1); color: var(--hub-text-tertiary); }
+  .chat-row-marks { display: flex; align-items: center; align-self: center; justify-content: end; gap: var(--hub-space-1); color: var(--hub-text-tertiary); transition: opacity var(--hub-motion-micro) linear; }
+  .chat-row-badge { display: flex; align-items: center; align-self: center; justify-content: end; }
   .chat-row-more { position: absolute; inset-block: 0; inset-inline-end: var(--hub-space-2); display: grid; align-items: center; opacity: 0; pointer-events: none;
     transition: opacity var(--hub-motion-micro) linear; }
   .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) > .chat-row-more { opacity: 1; pointer-events: auto; }
-  .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) :is(.chat-row-time, .chat-row-marks) { opacity: 0; }
+  .group-chat-row:is(:hover, :has(:focus-visible), :has(> .chat-row-more [data-state="open"])) :is(.chat-row-time, .chat-row-marks, .chat-row-badge) { opacity: 0; }
   /* The group avatar stack (#114): two or three members, or two and a "+N" frame, in the box a
      person's avatar takes; each later slot sits over the one before, parted by the presence ring's
      surface, so it reads the same over every look's row. */
@@ -78,10 +79,51 @@
   :root[data-mobile-runtime] [data-mobile-page] .group-contact-picker { max-block-size: none; }
   .group-chat-stage { display: flex; flex-direction: column; min-block-size: 0; block-size: 100%; background: var(--hub-surface-reading-solid); }
   .group-chat-stage > [data-scope="space-channel"][data-part="root"] { flex: 1; min-block-size: 0; }
+  /* #199: the group call takes the chat area; its chat folds to the side with the call bar's
+     Chat key. On a phone the call fills the stage and Back returns to the chat. */
+  :root:not([data-mobile-runtime])
+    .group-chat-stage:has(> .call-expansion[data-expanded="true"]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, var(--hub-layout-aside-w));
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  :root:not([data-mobile-runtime])
+    .group-chat-stage:has(> .call-expansion[data-expanded="true"]) > .call-place-bar {
+    grid-column: 1 / -1;
+  }
+  :root:not([data-mobile-runtime])
+    .group-chat-stage:has(> .call-expansion[data-expanded="true"]) > .call-expansion {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  :root:not([data-mobile-runtime])
+    .group-chat-stage:has(> .call-expansion[data-expanded="true"])
+    > [data-scope="space-channel"][data-part="root"] {
+    grid-column: 2;
+    grid-row: 2;
+    min-block-size: 0;
+    border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
+  }
+  :root:not([data-mobile-runtime])
+    .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-chat="closed"]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root:not([data-mobile-runtime])
+    .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-chat="closed"])
+    > [data-scope="space-channel"][data-part="root"] {
+    display: none;
+  }
+  :root[data-mobile-runtime]
+    .group-chat-stage:has(> .call-expansion[data-expanded="true"])
+    > [data-scope="space-channel"][data-part="root"] {
+    display: none;
+  }
   .group-chat-header { display: flex; align-items: center; gap: 12px; inline-size: 100%; padding: 8px 12px; }
-  .group-header-identity { display: grid; flex: 1; min-inline-size: 0; gap: 4px; text-align: start; color: var(--hub-text-primary); }
-  .group-header-identity strong { font: var(--hub-type-channel-title); font-stretch: var(--hub-type-channel-title-stretch); letter-spacing: var(--hub-type-channel-title-tracking); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .group-header-identity span { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
+  .group-header-identity { display: flex; flex: 1; min-inline-size: 0; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: start; color: var(--hub-text-primary); cursor: pointer; }
+  .group-header-identity:disabled { cursor: default; }
+  .group-header-copy { display: grid; flex: 1; min-inline-size: 0; gap: 4px; }
+  .group-header-identity strong { color: var(--hub-text-primary); font: var(--hub-type-channel-title); font-stretch: var(--hub-type-channel-title-stretch); letter-spacing: var(--hub-type-channel-title-tracking); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .group-header-copy > span { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   .group-call-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--hub-positive-soft); color: var(--hub-positive-ink); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   .group-call-banner > span { flex: 1; }
   [data-platform="mobile"] .group-chat-stage { flex: 1; }
@@ -106,8 +148,7 @@
   /* On the phone a group's stack takes the list's avatar box. */
   :root[data-mobile-runtime] .mobile-list-row > .group-avatar-stack { --group-stack: var(--mobile-list-avatar-size); }
   .mobile-shell[data-platform="mobile"] .mobile-header { position: relative; }
-  .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button:last-child,
-  .mobile-shell[data-platform="mobile"] .mobile-header-action-space { margin-inline-start: auto; }
+  .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button:last-child { margin-inline-start: auto; }
 }
 @layer hub.mobile-skins {
   :root[data-mobile-runtime] .group-mode-choices .group-mode-choice { min-inline-size: 0; color: var(--hub-text-primary); }

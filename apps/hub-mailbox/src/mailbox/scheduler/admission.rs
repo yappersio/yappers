@@ -53,6 +53,7 @@ struct Counts {
     sources: BTreeMap<hub_net::SourceAddress, usize>,
     stranger_classes: BTreeSet<(hub_net::SourceAddress, Class)>,
     allocations: BTreeMap<AllocationId, usize>,
+    unauthenticated: BTreeMap<AllocationId, usize>,
     strangers: BTreeMap<AllocationId, usize>,
     grants: BTreeMap<(GrantKind, GrantId), usize>,
 }
@@ -138,6 +139,13 @@ impl Lease {
             let mut counts = self.admission.0.lock().map_err(|_| StoreError::Poisoned)?;
             if counts.allocations.get(&allocation).copied().unwrap_or(0)
                 >= policy::MAX_ALLOCATION_OPERATIONS
+                || (self.counted
+                    && counts
+                        .unauthenticated
+                        .get(&allocation)
+                        .copied()
+                        .unwrap_or(0)
+                        >= policy::MAX_ALLOCATION_UNAUTHENTICATED)
                 || (self.class.stranger()
                     && counts.strangers.get(&allocation).copied().unwrap_or(0)
                         >= policy::MAX_ALLOCATION_STRANGERS)
@@ -145,6 +153,9 @@ impl Lease {
                 return Err(StoreError::RetryLater);
             }
             *counts.allocations.entry(allocation).or_default() += 1;
+            if self.counted {
+                *counts.unauthenticated.entry(allocation).or_default() += 1;
+            }
             if self.class.stranger() {
                 *counts.strangers.entry(allocation).or_default() += 1;
             }
@@ -175,6 +186,7 @@ impl Drop for Lease {
                 self.allocation.take(),
                 self.grant.take(),
                 self.class,
+                self.counted,
             );
         }
     }
@@ -188,6 +200,7 @@ fn release_namespace(
     allocation: Option<AllocationId>,
     grant: Option<(GrantKind, GrantId)>,
     class: Class,
+    unauthenticated: bool,
 ) {
     if let Some(grant) = grant {
         counts.grants.remove(&grant);
@@ -195,6 +208,9 @@ fn release_namespace(
     if let Some(id) = allocation {
         if class.stranger() {
             decrement(&mut counts.strangers, &id);
+        }
+        if unauthenticated {
+            decrement(&mut counts.unauthenticated, &id);
         }
         decrement(&mut counts.allocations, &id);
     }

@@ -8,12 +8,15 @@
 //   - Anything while the app is locked (test round 1, T30): one fixed notice that tells of news
 //     and nothing of it -- no person, Space, channel or text.
 // Text is folded to one line and cut, so a long message or an attachment list stays a notification.
-// A Space invite or join link in the text is a capability: it becomes the words "Invite link",
-// never notice text a lock screen shows.
+// A Space invite or join link, a `YAPPERS:` lookup code or a `yappers.io/#` link in the text is a
+// capability: it becomes words ("Invite link", "Code", "Friend code"), never notice text a lock
+// screen shows. A direct chat's raw code is a plain "Code" because the same prefix may name a
+// friend or a Space; the `yappers.io/#` spelling always names a friend.
 // A notice may also name the conversation a click on it opens (`noticeTarget.ts`); the watchers add
 // it beside these words, and the locked notice names none.
 
-import { findSpaceLinkAtoms } from "../../features/messageBody/spaceLinks";
+import { withoutLookupCodes } from "../../features/messageBody/lookupCodes";
+import { withoutSpaceLinks } from "../../features/messageBody/spaceLinks";
 import type { MessageCatalog } from "../../i18n/types";
 import { notificationsMessages as en } from "../../i18n/catalogs/en/notifications";
 import { notificationsMessages as tr } from "../../i18n/catalogs/tr/notifications";
@@ -46,20 +49,15 @@ export function noticeExcerpt(text: string, max: number = MAX_NOTICE_BODY): stri
   return `${characters.slice(0, max - 1).join("").trimEnd()}${ELLIPSIS}`;
 }
 
-/** `text` with each Space invite or join link replaced by `label`. */
-function withoutSpaceLinks(text: string, label: string): string {
-  let out = "";
-  let cursor = 0;
-  for (const atom of findSpaceLinkAtoms(text)) {
-    out += `${text.slice(cursor, atom.start)}${label}`;
-    cursor = atom.end;
-  }
-  return `${out}${text.slice(cursor)}`;
-}
-
-/** The text a notice may show of a message: links hidden, one line, cut; empty when hidden. */
-function messageExcerpt(copy: NotificationCopy, text: string, showContent: boolean): string {
-  return showContent ? noticeExcerpt(withoutSpaceLinks(text, copy.inviteLink)) : "";
+/**
+ * The text a notice may show of a message: links and codes hidden, one line, cut; empty when
+ * hidden. `codeLabel` is what a raw lookup code becomes; the link spelling always reads as a
+ * friend code.
+ */
+function messageExcerpt(copy: NotificationCopy, text: string, showContent: boolean, codeLabel: string): string {
+  if (!showContent) return "";
+  const withoutLinks = withoutSpaceLinks(text, copy.inviteLink);
+  return noticeExcerpt(withoutLookupCodes(withoutLinks, { code: codeLabel, friendCode: copy.friendCode }));
 }
 
 export interface ChannelNoticeInput {
@@ -79,7 +77,7 @@ export function channelNotice(copy: NotificationCopy, input: ChannelNoticeInput)
     input.spaceName === null || input.spaceName.trim().length === 0
       ? copy.channelOnlyTitle(input.channelName)
       : copy.channelTitle(input.spaceName, input.channelName);
-  const text = messageExcerpt(copy, input.text, input.showContent);
+  const text = messageExcerpt(copy, input.text, input.showContent, copy.inviteLink);
   if (text.length === 0) return { title, body: input.mention ? copy.newMention : copy.newMessage };
   const sender = input.sender?.trim() ?? "";
   if (sender.length === 0) return { title, body: text };
@@ -94,7 +92,7 @@ export interface DirectNoticeInput {
 }
 
 export function directNotice(copy: NotificationCopy, input: DirectNoticeInput): Notice {
-  const text = messageExcerpt(copy, input.text, input.showContent);
+  const text = messageExcerpt(copy, input.text, input.showContent, copy.code);
   return { title: input.sender, body: text.length > 0 ? text : copy.newMessage };
 }
 

@@ -29,6 +29,8 @@ export interface Workspace extends WorkspaceArrangement {
   windows: Record<string, WorkspaceWindow>;
   focusedId: string | null;
   gaps: boolean;
+  /** The Canvas page's left column folded by this account on this Canvas (#206). */
+  navCollapsed?: boolean;
   promoted?: { id: string; previous: WorkspaceArrangement };
 }
 export interface WorkspaceTemplate { id: string; name: string; workspace: Workspace }

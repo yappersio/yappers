@@ -609,7 +609,8 @@ fn existing_record(
 }
 
 /// Refuses an admission whose delivery is archived as anything but this very message, sealed by
-/// this device.
+/// this device. DH-2: the packet id is the carrier's, not the message's: a sibling's copy of
+/// the same delivery that came in another packet is this very message.
 fn require_same_message(
     device: &DeviceKeyBundle,
     identity: ArchiveIdentity,
@@ -621,7 +622,6 @@ fn require_same_message(
         && existing.peer_account_id == identity.peer_account_id
         && existing.direction == identity.direction
         && existing.delivery_id == identity.delivery_id
-        && existing.packet_id == identity.packet_id
         && existing.created_at_ms == identity.created_at_ms;
     if !selectors_match || !body.matches(device, existing)? {
         return Err(MessageArchiveStoreError::DeliveryConflict);

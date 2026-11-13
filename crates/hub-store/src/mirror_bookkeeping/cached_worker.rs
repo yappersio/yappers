@@ -57,7 +57,10 @@ impl Store {
         if source.target().room_id != room {
             return Err(MirrorBookkeepingError::Conflict);
         }
-        let write = crate::durable_write(&self.database())?;
+        let mut write = crate::durable_write(&self.database())?;
+        // M10: a page's progress needs no disk sync of its own. The next durable commit takes
+        // it along; lost in a crash, the pass only walks those pages again.
+        write.set_durability(redb::Durability::None)?;
         source.check_in_write(&write)?;
         let proof = proven.then(|| source.custody_stamp());
         self.change_mirror_progress_in_write(

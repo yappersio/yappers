@@ -17,8 +17,21 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { spaceRelayTrustRow } from "./spaceRelayTrustModel";
-import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
+import { HubInfoTip, HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 import "./ScopedSpaceRelayControls.css";
+
+/** The cover's relay key: the Space's pinned relays in the shared hover/tap card, never the settings modal. */
+export function SpaceRelaysTip({ relays }: { relays: readonly string[] }) {
+  const text = useI18n().messages.scopedSpaces.relays;
+  return <HubInfoTip label={text.title} icon={<Network aria-hidden="true" />} placement="bottom-start"
+    className="hub-scope-icon-button hub-part-root space-cover-relays">
+    <ul className="space-cover-relays-list">
+      {relays.map((relay, index) => <li key={`${relay}:${index}`}>
+        <span dir="ltr" data-user-text="">{relay}</span>
+      </li>)}
+    </ul>
+  </HubInfoTip>;
+}
 
 export function ScopedSpaceRelayControls({ spaceId, spaceName, canEdit, mobile = false }: {
   spaceId: string; spaceName: string; canEdit: boolean; mobile?: boolean;

@@ -1,6 +1,6 @@
 import { SHORTCUT_IDS, SHORTCUT_TABLE, type ShortcutKeys } from "../../../app/shell/shortcuts";
 
-export const WORKSPACE_COMMANDS = ["openAuto", "openHorizontal", "openVertical", "toggleFloating", "promote", "closeWindow"] as const;
+export const WORKSPACE_COMMANDS = ["openAuto", "openHorizontal", "openVertical", "toggleFloating", "promote", "closeWindow", "toggleNav"] as const;
 export type WorkspaceCommand = (typeof WORKSPACE_COMMANDS)[number];
 export type WorkspaceBindings = Record<WorkspaceCommand, ShortcutKeys | null>;
 export const DEFAULT_WORKSPACE_BINDINGS: WorkspaceBindings = {
@@ -10,10 +10,11 @@ export const DEFAULT_WORKSPACE_BINDINGS: WorkspaceBindings = {
   toggleFloating: { key: "f", alt: true, shift: true },
   promote: null,
   closeWindow: null,
+  toggleNav: { key: "b", alt: true, shift: true },
 };
 export const WORKSPACE_COMMAND_LABELS: Record<"en" | "tr", Record<WorkspaceCommand, string>> = {
-  en: { openAuto: "Open chat · best fit", openHorizontal: "Open chat · side by side", openVertical: "Open chat · above / below", toggleFloating: "Float / tile chat", promote: "Promote / restore chat", closeWindow: "Close chat window" },
-  tr: { openAuto: "Sohbet aç · uygun yön", openHorizontal: "Sohbet aç · yan yana", openVertical: "Sohbet aç · alt alta", toggleFloating: "Sohbeti serbest bırak / yerine oturt", promote: "Sohbeti öne al / önceki düzene dön", closeWindow: "Sohbet penceresini kapat" },
+  en: { openAuto: "Open chat · best fit", openHorizontal: "Open chat · side by side", openVertical: "Open chat · above / below", toggleFloating: "Float / tile chat", promote: "Promote / restore chat", closeWindow: "Close chat window", toggleNav: "Show / hide the canvas column" },
+  tr: { openAuto: "Sohbet aç · uygun yön", openHorizontal: "Sohbet aç · yan yana", openVertical: "Sohbet aç · alt alta", toggleFloating: "Sohbeti serbest bırak / yerine oturt", promote: "Sohbeti öne al / önceki düzene dön", closeWindow: "Sohbet penceresini kapat", toggleNav: "Kanvas s\u00fctununu g\u00f6ster / gizle" },
 };
 export interface CapturedWorkspaceKey { key: string; code: string; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean; isComposing?: boolean; getModifierState?(key: string): boolean }
 const MODIFIERS = new Set(["Control", "Alt", "Shift", "Meta", "AltGraph", "OS", "CapsLock", "Unidentified", "Dead"]);

@@ -17,7 +17,7 @@
 
 import { canReportSpace, openReport } from "../reporting/reportStore";
 import {
-  ChevronDown, Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Network, Plus, Settings, UserPlus,
+  ChevronDown, Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Plus, Settings, UserPlus,
 } from "lucide-react";
 import {
   lazy,
@@ -44,9 +44,17 @@ import {
 import { registerShortcut } from "../../app/shell/shortcuts";
 import { useSpaceHeaderFacts } from "../../app/shell/spacePresence";
 import { spaceArrivalKey, useSpaceTravel, useTravelArrival } from "../../app/shell/spaceTravel";
-import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
+import {
+  buildSpaceChannelRoute,
+  productLocationState,
+  productRoutePaths,
+} from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
-import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type {
+  ScopedChannelSummary,
+  ScopedSpaceSummary,
+  ScopedSyncingSpace,
+} from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { leaveSpaceMenuEntry } from "./leaveSpaceMenuEntry";
@@ -79,9 +87,14 @@ import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
 import { ScopedMemberLooksProvider } from "./ScopedRoleName";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
-import { ScopedSpaceRelaysDialog } from "./ScopedSpaceRelayControls";
+import { SpaceRelaysTip } from "./ScopedSpaceRelayControls";
+import { scopedSpaceRelays } from "../../bridge/scopedRelayBridge";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
+import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
+import { SyncingSpaceActions } from "../../app/shell/SyncingSpaceDialog";
+import { readSpaceAction } from "../../app/shell/spaceIntents";
+import { spaceStillSyncing, syncingSpaceName } from "../../app/shell/syncingSpaceModel";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { CallChat } from "./CallChat";
 import { CallSurface } from "../calls/CallSurface";
@@ -117,6 +130,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
+import { writeLastTextChannel } from "./lastTextChannel";
 import { callChatChannel, landingChannel, rememberChannel,
   rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
@@ -221,6 +235,11 @@ export interface SpaceSceneProps {
   spaceId: string;
   /** The Space's summary once the list has it. */
   space: ScopedSpaceSummary | null;
+  /**
+   * The Space list's entry for this Space while this device holds nothing of it yet. Its state
+   * takes the stage instead of the channel screens; `null` once the Space is here.
+   */
+  syncingEntry?: ScopedSyncingSpace | null;
   /** The Space's code among the reader's Spaces ("TKY"). */
   code: string;
   /** The routed channel, if any. */
@@ -236,6 +255,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   accountId,
   spaceId,
   space,
+  syncingEntry = null,
   code,
   channelId,
   active,
@@ -273,7 +293,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const shownType = channel?.channelType ?? null;
   const localVoice = useScopedVoiceStore(state => state.voice?.channel);
   const inVoice = localVoice?.spaceId === spaceId && localVoice.channelId === shownId;
-  const callChat = inVoice ? callChatChannel(channels) : null;
+  const callChat = inVoice ? callChatChannel(spaceId, channels) : null;
   // In a call the conversation on screen is the call's chat.
   const viewedId = active ? (callChat?.channelId ?? shownId) : null;
   const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));
@@ -288,7 +308,12 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     [accountId, contacts, localName, memberNames, text.authorYou],
   );
 
-  const name = space?.name ?? "";
+  // A Space the account joined but this device holds nothing of yet still has a name from the
+  // list or the invite; its channel list is not evidence of an empty Space (#186). A summary
+  // that promises channels while the channel read comes back empty is not synced either.
+  const unsynced = spaceStillSyncing(syncingEntry, space, channelsPhase === "empty");
+  const name = space?.name ??
+    (syncingEntry === null ? "" : syncingSpaceName(syncingEntry, messages.shell.switcher.syncingSpace));
   // A Space that needs an update offers no management (P-FORWARD-COMPAT slice 4).
   const updateRequired = space?.updateRequired === true;
   const isOwner = (space?.isOwner ?? false) && !updateRequired;
@@ -307,7 +332,18 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   // -- the side panel ---------------------------------------------------------
   const [panel, setPanel] = useState<ScenePanel>({ kind: "auto" });
-  const [relaysOpen, setRelaysOpen] = useState(false);
+  // The cover key is a read-only view of the Space's pinned relays; it exists only when the Space has
+  // some, so a plain member never sees a button that opens an empty list (#197).
+  const [spaceRelays, setSpaceRelays] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (canOpenSettings || !space?.isMember || space.archived || updateRequired) { setSpaceRelays(null); return; }
+    let current = true;
+    setSpaceRelays(null);
+    void scopedSpaceRelays(spaceId).then((value) => {
+      if (current) setSpaceRelays(value.relays);
+    }, () => { if (current) setSpaceRelays(null); });
+    return () => { current = false; };
+  }, [spaceId, canOpenSettings, space?.isMember, space?.archived, updateRequired]);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   // The search field is open for one channel; another channel starts closed.
@@ -488,6 +524,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   useEffect(() => {
     if (!active || shownId === null) return;
     if (channelId !== null) {
+      // #214: the voice stage's chat falls back to the last text channel this device showed here.
+      if (shownType === "text") writeLastTextChannel(spaceId, channelId);
       // A phone reopens a Space on its channel list and last text channel, never inside a voice room.
       if (!isMobileRuntime() || (shownType !== null && shownType !== "voice")) rememberChannel(spaceId, channelId);
       return;
@@ -588,6 +626,19 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const [createCategoryOpen, setCreateCategoryOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  // A Space menu on another surface (dock, Home, Spaces, phone) navigates here with the panel it
+  // wants; open it once the scene is on screen, and only where the reader may use it.
+  const consumedSpaceAction = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const action = readSpaceAction(notificationLocation.state);
+    if (action === null) return;
+    const key = `${notificationLocation.key}:${action}`;
+    if (consumedSpaceAction.current === key) return;
+    consumedSpaceAction.current = key;
+    if (action === "invite" && canInvite) setInviteOpen(true);
+    else if (action === "settings" && canOpenSettings) setPanel({ kind: "settings" });
+  }, [active, canInvite, canOpenSettings, notificationLocation]);
 
   // -- stable handlers for the channel list and the channel view ----------------------
   // Every entry point (the row's menu, its gear) opens the same modal; the gear again closes it.
@@ -700,6 +751,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   if (space?.isMember && !space.isOwner && !space.archived) {
     menuEntries.push({ kind: "separator", id: "leave-separator" }, leaveSpaceMenuEntry(spaceId, messages, confirm));
   }
+  if (unsynced) menuEntries.length = 0;
 
   const status =
     channelsEntry === null || channelsPhase === "loading"
@@ -710,6 +762,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           ? "error"
           : "ready";
 
+  const headerFacts = unsynced
+    ? { syncing: null, members: null, online: null, peers: null }
+    : facts;
   const navHeader = (
     <div {...anatomyProps("div", {
         "data-scope": "space-nav",
@@ -719,8 +774,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       <SpaceHeader
         space={{ id: spaceId, name, code }}
         place={place}
-        status={status}
-        facts={facts}
+        status={unsynced ? "ready" : status}
+        facts={headerFacts}
         onRetry={retryChannels}
       />
       <div {...anatomyProps("div", {
@@ -747,9 +802,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             onClick={() => scopedJoinsStore.getState().openSheet(spaceId)}
           />
         )}
-        {!canOpenSettings && space?.isMember && !space.archived && !updateRequired && (
-          <HubIconButton label={text.relays.title} size="md" icon={<Network aria-hidden="true" />}
-            data-space-relays-view="" onClick={() => setRelaysOpen(true)} />
+        {!canOpenSettings && spaceRelays !== null && spaceRelays.length > 0 && (
+          <SpaceRelaysTip relays={spaceRelays} />
         )}
         {canInvite && (
           <HubIconButton
@@ -771,7 +825,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     </div>
   );
 
-  const nav = (
+  let nav: ReactNode = (
     <>
       {updateRequired && (
         <HubCallout tone="warning" className="space-update-required" title={text.updateToManage} />
@@ -827,7 +881,39 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   }
 
   let stage: ReactNode = null;
-  if (channelsPhase === "loading") {
+  if (unsynced) {
+    // The shared status layout (#184) takes the stage: the name is in the header above, the
+    // animation and its one step line are centred, and the actions are the syncing Space's own.
+    stageHeader = null;
+    nav = null;
+    stage = (
+      <section
+        data-scope="space-edge"
+        data-part="root"
+        data-kind="syncing"
+        className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+      >
+        <div data-scope="space-status" data-part="screen"
+          className="hub-has-scope hub-scope-space-status hub-has-part hub-part-screen"
+        >
+          <HubStatusStage step={syncingEntry === null
+            ? messages.shell.syncingSpace.step.connecting
+            : messages.shell.syncingSpace.step[syncingEntry.state]} />
+          {syncingEntry !== null && (
+            <div data-scope="space-status" data-part="actions"
+              className="hub-has-scope hub-scope-space-status hub-has-part hub-part-actions"
+            >
+              <SyncingSpaceActions entry={syncingEntry} name={name}
+                onLeft={() => void navigate(productRoutePaths.spaces, {
+                  replace: true,
+                  state: productLocationState(accountId),
+                })} />
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  } else if (channelsPhase === "loading") {
     stage = <ScopedChannelLoading />;
   } else if (channelsPhase === "error") {
     stage = (
@@ -839,7 +925,17 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     );
   } else if (channelsPhase === "empty") {
-    stage = (
+    // "No channels yet" belongs to a Space this device actually holds: without a summary the
+    // Space is not here to be empty, and without channels promised by that summary it is not
+    // waiting on a missing read either.
+    stage = space === null ? (
+      <ScopedSceneEmpty
+        kind="channel-missing"
+        spaceId={spaceId}
+        errorCode={null}
+        onCreateChannel={null}
+      />
+    ) : (
       <ScopedSceneEmpty
         kind="no-channels"
         spaceId={spaceId}
@@ -885,6 +981,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           spaceName={name}
           place={place}
           channel={textChannel}
+          channels={channels}
           entry={messagesEntry}
           localName={localName}
           contacts={contacts}
@@ -946,6 +1043,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               avatar={space.avatar}
               ownerAccountId={space.ownerAccountId}
               isOwner={isOwner}
+              isAdmin={isAdmin}
               permissions={permissions}
               channels={channels}
               categories={categories}
@@ -1022,12 +1120,11 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     case "none":
       break;
   }
+  if (unsynced) context = null;
 
   const settingsTarget = settingsChannelId === null ? undefined : channels.find((candidate) => candidate.channelId === settingsChannelId);
   const dialogs = (
     <>
-      <ScopedSpaceRelaysDialog spaceId={spaceId} spaceName={name} canEdit={false}
-        open={relaysOpen} onClose={() => setRelaysOpen(false)} />
       {settingsChannelId !== null && (
         <ScopedChannelSettingsPanel
           key={settingsChannelId}

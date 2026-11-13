@@ -211,13 +211,20 @@ fn imported_clock_bounds_and_floors_past_a_clock_rollback_are_tolerated() {
             .read_through_created_at_ms,
         None
     );
-    assert!(
-        archive
-            .history_page_at(account, 0, 64, usize::MAX, 1_000)
-            .unwrap()
-            .entries
-            .is_empty()
-    );
+    // DH-3: the read marker past this clock still goes to the siblings, clamped to it,
+    // instead of being skipped by a cursor that then never returns to it.
+    let entries = archive
+        .history_page_at(account, 0, 64, usize::MAX, 1_000)
+        .unwrap()
+        .entries;
+    assert!(entries.iter().all(|entry| matches!(
+        entry,
+        crate::MessageArchiveHistoryEntry::Read {
+            through_created_at_ms,
+            ..
+        } if *through_created_at_ms == 1_000 + ALLOWED_CLOCK_SKEW_MS
+    )));
+    assert!(!entries.is_empty());
     assert!(matches!(
         copied(
             &store,

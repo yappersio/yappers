@@ -15,9 +15,9 @@ import { useDockActions } from "./useDockActions";
 // than it can show scrolls them, with `create` and `join` pinned after the
 // scroll (useSwitcherScroller; owner 2026-09-29).
 
-import { ArrowDown, ArrowUp, Building2, ChevronDown, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
+import { Building2, ChevronDown } from "lucide-react";
 import {
-  lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useMemo, useRef, useState,
   type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent,
   type ReactNode,
 } from "react";
@@ -25,17 +25,9 @@ import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
 import type { ScopedSpaceSummary, ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
-import {
-  CALL_NOT_ENDED,
-  heldSpaceCall,
-  spaceCallLine,
-  withCallLines,
-} from "../../features/calls/callImpact";
-import { createDockFolderAndMove } from "../../features/dock/dockCommitWorkflow";
 import { folderArtStore } from "../../features/dock/folderArtStore";
 import { createFolderArtLayoutSync } from "../../features/dock/folderArtLifecycle";
 import { FolderArtDialog } from "../../features/dock/FolderArtDialog";
-import { leaveScopedSpaceAction } from "../../features/scopedSpaces/scopedModerationActions";
 import { fetchScopedSpaceList } from "../../features/scopedSpaces/scopedSpaceQueries";
 import { scopedRefreshVisible } from "../../features/scopedSpaces/scopedRefreshPolicy";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -44,23 +36,20 @@ import {
   useScopedSpaceQueries,
   useScopedSpaceQuery,
 } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { SpaceMenuLayer } from "../../features/scopedSpaces/spaceContextMenu";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import { loadPixelBuildingPicker } from "../../shared/experiences/pixel/decor/loadBuildingPicker";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { toast } from "../../shared/ui/overlay/toast";
-import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { getLayerRoots } from "../../shared/ui/overlay/useLayerRoot";
 import { HubContextMenuLayer, HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { promoteForGesture } from "../../shared/ui/motion/promote";
 import { spaceArtStore,placeForLook } from "../../state/appearance/spaceArtStore";
-import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../../state/layout/uiLayoutStore";
+import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { useUtilityStore } from "../../state/utility/utilityStore";
-import { spaceNotificationsMenuEntry } from "../notifications/spaceNotificationsMenu";
-import { mirrorMenuEntry, useMirrorControls } from "../../features/scopedSpaces/ScopedMirrorControl";
 import { productRoutePaths } from "../router/routeDescriptors";
 import { spaceIntentLocationState } from "./spaceIntents";
 import { spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
@@ -72,7 +61,7 @@ import { buildSwitcherItems, type SpaceFacts, type SwitcherItem } from "./switch
 import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { useSwitcherFit } from "./useSwitcherFit";
-import { openSyncingSpaceStatus, SyncingSpaceDialog, useSyncingSpaceActions } from "./SyncingSpaceDialog";
+import { openSyncingSpaceStatus, SyncingSpaceDialog } from "./SyncingSpaceDialog";
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
@@ -140,10 +129,6 @@ export function useSwitcherItems({
 
 const NO_SYNCING: readonly ScopedSyncingSpace[] = [];
 const NO_OPEN_FOLDERS: ReadonlySet<string> = new Set();
-
-const LazyBuildingPicker = lazy(() => loadPixelBuildingPicker().then((module) => ({
-  default: module.BuildingPicker,
-})));
 
 function itemName(item: SwitcherItem): string {
   switch (item.kind) {
@@ -222,24 +207,11 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const { pathname } = useLocation();
   const travel = useSpaceTravel();
   const prepareSpace = usePrepareSpace();
-  const confirm = useConfirm();
-  const syncingActions = useSyncingSpaceActions();
-  const mirrors = useMirrorControls(accountId);
   const openModal = useUtilityStore((state) => state.openModal);
-  const folders = useUiLayoutStore((state) => state.document?.dock.folders ?? null);
   const [menu, setMenu] = useState<MenuSession | null>(null);
   const [expanded, setExpanded] = useState({ accountId, ids: new Set<string>() });
   const openFolders = expanded.accountId === accountId ? expanded.ids : NO_OPEN_FOLDERS;
   const [artTarget, setArtTarget] = useState<{ accountId: string; folderId: string } | null>(null);
-  // Pixel City draws each Space as a building, which a person can choose (owner 2026-10-03).
-  const pixel = useStore(appliedAppearanceStore, (state) => state.effective.experience === "pixel");
-  const [buildingTarget, setBuildingTarget] = useState<{ accountId: string; spaceId: string; name: string } | null>(null);
-  const buildingRequest = useRef(0);
-  const buildingMounted = useRef(false);
-  const buildingLive = useRef({ accountId, pixel, items: data.items,
-    failed: messages.experiencePixel.building.loadFailed });
-  buildingLive.current = { accountId, pixel, items: data.items,
-    failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
   const fitContent = [locale, experience, data.status,
     data.items.map(item => `${item.id}:${itemName(item)}`).join("|"), [...openFolders].join("|"),
@@ -263,48 +235,6 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const dockActions = useDockActions(root, `${fitContent}:${currentId}`);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
-
-  useEffect(() => {
-    buildingMounted.current = true;
-    return () => {
-      buildingMounted.current = false;
-      buildingRequest.current += 1;
-    };
-  }, []);
-  useEffect(() => {
-    buildingRequest.current += 1;
-    setBuildingTarget(null);
-  }, [accountId, pixel]);
-
-  function preloadBuildingPicker(item: SwitcherItem) {
-    if (pixel && item.kind === "space" && item.syncing === null) {
-      void loadPixelBuildingPicker().catch(() => {});
-    }
-  }
-
-  function currentBuildingSpace(request: number, spaceId: string) {
-    const live = buildingLive.current;
-    if (!buildingMounted.current || request !== buildingRequest.current ||
-      live.accountId !== accountId || !live.pixel) return null;
-    const space = live.items.flatMap((item) => item.kind === "group" ? item.children : [item])
-      .find((item) => item.kind === "space" && item.spaceId === spaceId && item.syncing === null);
-    return space?.kind === "space" ? space : null;
-  }
-
-  async function openBuildingPicker(spaceId: string) {
-    const request = ++buildingRequest.current;
-    try {
-      await loadPixelBuildingPicker();
-      const space = currentBuildingSpace(request, spaceId);
-      if (space === null) return;
-      setBuildingTarget({ accountId, spaceId, name: space.name });
-    } catch {
-      if (currentBuildingSpace(request, spaceId) !== null) {
-        toast.show({ tone: "warning", title: buildingLive.current.failed,
-          dedupeKey: "pixel:building-picker-load" });
-      }
-    }
-  }
 
   useEffect(() => {
     const lifecycle = createFolderArtLayoutSync(accountId, folderArtStore);
@@ -376,109 +306,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       ];
     }
     if (item.kind !== "space") return [];
-    if (item.syncing !== null) return syncingActions.menuEntries(accountId, item.spaceId, item.name);
-    const store = uiLayoutStore.getState();
-    const entries: HubMenuEntry[] = [
-      item.pinned
-        ? { id: "unpin", label: text.unpin, icon: <PinOff size={14} aria-hidden="true" />, onSelect: () => commit(store.unpin(item.ref)) }
-        : { id: "pin", label: text.pin, icon: <Pin size={14} aria-hidden="true" />, onSelect: () => commit(store.pin(item.ref)) },
-    ];
-    if (item.docked) {
-      entries.push(
-        { id: "earlier", label: text.moveEarlier, icon: <ArrowUp size={14} aria-hidden="true" />, onSelect: () => commit(store.move(item.ref, "up")) },
-        { id: "later", label: text.moveLater, icon: <ArrowDown size={14} aria-hidden="true" />, onSelect: () => commit(store.move(item.ref, "down")) },
-      );
-    }
-    if (item.folderId === null) {
-      entries.push({
-        kind: "submenu",
-        id: "group",
-        label: text.moveToGroup,
-        icon: <FolderInput size={14} aria-hidden="true" />,
-        items: [
-          ...Object.entries(folders ?? {}).map(
-            ([folderId, folder]): HubMenuEntry => ({
-              id: `group:${folderId}`,
-              label: folder.label,
-              onSelect: () => commit(store.moveToFolder(item.ref, folderId)),
-            }),
-          ),
-          {
-            id: "new-group",
-            label: text.newGroup,
-            icon: <FolderPlus size={14} aria-hidden="true" />,
-            onSelect: async () => {
-              const document = uiLayoutStore.getState().document;
-              if (document === null) return;
-              const folderId = nextDockFolderId(document);
-              await commit(
-                createDockFolderAndMove(
-                  () => uiLayoutStore.getState().createFolder(folderId, messages.dock.newGroup),
-                  () => uiLayoutStore.getState().moveToFolder(item.ref, folderId),
-                ),
-              );
-            },
-          },
-        ],
-      });
-    } else {
-      entries.push({
-        id: "ungroup",
-        label: text.removeFromGroup,
-        icon: <FolderMinus size={14} aria-hidden="true" />,
-        onSelect: () => commit(store.removeFromFolder(item.ref)),
-      });
-    }
-    if (pixel) {
-      entries.push({ id: "building", label: messages.experiencePixel.building.choose, icon: <Building2 size={14} aria-hidden="true" />,
-        onSelect: () => openBuildingPicker(item.spaceId) });
-    }
-    entries.push(spaceNotificationsMenuEntry(item.spaceId, messages.notifications));
-    if (item.canMirror) entries.push(mirrorMenuEntry(mirrors(item.spaceId), messages.scopedSpaces.mirrorOnDevice));
-    if (!item.owner) {
-      entries.push(
-        { kind: "separator", id: "separator" },
-        {
-          id: "leave",
-          label: text.leaveSpace,
-          tone: "danger",
-          icon: <LogOut size={14} aria-hidden="true" />,
-          onSelect: () => {
-            const call = heldSpaceCall(item.spaceId);
-            void confirm({
-              title: messages.scopedSpaces.leaveSpaceTitle,
-              // A leave ends the call the reader is in there, and says so.
-              description: withCallLines(
-                messages.scopedSpaces.leaveSpaceDetail,
-                call === null ? [] : [spaceCallLine(messages.calls, call)],
-              ),
-              confirmLabel: messages.scopedSpaces.leaveSpace,
-              tone: "danger",
-              target: {
-                key: item.id,
-                isCurrent: () => {
-                  const entry = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
-                  return entry?.kind === "spaceList" && entry.spaces.some((space) => space.spaceId === item.spaceId);
-                },
-              },
-              action: async () => {
-                const result = await leaveScopedSpaceAction(scopedSpaceQueryStore, item.spaceId);
-                if (result.ok) return { ok: true };
-                // A call that would not end is said in words, not as a code.
-                return {
-                  ok: false,
-                  message:
-                    result.errorCode === CALL_NOT_ENDED
-                      ? messages.calls.endFailed
-                      : text.leaveFailed(result.errorCode),
-                };
-              },
-            });
-          },
-        },
-      );
-    }
-    return entries;
+    // A Space's entries live once in `spaceContextMenu.tsx`: the dock layer, Home's rows, the
+    // Spaces cards and the phone's rows all show the same menu.
+    return [];
   }
 
   // -- move by pointer drag ---------------------------------------------------
@@ -635,8 +465,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     const item = items[index];
     const label = labelOf(index);
     const openMenu = (at: { x: number; y: number } | HTMLElement) => {
-      if (menuEntries(item).length === 0) return;
-      preloadBuildingPicker(item);
+      if (item.kind !== "space" && menuEntries(item).length === 0) return;
       setMenu(
         at instanceof HTMLElement
           ? { item, anchor: at, position: menuPoint(at, orientation) }
@@ -734,8 +563,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       if (item.kind === "space" && item.syncing === null) prepareSpace(item.spaceId, origin);
     },
     onContextMenu: (item, at) => {
-      if (menuEntries(item).length === 0) return;
-      preloadBuildingPicker(item);
+      if (item.kind !== "space" && menuEntries(item).length === 0) return;
       setMenu(
         at instanceof HTMLElement
           ? { item, anchor: at, position: menuPoint(at, orientation) }
@@ -765,7 +593,10 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         </button> }}
         items={data.items.map(switcherMenuEntry)} /> : render ? render(props) : <Switcher {...props} />}
       {!compactSwitcher && <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />}
-      {menu !== null && (
+      {menu !== null && (menu.item.kind === "space" ? (
+        <SpaceMenuLayer accountId={accountId} spaceId={menu.item.spaceId} name={menu.item.name}
+          position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} />
+      ) : (
         <HubContextMenuLayer
           label={menu.item.kind === "create" || menu.item.kind === "join" ? messages.shell.regions.switcher : text.itemMenu(itemName(menu.item))}
           items={menuEntries(menu.item)}
@@ -773,18 +604,11 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
           anchor={menu.anchor}
           onClose={() => setMenu(null)}
         />
-      )}
+      ))}
       <SyncingSpaceDialog accountId={accountId} />
       {artTarget !== null && artTarget.accountId === accountId && (
         <FolderArtDialog key={`${accountId}:${artTarget.folderId}`} accountId={accountId} folderId={artTarget.folderId}
           onClose={() => setArtTarget(null)} />
-      )}
-      {pixel && buildingTarget !== null && buildingTarget.accountId === accountId && (
-        <Suspense fallback={null}>
-          <LazyBuildingPicker key={`${accountId}:${buildingTarget.spaceId}`} accountId={accountId}
-            spaceId={buildingTarget.spaceId} spaceName={buildingTarget.name}
-            onClose={() => setBuildingTarget(null)} />
-        </Suspense>
       )}
     </nav>
   );

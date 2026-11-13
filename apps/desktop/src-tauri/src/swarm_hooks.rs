@@ -612,7 +612,7 @@ pub fn log_export_probe(message_canary: &str) -> Result<serde_json::Value, Strin
     let mut about = false;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         if !["about.txt", "app.log", "app.1.log", "app.2.log"].contains(&name.as_str())
             || names.contains(&name)
         {

@@ -67,7 +67,7 @@ export type PreviewStep =
   | { readonly kind: "seed-group-controls" }
   | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number;
       readonly ptt?: boolean; readonly group?: boolean; readonly dm?: boolean;
-      readonly joined?: boolean }
+      readonly joined?: boolean; readonly screen?: boolean }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
   | { readonly kind: "pairing-script"; readonly name: string }
@@ -390,6 +390,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras,
           groupId, joined: step.joined, dm: step.dm, roster: step.roster, ptt: step.ptt,
+          screen: step.screen,
         }) as { route: string };
         refreshGroups(); navigate(seeded.route);
         break;

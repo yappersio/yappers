@@ -4,7 +4,8 @@
   .workspace-stage.is-manipulating { user-select:none; }
   .workspace-stage.is-manipulating .workspace-window { pointer-events:none; }
   /* A window is one of the look's panels: its radius, its panel shadow and ring, its rim. Its frame
-     clips header, body and composer to that radius. */
+     clips header, body and composer to that radius. Every panel draws its complete frame on all four
+     sides; tiled neighbours keep at least a hairline gap, so both frames show at a shared edge. */
   .workspace-material,.workspace-window { position:absolute; top:0; left:0; transform-origin:0 0; box-sizing:border-box; border-radius:var(--hub-radius-panel); }
   .workspace-material { z-index:1; pointer-events:none; border:var(--hub-line-width,1px) solid var(--hub-line-subtle); background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel); }
   /* The live glass under the Canvas windows: only with the glass material, on a desktop, in the looks
@@ -29,6 +30,10 @@
   /* Each window is its own layout and paint island: a new frame (the column folding, #110) re-lays
      out that window alone. */
   .workspace-window { z-index:2; display:flex; flex-direction:column; overflow:hidden; min-height:0; background:none; outline:none; container-type:inline-size; contain:layout paint style; }
+  /* A focused tiled window comes in front of the Canvas call panel (20); unfocused tiled frames
+     stay behind it. Floating windows keep their own layers above both. */
+  .workspace-material.is-focused:not(.is-floating):not(.is-moving) { z-index:24; }
+  .workspace-window.is-focused:not(.is-floating):not(.is-moving) { z-index:25; }
   .workspace-material.is-floating { z-index:var(--workspace-floating-layer,30); box-shadow:var(--hub-shadow-float); }
   .workspace-window.is-floating { z-index:calc(var(--workspace-floating-layer,30) + 1); }
   .workspace-material.is-moving,.workspace-material.is-moving.is-focused { z-index:80; box-shadow:var(--hub-shadow-float); }
@@ -41,7 +46,10 @@
   .workspace-window-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--hub-text-primary); text-transform:none; padding-block:var(--hub-ink-room); margin-block:calc(-1 * var(--hub-ink-room)); }
   .workspace-window-subtitle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--hub-text-secondary); padding-block:var(--hub-ink-room); margin-block:calc(-1 * var(--hub-ink-room)); }
   .workspace-window-actions { display:flex; align-items:center; flex:none; gap:1px; }
-  .workspace-window-actions button { width:24px; height:26px; min-width:24px; min-height:26px; padding:4px; }
+  /* The classic call pair becomes three fixed slots: Show call, join/leave, camera. A shorter
+     state leaves the lane empty instead of moving the window's own tools. */
+  .workspace-window-calls { display:flex; align-items:center; justify-content:flex-end; gap:1px; flex:none; inline-size:calc(3 * var(--hub-control-xs, 24px) + 2px); }
+  .workspace-window-actions button { width:var(--hub-control-xs); height:26px; min-width:var(--hub-control-xs); min-height:26px; padding:4px; }
   .workspace-window-actions svg { width:14px; height:14px; }
   .workspace-window-search { position:absolute; z-index:3; right:53px; width:min(230px,calc(100% - 82px)); height:28px; display:flex; align-items:center; gap:5px; padding:0 5px 0 8px; border:1px solid var(--hub-field-border); border-radius:var(--hub-radius-control); background:var(--hub-surface-overlay); animation:workspace-search-open 180ms var(--hub-ease-standard) both; }
   .workspace-window-search .hub-scope-text-field.hub-part-control { flex: 1; min-width: 0; min-height: 24px; height: 24px; border: 0; background: transparent; box-shadow: none; padding: 0; }
@@ -49,10 +57,11 @@
   .workspace-window-search input::placeholder { color:var(--hub-text-placeholder); }
   .workspace-window-search button { display:flex; align-items:center; justify-content:center; flex:none; width:20px; height:22px; padding:3px; border:0; border-radius:var(--hub-radius-xs); background:transparent; color:var(--hub-text-secondary); cursor:pointer; }
   .workspace-window-search output { color:var(--hub-text-secondary); }
-  @keyframes workspace-search-open { from { clip-path:inset(0 0 0 calc(100% - 26px) round 6px); } to { clip-path:inset(0 round 6px); } }
+  @keyframes workspace-search-open { from { opacity:0; transform:translateX(10px); } to { opacity:1; transform:none; } }
   .workspace-window-body { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; overflow:hidden; }
   .workspace-window-body>.workspace-source { flex:1; min-height:0; }
-  .workspace-separator { position:absolute; z-index:7; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; touch-action:none; }
+  /* The hit strip stays above a focused tiled window (25); floating windows (30+) still cover it. */
+  .workspace-separator { position:absolute; z-index:26; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; touch-action:none; }
   .workspace-separator.is-x { cursor:col-resize; }.workspace-separator.is-y { cursor:row-resize; }
   .workspace-separator:hover,.workspace-separator:focus-visible { background:var(--hub-accent-soft); outline:none; }
   /* No marks at rest: a seam shows its grip only under the pointer or keyboard focus. */
@@ -60,6 +69,9 @@
   .workspace-separator:hover::after,.workspace-separator:focus-visible::after { opacity:1; }
   .workspace-separator.is-x::after { width:2px; height:24px; left:calc(50% - 1px); top:calc(50% - 12px); }.workspace-separator.is-y::after { width:24px; height:2px; left:calc(50% - 12px); top:calc(50% - 1px); }
   .workspace-corner { position:absolute; z-index:8; width:14px; height:14px; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; opacity:0; touch-action:none; }
+  /* A focused tiled window (24/25) sits above the call panel's base (20), so its own
+     resize corners must sit above the window; floating corners keep their higher layers. */
+  .workspace-corner.is-focused:not(.is-floating) { z-index:26; }
   .workspace-corner.is-floating { z-index:calc(var(--workspace-floating-layer,30) + 2); }
   .workspace-corner::after { content:""; position:absolute; inset:4px; border-right:1.5px solid var(--hub-accent); border-bottom:1.5px solid var(--hub-accent); border-bottom-right-radius:2px; }
   .workspace-corner.is-nw::after { transform:rotate(180deg); }.workspace-corner.is-ne::after { transform:rotate(270deg); }.workspace-corner.is-sw::after { transform:rotate(90deg); }
@@ -99,20 +111,6 @@
   .workspace-desktop-only { margin:auto; color:var(--hub-text-secondary); font:var(--hub-type-body); }
   /* One header height per look, shared by every window and the nav's heading row, so their titles sit on one line. */
   .hub-exp-night,.hub-exp-pixel { --workspace-header-height:36px; }.hub-exp-horizon,.hub-exp-lens,.hub-exp-relay,.hub-exp-sky { --workspace-header-height:40px; }
-  /* Threshold: one collapsed grid of faint 1 px lines (#110). The Canvas draws the outer frame's top
-     and start; each tiled window draws its own end and bottom, so a seam between two windows is one
-     line. The focused window's full-contrast frame lies over its four lines, never beside them. */
-  .hub-exp-terminal .workspace-stage {
-    border-block-start:var(--hub-line-width) solid var(--hub-line-subtle);
-    border-inline-start:var(--hub-line-width) solid var(--hub-line-subtle); }
-  .hub-exp-terminal .workspace-material {
-    border:0; box-shadow:inset calc(-1 * var(--hub-line-width)) calc(-1 * var(--hub-line-width)) 0 0 var(--hub-line-subtle); }
-  .hub-exp-terminal .workspace-material:is(.is-floating,.is-moving) {
-    box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle), var(--hub-shadow-float); }
-  .hub-exp-terminal .workspace-material::before {
-    inset:calc(-1 * var(--hub-line-width)) 0 0 calc(-1 * var(--hub-line-width));
-    box-shadow:inset 0 0 0 var(--hub-line-width) var(--hub-text-primary); }
-  .hub-exp-terminal .workspace-material:is(.is-floating,.is-moving)::before { inset:0; }
   .hub-exp-pixel .workspace-material { backdrop-filter:none; border:var(--hub-line-width,1px) solid var(--hub-line-default); }
   .hub-exp-relay .workspace-material { backdrop-filter:none; --_line:var(--hub-line-default); border:var(--hub-line-width,1px) solid transparent; }
   /* Pixel City's and Relay's strong frame is their focus colour over the line (Relay's a cut ring,
@@ -161,9 +159,24 @@
   @supports not (content-visibility:hidden) {
     .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-nav:not([data-drawer]) { display:none; }
   }
-  /* Folded, the column leaves no rail: an invisible strip on the Canvas's left edge opens it when
-     the pointer rests there (#110). */
-  .workspace-column-edge { position:fixed; z-index:90; }
+  /* Folded, the column leaves no rail: a reveal button near the Canvas's left edge fades in as
+     the pointer comes within reach and opens it at once (#110, #206). The strip itself passes
+     the pointer through, so the windows under it keep their clicks. */
+  .workspace-column-edge { position:fixed; z-index:90; display:grid; align-items:center;
+    justify-items:start; padding-inline-start:var(--hub-space-2); pointer-events:none; }
+  .workspace-column-reveal {
+    pointer-events:none; opacity:0;
+    background:var(--hub-surface-overlay); box-shadow:var(--hub-shadow-raised);
+    transition:opacity var(--hub-motion-control) var(--hub-ease-standard);
+  }
+  .workspace-column-edge[data-near] .workspace-column-reveal,
+  .workspace-column-edge:focus-within .workspace-column-reveal {
+    pointer-events:auto; opacity:1;
+  }
+  /* Touch has no resting pointer: its way back is always visible. */
+  @media (hover:none), (pointer:coarse) {
+    .workspace-column-reveal { pointer-events:auto; opacity:1; }
+  }
   .workspace-route .workspace-window-body {
     --hub-layout-msg-avatar:24px;
     --hub-layout-msg-gap:9px;
@@ -198,8 +211,7 @@
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="avatar"] [data-scope="avatar"][data-part="root"] { inline-size:24px; block-size:24px; }
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="header"] { gap:7px; }
   .workspace-route .workspace-window-body [data-scope="message-group"][data-part="rows"] { margin-inline:-14px; }
-  .workspace-route .workspace-window-body [data-scope="message-row"][data-part="row"] { grid-template-columns:24px minmax(0,1fr) 14px; column-gap:9px; padding:1px 14px; }
-  .workspace-route .workspace-window-body [data-scope="message-group"][data-part="rows"]>[data-scope="message-row"]+[data-scope="message-row"] { margin-block-start:2px; }
+  .workspace-route .workspace-window-body [data-scope="message-row"][data-part="row"] { grid-template-columns:24px minmax(0,1fr) 14px; column-gap:9px; padding:2px 14px; }
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part="date-divider"],
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part="new-divider"] { margin:10px 14px 6px; padding:0; }
   .workspace-route .workspace-window-body [data-scope="timeline"][data-part$="divider"] [data-part="divider-label"] { padding:3px 7px; }

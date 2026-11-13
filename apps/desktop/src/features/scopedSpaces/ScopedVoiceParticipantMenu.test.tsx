@@ -77,6 +77,7 @@ describe("useVoiceParticipantMenu", () => {
   it("makes anyone else's row a stop of the keyboard, with the menu closed", () => {
     const { html, menu } = render(remote);
     expect(html).toBe('<li data-testid="row" tabindex="0">Mert Kaya</li>');
+    expect(menu.available).toBe(true);
     expect(menu.layer).toBeNull();
     expect(menu.targetProps.onContextMenu).toBeTypeOf("function");
     expect(menu.targetProps.onKeyDown).toBeTypeOf("function");
@@ -85,6 +86,7 @@ describe("useVoiceParticipantMenu", () => {
   it("gives this device's own row no menu: there is nothing to turn down in oneself", () => {
     const { html, menu } = render({ ...remote, isLocal: true });
     expect(html).toBe('<li data-testid="row">Mert Kaya</li>');
+    expect(menu.available).toBe(false);
     expect(menu.targetProps).toEqual({});
     expect(menu.layer).toBeNull();
   });

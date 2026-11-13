@@ -1,3 +1,4 @@
+import { Hash } from "lucide-react";
 import { useRef } from "react";
 import type { ScopedPermission } from "../../bridge/scopedChannelPermissionsBridge";
 import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
@@ -22,7 +23,13 @@ export function CallChat({ spacePermissions, ...props }: Props) {
     scopedChannelMessagesKey(props.spaceId, props.channel.channelId));
   useScopedRouteQuerySync(scopedSpaceQueryStore, { kind: "channel", spaceId: props.spaceId,
     channelId: props.channel.channelId });
-  return <ScopedChannelView {...props} entry={entry} composerRef={composer}
-    canPin={can.pin} canReact={can.react} canAttachFiles={can.attachFiles}
-    highlightId={null} onHighlightEnd={() => {}} />;
+  return <div className="call-chat" data-scope="call-chat" data-part="root">
+    <h2 className="call-chat-heading" data-user-text="" dir="auto">
+      <Hash aria-hidden="true" size={16} />
+      <span>{props.channel.name}</span>
+    </h2>
+    <ScopedChannelView {...props} entry={entry} composerRef={composer}
+      canPin={can.pin} canReact={can.react} canAttachFiles={can.attachFiles}
+      highlightId={null} onHighlightEnd={() => {}} />
+  </div>;
 }

@@ -38,7 +38,7 @@ import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
 import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
 import { ScopedModerationSection } from "./ScopedModerationSection";
-import { ScopedSpaceMembersSection } from "./ScopedOwnershipTransfer";
+import { ScopedSpaceMembersSection } from "./ScopedSpaceMembersSettings";
 import { ScopedNewMemberWaitSetting } from "./ScopedPacingSettings";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
@@ -131,6 +131,7 @@ export function ScopedSpaceSettingsSections({
   avatar,
   ownerAccountId,
   isOwner,
+  isAdmin = false,
   permissions,
   channels,
   categories,
@@ -146,6 +147,8 @@ export function ScopedSpaceSettingsSections({
   avatar: ScopedSpaceAvatarSummary | null;
   ownerAccountId: string | null;
   isOwner: boolean;
+  /** The Space summary's authoritative Admin standing. */
+  isAdmin?: boolean;
   permissions: readonly ScopedPermission[];
   channels: readonly ScopedChannelSummary[];
   categories: readonly ScopedCategorySummary[];
@@ -237,7 +240,10 @@ export function ScopedSpaceSettingsSections({
         spaceName={spaceName}
         ownerAccountId={ownerAccountId}
         isOwner={isOwner}
+        isAdmin={isAdmin}
+        permissions={permissions}
         membersEntry={membersEntry}
+        rolesEntry={rolesEntry}
       />
     ),
   };
@@ -320,7 +326,7 @@ export function ScopedSpaceSettingsSections({
       </span>
     ),
     content: content[id],
-    heavy: id === "roles" || id === "requests" || id === "moderation",
+    heavy: id === "roles" || id === "requests" || id === "moderation" || id === "members",
   }));
 
   return (

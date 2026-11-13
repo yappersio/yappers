@@ -105,9 +105,16 @@ impl Store {
         {
             return Err(StoreError::RetryLater);
         }
-        if let Some(proof) = &signup.work {
-            crate::request_work::check_proof_nonce(tx, &self.config, &proof.decode()?, now)?;
+        let proof = signup
+            .work
+            .as_ref()
+            .map(|proof| proof.decode())
+            .transpose()?;
+        if let Some(proof) = &proof {
+            crate::request_work::check_proof_nonce(tx, &self.config, proof, now)?;
         }
+        // MS-4: the store's daily signups cost work as they run out.
+        crate::work_floor::check(proof.as_ref(), crate::work_floor::signup(tx, now)?)?;
         let counts = admission_counts(tx, context, now, prior.is_none())?;
         if signup.work.is_none() && options.require_work {
             return Err(StoreError::WorkRequired);
@@ -131,7 +138,12 @@ fn admission_counts(
     let mut result = Vec::new();
     for (key, bucket, limit, increase) in [
         (b"enrolled".to_vec(), 0, 100_000, enrollment),
-        (b"store/day".to_vec(), day, 1_000, true),
+        (
+            crate::work_floor::STORE_DAY_KEY.to_vec(),
+            day,
+            crate::work_floor::SIGNUPS_PER_DAY,
+            true,
+        ),
         (endpoint, day, 2, true),
     ] {
         let mut row: ControlCounter =

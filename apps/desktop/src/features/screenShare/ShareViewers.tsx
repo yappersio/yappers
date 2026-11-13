@@ -17,12 +17,35 @@ import { peerKey } from "./streamersStore";
 export function ShareViewers({
   viewers,
   nameOf,
+  compact = false,
 }: {
   viewers: readonly StreamPeer[];
   nameOf(accountId: string): string;
+  /** The folded live card's row: the count alone, with the accessible name still saying who. */
+  compact?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
+  const count = `${text.viewersLabel}: ${text.watchingCount(viewers.length)}`;
+  // The folded card's row keeps the count alone, with the icon carrying its meaning; the
+  // expanded card is where the list opens (#208).
+  if (compact) {
+    return (
+      <span
+        data-scope="share-live"
+        data-part="viewers"
+        data-compact=""
+        data-type="meta"
+        data-numeric=""
+        role="img"
+        aria-label={count}
+        className="hub-has-scope hub-scope-share-live hub-has-part hub-part-viewers"
+      >
+        <Users size="1em" aria-hidden="true" />
+        <span data-truncate="">{viewers.length}</span>
+      </span>
+    );
+  }
   return (
     <HubPopover
       label={text.viewersLabel}
@@ -39,7 +62,7 @@ export function ShareViewers({
 "data-type": "meta",
 "data-numeric": "",
 "data-empty": viewers.length === 0 ? "" : undefined,
-"aria-label": `${text.viewersLabel}: ${text.watchingCount(viewers.length)}`
+"aria-label": count
 })}
           >
             <Users size="1em" aria-hidden="true" />

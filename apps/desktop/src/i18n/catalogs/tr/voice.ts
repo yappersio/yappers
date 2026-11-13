@@ -15,6 +15,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
   cameraFocus: (name: string) => `Kamerayı büyüt: ${name}`,
   cameraUnfocus: (name: string) => `Kamerayı küçült: ${name}`,
+  personFocus: (name: string) => `Büyüt: ${name}`,
   callPeople: (count: number) => `Aramada ${count} kişi`,
 
   // Channel list.
@@ -193,6 +194,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Kişi başına ses seviyesi (deneme turu 1, T12): bir ses katılımcısının menüsü. Yalnızca bu
   // cihazda tutulur; karşı taraf bilmez.
   participantActions: (name: string) => `${name} işlemleri`,
+  viewProfile: "Profili görüntüle",
   participantVolume: "Ses düzeyi",
   participantVolumeValue: (percent: number) => `%${percent}`,
   muteForMe: "Benim için sessize al",

@@ -214,7 +214,7 @@ function ToastItem({
 
   /** The drag writes one custom property on this toast through CSSOM: no React commit per move. */
   function setDrag(element: HTMLElement, x: number) {
-    element.style.setProperty("--hub-toast-drag", `${x}px`);
+    element.style.setProperty("--toast-drag", `${x}px`);
     if (x > 0) element.dataset.dragging = "";
     else delete element.dataset.dragging;
   }

@@ -9,6 +9,7 @@ import { MessageMarkup, type MessageMarkupProps } from "./MessageMarkup";
 import { createMarkupParser } from "./markupParser";
 import { collectAtoms, collectLinks, isOnlyAtom, plainText } from "./markupText";
 import { buildMentionDirectory } from "./mentionMatch";
+import { buildChannelMentionDirectory } from "./channelMention";
 import type { TextAtom } from "./markupTypes";
 
 const parser = createMarkupParser({
@@ -64,6 +65,20 @@ describe("MessageMarkup structure", () => {
     expect(paragraph?.tag).toBe("p");
     expect(paragraph?.attrs.dir).toBe("auto");
     expect(textContent(paragraph!)).toBe("Merhaba, d\u00fcnya!\nIkinci sat\u0131r");
+  });
+
+  it("draws a visible channel as a chip and leaves an unknown one as text", () => {
+    const channels = buildChannelMentionDirectory([
+      { channelId: "general", name: "general" },
+      { channelId: "trading", name: "trading-card-game" },
+    ]);
+    const html = render("see #trading-card-game and #secret", { channels, onOpenChannel: vi.fn() });
+    const [chip] = parts(html, "channel-mention");
+    expect(chip?.tag).toBe("button");
+    expect(chip?.attrs["data-channel-id"]).toBe("trading");
+    expect(textContent(chip!)).toBe("#trading-card-game");
+    expect(parts(html, "channel-mention")).toHaveLength(1);
+    expect(textContent(parseMarkup(html))).toContain("#secret");
   });
 
   it("never turns a message's text into markup of the page", () => {

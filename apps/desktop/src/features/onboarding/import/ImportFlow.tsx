@@ -11,13 +11,14 @@
 // imports from there. The typed words are erased when the flow is left, so
 // Back asks first once there are words, as Clear does.
 
-import { Eye, EyeOff, Trash2 } from "lucide-react";
+import { Eye, EyeOff, FileUp, Laptop, Trash2, UserCheck } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { commandErrorCode, importAccount, type AppSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { setRecoverySource, type RecoverySource } from "../../recovery/recoverySource";
 import { PasswordStep } from "../create/PasswordStep";
 import { cancelBackMotion, OnboardingCard } from "../OnboardingCard";
 import { leaveImportRequest } from "./importRequests";
@@ -48,8 +49,10 @@ export function ImportFlow({
   const [overflowWordCount, setOverflowWordCount] = useState(0);
   const [pasteWithinByteLimit, setPasteWithinByteLimit] = useState(true);
   const [seedVisible, setSeedVisible] = useState(false);
-  /** The words are valid and the password step is up; the account is imported when it is answered. */
-  const [choosingPassword, setChoosingPassword] = useState(false);
+  /** The words are valid: the source step asks where the data comes from. */
+  const [step, setStep] = useState<"words" | "source" | "password">("words");
+  /** The source chosen after the words; `null` until the source step is answered. */
+  const [source, setSource] = useState<RecoverySource | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   /** The field being typed in: its word is still in progress, so it is not marked yet. */
   const [typingIndex, setTypingIndex] = useState<number | null>(null);
@@ -158,7 +161,7 @@ export function ImportFlow({
       return;
     }
     setErrorCode(null);
-    setChoosingPassword(true);
+    setStep("source");
   }
 
   /**
@@ -170,6 +173,9 @@ export function ImportFlow({
     requestToken.current = token;
     try {
       const snapshot = await importAccount(analysis.normalized, password ?? undefined);
+      const accountId = snapshot.account.state === "recovery_required"
+        ? snapshot.account.accountId : null;
+      if (source !== null && accountId !== null) setRecoverySource(accountId, source);
       clearSeed();
       if (mounted.current && token === requestToken.current) onImported(snapshot);
       return null;
@@ -190,13 +196,61 @@ export function ImportFlow({
     errors.push(copy.error(errorCode));
   }
 
-  if (choosingPassword) {
+  if (step === "password") {
     return (
       <PasswordStep
         path="import"
         onSubmit={importWith}
-        onBack={() => setChoosingPassword(false)}
+        onBack={() => setStep("source")}
       />
+    );
+  }
+
+  if (step === "source") {
+    const choose = (next: RecoverySource) => {
+      setSource(next);
+      setStep("password");
+    };
+    return (
+      <OnboardingCard
+        step="import"
+        path="import"
+        title={copy.importSourceTitle}
+        lead={<p>{copy.importSourceLead}</p>}
+        back={{ label: messages.common.back, onBack: () => setStep("words") }}
+      >
+        <div data-scope="onboarding" data-part="source-choices"
+          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-source-choices"
+        >
+          <button type="button" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice hub-part-source-choice"
+            onClick={() => choose("device")}>
+            <span data-scope="onboarding" data-part="source-choice-icon" aria-hidden="true"
+              className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-icon">
+              <Laptop size={20} />
+            </span>
+            <strong data-part="choice-title" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-title">{copy.importSourceDevice}</strong>
+            <span data-part="choice-copy" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-copy">{copy.importSourceDeviceHint}</span>
+          </button>
+          <button type="button" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice hub-part-source-choice"
+            onClick={() => choose("friend")}>
+            <span data-scope="onboarding" data-part="source-choice-icon" aria-hidden="true"
+              className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-icon">
+              <UserCheck size={20} />
+            </span>
+            <strong data-part="choice-title" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-title">{copy.importSourceFriend}</strong>
+            <span data-part="choice-copy" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-copy">{copy.importSourceFriendHint}</span>
+          </button>
+          <button type="button" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice hub-part-source-choice"
+            onClick={() => choose("file")}>
+            <span data-scope="onboarding" data-part="source-choice-icon" aria-hidden="true"
+              className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-icon">
+              <FileUp size={20} />
+            </span>
+            <strong data-part="choice-title" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-title">{copy.importSourceFile}</strong>
+            <span data-part="choice-copy" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-copy">{copy.importSourceFileHint}</span>
+          </button>
+        </div>
+      </OnboardingCard>
     );
   }
 

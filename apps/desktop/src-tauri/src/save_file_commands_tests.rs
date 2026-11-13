@@ -82,7 +82,11 @@ fn keys_and_tokens_are_cut_out_of_the_diagnostics_and_of_the_log() {
     assert!(!file.contains("s3cret"));
     assert!(!file.contains("abc123"));
     assert!(file.contains("peer 3f2a91bc...[redacted] lost token=[redacted]"));
-    assert!(file.contains("https://[redacted]@relay.example.org/"));
+    assert!(file.contains(
+        "relay: https://[redacted]
+"
+    ));
+    assert!(!file.contains("relay.example.org"));
 }
 
 #[test]

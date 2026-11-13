@@ -1,4 +1,5 @@
-// Serialized into preview pages; a header must not reserve an invisible row above its content.
+// Serialized into preview pages; a header must not reserve an invisible row above its content,
+// grouped follow-ups stay one tight line rhythm apart, and author groups keep a clear gap.
 export function collectMessageRhythm() {
   const rows = [], issues = [];
   const box = node => node.getBoundingClientRect();
@@ -6,6 +7,25 @@ export function collectMessageRhythm() {
     opacityProperty: true, visibilityProperty: true,
   });
   const number = value => parseFloat(value) || 0;
+  const bodyOf = row => row.querySelector('.hub-scope-message-row.hub-part-main') ??
+    row.querySelector(':scope > div');
+  const contentBox = row => {
+    const body = bodyOf(row);
+    if (!body) return null;
+    const parts = [...body.children].filter(node => visible(node) && box(node).height > 0);
+    return parts.length ? { top: box(parts[0]).top, bottom: box(parts[parts.length - 1]).bottom } : null;
+  };
+  const laneOf = group => group.closest('[data-scope="timeline"][data-part="root"]') ??
+    group.closest('[data-workspace-window]') ?? group.parentElement;
+  // Off-screen timeline items are 96 px content-visibility placeholders; measure rhythm only in
+  // the visible window, where the boxes are real.
+  const onScreen = node => {
+    const viewport = node.closest('[data-scope="timeline"][data-part="viewport"]');
+    if (!viewport) return true;
+    const a = box(node), b = box(viewport);
+    return a.bottom > b.top && a.top < b.bottom;
+  };
+  let previous = null;
   const groups = document.querySelectorAll('[data-scope="message-group"][data-part="group"]');
   for (const group of groups) {
     if (!visible(group)) continue;
@@ -25,10 +45,28 @@ export function collectMessageRhythm() {
     const margin = number(css.marginBottom), padding = number(rowCss.paddingTop);
     const gap = box(content).top - box(header).bottom;
     const compact = number(getComputedStyle(group).getPropertyValue('--hub-space-0-5'));
+    const contents = [...list.querySelectorAll('[data-scope="message-row"][data-part="row"]')]
+      .filter(row => visible(row)).map(contentBox).filter(Boolean);
+    const follow = [];
+    if (onScreen(group)) {
+      for (let index = 1; index < contents.length; index += 1) {
+        follow.push(+(contents[index].top - contents[index - 1].bottom).toFixed(2));
+      }
+    }
     const sample = { author: author.textContent, gap, margin, padding,
-      trackGap: box(first).top - box(header).bottom - margin };
-    rows.push(sample);
+      trackGap: box(first).top - box(header).bottom - margin, follow };
     const fail = detail => issues.push({ target: sample.author, detail });
+    const lane = laneOf(group), onScreenGroup = onScreen(group);
+    if (onScreenGroup && previous?.lane === lane && previous.bottom !== null) {
+      sample.authorGap = +(box(header).top - previous.bottom).toFixed(2);
+      if (sample.authorGap >= 0 && sample.authorGap < 6) {
+        fail(`Author group gap ${sample.authorGap.toFixed(2)}px`);
+      }
+    }
+    previous = onScreenGroup
+      ? { lane, bottom: contents.length ? contents[contents.length - 1].bottom : null }
+      : null;
+    rows.push(sample);
     const slot = group.querySelector('.hub-scope-message-group.hub-part-avatar');
     const face = slot?.querySelector('.hub-scope-avatar.hub-part-root');
     if (face && (box(face).width > box(slot).width + 1 ||
@@ -39,9 +77,13 @@ export function collectMessageRhythm() {
     if (margin > compact + 1 || padding > 1 || gap > margin + padding + 1) {
       fail(`First content gap ${gap.toFixed(2)}px (margin ${margin}, padding ${padding})`);
     }
+    for (const followGap of follow) {
+      if (followGap > 5 || followGap < -2) {
+        fail(`Follow-up gap ${followGap.toFixed(2)}px between grouped messages`);
+      }
+    }
     for (const row of list.querySelectorAll('[data-scope="message-row"][data-part="row"]')) {
-      const body = row.querySelector('.hub-scope-message-row.hub-part-main') ??
-        row.querySelector(':scope > div');
+      const body = bodyOf(row);
       if (!body) continue;
       if (row.matches('.mobile-chat-row') && number(getComputedStyle(row).minBlockSize) > 0) {
         fail('Artificial minimum height on a message article');

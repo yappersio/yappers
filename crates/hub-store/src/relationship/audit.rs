@@ -136,6 +136,7 @@ pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
         RelationshipStoreError::PublicationCasConflict => {
             "relationship publication candidate changed"
         }
+        RelationshipStoreError::PeerHeld => "relationship peer is held",
         RelationshipStoreError::InvalidPageRequest => {
             "relationship publication page request is invalid"
         }

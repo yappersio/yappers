@@ -32,6 +32,10 @@ export interface PreviewUrlParams {
   readonly chatMode: "lite" | "spaces" | null;
   /** `relayLabels=off` commits Relay's icon-only header row (Settings > Appearance). */
   readonly relayLabelsOff: boolean;
+  /** `recovery=<phase>` starts the app at the account recovery gate in that restore phase. */
+  readonly recovery: "pending" | "fetching_history" | "incomplete" | null;
+  /** `recoverySource=<source>` pre-answers the source step for the gate's file/ask paths. */
+  readonly recoverySource: "device" | "friend" | "file" | null;
 }
 
 function parseDelay(value: string | null): number | null {
@@ -70,5 +74,9 @@ export function parsePreviewUrl(search: string): PreviewUrlParams {
     fullQuality: params.get("quality") === "full",
     chatMode: params.get("chatMode") === "lite" ? "lite" : params.get("chatMode") === "spaces" ? "spaces" : null,
     relayLabelsOff: params.get("relayLabels") === "off",
+    recovery: params.get("recovery") === "pending" || params.get("recovery") === "fetching_history" ||
+      params.get("recovery") === "incomplete" ? params.get("recovery") as "pending" | "fetching_history" | "incomplete" : null,
+    recoverySource: params.get("recoverySource") === "device" || params.get("recoverySource") === "friend" ||
+      params.get("recoverySource") === "file" ? params.get("recoverySource") as "device" | "friend" | "file" : null,
   };
 }

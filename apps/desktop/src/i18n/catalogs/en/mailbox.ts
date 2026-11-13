@@ -22,7 +22,7 @@ export const mailboxMessages = {
   section: "Mailbox",
   title: "Mailbox",
   description:
-    "Holds your messages while Yappers is closed.",
+    "Keeps messages while Yappers is closed.",
   choicesLabel: "Choose your mailbox",
   operator: "Yappers mailbox",
   recommended: "Recommended",

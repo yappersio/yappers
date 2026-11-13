@@ -26,7 +26,7 @@ export function SettingsPage({
 }: {
   titleId: string;
   title: string;
-  description?: string;
+  description?: ReactNode;
   /** The title's (?) when it names one of our own terms (`HubTermTip`). */
   info?: ReactNode;
   /** The reserved action bar (a section's own buttons). */

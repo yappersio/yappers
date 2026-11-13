@@ -139,15 +139,11 @@
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] .mobile-voice-summary { padding: 14px 16px; border-color: var(--horizon-tab-rule); }
 
-  /* ---- the Space switch: the beacon rises, the world opens from the crown ---- */
-  :root.hub-exp-horizon .mobile-horizon-switch-veil { position: absolute; inset: 0; background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-12); }
-  :root.hub-exp-horizon .mobile-horizon-switch-reveal { position: absolute; inset: 0; overflow: hidden; }
+  /* ---- the Space switch: a calm fade, as on the desktop (m39) ---- */
   :root.hub-exp-horizon .mobile-horizon-switch-sky { position: absolute; inset: 0; background: var(--horizon-world); }
   :root.hub-exp-horizon .mobile-horizon-switch-world { position: absolute; inset-inline-start: 0; }
-  :root.hub-exp-horizon .mobile-horizon-switch-beacon { position: absolute; inset-inline-start: 0; inset-block-start: 0; inline-size: 56px; block-size: 56px; will-change: transform, opacity; }
-  :root.hub-exp-horizon .mobile-horizon-switch-beacon .mobile-horizon-beacon-halo { position: absolute; inset: -40%; border-radius: 50%; background: var(--horizon-beacon-halo); }
-  :root.hub-exp-horizon .mobile-horizon-switch-beacon .mobile-horizon-beacon-sun {
-    position: absolute; inset: 30%; border-radius: 50%; background: var(--horizon-sun); box-shadow: var(--horizon-pip-glow);
+  :root.hub-exp-horizon .mobile-horizon-switch-art {
+    position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; opacity: 0;
   }
   :root.hub-exp-horizon .mobile-horizon-switch-title {
     position: absolute; inset-inline-start: 50%; max-inline-size: 90vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;

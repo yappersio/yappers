@@ -288,7 +288,7 @@ fn stalled_candidate_reclaims_all_reservation_without_losing_current() {
 }
 
 #[test]
-fn declared_combined_budget_is_reserved_before_accepting_first_page() {
+fn declared_combined_budget_is_checked_before_accepting_first_page() {
     let fixture = Fixture::new(1);
     publish(
         &fixture,
@@ -329,6 +329,58 @@ fn declared_combined_budget_is_reserved_before_accepting_first_page() {
             .candidate
             .is_none()
     );
+}
+
+/// MS-1: a head that declares a large record reserves only its head; the
+/// rest is reserved page by page as the bytes arrive.
+#[test]
+fn a_candidate_reserves_the_bytes_it_received_not_the_bytes_it_declared() {
+    let fixture = Fixture::new(1);
+    let usage = |fixture: &Fixture| {
+        fixture
+            .store
+            .read(|tx| counters::allocation_usage(tx, fixture.allocation))
+            .unwrap()
+            .record_bytes
+    };
+    let baseline = usage(&fixture);
+    let pages = vec![
+        vec![1; MAX_RECORD_PAGE_BYTES],
+        vec![2; MAX_RECORD_PAGE_BYTES],
+        vec![3; 49],
+    ];
+    let requests = publication(&fixture, RecordKind::RECOVERY, 1, 1, None, &pages);
+    let first = fixture
+        .store
+        .record_put(
+            fixture.clock,
+            &fixture.actors[0],
+            &fixture.context(0, 30),
+            &requests[0],
+        )
+        .unwrap();
+    assert!(!first.outcome().complete);
+    let one_page = policy::HEAD_CHARGE + MAX_RECORD_PAGE_BYTES as u64 + policy::PAGE_CHARGE;
+    assert_eq!(usage(&fixture) - baseline, one_page);
+    let head = requests[0].head.decode().unwrap();
+    assert!(
+        policy::charge(&head).unwrap() > one_page,
+        "far less than declared"
+    );
+    for (index, request) in requests.iter().enumerate().skip(1) {
+        fixture
+            .store
+            .record_put(
+                fixture.clock,
+                &fixture.actors[0],
+                &fixture.context(0, 31 + u8::try_from(index).unwrap()),
+                request,
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    // Complete, the record is charged exactly what its head declared.
+    assert_eq!(usage(&fixture) - baseline, policy::charge(&head).unwrap());
 }
 
 #[test]

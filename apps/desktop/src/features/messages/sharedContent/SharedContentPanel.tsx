@@ -217,7 +217,7 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
     count: rows.length, enabled: windowed,
     getScrollElement: () => body.current,
     getItemKey: index => rows[index]!.key,
-    estimateSize: () => kind === "media" ? 112 : 72,
+    estimateSize: () => kind === "media" ? 146 : 72,
     lanes: geometry.columns, gap: geometry.gap, scrollMargin: geometry.origin,
     overscan: 4, initialRect: { width: 320, height: 700 },
     rangeExtractor: range => {

@@ -15,6 +15,8 @@ import {
   type MarkupNode,
 } from "../../test/markup";
 
+import { enCatalog } from "../../i18n/catalogs/en";
+
 import {
   InviteDialogContent,
   ScopedInviteDialog,
@@ -48,14 +50,24 @@ const OPEN: InvitePolicyState = { phase: "ready", policy: "open" };
 const APPROVAL: InvitePolicyState = { phase: "ready", policy: "approval" };
 const INVITE_ONLY: InvitePolicyState = { phase: "ready", policy: "invite_only" };
 
-function sendingRow(): InviteRow {
+function rowFor(
+  accountId: string,
+  name: string,
+  status: InviteRow["status"],
+  overrides: Partial<InviteRow> = {},
+): InviteRow {
   return {
-    person: { accountId: AIKO, name: "Aiko Tanaka" },
-    status: { kind: "queued" },
+    person: { accountId, name },
+    status,
     inviteOperationId: "1".repeat(64),
     deliveryId: "delivery",
     attempt: 1,
+    ...overrides,
   };
+}
+
+function sendingRow(): InviteRow {
+  return rowFor(AIKO, "Aiko Tanaka", { kind: "queued" });
 }
 
 function render({
@@ -137,7 +149,7 @@ describe("InviteDialogContent: two plain tabs", () => {
     const html = render({ policy: INVITE_ONLY });
     expect(byRole(html, "tablist")).toBeNull();
     expect(countRole(html, "tab")).toBe(0);
-    expect(byRole(html, "checkbox", "Aiko Tanaka")).not.toBeNull();
+    expect(byRole(html, "button", "Invite Aiko Tanaka")).not.toBeNull();
     expect(html).not.toContain("Link or code");
     expect(html).not.toContain('data-scope="invite-code"');
   });
@@ -165,7 +177,7 @@ describe("InviteDialogContent: two plain tabs", () => {
 
   it("falls back to Friends when the policy closes the Link or code tab", () => {
     const html = render({ policy: INVITE_ONLY, tab: "link" });
-    expect(byRole(html, "checkbox", "Aiko Tanaka")).not.toBeNull();
+    expect(byRole(html, "button", "Invite Aiko Tanaka")).not.toBeNull();
   });
 
   it("nests nothing: no list pops up, no second dialog, no code for one person", () => {
@@ -180,19 +192,54 @@ describe("InviteDialogContent: two plain tabs", () => {
 });
 
 describe("the Friends tab", () => {
-  it("lists every friend not in the Space as a checkbox, with one Invite", () => {
+  it("gives every friend not in the Space their own Invite, and no one else one", () => {
     const html = render({ members: { phase: "ready", memberIds: new Set([KENJI]), retry: () => undefined } });
     expect(byRole(html, "checkbox", "Aiko Tanaka")).not.toBeNull();
     expect(byRole(html, "checkbox", "Kenji Sato")).toBeNull();
-    expect(byRole(html, "button", "Invite")?.attrs["aria-disabled"]).toBe("true");
+    expect(byRole(html, "button", "Invite Aiko Tanaka")).not.toBeNull();
+    expect(byRole(html, "button", "Invite Kenji Sato")).toBeNull();
+    expect(byRole(html, "button", "Invite")).toBeNull();
     expect(byRole(html, "button", "Cancel")).toBeNull();
   });
 
-  it("ticks the friends chosen and counts them on the button", () => {
-    const html = render({ state: { ...IDLE_INVITE_FLOW_STATE, chosen: [{ accountId: AIKO, name: "Aiko Tanaka" }] } });
+  it("keeps multi-select, and names the multi-person run by what is ticked", () => {
+    const html = render({
+      state: { ...IDLE_INVITE_FLOW_STATE, chosen: [{ accountId: AIKO, name: "Aiko Tanaka" }] },
+    });
     expect(isChecked(html, "Aiko Tanaka")).toBe(true);
     expect(isChecked(html, "Kenji Sato")).toBe(false);
-    expect(byRole(html, "button", "Invite 1 person")?.attrs["aria-disabled"]).not.toBe("true");
+    expect(byRole(html, "button", "Invite selected")?.attrs["aria-disabled"]).not.toBe("true");
+  });
+
+  it("shows a spinner in the row being invited, then a non-action Sent there", () => {
+    const sending = render({
+      state: { ...IDLE_INVITE_FLOW_STATE, rows: [rowFor(AIKO, "Aiko Tanaka", { kind: "sending" })] },
+    });
+    expect(byRole(sending, "status", "Sending the invite to Aiko Tanaka…")).not.toBeNull();
+    expect(byRole(sending, "button", "Invite Aiko Tanaka")).toBeNull();
+    expect(byRole(sending, "button", "Invite Kenji Sato")).not.toBeNull();
+
+    for (const status of ["queued", "delivered"] as const) {
+      const html = render({ state: { ...IDLE_INVITE_FLOW_STATE, rows: [rowFor(AIKO, "Aiko Tanaka", { kind: status })] } });
+      expect(byRole(html, "status", "Invite sent to Aiko Tanaka")).not.toBeNull();
+      expect(byRole(html, "button", "Invite Aiko Tanaka")).toBeNull();
+    }
+  });
+
+  it("keeps a failed row actionable with its own error and Retry", () => {
+    const html = render({
+      state: {
+        ...IDLE_INVITE_FLOW_STATE,
+        rows: [rowFor(AIKO, "Aiko Tanaka", {
+          kind: "failed",
+          errorCode: "packet_delivery_failed",
+          retryable: true,
+        })],
+      },
+    });
+    expect(byRole(html, "alert", enCatalog.inviteFlow.sending.failure("packet_delivery_failed"))).not.toBeNull();
+    expect(byRole(html, "button", "Retry the invite for Aiko Tanaka")).not.toBeNull();
+    expect(byRole(html, "button", "Invite Aiko Tanaka")).toBeNull();
   });
 
   it("waits for the member list before offering anyone", () => {
@@ -265,6 +312,17 @@ describe("in Turkish", () => {
     expect(byRole(html, "tab", "Arkada\u015flar")).not.toBeNull();
     expect(byRole(html, "tab", "Kod / ba\u011flant\u0131")).not.toBeNull();
     expect(html).toContain("G\u00f6nderdi\u011fin davetler");
+  });
+
+  it("gives each row its own action and says Gönderildi once it went out", () => {
+    const ready = render({ language: "tr" });
+    expect(byRole(ready, "button", "Aiko Tanaka ki\u015fisini davet et")).not.toBeNull();
+    const sent = render({
+      language: "tr",
+      state: { ...IDLE_INVITE_FLOW_STATE, rows: [rowFor(AIKO, "Aiko Tanaka", { kind: "queued" })] },
+    });
+    expect(byRole(sent, "status", "Aiko Tanaka ki\u015fisine davet g\u00f6nderildi")).not.toBeNull();
+    expect(sent).toContain("G\u00f6nderildi");
   });
 });
 

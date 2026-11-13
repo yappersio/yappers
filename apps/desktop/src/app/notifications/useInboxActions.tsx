@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { acceptContact, ignoreContact } from "../../bridge/contactsBridge";
+import { rememberContactProfile } from "../../features/people/knownContactProfiles";
 import { scopedApproveJoinRequest, scopedDenyJoinRequest } from "../../bridge/scopedJoinBridge";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import {
@@ -15,8 +16,9 @@ import { toast } from "../../shared/ui/overlay/toast";
 import {
   applyBackupBuddyStatus,
   backupBuddyStore,
-  openBackupBuddy,
 } from "../../features/backup/backupBuddyStore";
+import { setBuddyTrust } from "../../features/backup/backupBuddyActions";
+import { useBackupBuddyCopy } from "../../features/backup/backupBuddyCopy";
 import { useRootPassword } from "../../features/lock/useRootPassword";
 import { backUpToBuddies } from "../../features/settings/accountStateExport";
 import { refreshScopedJoins } from "../../features/scopedSpaces/useScopedJoinsOwner";
@@ -29,14 +31,14 @@ import { acknowledgeInbox, inboxStore, recordInboxOutcome } from "./inboxStore";
 import type { InboxItem } from "./inboxModel";
 import { inboxCopy } from "./inboxCopy";
 import { callBackVideo } from "./inboxRowPresentation";
-import { useCamera } from "../../features/calls/cameraHooks";
+import { cameraAvailableNow } from "../../features/calls/cameraHooks";
 import { reportStore } from "../../features/reporting/reportStore";
 
 export function useInboxActions(accountId: string, onNavigate: () => void) {
   const [busy, setBusy] = useState<string | null>(null);
   const { locale, preference } = useI18n();
   const text = inboxCopy(locale);
-  const cameraAvailable = useCamera().available;
+  const buddyText = useBackupBuddyCopy();
   const navigate = useNavigate(),
     confirm = useConfirm();
   const password = useRootPassword(accountId);
@@ -81,14 +83,29 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
       return;
     }
     if (source.type === "buddy") {
-      if (negative) recordInboxOutcome(item.id, "dismissed");
-      else openBackupBuddy(source.peer, actor);
+      if (negative) { recordInboxOutcome(item.id, "dismissed"); return; }
+      // The request is one action: Accept asks for the root password (when one is set) and
+      // trusts the friend back here, with no second sheet or confirmation.
+      const secret = await password.request();
+      if (secret === null || !alive.current) return;
+      setBusy(item.id);
+      try {
+        const status = await setBuddyTrust(accountId, source.peer, true, secret);
+        if (!alive.current || backupBuddyStore.getState().accountId !== accountId) return;
+        applyBackupBuddyStatus(accountId, status);
+        recordInboxOutcome(item.id, "accepted");
+        toast.show({ tone: "positive", title: buddyText.done });
+      } catch {
+        if (alive.current) toast.show({ tone: "danger", title: buddyText.failed });
+      } finally {
+        if (alive.current) setBusy(null);
+      }
       return;
     }
     if (source.type === "call") {
       setBusy(item.id);
       try {
-        await startDmCall(dmCallStore, source.peer, callBackVideo(source.video, cameraAvailable));
+        await startDmCall(dmCallStore, source.peer, callBackVideo(source.video, cameraAvailableNow()));
       } catch {
         toast.show({ tone: "danger", title: text.failed });
       } finally {
@@ -127,6 +144,13 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
       },
     });
     if (result.status !== "confirmed" || !alive.current) return;
+    if (!negative && source.type === "friend") {
+      const load = canonicalStore.getState().loadState;
+      const contact = load.kind === "ready" && load.snapshot.account.state === "ready"
+        ? load.snapshot.account.contacts.find((entry) => entry.accountId === source.peer)
+        : undefined;
+      if (contact !== undefined) rememberContactProfile(accountId, contact);
+    }
     setBusy(item.id);
     try {
       if (source.type === "friend") {

@@ -23,6 +23,7 @@ import { AccountBackupOwner } from "../features/settings/AccountBackupOwner";
 import { AppLockOwner } from "../features/lock/AppLockOwner";
 import { useAppLockCovers } from "../features/lock/appLockStore";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
+import { whenAppQuiet } from "../shared/ui/portal/appQuiet";
 import { loadPackKits } from "../shared/theme/packRegistry";
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { ShellGate } from "./shell/ShellGate";
@@ -89,13 +90,29 @@ function useWindowBackground() {
   useEffect(() => {
     if (isMobileRuntime()) return;
     let painted = "";
-    return appliedAppearanceStore.subscribe(() => {
+    let pending = false;
+    let disposed = false;
+    const paint = () => {
+      pending = false;
+      if (disposed) return;
       const color = documentWindowColor(document);
       const key = `${color.red},${color.green},${color.blue}`;
       if (key === painted) return;
       painted = key;
       void paintWindowBackground(color);
+    };
+    const unsubscribe = appliedAppearanceStore.subscribe(() => {
+      // Reading the computed window colour forces style. An experience switch
+      // changes every token and already runs on a capture budget, so wait for
+      // it to settle and paint the native chrome from the final document once.
+      if (pending) return;
+      pending = true;
+      void whenAppQuiet().then(paint);
     });
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
   }, []);
 }
 

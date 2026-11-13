@@ -33,7 +33,9 @@ fn revised(f: &Fixture, revision: u32, state: GrantState) -> GrantBatch {
 }
 
 #[test]
-fn grant_revocation_survives_low_capacity_but_mixed_group_does_not_bypass_protection() {
+/// MS-3: in a mixed group under the reserve, the growing grant fails alone
+/// (it never bypasses the protection) and the revocation still commits.
+fn grant_revocation_survives_low_capacity_and_a_mixed_group_fails_only_its_growth() {
     let free = Arc::new(AtomicU64::new(64 * 1024 * 1024 * 1024));
     let probe = free.clone();
     let f = Fixture::with_config(1, move |config| {
@@ -51,8 +53,13 @@ fn grant_revocation_survives_low_capacity_but_mixed_group_does_not_bypass_protec
             request: MutationRequest::Grants(request),
         })
         .collect::<Vec<_>>();
-    let refusal = f.store.commit_group(f.clock, &group).err().unwrap();
-    assert_eq!(refusal.code(), hub_core::mailbox::error::STORE_FULL);
+    let results = f
+        .store
+        .commit_group(f.clock, &group)
+        .unwrap()
+        .into_outcome();
+    assert!(matches!(&results[0], Err(StoreError::Full)));
+    assert!(results[1].is_ok());
     let f = f.reopen();
     let stored: StoredGrant = f
         .store
@@ -67,16 +74,7 @@ fn grant_revocation_survives_low_capacity_but_mixed_group_does_not_bypass_protec
         .unwrap();
     let current: Grant =
         decode_canonical_body(stored.update.decode().unwrap().payload.as_slice()).unwrap();
-    assert_eq!(current.revision, 1);
-    let result = f
-        .store
-        .grant_batch(&f.actors[0], &f.context(0, 83), &revoked, f.clock)
-        .unwrap()
-        .into_outcome();
-    assert_eq!(
-        result.results.as_slice()[0].decode().unwrap().state,
-        GrantResultState::APPLIED
-    );
+    assert_eq!(current.revision, 3, "the revocation committed");
     assert!(matches!(
         f.store.put(
             f.clock,

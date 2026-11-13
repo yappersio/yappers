@@ -179,7 +179,9 @@ export function ScreenSharePanelView({
 /**
  * The Share screen button of the stage's call controls (the mockups' dock; T13, SS6), an icon
  * button: it turns the camera off and opens the Go Live modal, waits while the share starts, and
- * while this device shares it is pressed and stops the share. The host shows it only where
+ * while this device shares it is pressed and stops the share. Where the caller gives
+ * `onSharingPress`, the pressed button folds or unfolds the voice panel's live card instead
+ * (#208); the Stop in that card stays the way to end the share. The host shows it only where
  * `useShareScreenAvailable`; `tabIndex` is the toolbar's roving stop. Among the voice panel's keys
  * (Horizon's dock) it also carries their `data-voice-part`, so it takes their look.
  */
@@ -190,6 +192,8 @@ export function ShareScreenIconButton({
   part,
   voicePart,
   tabIndex,
+  onSharingPress,
+  sharingDetailsShown = false,
 }: {
   description: string;
   canShare: boolean;
@@ -197,6 +201,10 @@ export function ShareScreenIconButton({
   part: string;
   voicePart?: string;
   tabIndex?: number;
+  /** While sharing, folds or unfolds the live card instead of stopping the share. */
+  onSharingPress?(): void;
+  /** Whether that card is unfolded, for the pressed button's name and state. */
+  sharingDetailsShown?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
@@ -206,6 +214,12 @@ export function ShareScreenIconButton({
   const camera = share.surface === "camera";
   const sharing = !camera && (share.phase === "live" || share.phase === "stopping");
   const starting = !camera && (share.phase === "picking" || share.phase === "starting");
+  const foldsCard = sharing && onSharingPress !== undefined;
+  const label = sharing
+    ? foldsCard
+      ? (sharingDetailsShown ? text.hideShareDetails : text.showShareDetails)
+      : text.stopLabel
+    : text.shareScreen;
   const iconSize = size === "lg" ? 20 : 18;
   if (isMobileRuntime()) return null;
   return (
@@ -215,11 +229,20 @@ export function ShareScreenIconButton({
         tabIndex={tabIndex}
         data-share-part={part}
         data-voice-part={voicePart}
-        label={sharing ? text.stopLabel : text.shareScreen}
+        label={label}
         pressed={sharing}
+        aria-expanded={foldsCard ? sharingDetailsShown : undefined}
         disabled={starting || share.phase === "stopping" || (!sharing && !canShare)}
         icon={sharing ? <ScreenShareOff size={iconSize} /> : <ScreenShare size={iconSize} />}
-        onClick={() => (sharing ? void stopShare() : void prepareScreenShare().then(goLive.show))}
+        onClick={() => {
+          if (!sharing) {
+            void prepareScreenShare().then(goLive.show);
+          } else if (onSharingPress !== undefined) {
+            onSharingPress();
+          } else {
+            void stopShare();
+          }
+        }}
       />
       {capabilities !== null && capabilities.canCapture && (
         <GoLiveDialog
