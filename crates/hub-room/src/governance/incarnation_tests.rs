@@ -705,10 +705,10 @@ fn an_honest_leave_still_needs_a_new_invite() {
 /// old one, was always due and made every device digest the whole history
 /// again. A checkpoint now has effect only when its `previous` is the newest
 /// effective checkpoint of its scope it had seen (`None` only while it had
-/// seen none): after a first checkpoint, a second naming no previous is
-/// refused, and one naming the first is not.
+/// seen none): after a first checkpoint, a second naming no previous has no
+/// effect, and one naming the first is effective.
 #[test]
-fn a_checkpoint_naming_an_old_previous_is_refused() {
+fn a_checkpoint_naming_an_old_previous_has_no_effect() {
     let cast = cast();
     let mut story = Story::new(&cast, 9809, member_bits());
     let mut last = story.genesis;
@@ -737,9 +737,7 @@ fn a_checkpoint_naming_an_old_previous_is_refused() {
     assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
     assert_eq!(
         verdict(&evaluator, stale),
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::CheckpointNotLatest
-        ))
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointNotLatest)
     );
     assert_eq!(verdict(&evaluator, next), GovernanceVerdict::Effective);
 }

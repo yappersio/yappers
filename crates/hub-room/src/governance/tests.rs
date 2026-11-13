@@ -6024,6 +6024,43 @@ fn a_checkpoint_carrying_the_finality_field_requires_an_update() {
     assert!(evaluator.update_required());
 }
 
+/// A checkpoint whose roots differ has no effect and is not refused, so its
+/// author's next record on the chain still has its own.
+#[test]
+fn a_mismatching_checkpoint_keeps_its_authors_chain_usable() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 71, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xc0;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let mut digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    digest.state_root = [0x5a; 32];
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    let renamed = RoomScopedControlAction::space_updated(
+        &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new("Renamed after a checkpoint".to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    story.tick();
+    let after = story.space_record(0, &renamed, vec![checkpoint]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
+    );
+    assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+}
+
 /// P-SPACE-CHECKPOINTS sections 2 and 3: a checkpoint has effect only once
 /// due and only with the roots the covered governance gives. One written at
 /// the same heads with a state root leaving something out has none, one
@@ -6065,9 +6102,7 @@ fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
     let evaluator = evaluate(&inputs);
     assert_eq!(
         verdict(&evaluator, mismatch),
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::CheckpointMismatch
-        ))
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
     );
     assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
     assert_eq!(
@@ -6165,9 +6200,7 @@ fn a_stored_checkpoint_digest_reads_back_and_is_taken() {
     seeded.insert(inputs);
     assert_eq!(
         verdict(&seeded, checkpoint),
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::CheckpointMismatch
-        ))
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
     );
 }
 

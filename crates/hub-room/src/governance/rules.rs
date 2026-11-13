@@ -5082,11 +5082,17 @@ impl<'a> Ctx<'a> {
         if checkpoint.rules != hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION {
             return Ok(no_effect(Reason::CheckpointRulesVersion));
         }
-        if previous.is_some_and(|previous| !self.verdict(previous).is_effective()) {
-            return Ok(reject(Reason::CheckpointNotDue));
+        if let Some(previous) = previous {
+            match self.verdict(previous) {
+                GovernanceVerdict::Effective => {}
+                GovernanceVerdict::NoEffect(_) => {
+                    return Ok(no_effect(Reason::IneffectiveReference));
+                }
+                _ => return Err(dependency()),
+            }
         }
         if self.checkpoint_not_latest(node, checkpoint.previous, previous) {
-            return Ok(reject(Reason::CheckpointNotLatest));
+            return Ok(no_effect(Reason::CheckpointNotLatest));
         }
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
@@ -5123,7 +5129,7 @@ impl<'a> Ctx<'a> {
             }
             GovernanceVerdict::Effective
         } else {
-            reject(Reason::CheckpointMismatch)
+            no_effect(Reason::CheckpointMismatch)
         })
     }
 
