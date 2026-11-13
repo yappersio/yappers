@@ -16,7 +16,7 @@
 //! and may repair the database, which can take long on a slow disk.
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
@@ -364,74 +364,6 @@ pub(crate) fn move_path_aside(path: &Path, seconds: u64) -> io::Result<PathBuf> 
     Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
 
-/// Keeps at most `keep` moved-aside folders for `base` in `parent`, named
-/// `<base>.moved-<stamp>` (see [`move_path_aside`]), deleting the older ones. Only real
-/// directories are deleted: a link or junction with an app-created name is left alone, never
-/// followed. Best effort: a folder that cannot be listed or deleted is logged.
-pub(crate) fn expire_moved_aside(parent: &Path, base: &OsStr, keep: usize) {
-    let entries = match fs::read_dir(parent) {
-        Ok(entries) => entries,
-        Err(error) => {
-            tracing::debug!(%error, "moved-aside folders could not be listed for expiry");
-            return;
-        }
-    };
-    let mut moved = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let name = entry.file_name();
-        if !hub_app::is_moved_aside_name(base, &name) {
-            continue;
-        }
-        let path = entry.path();
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if is_real_directory(&metadata) => moved.push((name, path)),
-            Ok(_) => tracing::warn!("a moved-aside name is not a real folder; left alone"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "a moved-aside folder could not be read");
-            }
-        }
-    }
-    moved.sort_by(|left, right| left.0.cmp(&right.0));
-    let excess = moved.len().saturating_sub(keep);
-    for (_, path) in moved.into_iter().take(excess) {
-        match fs::remove_dir_all(&path) {
-            Ok(()) => {
-                tracing::info!(path = %path.display(), "an old moved-aside folder was deleted")
-            }
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "an old moved-aside folder could not be deleted")
-            }
-        }
-    }
-}
-
-/// A real directory, not a symlink or a Windows junction: deletions never follow links.
-fn is_real_directory(metadata: &fs::Metadata) -> bool {
-    let file_type = metadata.file_type();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileTypeExt;
-        file_type.is_dir() && !file_type.is_symlink() && !file_type.is_symlink_dir()
-    }
-    #[cfg(not(windows))]
-    {
-        file_type.is_dir() && !file_type.is_symlink()
-    }
-}
-
-/// Keeps at most the last two Start-fresh folders beside `data_dir`, and the last two moved-aside
-/// content stores inside it (D4).
-pub(crate) fn expire_old_moved_aside(data_dir: &Path) {
-    if let (Some(parent), Some(name)) = (data_dir.parent(), data_dir.file_name()) {
-        expire_moved_aside(parent, name, 2);
-    }
-    expire_moved_aside(data_dir, OsStr::new("content-blobs"), 2);
-}
-
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn moved_aside_stamp(seconds: u64) -> String {
     crate::save_file_commands::Utc::of(seconds).file_stamp()
@@ -532,40 +464,6 @@ mod tests {
         assert!(!data.join(FRESH_START_MARKER).exists());
         drop(fresh);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
-    }
-
-    /// Item 12: only the newest two moved-aside folders stay; older ones go by their app-created
-    /// name, and a look-alike or a file is never touched.
-    #[test]
-    fn only_the_newest_two_moved_aside_folders_stay() {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("yappers");
-        fs::create_dir_all(&data).unwrap();
-        for stamp in ["1790000001", "1790000002", "1790000003", "1790000004"] {
-            fs::create_dir_all(root.path().join(format!("yappers.moved-{stamp}"))).unwrap();
-        }
-        fs::create_dir_all(root.path().join("yappers.moved-backup")).unwrap();
-        fs::write(root.path().join("yappers.moved-1790000000"), b"a file").unwrap();
-
-        expire_moved_aside(root.path(), std::ffi::OsStr::new("yappers"), 2);
-
-        let names = fs::read_dir(root.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(
-            names,
-            [
-                "yappers",
-                "yappers.moved-1790000003",
-                "yappers.moved-1790000004",
-                "yappers.moved-1790000000",
-                "yappers.moved-backup",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-        );
     }
 
     /// 2026-09-21 14:13:20 UTC.

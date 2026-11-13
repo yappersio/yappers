@@ -1507,9 +1507,7 @@ impl DesktopState {
         // A pending wipe wins; only surviving, explicitly confirmed data may be preserved.
         crate::startup_recovery::finish_pending_fresh_start(resolved.path())
             .map_err(hub_store::StoreError::DataDir)?;
-        // Keep only the newest moved-aside folders (item 12), and drop the mobile build's known
-        // entries at the root it used before H3 (T3).
-        crate::startup_recovery::expire_old_moved_aside(resolved.path());
+        // Drop the mobile build's known entries at the root it used before H3 (T3).
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if let Err(error) = hub_app::remove_old_mobile_store(resolved.path()) {
             tracing::warn!(%error, "the old mobile store location could not be cleaned");
