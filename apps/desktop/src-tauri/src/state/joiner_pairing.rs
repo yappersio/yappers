@@ -617,7 +617,16 @@ impl DesktopState {
         let _operation = self.operations.lock().await;
         let shutting_down = self.shutting_down.load(Ordering::Acquire);
         let account_check = self.require_uninitialized_account();
-        let mut pairing = lock_unpoisoned(&self.joiner_pairing);
+        let mut pairing = match self.joiner_pairing.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return PairingStartOutcome::Stale {
+                    error: DesktopStateError::StateUnavailable,
+                    done: None,
+                    destroy: true,
+                };
+            }
+        };
         let (done, is_reservation_stale, destroy, restore, stale_error) = match &*pairing {
             JoinerPairingState::Starting(starting) if starting.attempt_id == attempt_id => {
                 let is_fresh = matches!(starting.kind, StartingKind::Fresh);
@@ -682,7 +691,10 @@ impl DesktopState {
     async fn restore_after_start_failure(&self, attempt_id: u64) {
         let _operation = self.operations.lock().await;
         let done = {
-            let mut pairing = lock_unpoisoned(&self.joiner_pairing);
+            let mut pairing = match self.joiner_pairing.lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
             let JoinerPairingState::Starting(starting) = &*pairing else {
                 return;
             };
@@ -838,7 +850,7 @@ impl DesktopState {
         attempt_id: u64,
         progress: DevicePairingProgress,
     ) -> Option<u64> {
-        let mut pairing = lock_unpoisoned(&self.joiner_pairing);
+        let mut pairing = self.joiner_pairing.lock().ok()?;
         let JoinerPairingState::Active(active) = &mut *pairing else {
             return None;
         };
@@ -860,8 +872,7 @@ impl DesktopState {
     /// future driving it was dropped mid-start — so the caller can record
     /// that shutdown was not clean instead of hanging forever.
     pub async fn shutdown_joiner_pairing(&self) -> bool {
-        let starting_done = {
-            let mut pairing = lock_unpoisoned(&self.joiner_pairing);
+        let starting_done = self.joiner_pairing.lock().ok().and_then(|mut pairing| {
             match &mut *pairing {
                 JoinerPairingState::Active(active) => {
                     if let Some(cancel) = active.cancel.take() {
@@ -878,7 +889,7 @@ impl DesktopState {
                 }
                 _ => None,
             }
-        };
+        });
         let mut drained_cleanly = true;
         if let Some(done) = starting_done {
             drained_cleanly =
@@ -904,7 +915,9 @@ impl DesktopState {
 
     #[cfg(any(feature = "swarm-hooks", all(test, windows)))]
     pub(crate) fn pairing_attempt_stopped(&self) -> bool {
-        let pairing = lock_unpoisoned(&self.joiner_pairing);
+        let Ok(pairing) = self.joiner_pairing.lock() else {
+            return false;
+        };
         matches!(
             *pairing,
             JoinerPairingState::Recovery { .. }
@@ -916,11 +929,18 @@ impl DesktopState {
     pub(super) fn joiner_pairing_snapshot(
         &self,
     ) -> Result<Option<JoinerPairingSnapshot>, DesktopStateError> {
-        Ok(lock_unpoisoned(&self.joiner_pairing).snapshot())
+        self.joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)
+            .map(|pairing| pairing.snapshot())
     }
 
     pub(super) fn require_joiner_pairing_inactive(&self) -> Result<(), DesktopStateError> {
-        match *lock_unpoisoned(&self.joiner_pairing) {
+        match *self
+            .joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+        {
             JoinerPairingState::Idle | JoinerPairingState::Failed { .. } => Ok(()),
             JoinerPairingState::Starting(_) | JoinerPairingState::Active(_) => {
                 Err(DesktopStateError::PairingInProgress)
@@ -941,7 +961,11 @@ impl DesktopState {
     }
 
     fn require_fresh_pairing_allowed(&self) -> Result<(), DesktopStateError> {
-        match *lock_unpoisoned(&self.joiner_pairing) {
+        match *self
+            .joiner_pairing
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+        {
             JoinerPairingState::Idle | JoinerPairingState::Failed { .. } => Ok(()),
             JoinerPairingState::Starting(_) | JoinerPairingState::Active(_) => {
                 Err(DesktopStateError::PairingInProgress)
