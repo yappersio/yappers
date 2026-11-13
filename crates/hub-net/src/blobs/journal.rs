@@ -15,6 +15,15 @@ const DOWNLOADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("downloads
 const HASHES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hash_pins");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// E1: the `hash_pins` keys naming `hash`: hash bytes followed by a content id.
+fn hash_content_range(hash: CiphertextBlobHash) -> ([u8; 64], [u8; 64]) {
+    let mut start = [0_u8; 64];
+    start[..32].copy_from_slice(hash.as_bytes());
+    let mut end = start;
+    end[32..].fill(0xff);
+    (start, end)
+}
+
 pub(super) struct PinJournal {
     database: Mutex<Option<Arc<redb::Database>>>,
     pub(super) was_clean: bool,
@@ -173,6 +182,105 @@ impl PinJournal {
         }
         Ok(())
     }
+    /// E1: every blob the last session recorded and did not acknowledge, as the unclean start
+    /// left them.
+    pub(super) async fn unacknowledged_hashes(
+        &self,
+    ) -> std::result::Result<Vec<CiphertextBlobHash>, BlobStoreError> {
+        self.work("list unacknowledged blobs", |db| {
+            let read = db.begin_read()?;
+            let table = read.open_table(BLOBS)?;
+            table
+                .iter()?
+                .map(|row| {
+                    let (key, _) = row?;
+                    let bytes: [u8; 32] = key.value().try_into()?;
+                    Ok(CiphertextBlobHash::from_bytes(bytes))
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// E1: the content ids whose durable pin names `hash`, for dropping an import that failed
+    /// its unclean-start hash check.
+    pub(super) async fn content_ids_for_hash(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<Vec<ContentId>, BlobStoreError> {
+        self.work("list content pins for a blob", move |db| {
+            let read = db.begin_read()?;
+            let table = read.open_table(HASHES)?;
+            let (start, end) = hash_content_range(hash);
+            let mut content_ids = Vec::new();
+            for row in table.range(start.as_slice()..=end.as_slice())? {
+                let (key, _) = row?;
+                let key = key.value();
+                let content: [u8; 32] = key[32..].try_into()?;
+                content_ids.push(ContentId::from_bytes(content));
+            }
+            Ok(content_ids)
+        })
+        .await
+    }
+
+    /// E1: forgets every journal row naming `hash` after its bytes failed the unclean-start
+    /// check, so no later pin or reconciliation names the dropped blob again.
+    pub(super) async fn forget_unacknowledged_blob(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<(), BlobStoreError> {
+        self.work("forget a bad unacknowledged blob", move |db| {
+            let write = db.begin_write()?;
+            let (start, end) = hash_content_range(hash);
+            let keys = {
+                let hashes = write.open_table(HASHES)?;
+                let mut keys = Vec::new();
+                for row in hashes.range(start.as_slice()..=end.as_slice())? {
+                    let (key, _) = row?;
+                    keys.push(key.value().to_vec());
+                }
+                keys
+            };
+            {
+                let mut pins = write.open_table(PINS)?;
+                let mut hashes = write.open_table(HASHES)?;
+                for key in keys {
+                    let content = ContentId::from_bytes(key[32..].try_into()?);
+                    if pins
+                        .get(content.as_bytes().as_slice())?
+                        .is_some_and(|value| value.value() == hash.as_bytes())
+                    {
+                        pins.remove(content.as_bytes().as_slice())?;
+                    }
+                    hashes.remove(key.as_slice())?;
+                }
+            }
+            {
+                let mut dirty = write.open_table(DIRTY)?;
+                let mut stale = Vec::new();
+                for row in dirty.iter()? {
+                    let (key, value) = row?;
+                    if value.value() == hash.as_bytes() {
+                        stale.push(key.value().to_vec());
+                    }
+                }
+                for key in stale {
+                    dirty.remove(key.as_slice())?;
+                }
+            }
+            write
+                .open_table(BLOBS)?
+                .remove(hash.as_bytes().as_slice())?;
+            write
+                .open_table(DOWNLOADS)?
+                .remove(hash.as_bytes().as_slice())?;
+            write.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Whether this store recorded `hash`'s download lease for at least `expected_bytes` less
     /// than [`DOWNLOAD_LEASE_REFRESH`] ago.
     pub(super) fn lease_is_fresh(&self, hash: CiphertextBlobHash, expected_bytes: u64) -> bool {

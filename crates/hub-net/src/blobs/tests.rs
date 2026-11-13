@@ -854,3 +854,85 @@ async fn download_intent_is_durable_and_protects_live_resumes() {
     assert!(store.download_lease(hash).await.unwrap().is_none());
     store.shutdown().await.unwrap();
 }
+
+/// E1: an import flushes its blob's data and outboard to disk before the pin that names it.
+#[tokio::test]
+async fn imports_sync_their_blob_before_naming_a_pin() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("sync.bin");
+    std::fs::write(&source, vec![7_u8; 64 * 1024]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("sync-blobs"))
+        .await
+        .unwrap();
+    let stored = store
+        .import_pinned_ciphertext(&source, ContentId::from_bytes([8; 32]))
+        .await
+        .unwrap();
+    assert!(store.import_sync_count_for_test() >= 1);
+    let data = store
+        .paths
+        .data_path(&Hash::from_bytes(stored.hash.into_bytes()));
+    assert!(data.exists(), "the file-backed import reached the disk");
+
+    let scoped_source = directory.path().join("scoped-sync.bin");
+    let scoped_bytes = vec![9_u8; 64 * 1024];
+    std::fs::write(&scoped_source, &scoped_bytes).unwrap();
+    let scoped_hash = CiphertextBlobHash::from_bytes(*blake3::hash(&scoped_bytes).as_bytes());
+    store
+        .import_pinned_scoped_attachment_ciphertext(
+            &scoped_source,
+            ContentId::from_bytes([10; 32]),
+            scoped_hash,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert!(
+        store.import_sync_count_for_test() >= 2,
+        "a scoped attachment import syncs before its pin too"
+    );
+    store.shutdown().await.unwrap();
+}
+
+/// E1: after an unclean start, an import whose stored bytes no longer hash to its name is
+/// dropped, while the healthy import beside it keeps its pin.
+#[tokio::test]
+async fn unclean_start_drops_only_an_import_whose_bytes_do_not_hash() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("unclean-blobs");
+    let healthy_source = directory.path().join("healthy.bin");
+    let bad_source = directory.path().join("bad.bin");
+    std::fs::write(&healthy_source, vec![3_u8; 64 * 1024]).unwrap();
+    std::fs::write(&bad_source, vec![4_u8; 64 * 1024]).unwrap();
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let healthy_id = ContentId::from_bytes([11; 32]);
+    let bad_id = ContentId::from_bytes([12; 32]);
+    store
+        .import_pinned_ciphertext(&healthy_source, healthy_id)
+        .await
+        .unwrap();
+    let bad = store
+        .import_pinned_ciphertext(&bad_source, bad_id)
+        .await
+        .unwrap();
+    let bad_data = store
+        .paths
+        .data_path(&Hash::from_bytes(bad.hash.into_bytes()));
+    store.close_unclean_for_test().await.unwrap();
+
+    let mut bytes = std::fs::read(&bad_data).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(&bad_data, bytes).unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(
+        reopened.content_pin(healthy_id).await.unwrap().is_some(),
+        "a verified import keeps its pin"
+    );
+    assert!(
+        reopened.content_pin(bad_id).await.unwrap().is_none(),
+        "the failed import names no pin, so its message shows the file unavailable"
+    );
+    assert!(reopened.download_lease(bad.hash).await.unwrap().is_none());
+    reopened.shutdown().await.unwrap();
+}

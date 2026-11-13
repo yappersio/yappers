@@ -59,6 +59,9 @@ const COLLECTION_EXCLUSIVE_POLL: Duration = Duration::from_millis(10);
 #[derive(Clone, Debug)]
 pub struct FilesystemBlobStore {
     inner: FsStore,
+    /// E1: where iroh-blobs keeps each blob's data and outboard, so an import can be synced
+    /// before its owner row names it.
+    paths: iroh_blobs::store::fs::options::PathOptions,
     gc: BlobGcController,
     /// Shared by every store operation and held by every lease for its whole
     /// life (a serve, an open reader, a fetch's transfer); exclusive only to a
@@ -71,6 +74,9 @@ pub struct FilesystemBlobStore {
     pin_journal: Arc<journal::PinJournal>,
     #[cfg(any(test, feature = "test-support"))]
     reconciliation_metrics: Arc<journal::ReconciliationMetrics>,
+    /// E1: imports whose data and outboard this session synced before naming them.
+    #[cfg(any(test, feature = "test-support"))]
+    import_syncs: Arc<std::sync::atomic::AtomicUsize>,
     pin_observer: Arc<std::sync::OnceLock<Arc<dyn ContentPinMutationObserver>>>,
     stream_capacity: Arc<tokio::sync::Semaphore>,
     connection_capacity: Arc<tokio::sync::Semaphore>,
@@ -89,7 +95,8 @@ impl FilesystemBlobStore {
         let inner = FsStore::load_with_opts(root.join("blobs.db"), options)
             .await
             .map_err(|error| BlobStoreError::upstream("load", error))?;
-        Ok(Self {
+        let store = Self {
+            paths: iroh_blobs::store::fs::options::PathOptions::new(root),
             inner,
             gc,
             operations: Arc::new(tokio::sync::RwLock::new(())),
@@ -97,12 +104,25 @@ impl FilesystemBlobStore {
             pin_journal,
             #[cfg(any(test, feature = "test-support"))]
             reconciliation_metrics: Arc::new(Default::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            import_syncs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             pin_observer: Arc::new(std::sync::OnceLock::new()),
             stream_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOB_STREAMS)),
             connection_capacity: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_BLOB_CONNECTIONS,
             )),
-        })
+        };
+        // E1: a session that did not close cleanly may have recorded an import whose bytes
+        // never reached the disk. Verify what it left unacknowledged before anything names it.
+        if !store.pin_journal.was_clean
+            && let Err(error) = store.verify_unclean_imports().await
+        {
+            tracing::warn!(
+                ?error,
+                "content store: the unclean-start hash check did not finish"
+            );
+        }
+        Ok(store)
     }
 
     #[must_use]
@@ -262,6 +282,8 @@ impl FilesystemBlobStore {
             return Err(BlobStoreError::UnexpectedBlobFormat);
         }
         let hash = imported.hash();
+        // E1: the data and outboard are durable before the owner row names the blob.
+        self.sync_imported_blob(hash).await?;
         self.pin_hash(content_id, hash).await?;
         Ok(StoredCiphertextBlob {
             hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
@@ -297,6 +319,8 @@ impl FilesystemBlobStore {
                     return Err(BlobStoreError::IncompleteDownload);
                 }
             };
+        // E1: a downloaded file is durable before its owner row names it.
+        self.sync_imported_blob(hash).await?;
         self.pin_hash(content_id, hash).await?;
         self.finish_download(CiphertextBlobHash::from_bytes(*hash.as_bytes()))
             .await?;
@@ -631,6 +655,8 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::IncompleteScopedAttachment);
             }
         }
+        // E1: the staged bytes are durable before the caller's owner row or message commits.
+        self.sync_imported_blob(hash).await?;
         self.pin_journal.record_blob(expected_hash).await?;
         self.finish_download(expected_hash).await?;
         Ok(VerifiedSpaceBlobDownload {
@@ -1160,6 +1186,8 @@ impl FilesystemBlobStore {
             .temp_tag(HashAndFormat::raw(hash))
             .await
             .map_err(|error| BlobStoreError::upstream("tag verified Space attachment", error))?;
+        // E1: a downloaded DM or Space file is durable before its pin and owner row.
+        self.sync_imported_blob(hash).await?;
         self.pin_journal.record_blob(expected_hash).await?;
         Ok(VerifiedSpaceBlobDownload {
             stored: StoredCiphertextBlob {
@@ -1168,6 +1196,99 @@ impl FilesystemBlobStore {
             },
             _temp_tag: temp_tag,
         })
+    }
+
+    /// E1: flushes an imported blob's data file and outboard to disk. Iroh Blobs writes them
+    /// through its own actor and does not sync them, so a crash can leave a durable owner row
+    /// naming bytes the disk never received. Small blobs are inlined in the store's own
+    /// database and have no file, which is already durable by the time import returns.
+    async fn sync_imported_blob(&self, hash: Hash) -> Result<(), BlobStoreError> {
+        let data = self.paths.data_path(&hash);
+        let outboard = self.paths.outboard_path(&hash);
+        tokio::task::spawn_blocking(move || sync_files(&[data, outboard]))
+            .await
+            .map_err(|error| BlobStoreError::upstream("sync imported blob task", error))?
+            .map_err(|error| BlobStoreError::upstream("sync imported blob", error))?;
+        #[cfg(any(test, feature = "test-support"))]
+        self.import_syncs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// E1: after an unclean start, verifies every blob the last session left unacknowledged
+    /// against its stored bytes and drops the ones that fail, so the message that named one
+    /// shows its file as unavailable instead of serving different bytes.
+    async fn verify_unclean_imports(&self) -> Result<(), BlobStoreError> {
+        for hash in self.pin_journal.unacknowledged_hashes().await? {
+            let raw = Hash::from_bytes(hash.into_bytes());
+            let verified = match self
+                .inner
+                .blobs()
+                .status(raw)
+                .await
+                .map_err(|error| BlobStoreError::upstream("check unclean import", error))?
+            {
+                BlobStatus::Complete { .. } => self.stored_blob_matches(raw).await?,
+                // A partial download is a resume, not an import that failed.
+                BlobStatus::Partial { .. } => continue,
+                BlobStatus::NotFound => false,
+            };
+            if verified {
+                continue;
+            }
+            let content_ids = self.pin_journal.content_ids_for_hash(hash).await?;
+            for content_id in content_ids {
+                match self
+                    .remove_content_pin_if_hash(ContentPin { content_id, hash })
+                    .await
+                {
+                    Ok(_) | Err(BlobStoreError::ContentPinChanged(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            for pin in self.list_scoped_attachment_pins_owned().await? {
+                if pin.hash == hash {
+                    match self.remove_scoped_attachment_pin_if_hash(pin).await {
+                        Ok(_) | Err(BlobStoreError::ScopedAttachmentPinChanged(_)) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            self.pin_journal.forget_unacknowledged_blob(hash).await?;
+            tracing::warn!(
+                hash = ?hash,
+                "content store: an unacknowledged import failed its hash check and is dropped"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the bytes this store holds for `hash` still hash to it. File-backed blobs are
+    /// read from their data file; an inlined one is read through the store.
+    async fn stored_blob_matches(&self, hash: Hash) -> Result<bool, BlobStoreError> {
+        let data = self.paths.data_path(&hash);
+        if data.exists() {
+            let expected = *hash.as_bytes();
+            return tokio::task::spawn_blocking(move || {
+                hash_file(&data).map(|found| found == expected)
+            })
+            .await
+            .map_err(|error| BlobStoreError::upstream("hash unclean import task", error))?
+            .map_err(|error| BlobStoreError::upstream("hash unclean import", error));
+        }
+        let mut reader = self.inner.blobs().reader(hash);
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            let read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer)
+                .await
+                .map_err(|error| BlobStoreError::upstream("read unclean import", error))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(hasher.finalize().as_bytes() == hash.as_bytes())
     }
 
     /// Callers hold a share of `operations`.
@@ -1322,6 +1443,44 @@ impl FilesystemBlobStore {
         }
         Ok(pins)
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FilesystemBlobStore {
+    /// E1: imports whose data and outboard were synced before their owner row.
+    pub fn import_sync_count_for_test(&self) -> usize {
+        self.import_syncs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// E1: fsync each file that exists. A small blob's data or outboard is inlined in iroh-blobs'
+/// own database, so its file is absent and already covered by that database's commit.
+fn sync_files(paths: &[std::path::PathBuf]) -> std::io::Result<()> {
+    for path in paths {
+        // Windows refuses `sync_all` on a read-only handle: flush needs write access.
+        match std::fs::OpenOptions::new().write(true).open(path) {
+            Ok(file) => file.sync_all()?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// The blake3 hash of a file's bytes, streamed so a large attachment is not held in memory.
+fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(*hasher.finalize().as_bytes())
 }
 
 async fn await_space_blob_get(
