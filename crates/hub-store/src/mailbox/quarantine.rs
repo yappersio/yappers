@@ -142,8 +142,18 @@ impl MailboxRepository<'_> {
             old.as_ref().map(Vec::len),
             Some(encoded.len()),
         );
+        // MC-5: a peer that fills its own share has its copy refused; a pool it shares with
+        // other friends that is full leaves the copy at the store for a later fetch, so no
+        // friend's copy is refused for another's flood.
         if let Err(MailboxError::Capacity(_)) = &charged
             && peer.is_some()
+            && bounds::own_scope_full(
+                &write,
+                &row,
+                key.len(),
+                old.as_ref().map(Vec::len),
+                Some(encoded.len()),
+            )?
         {
             drop(table);
             super::inbox_state::reject_copy_in_write(&write, account, store, copy)?;
