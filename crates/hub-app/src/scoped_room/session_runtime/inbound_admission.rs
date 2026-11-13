@@ -11,7 +11,7 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, RoomId},
     room_scoped_session::RoomScopedCloseCode,
 };
-use hub_net::ScopedLink;
+use hub_net::{KnownPeerEndpoints, KnownPeerGroup, ScopedLink};
 use hub_store::RoomAccountAuthorityStamp;
 
 use crate::HubApp;
@@ -195,6 +195,9 @@ pub(super) struct KnownInboundEndpoints {
     all_authorities_dirty: bool,
     changed_authorities: BTreeSet<AccountId>,
     index: EndpointIndex,
+    /// S5: whether this runtime has replaced the router's member group with
+    /// its own set, at start; later passes send only deltas.
+    known_peers_replaced: bool,
 }
 
 type AccountEndpoints = BTreeMap<AccountId, CachedAccountEndpoints>;
@@ -205,7 +208,9 @@ type AccountEndpoints = BTreeMap<AccountId, CachedAccountEndpoints>;
 /// ([`KnownInboundEndpoints::take_changed`]).
 #[derive(Default)]
 struct EndpointIndex {
-    accounts: BTreeMap<IrohEndpointId, AccountId>,
+    /// Every account that lists each endpoint: one endpoint may be shared,
+    /// and removing one account's listing hands it to another.
+    accounts: BTreeMap<IrohEndpointId, BTreeSet<AccountId>>,
     added: BTreeSet<IrohEndpointId>,
     removed: BTreeSet<IrohEndpointId>,
 }
@@ -214,7 +219,11 @@ impl EndpointIndex {
     /// `account`'s endpoints went from `old` to `new`.
     fn replace(&mut self, account: AccountId, old: &[IrohEndpointId], new: &[IrohEndpointId]) {
         for endpoint in old.iter().filter(|endpoint| !new.contains(endpoint)) {
-            if self.accounts.get(endpoint) == Some(&account) {
+            let Some(accounts) = self.accounts.get_mut(endpoint) else {
+                continue;
+            };
+            accounts.remove(&account);
+            if accounts.is_empty() {
                 self.accounts.remove(endpoint);
                 if !self.added.remove(endpoint) {
                     self.removed.insert(*endpoint);
@@ -222,12 +231,15 @@ impl EndpointIndex {
             }
         }
         for endpoint in new.iter().filter(|endpoint| !old.contains(endpoint)) {
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                self.accounts.entry(*endpoint)
-            {
-                entry.insert(account);
-                if !self.removed.remove(endpoint) {
-                    self.added.insert(*endpoint);
+            match self.accounts.entry(*endpoint) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(BTreeSet::from([account]));
+                    if !self.removed.remove(endpoint) {
+                        self.added.insert(*endpoint);
+                    }
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().insert(account);
                 }
             }
         }
@@ -270,6 +282,7 @@ impl Default for KnownInboundEndpoints {
             all_authorities_dirty: true,
             changed_authorities: BTreeSet::new(),
             index: EndpointIndex::default(),
+            known_peers_replaced: false,
         }
     }
 }
@@ -297,7 +310,12 @@ impl KnownInboundEndpoints {
         endpoint: IrohEndpointId,
     ) -> bool {
         loop {
-            let Some(account) = self.index.accounts.get(&endpoint).copied() else {
+            let Some(account) = self
+                .index
+                .accounts
+                .get(&endpoint)
+                .and_then(|accounts| accounts.iter().next().copied())
+            else {
                 // A stranger costs one cached lookup, including while flooding.
                 return false;
             };
@@ -372,6 +390,29 @@ impl KnownInboundEndpoints {
             self.dirty = false;
             self.all_authorities_dirty = false;
             self.changed_authorities.clear();
+        }
+    }
+
+    /// S5: replaces the router's member group with this runtime's endpoints
+    /// once at start, then sends only what changed.
+    pub(super) fn sync_known_peers(&mut self, known: &KnownPeerEndpoints) {
+        let convert = |endpoints: BTreeSet<IrohEndpointId>| {
+            endpoints
+                .into_iter()
+                .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint.as_bytes()).ok())
+                .collect::<Vec<_>>()
+        };
+        if !self.known_peers_replaced {
+            known.replace(
+                KnownPeerGroup::Spaces,
+                convert(self.index.accounts.keys().copied().collect()),
+            );
+            self.known_peers_replaced = true;
+            let _ = self.take_changed();
+            return;
+        }
+        if let Some((added, removed)) = self.take_changed() {
+            known.update(KnownPeerGroup::Spaces, convert(removed), convert(added));
         }
     }
 
@@ -662,6 +703,110 @@ mod tests {
             Some((BTreeSet::from([endpoint(2)]), BTreeSet::from([endpoint(1)])))
         );
         assert_eq!(known.take_changed(), None);
+    }
+
+    /// S4/B12: an endpoint both accounts list stays known when the first is
+    /// removed, handed to the other, and leaves only with the last.
+    #[test]
+    fn a_shared_endpoint_stays_when_one_of_its_accounts_is_removed() {
+        let mut known = KnownInboundEndpoints::default();
+        let directory = tempfile::tempdir().unwrap();
+        let store = hub_store::Store::open(Some(directory.path())).unwrap();
+        let first = AccountId::from_bytes([95; 32]);
+        let second = AccountId::from_bytes([96; 32]);
+        let room_id = RoomId::from_bytes([97; 32]);
+        known.refresh_with(|accounts, index, _, _| {
+            for account in [first, second] {
+                set_account(
+                    accounts,
+                    index,
+                    account,
+                    Some(CachedAccountEndpoints {
+                        rooms: vec![room_id],
+                        endpoints: vec![endpoint(1)],
+                        stamp: store.local_account_authority_stamp(account).unwrap(),
+                    }),
+                );
+            }
+        });
+        assert_eq!(
+            known.index.accounts.get(&endpoint(1)),
+            Some(&BTreeSet::from([first, second]))
+        );
+        assert_eq!(
+            known.take_changed(),
+            Some((BTreeSet::from([endpoint(1)]), BTreeSet::new()))
+        );
+
+        known.invalidate();
+        known.refresh_with(|accounts, index, _, _| {
+            set_account(accounts, index, first, None);
+        });
+        assert_eq!(
+            known.index.accounts.get(&endpoint(1)),
+            Some(&BTreeSet::from([second])),
+            "the endpoint is handed to the other account"
+        );
+        assert_eq!(
+            known.take_changed(),
+            None,
+            "the router hears no change while another account still lists it"
+        );
+
+        known.invalidate();
+        known.refresh_with(|accounts, index, _, _| {
+            set_account(accounts, index, second, None);
+        });
+        assert!(!known.index.accounts.contains_key(&endpoint(1)));
+        assert_eq!(
+            known.take_changed(),
+            Some((BTreeSet::new(), BTreeSet::from([endpoint(1)])))
+        );
+    }
+
+    /// S5: a runtime start replaces the router's member group, so a previous
+    /// runtime's endpoints go; later passes send only deltas.
+    #[test]
+    fn known_peers_are_replaced_at_runtime_start_then_follow_deltas() {
+        let known = hub_net::KnownPeerEndpoints::default();
+        let account = AccountId::from_bytes([98; 32]);
+        let directory = tempfile::tempdir().unwrap();
+        let store = hub_store::Store::open(Some(directory.path())).unwrap();
+        let stamp = store.local_account_authority_stamp(account).unwrap();
+        let id = |marker: u8| iroh::EndpointId::from_bytes(endpoint(marker).as_bytes()).unwrap();
+        let publish = |known_inbound: &mut KnownInboundEndpoints,
+                       endpoints: Vec<IrohEndpointId>| {
+            known_inbound.invalidate();
+            known_inbound.refresh_with(|accounts, index, _, _| {
+                set_account(
+                    accounts,
+                    index,
+                    account,
+                    Some(CachedAccountEndpoints {
+                        rooms: vec![RoomId::from_bytes([99; 32])],
+                        endpoints,
+                        stamp: stamp.clone(),
+                    }),
+                );
+            });
+            known_inbound.sync_known_peers(&known);
+        };
+
+        let mut first = KnownInboundEndpoints::default();
+        publish(&mut first, vec![endpoint(1)]);
+        assert!(known.contains(&id(1)));
+
+        let mut restarted = KnownInboundEndpoints::default();
+        publish(&mut restarted, vec![endpoint(2)]);
+        assert!(
+            !known.contains(&id(1)),
+            "the old runtime's endpoint is gone"
+        );
+        assert!(known.contains(&id(2)));
+
+        publish(&mut restarted, vec![endpoint(3)]);
+        assert!(!known.contains(&id(2)));
+        assert!(known.contains(&id(3)));
     }
 
     async fn pending_link(pool: &InboundAcceptPool) -> (Arc<dyn ScopedLink>, PendingInboundAccept) {
