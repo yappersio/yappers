@@ -52,7 +52,7 @@ describe("the link policy document", () => {
     });
   });
 
-  it("drops the old preview fields from a version 1 document", () => {
+  it("treats a version 1 document as invalid and uses the defaults", () => {
     const storage = memoryStorage({
       [LINK_POLICY_STORAGE_KEY]: JSON.stringify({
         version: 1,
@@ -61,14 +61,7 @@ describe("the link policy document", () => {
         trusted: { [ALICE]: ["example.com"] },
       }),
     });
-    expect(readLinkPolicy(storage)).toEqual({
-      version: 2,
-      trusted: { [ALICE]: ["example.com"] },
-    });
-    expect(JSON.parse(storage.getItem(LINK_POLICY_STORAGE_KEY)!)).toEqual({
-      version: 2,
-      trusted: { [ALICE]: ["example.com"] },
-    });
+    expect(readLinkPolicy(storage)).toEqual(DEFAULT_LINK_POLICY);
   });
 
   it("is strict: an unknown key, a wrong type or a bad host spoils the whole document", () => {

@@ -3,8 +3,8 @@
 // document in `hub.linkPolicy.v1`, read when this module loads and written on every change. Trust
 // is kept per account, since one device can hold more than one: a site trusted by one account is
 // still asked about by another. The host owns whether previews load at all (M10,
-// `linkPreviewsSettingsStore.ts`), so no preview choice is stored here any more; version 1
-// documents are read for their trusted hosts and rewritten without the old preview fields.
+// `linkPreviewsSettingsStore.ts`), so no preview choice is stored here. A document of another
+// version is invalid and the defaults apply (pre-v1: no migration).
 //
 // A site is trusted by its host as the platform parses it (ASCII, `xn--` labels for a non-ASCII
 // name), without port or credentials, so "example.com" never trusts "evil.example.com" nor
@@ -34,8 +34,6 @@ export const DEFAULT_LINK_POLICY: LinkPolicy = {
 };
 
 const DOCUMENT_KEYS = ["version", "trusted"] as const;
-/** Version 1 kept the preview choice here; read it only to migrate the trusted hosts. */
-const LEGACY_DOCUMENT_KEYS = ["version", "previews", "previewChoice", "trusted"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -51,8 +49,18 @@ function validHost(host: unknown): host is string {
   );
 }
 
-function parseTrusted(input: unknown): LinkPolicy | null {
-  if (!isRecord(input) || !isRecord(input.trusted)) return null;
+/**
+ * Strict parse: another version, an unknown key, a wrong type, a host that is not one, a repeat or
+ * a list past its bound makes the whole document invalid (`null`); the caller uses the defaults.
+ */
+export function parseLinkPolicy(input: unknown): LinkPolicy | null {
+  if (!isRecord(input) || input.version !== LINK_POLICY_VERSION) return null;
+  const keys = Object.keys(input);
+  if (!DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
+      keys.some((key) => !(DOCUMENT_KEYS as readonly string[]).includes(key))) {
+    return null;
+  }
+  if (!isRecord(input.trusted)) return null;
   const accounts = Object.entries(input.trusted);
   if (accounts.length > MAX_TRUSTING_ACCOUNTS) return null;
   const trusted: Record<string, readonly string[]> = {};
@@ -64,31 +72,6 @@ function parseTrusted(input: unknown): LinkPolicy | null {
     trusted[accountId] = hosts;
   }
   return { version: LINK_POLICY_VERSION, trusted };
-}
-
-/**
- * Strict parse: an unknown key, a wrong type, a host that is not one, a repeat or a list past its
- * bound makes the whole document invalid (`null`); the caller uses the defaults. A version 1
- * document is accepted only for its trusted hosts.
- */
-export function parseLinkPolicy(input: unknown): LinkPolicy | null {
-  if (!isRecord(input)) return null;
-  const keys = Object.keys(input);
-  if (input.version === LINK_POLICY_VERSION) {
-    if (!DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
-        keys.some((key) => !(DOCUMENT_KEYS as readonly string[]).includes(key))) {
-      return null;
-    }
-    return parseTrusted(input);
-  }
-  if (input.version !== 1) return null;
-  if (!LEGACY_DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
-      keys.some((key) => !(LEGACY_DOCUMENT_KEYS as readonly string[]).includes(key))) {
-    return null;
-  }
-  if (typeof input.previews !== "boolean") return null;
-  if (input.previewChoice !== null && typeof input.previewChoice !== "boolean") return null;
-  return parseTrusted(input);
 }
 
 function byteLength(value: string): number {
@@ -103,12 +86,7 @@ export function readLinkPolicy(storage: Storage | null): LinkPolicy {
     if (serialized === null || byteLength(serialized) > LINK_POLICY_MAX_BYTES) {
       return DEFAULT_LINK_POLICY;
     }
-    const parsed: unknown = JSON.parse(serialized);
-    const policy = parseLinkPolicy(parsed);
-    if (policy === null) return DEFAULT_LINK_POLICY;
-    // Drop the old preview fields from this device once, keeping its trusted hosts.
-    if (isRecord(parsed) && parsed.version === 1) writeLinkPolicy(policy, storage);
-    return policy;
+    return parseLinkPolicy(JSON.parse(serialized)) ?? DEFAULT_LINK_POLICY;
   } catch {
     return DEFAULT_LINK_POLICY;
   }

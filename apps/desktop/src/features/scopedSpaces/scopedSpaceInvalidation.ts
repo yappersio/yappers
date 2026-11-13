@@ -179,10 +179,8 @@ export function applyScopedInvalidation(
       case "spaceMembers":
         // B4: a named batch patches those rows; a null batch is past 64 and reloads the list.
         if (scope.accountIds === null) keys.add(scopedMembersKey(scope.spaceId));
-        else {
-          void refreshScopedSpaceMemberRows(store, scope.spaceId, scope.accountIds);
-          scopedAuthorMembers.refresh(scope.spaceId, scope.accountIds);
-        }
+        else void refreshScopedSpaceMemberRows(store, scope.spaceId, scope.accountIds);
+        scopedAuthorMembers.refresh(scope.spaceId, scope.accountIds);
         break;
       case "spaceRoles":
         keys.add(scopedRolesKey(scope.spaceId));
