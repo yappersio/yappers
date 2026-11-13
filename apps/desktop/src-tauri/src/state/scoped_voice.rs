@@ -213,6 +213,22 @@ impl VoiceMediaFailure {
     }
 }
 
+impl DesktopState {
+    /// B3: a voice channel, a DM or group call, or a screen share (sharing or watching) is live
+    /// on this device, so the window may not go dormant in the tray.
+    pub(crate) fn call_or_share_live(&self) -> bool {
+        let share = self.app.screen_share().state();
+        self.voice.media_hub.live_media().is_some()
+            || share.live.is_some()
+            || share.watching.is_some()
+    }
+
+    /// B3/B10: the host's rebuildable caches go while the window sits dormant in the tray.
+    pub(crate) fn release_idle_caches(&self) {
+        self.app.release_idle_caches();
+    }
+}
+
 impl DesktopVoice {
     #[cfg(target_os = "android")]
     pub(super) fn idle_reset(&self) -> u64 {

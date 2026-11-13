@@ -2,7 +2,8 @@
 //!
 //! Code review app-sync-dm #11 / app-runtimes #17: no timer. A DM removal's request wakes it; a
 //! pass that found a source not settled yet retries with a capped backoff, and after
-//! [`MAX_RETRIES`] waits for the next request.
+//! [`MAX_RETRIES`] waits for the next request. The file-index repair runs to its end at start and
+//! on each wake, then costs nothing until the next one (B1: it no longer ticks every 250 ms).
 use crate::{ContentResourceSignals, HubApp, dm_pin_reconciliation::Reconciled};
 use hub_crypto::DeviceKeyBundle;
 use std::{sync::Arc, time::Duration};
@@ -76,7 +77,7 @@ async fn run(
     mut commands: mpsc::Receiver<oneshot::Sender<()>>,
     startup: oneshot::Sender<Result<usize, DmAttachmentMaintenanceRuntimeError>>,
 ) {
-    let _ = repair_page(Arc::clone(&app), Arc::clone(&device)).await;
+    let _ = repair(Arc::clone(&app), Arc::clone(&device)).await;
     let first = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
     let mut attempts = 0;
     let mut retry_at = next_retry(first.as_ref().ok(), &mut attempts, config.retry_base);
@@ -85,8 +86,6 @@ async fn run(
     ));
     // Resource signals (network, battery) change nothing about which DM names a file.
     drop(signals);
-    let mut repair_tick = tokio::time::interval(Duration::from_millis(250));
-    repair_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             shutdown = commands.recv() => {
@@ -95,10 +94,9 @@ async fn run(
                 }
                 break;
             },
-            () = app.dm_pin_cleanup_requested() => attempts = 0,
-            _ = repair_tick.tick() => {
-                let progress = repair_page(Arc::clone(&app), Arc::clone(&device)).await.unwrap_or(false);
-                if !progress && (attempts != 0 || !app.store().content_pins().dm_cleanup_pending().unwrap_or(false)) { continue; }
+            () = app.dm_pin_cleanup_requested() => {
+                attempts = 0;
+                let _ = repair(Arc::clone(&app), Arc::clone(&device)).await;
             },
             () = sleep_until(retry_at) => {}
         }
@@ -197,14 +195,18 @@ fn require_current_device(
     Ok(identity.account_id())
 }
 
-async fn repair_page(
+/// Runs the file-index repair to its end: the device is checked once, then page after page until
+/// the store reports nothing left (a page that is not needed is a read, not a write).
+async fn repair(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
-) -> Result<bool, DmAttachmentMaintenanceRuntimeError> {
+) -> Result<(), DmAttachmentMaintenanceRuntimeError> {
     tokio::task::spawn_blocking(move || {
         let account = require_current_device(&app, &device)?;
-        crate::dm_pin_reconciliation::repair_page(&app, account)
-            .map_err(|_| DmAttachmentMaintenanceRuntimeError::Cleanup)
+        while crate::dm_pin_reconciliation::repair_page(&app, account)
+            .map_err(|_| DmAttachmentMaintenanceRuntimeError::Cleanup)?
+        {}
+        Ok(())
     })
     .await
     .map_err(|_| DmAttachmentMaintenanceRuntimeError::Worker)?

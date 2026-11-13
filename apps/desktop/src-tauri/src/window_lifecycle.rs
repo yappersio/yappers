@@ -280,6 +280,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             event: WindowEvent::Focused(foreground),
             ..
         } if label == MAIN_WINDOW_LABEL => {
+            crate::invalidation::set_foreground(foreground);
             if let Some(state) = app.try_state::<DesktopState>() {
                 state.foreground_changed(foreground);
             }
@@ -297,6 +298,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let _ = window.hide();
             }
+            go_dormant(app);
         }
         RunEvent::ExitRequested { api, .. } => {
             let phase = app.state::<QuitCoordinator>().phase();
@@ -324,6 +326,52 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     }
 }
 
+/// B3: a window hidden to the tray with no call and no screen share live costs as little as it
+/// can: the webview is told it is not visible (it throttles rendering and timers) and to keep
+/// its memory low, and the host drops its rebuildable caches (B10). `show_main_window` undoes it.
+fn go_dormant(app: &AppHandle) {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return;
+    };
+    if state.call_or_share_live() {
+        return;
+    }
+    set_webview_dormant(app, true);
+    state.release_idle_caches();
+}
+
+/// Sets the main webview's visibility and memory target (B3). A no-op where the platform's
+/// webview offers neither.
+fn set_webview_dormant(app: &AppHandle, dormant: bool) {
+    #[cfg(target_os = "windows")]
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        };
+        use windows_core::Interface;
+        let _ = window.with_webview(move |webview| {
+            // SAFETY: WebView2 COM calls on the controller Tauri hands to this closure, on the
+            // thread that owns it.
+            unsafe {
+                let controller = webview.controller();
+                let _ = controller.SetIsVisible(!dormant);
+                if let Ok(core) = controller.CoreWebView2()
+                    && let Ok(core) = core.cast::<ICoreWebView2_19>()
+                {
+                    let _ = core.SetMemoryUsageTargetLevel(if dormant {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    });
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, dormant);
+}
+
 fn should_hide_on_close(label: &str, phase: QuitPhase) -> bool {
     label == MAIN_WINDOW_LABEL && phase != QuitPhase::ReadyToExit
 }
@@ -343,6 +391,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         return;
     }
     app.state::<RevealLatch>().mark();
+    set_webview_dormant(app, false);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         crate::window_bounds::fit_restored(&window);

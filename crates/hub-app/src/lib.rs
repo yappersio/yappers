@@ -1022,8 +1022,17 @@ impl HubApp {
             .content_pins()
             .request_dm_pin_repair(account_id);
         let _ = crate::dm_pin_reconciliation::repair_page(self, account_id);
+        // The maintenance runtime runs what this one page leaves to its end.
+        self.dm_pin_cleanup_wake.notify_one();
         crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
             .map_or(0, |reconciled| reconciled.removed)
+    }
+
+    /// B3/B10: the window went to the tray with nothing live: the clean images and the parsed
+    /// account documents go, to be rebuilt on the next view or read.
+    pub fn release_idle_caches(&self) {
+        clean_image::clean_image_cache().clear();
+        self.document_cache.clear();
     }
 
     /// A DM went away: its files may have lost their last reference. DM attachment maintenance
