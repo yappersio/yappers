@@ -790,19 +790,6 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
             let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
                 return Ok(None);
             };
-            // RS-2: after an install the search goes on; only a higher version adds anything.
-            if worker
-                .store()
-                .own_account_backup_versions()
-                .state(identity.account_id())
-                .is_ok_and(|state| {
-                    state
-                        .adopted_floor
-                        .is_some_and(|adopted| adopted >= pending.backup_version)
-                })
-            {
-                return Ok(None);
-            }
             worker
                 .adopt_account_backup(Some(&session), pending.blob())
                 .map(Some)
@@ -1086,6 +1073,8 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let mut grace = None;
     let mut found_from = None;
     let mut installed = false;
+    // RS-2: the version this search installed; only a higher one is installed after it.
+    let mut installed_version = None;
     // #59: the account id is the identity. Every accepted friend is asked directly over its
     // known devices, at the start, on a poke and when the friends change (a re-friend), at
     // most every FRIEND_ASK_EVERY each; the locator above stays for friends this device does
@@ -1199,11 +1188,16 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     }
                     continue;
                 }
+                let pending = pending_version(&app);
+                if installed_version.is_some_and(|done| pending.is_none_or(|next| next <= done)) {
+                    continue;
+                }
                 match or_cancel(&cancel, install(&app, search.identity)).await {
                     None => break,
                     // RS-2: keep looking for a higher version until the window ends.
                     Some(Ok(true)) => {
                         installed = true;
+                        installed_version = pending;
                         found_from = None;
                     }
                     Some(Ok(false)) => {}
@@ -1332,16 +1326,21 @@ mod tests {
             identity,
             registry: None,
         };
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            run(Arc::downgrade(&app), search, CancellationToken::new()),
-        )
+        // RS-2: the search stays open after the install; it is stopped here once installed.
+        let cancel = CancellationToken::new();
+        let running = tokio::spawn(run(Arc::downgrade(&app), search, cancel.clone()));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(
+                app.restore_backup_search_status(),
+                Some(RestoreBackupSearchStatus::Installed { .. })
+            ) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
         .await
         .unwrap();
-        assert!(matches!(
-            app.restore_backup_search_status(),
-            Some(RestoreBackupSearchStatus::Installed { .. })
-        ));
+        cancel.cancel();
+        running.await.unwrap();
         node.shutdown().await;
     }
 
