@@ -8118,6 +8118,9 @@ mod infrastructure_tests;
 #[path = "incarnation_tests.rs"]
 mod incarnation_tests;
 
+#[path = "ownership_loop_tests.rs"]
+mod ownership_loop_tests;
+
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking
 /// alone, and the next filter record ranks them once.
