@@ -100,6 +100,8 @@ pub struct SalvageStatusDto {
     pub device_readable: bool,
     pub categories: Vec<SalvageCategoryDto>,
     pub error: Option<String>,
+    /// When a completed recovery should remind the person that the old folder still exists.
+    pub reminder_at_ms: Option<u64>,
     pub updated_at_ms: u64,
 }
 
@@ -297,6 +299,11 @@ fn status_from_journal(journal: &SalvageJournal) -> SalvageStatusDto {
             .map(|category| category_dto(category, journal))
             .collect(),
         error: journal.error.clone(),
+        reminder_at_ms: (journal.state == SalvageState::Completed).then(|| {
+            journal
+                .updated_at_ms
+                .saturating_add(30 * 24 * 60 * 60 * 1000)
+        }),
         updated_at_ms: journal.updated_at_ms,
     }
 }
@@ -333,6 +340,7 @@ fn status_from_source(source: Option<PathBuf>) -> SalvageStatusDto {
             })
             .collect(),
         error: None,
+        reminder_at_ms: None,
         updated_at_ms: now_ms(),
     }
 }
@@ -884,11 +892,18 @@ async fn import_files(
     source: &Path,
     work: &Path,
 ) -> Result<SalvageCategoryDone, &'static str> {
-    let old_store = hub_store::Store::open(Some(work)).map_err(|_| "salvage_store_unreadable")?;
-    let custody = old_store
-        .physical_blobs()
-        .custody()
-        .map_err(|_| "salvage_store_unreadable")?;
+    let Ok(old_store) = hub_store::Store::open(Some(work)) else {
+        return Ok(SalvageCategoryDone {
+            note: Some("The old database could not be read".to_owned()),
+            ..Default::default()
+        });
+    };
+    let Ok(custody) = old_store.physical_blobs().custody() else {
+        return Ok(SalvageCategoryDone {
+            note: Some("The old file index could not be read".to_owned()),
+            ..Default::default()
+        });
+    };
     drop(old_store);
     let mut blobs: BTreeMap<[u8; 32], (hub_core::ids::ContentId, u64)> = BTreeMap::new();
     for blob in custody {
