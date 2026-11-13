@@ -321,6 +321,7 @@ pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
 mod push_settings;
+pub(crate) mod salvage;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;

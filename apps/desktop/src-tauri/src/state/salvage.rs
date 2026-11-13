@@ -1,0 +1,1006 @@
+//! The durable "Recover data" job, its journal and the Settings > Storage list.
+//!
+//! Scanning and importing run off the UI thread and never on startup. The journal is the only
+//! state: a crash leaves it as it was, and the next import resumes the categories that did not
+//! finish. The old folder is never written by the job; deletion is a separate command that
+//! destroys the old keys first and removes entries by literal path without following links.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use hub_app::is_moved_aside_name;
+use hub_core::ids::AccountId;
+use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager as _};
+
+use super::{DesktopState, settings_file::write_settings_file};
+
+const JOURNAL_FILE: &str = "salvage.json";
+const SOURCE_FILE: &str = "salvage-source.json";
+const WORK_DIR: &str = "salvage-work";
+const MAX_OLD_DATA_ENTRIES: usize = 256;
+
+/// Test/process-wide cancellation: the running import reads it between rows and categories.
+static SALVAGE_CANCEL: AtomicBool = AtomicBool::new(false);
+static SALVAGE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// What the job is doing, as the recovery screen shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SalvageState {
+    Available,
+    Scanned,
+    Importing,
+    Completed,
+    Skipped,
+    Cancelled,
+    Failed,
+}
+
+impl SalvageState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Scanned => "scanned",
+            Self::Importing => "importing",
+            Self::Completed => "completed",
+            Self::Skipped => "skipped",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// One category's imported result.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SalvageCategoryDone {
+    pub read: u64,
+    pub damaged: u64,
+    pub skipped: u64,
+    /// A reason the category could not import; absent on success.
+    pub note: Option<String>,
+}
+
+/// The journal, stored in the new data folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SalvageJournal {
+    pub source: String,
+    pub state: SalvageState,
+    pub selected: Vec<String>,
+    pub completed: BTreeMap<String, SalvageCategoryDone>,
+    pub report: Option<SalvageReport>,
+    pub account_id: Option<String>,
+    pub old_device_id: Option<String>,
+    pub old_device_generation: Option<u32>,
+    pub root_readable: bool,
+    pub root_needs_password: bool,
+    pub device_readable: bool,
+    pub error: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+/// The status DTO for the recovery screen.
+#[derive(Clone, Debug, Serialize)]
+pub struct SalvageStatusDto {
+    pub state: String,
+    pub source: Option<String>,
+    pub account_id: Option<String>,
+    pub old_device_id: Option<String>,
+    pub old_device_generation: Option<u32>,
+    pub root_readable: bool,
+    pub root_needs_password: bool,
+    pub device_readable: bool,
+    pub categories: Vec<SalvageCategoryDto>,
+    pub error: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+/// One row of the recovery table.
+#[derive(Clone, Debug, Serialize)]
+pub struct SalvageCategoryDto {
+    pub key: String,
+    pub label: String,
+    pub read: u64,
+    pub damaged: u64,
+    pub skipped: u64,
+    pub done: bool,
+    pub available: bool,
+    pub another_version: bool,
+    pub unreadable: bool,
+    pub not_found: bool,
+    pub note: Option<String>,
+}
+
+/// One moved-aside folder in Settings > Storage.
+#[derive(Clone, Debug, Serialize)]
+pub struct OldDataDto {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+    pub modified_ms: Option<u64>,
+    pub has_database: bool,
+    pub has_vault: bool,
+}
+
+/// A refused salvage host command: `{ code }`, like every command error.
+#[derive(Debug, Serialize)]
+pub struct SalvageCommandError {
+    code: &'static str,
+}
+
+impl SalvageCommandError {
+    pub(crate) const fn new(code: &'static str) -> Self {
+        Self { code }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn data_dir(state: &DesktopState) -> PathBuf {
+    state.app.store().data_dir().to_path_buf()
+}
+
+/// The request file the move writes into the fresh folder.
+#[derive(Serialize, Deserialize)]
+struct SourceRequest {
+    source: String,
+}
+
+fn read_source_request(data_dir: &Path) -> Option<PathBuf> {
+    let bytes = fs::read(data_dir.join(SOURCE_FILE)).ok()?;
+    let request: SourceRequest = serde_json::from_slice(&bytes).ok()?;
+    let source = PathBuf::from(request.source);
+    source.is_dir().then_some(source)
+}
+
+fn write_source_request(data_dir: &Path, source: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(data_dir)?;
+    write_settings_file(
+        &data_dir.join(SOURCE_FILE),
+        &SourceRequest {
+            source: source.to_string_lossy().into_owned(),
+        },
+    )
+}
+
+/// The newest moved-aside sibling that still holds a vault or a database.
+fn newest_moved_aside(data_dir: &Path) -> Option<PathBuf> {
+    let parent = data_dir.parent()?;
+    let name = data_dir.file_name()?;
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for entry in fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .take(MAX_OLD_DATA_ENTRIES)
+    {
+        if !is_moved_aside_name(name, &entry.file_name()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        if !path.join("hub.redb").is_file() && !path.join("vault").is_dir() {
+            continue;
+        }
+        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(time, _)| modified > *time) {
+            best = Some((modified, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+fn resolve_source(data_dir: &Path) -> Option<PathBuf> {
+    read_source_request(data_dir).or_else(|| newest_moved_aside(data_dir))
+}
+
+fn journal_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(JOURNAL_FILE)
+}
+
+fn load_journal(data_dir: &Path) -> Option<SalvageJournal> {
+    let bytes = fs::read(journal_path(data_dir)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_journal(data_dir: &Path, journal: &SalvageJournal) -> std::io::Result<()> {
+    write_settings_file(&journal_path(data_dir), journal)
+}
+
+fn category_label(category: SalvageCategory) -> &'static str {
+    match category {
+        SalvageCategory::Keys => "Account and device keys",
+        SalvageCategory::Identity => "Identity",
+        SalvageCategory::Profile => "Profile",
+        SalvageCategory::Friends => "Friends",
+        SalvageCategory::Blocks => "Blocked and ignored people",
+        SalvageCategory::Spaces => "Spaces",
+        SalvageCategory::DmHistory => "DM history",
+        SalvageCategory::Mailbox => "Mailbox tickets",
+        SalvageCategory::BackupBuddies => "Backup buddies",
+        SalvageCategory::HeldCopies => "Backups you keep for friends",
+        SalvageCategory::Settings => "Settings",
+        SalvageCategory::SentFiles => "Files you sent",
+    }
+}
+
+fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageCategoryDto {
+    let report = journal
+        .report
+        .as_ref()
+        .and_then(|report| report.categories.get(&category));
+    let done = journal.completed.get(category.as_str());
+    let another_version = report.is_some_and(|report| report.another_version)
+        || matches!(
+            category,
+            SalvageCategory::Keys | SalvageCategory::Identity | SalvageCategory::Settings
+        ) && journal
+            .report
+            .as_ref()
+            .is_some_and(|report| report.database.another_version);
+    SalvageCategoryDto {
+        key: category.as_str().to_owned(),
+        label: category_label(category).to_owned(),
+        read: report.map_or(0, |report| report.read),
+        damaged: report.map_or(0, |report| report.damaged),
+        skipped: done.map_or(0, |done| done.skipped),
+        done: done.is_some(),
+        available: done.is_some()
+            || report.is_some_and(|report| report.offered())
+            || matches!(
+                category,
+                SalvageCategory::Keys
+                    | SalvageCategory::Identity
+                    | SalvageCategory::Settings
+                    | SalvageCategory::SentFiles
+            ),
+        another_version,
+        unreadable: report.is_some_and(|report| report.unreadable),
+        not_found: report.is_some_and(|report| report.not_found),
+        note: done.and_then(|done| done.note.clone()),
+    }
+}
+
+fn status_from_journal(journal: &SalvageJournal) -> SalvageStatusDto {
+    SalvageStatusDto {
+        state: journal.state.as_str().to_owned(),
+        source: Some(journal.source.clone()),
+        account_id: journal.account_id.clone(),
+        old_device_id: journal.old_device_id.clone(),
+        old_device_generation: journal.old_device_generation,
+        root_readable: journal.root_readable,
+        root_needs_password: journal.root_needs_password,
+        device_readable: journal.device_readable,
+        categories: SalvageCategory::ALL
+            .into_iter()
+            .map(|category| category_dto(category, journal))
+            .collect(),
+        error: journal.error.clone(),
+        updated_at_ms: journal.updated_at_ms,
+    }
+}
+
+fn status_from_source(source: Option<PathBuf>) -> SalvageStatusDto {
+    SalvageStatusDto {
+        state: if source.is_some() {
+            "available".to_owned()
+        } else {
+            "unavailable".to_owned()
+        },
+        source: source.map(|path| path.to_string_lossy().into_owned()),
+        account_id: None,
+        old_device_id: None,
+        old_device_generation: None,
+        root_readable: false,
+        root_needs_password: false,
+        device_readable: false,
+        categories: SalvageCategory::ALL
+            .into_iter()
+            .map(|category| SalvageCategoryDto {
+                key: category.as_str().to_owned(),
+                label: category_label(category).to_owned(),
+                read: 0,
+                damaged: 0,
+                skipped: 0,
+                done: false,
+                available: true,
+                another_version: false,
+                unreadable: false,
+                not_found: false,
+                note: None,
+            })
+            .collect(),
+        error: None,
+        updated_at_ms: now_ms(),
+    }
+}
+
+impl DesktopState {
+    /// The current journal, or the source the move left behind.
+    pub(crate) fn salvage_status(&self) -> SalvageStatusDto {
+        let directory = data_dir(self);
+        match load_journal(&directory) {
+            Some(journal) => status_from_journal(&journal),
+            None => status_from_source(resolve_source(&directory)),
+        }
+    }
+
+    /// Scans the old folder and writes the first journal. Never called at startup.
+    pub(crate) fn salvage_scan(&self) -> Result<SalvageStatusDto, SalvageCommandError> {
+        if SALVAGE_RUNNING.load(Ordering::Acquire) {
+            return Err(SalvageCommandError::new("salvage_busy"));
+        }
+        let directory = data_dir(self);
+        let source =
+            resolve_source(&directory).ok_or(SalvageCommandError::new("salvage_source_missing"))?;
+        // Section 7: the only delete in the old folder is cleartext staging left by an earlier
+        // run. It never touches data, keys or settings.
+        super::composer_attachments::sweep_staged_files(&source);
+        let work = directory.join(WORK_DIR).join(work_name(&source));
+        let scan = SalvageReader::new(&source, &work)
+            .scan()
+            .map_err(|_| SalvageCommandError::new("salvage_scan_failed"))?;
+        let keys = SalvageKeys::read(&source)
+            .map_err(|_| SalvageCommandError::new("salvage_keys_unreadable"))?;
+        let now = now_ms();
+        let journal = SalvageJournal {
+            source: source.to_string_lossy().into_owned(),
+            state: SalvageState::Scanned,
+            selected: Vec::new(),
+            completed: BTreeMap::new(),
+            report: Some(scan.report),
+            account_id: keys.account_id().map(hex_account),
+            old_device_id: keys.old_device().map(|(device, _)| hex_device(device)),
+            old_device_generation: keys.old_device().map(|(_, generation)| generation),
+            root_readable: keys.has_root(),
+            root_needs_password: keys.root_needs_password(),
+            device_readable: keys.has_device(),
+            error: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        save_journal(&directory, &journal)
+            .map_err(|_| SalvageCommandError::new("salvage_scan_failed"))?;
+        Ok(status_from_journal(&journal))
+    }
+
+    /// Marks the job skipped for good; the request file and the old folder stay.
+    pub(crate) fn salvage_skip(&self) -> Result<SalvageStatusDto, SalvageCommandError> {
+        SALVAGE_CANCEL.store(true, Ordering::Release);
+        let directory = data_dir(self);
+        let mut journal =
+            load_journal(&directory).ok_or(SalvageCommandError::new("salvage_unavailable"))?;
+        journal.state = SalvageState::Skipped;
+        journal.updated_at_ms = now_ms();
+        save_journal(&directory, &journal)
+            .map_err(|_| SalvageCommandError::new("salvage_skip_failed"))?;
+        Ok(status_from_journal(&journal))
+    }
+
+    /// Begins (or resumes) an import off the UI thread. Progress is in the journal.
+    pub(crate) fn start_salvage_import(
+        app: AppHandle,
+        state: &DesktopState,
+        categories: Vec<String>,
+        password: Option<String>,
+    ) -> Result<SalvageStatusDto, SalvageCommandError> {
+        if SALVAGE_RUNNING.swap(true, Ordering::AcqRel) {
+            return Err(SalvageCommandError::new("salvage_busy"));
+        }
+        SALVAGE_CANCEL.store(false, Ordering::Release);
+        let directory = data_dir(state);
+        let mut journal = load_journal(&directory).ok_or_else(|| {
+            SALVAGE_RUNNING.store(false, Ordering::Release);
+            SalvageCommandError::new("salvage_unavailable")
+        })?;
+        let mut selected = Vec::new();
+        for name in categories {
+            let Some(category) = SalvageCategory::parse(&name) else {
+                SALVAGE_RUNNING.store(false, Ordering::Release);
+                return Err(SalvageCommandError::new("salvage_category_invalid"));
+            };
+            if !selected.contains(&category.as_str().to_owned()) {
+                selected.push(category.as_str().to_owned());
+            }
+        }
+        if selected.is_empty() {
+            SALVAGE_RUNNING.store(false, Ordering::Release);
+            return Err(SalvageCommandError::new("salvage_category_invalid"));
+        }
+        journal.selected = selected;
+        journal.state = SalvageState::Importing;
+        journal.error = None;
+        journal.updated_at_ms = now_ms();
+        save_journal(&directory, &journal).map_err(|_| {
+            SALVAGE_RUNNING.store(false, Ordering::Release);
+            SalvageCommandError::new("salvage_import_failed")
+        })?;
+        let status = status_from_journal(&journal);
+        let task_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let result = run_import(task_app.clone(), password).await;
+            if let Err(error) = result {
+                let state = task_app.state::<DesktopState>();
+                let directory = data_dir(&state);
+                if let Some(mut journal) = load_journal(&directory) {
+                    journal.state = if SALVAGE_CANCEL.load(Ordering::Acquire) {
+                        SalvageState::Cancelled
+                    } else {
+                        SalvageState::Failed
+                    };
+                    journal.error = Some(error.to_owned());
+                    journal.updated_at_ms = now_ms();
+                    let _ = save_journal(&directory, &journal);
+                }
+            }
+            SALVAGE_RUNNING.store(false, Ordering::Release);
+        });
+        Ok(status)
+    }
+
+    /// Every moved-aside folder beside this data folder.
+    pub(crate) fn list_old_data(&self) -> Vec<OldDataDto> {
+        let directory = data_dir(self);
+        let Some(parent) = directory.parent() else {
+            return Vec::new();
+        };
+        let Some(name) = directory.file_name() else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        let Ok(rows) = fs::read_dir(parent) else {
+            return Vec::new();
+        };
+        for entry in rows.flatten().take(MAX_OLD_DATA_ENTRIES) {
+            if !is_moved_aside_name(name, &entry.file_name()) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_dir() {
+                continue;
+            }
+            entries.push(OldDataDto {
+                path: path.to_string_lossy().into_owned(),
+                name: entry.file_name().to_string_lossy().into_owned(),
+                bytes: directory_bytes(&path),
+                modified_ms: metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
+                has_database: path.join("hub.redb").is_file(),
+                has_vault: path.join("vault").is_dir(),
+            });
+        }
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.modified_ms));
+        entries
+    }
+
+    /// Deletes one moved-aside folder after destroying its keys. Never follows a link.
+    pub(crate) fn delete_old_data(&self, path: &str) -> Result<(), SalvageCommandError> {
+        let directory = data_dir(self);
+        let candidate = PathBuf::from(path);
+        let parent = candidate
+            .parent()
+            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
+        let name = candidate
+            .file_name()
+            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
+        let data_parent = directory
+            .parent()
+            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
+        let data_name = directory
+            .file_name()
+            .ok_or(SalvageCommandError::new("salvage_path_refused"))?;
+        if parent != data_parent || !is_moved_aside_name(data_name, name) {
+            return Err(SalvageCommandError::new("salvage_path_refused"));
+        }
+        let metadata = fs::symlink_metadata(&candidate)
+            .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(SalvageCommandError::new("salvage_path_refused"));
+        }
+        SALVAGE_CANCEL.store(true, Ordering::Release);
+        while SALVAGE_RUNNING.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        destroy_keys_literal(&candidate)
+            .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
+        delete_tree_no_links(&candidate)
+            .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?;
+        let journal = load_journal(&directory);
+        if journal
+            .as_ref()
+            .is_some_and(|journal| Path::new(&journal.source) == candidate)
+        {
+            let _ = fs::remove_file(journal_path(&directory));
+            let _ = fs::remove_dir_all(directory.join(WORK_DIR).join(work_name(&candidate)));
+        }
+        if read_source_request(&directory).is_some_and(|source| source == candidate) {
+            let _ = fs::remove_file(directory.join(SOURCE_FILE));
+        }
+        Ok(())
+    }
+}
+
+async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'static str> {
+    let state = app.state::<DesktopState>();
+    let directory = data_dir(&state);
+    let mut journal = load_journal(&directory).ok_or("salvage_unavailable")?;
+    let source = PathBuf::from(&journal.source);
+    let work = directory.join(WORK_DIR).join(work_name(&source));
+    let database = SalvageReader::new(&source, &work)
+        .database_copy()
+        .map_err(|_| "salvage_database_unreadable")?;
+    let keys = SalvageKeys::read(&source).map_err(|_| "salvage_keys_unreadable")?;
+    let password_text = password;
+    let selected = journal.selected.clone();
+    let mut account_outcome: Option<SalvageCategoryDone> = None;
+
+    for name in selected {
+        if SALVAGE_CANCEL.load(Ordering::Acquire) {
+            journal.state = SalvageState::Cancelled;
+            journal.updated_at_ms = now_ms();
+            let _ = save_journal(&directory, &journal);
+            return Ok(());
+        }
+        if journal.completed.contains_key(&name) {
+            continue;
+        }
+        let category = SalvageCategory::parse(&name).ok_or("salvage_category_invalid")?;
+        let outcome = match category {
+            SalvageCategory::Keys => {
+                import_keys(&state, &source, &work, &keys, password_text.as_deref()).await
+            }
+            SalvageCategory::Identity => Ok(SalvageCategoryDone::default()),
+            SalvageCategory::Profile
+            | SalvageCategory::Friends
+            | SalvageCategory::Blocks
+            | SalvageCategory::Spaces
+            | SalvageCategory::BackupBuddies
+            | SalvageCategory::HeldCopies => {
+                if let Some(done) = account_outcome.clone() {
+                    Ok(done)
+                } else {
+                    let done = import_account(
+                        &state,
+                        &source,
+                        &work,
+                        &keys,
+                        password_text.as_deref(),
+                        &journal,
+                    )
+                    .await?;
+                    account_outcome = Some(done.clone());
+                    Ok(done)
+                }
+            }
+            SalvageCategory::DmHistory => {
+                import_dm(
+                    &state,
+                    &database,
+                    &source,
+                    &keys,
+                    password_text.as_deref(),
+                    &work,
+                )
+                .await
+            }
+            SalvageCategory::Settings => import_settings(&source, &directory).await,
+            SalvageCategory::Mailbox => Ok(SalvageCategoryDone {
+                note: Some("Tickets are re-issued after the device change".to_owned()),
+                ..Default::default()
+            }),
+            SalvageCategory::SentFiles => Ok(SalvageCategoryDone {
+                note: Some("Imported by the files step".to_owned()),
+                ..Default::default()
+            }),
+        };
+        match outcome {
+            Ok(done) => {
+                journal.completed.insert(name, done);
+            }
+            Err(error) => {
+                journal.state = SalvageState::Failed;
+                journal.error = Some(error.to_owned());
+                journal.updated_at_ms = now_ms();
+                let _ = save_journal(&directory, &journal);
+                return Err(error);
+            }
+        }
+        journal.updated_at_ms = now_ms();
+        let _ = save_journal(&directory, &journal);
+    }
+    journal.state = if SALVAGE_CANCEL.load(Ordering::Acquire) {
+        SalvageState::Cancelled
+    } else {
+        SalvageState::Completed
+    };
+    journal.updated_at_ms = now_ms();
+    let _ = save_journal(&directory, &journal);
+    Ok(())
+}
+
+async fn import_keys(
+    state: &DesktopState,
+    source: &Path,
+    work: &Path,
+    keys: &SalvageKeys,
+    password: Option<&str>,
+) -> Result<SalvageCategoryDone, &'static str> {
+    if state
+        .app
+        .store()
+        .local_identity()
+        .map_err(|_| "salvage_store_unreadable")?
+        .is_some()
+    {
+        return Ok(SalvageCategoryDone {
+            note: Some("The account is already restored".to_owned()),
+            ..Default::default()
+        });
+    }
+    if !keys.has_root() {
+        return Err("salvage_root_unreadable");
+    }
+    let root = if keys.root_needs_password() {
+        let password = password.ok_or("salvage_password_required")?;
+        keys.unlock_root_password(
+            source,
+            work,
+            &hub_crypto::VaultPassword::new(password),
+            now_ms(),
+        )
+        .map_err(|_| "salvage_root_unreadable")?
+    } else {
+        keys.unlock_root_platform(source)
+            .await
+            .map_err(|_| "salvage_keystore_unavailable")?
+    };
+    let words = root.backup_words();
+    state
+        .import_account_with_password(words.to_string(), password.map(str::to_owned))
+        .await
+        .map_err(|_| "salvage_restore_failed")?;
+    wait_for_identity(state).await?;
+    Ok(SalvageCategoryDone::default())
+}
+
+async fn wait_for_identity(state: &DesktopState) -> Result<(), &'static str> {
+    for _ in 0..600 {
+        if state
+            .app
+            .store()
+            .local_identity()
+            .map_err(|_| "salvage_store_unreadable")?
+            .is_some()
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err("salvage_restore_timeout")
+}
+
+async fn import_account(
+    state: &DesktopState,
+    source: &Path,
+    work: &Path,
+    keys: &SalvageKeys,
+    password: Option<&str>,
+    journal: &SalvageJournal,
+) -> Result<SalvageCategoryDone, &'static str> {
+    let root = if keys.root_needs_password() {
+        let password = password.ok_or("salvage_password_required")?;
+        keys.unlock_root_password(
+            source,
+            work,
+            &hub_crypto::VaultPassword::new(password),
+            now_ms(),
+        )
+        .map_err(|_| "salvage_root_unreadable")?
+    } else {
+        keys.unlock_root_platform(source)
+            .await
+            .map_err(|_| "salvage_keystore_unavailable")?
+    };
+    let copy_root = work.join("old-account");
+    let body = hub_app::build_account_body(source, &copy_root, &root)
+        .map_err(|_| "salvage_account_unreadable")?;
+    let restore = !journal
+        .completed
+        .contains_key(SalvageCategory::Keys.as_str())
+        && state
+            .app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Restored);
+    let adoption = state
+        .app
+        .salvage_adopt_account_body(&root, &body.bytes, restore)
+        .or_else(|_| {
+            state
+                .app
+                .salvage_adopt_account_body(&root, &body.bytes, false)
+        })
+        .map_err(|_| "salvage_account_import_failed")?;
+    Ok(SalvageCategoryDone {
+        read: (adoption.contacts
+            + adoption.account_records_merged
+            + adoption.blocks
+            + adoption.spaces) as u64,
+        skipped: (adoption.contacts_failed + adoption.account_records_left) as u64,
+        ..Default::default()
+    })
+}
+
+async fn import_dm(
+    state: &DesktopState,
+    database: &Path,
+    source: &Path,
+    keys: &SalvageKeys,
+    password: Option<&str>,
+    work: &Path,
+) -> Result<SalvageCategoryDone, &'static str> {
+    let old_device =
+        if keys.device_protector() == Some(hub_crypto::VaultProtectorKind::PasswordArgon2id) {
+            let password = password.ok_or("salvage_password_required")?;
+            keys.unlock_device_password(
+                source,
+                work,
+                &hub_crypto::VaultPassword::new(password),
+                now_ms(),
+            )
+            .map_err(|_| "salvage_device_unreadable")?
+        } else {
+            keys.unlock_device_platform(source)
+                .await
+                .map_err(|_| "salvage_device_unreadable")?
+        };
+    let new_device = match state.app.unlock_local_device_platform_user().await {
+        Ok(device) => device,
+        Err(_) => {
+            let password = password.ok_or("salvage_password_required")?;
+            state
+                .app
+                .unlock_local_device_password(&hub_crypto::VaultPassword::new(password), now_ms())
+                .map_err(|_| "salvage_device_locked")?
+        }
+    };
+    let report = state
+        .app
+        .salvage_import_dm_history(
+            database,
+            old_device.device(),
+            new_device.signing_device(),
+            now_ms(),
+            |_| {},
+        )
+        .map_err(|_| "salvage_dm_import_failed")?;
+    Ok(SalvageCategoryDone {
+        read: report.messages
+            + report.edits
+            + report.reactions
+            + report.deletes
+            + report.read_cursors,
+        damaged: report.damaged,
+        skipped: report.skipped,
+        note: None,
+    })
+}
+
+async fn import_settings(
+    source: &Path,
+    destination: &Path,
+) -> Result<SalvageCategoryDone, &'static str> {
+    const SETTINGS: &[&str] = &[
+        "relay-settings.json",
+        "presence-settings.json",
+        "connection-privacy.json",
+        "push-settings.json",
+        "screen-share-settings.json",
+        "voice-settings.json",
+        "voice-peer-volumes.json",
+        "device-book.json",
+        "space-relay-trust.json",
+        "dm-call-log.json",
+        "backup-settings.json",
+        "backup-preferences.json",
+        "mailbox-settings.json",
+    ];
+    let mut read = 0;
+    let mut skipped = 0;
+    for name in SETTINGS {
+        let from = source.join(name);
+        let bytes = match fs::read(&from) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            skipped += 1;
+            continue;
+        };
+        if write_settings_file(&destination.join(name), &value).is_err() {
+            skipped += 1;
+        } else {
+            read += 1;
+        }
+    }
+    Ok(SalvageCategoryDone {
+        read,
+        skipped,
+        ..Default::default()
+    })
+}
+
+fn work_name(source: &Path) -> String {
+    let name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "old".to_owned());
+    let mut safe = String::with_capacity(name.len());
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+            safe.push(character);
+        } else {
+            safe.push('_');
+        }
+    }
+    let hash = blake3::hash(name.as_bytes());
+    format!("{safe}-{}", &hash.to_hex()[..8])
+}
+
+fn hex_account(account: AccountId) -> String {
+    data_encoding::HEXLOWER.encode(account.as_bytes())
+}
+
+fn hex_device(device: hub_core::ids::DeviceId) -> String {
+    data_encoding::HEXLOWER.encode(device.as_bytes())
+}
+
+fn directory_bytes(path: &Path) -> u64 {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if metadata.file_type().is_symlink() {
+        return 0;
+    }
+    if metadata.is_file() {
+        return metadata.len();
+    }
+    let Ok(rows) = fs::read_dir(path) else {
+        return 0;
+    };
+    rows.flatten()
+        .take(MAX_OLD_DATA_ENTRIES)
+        .map(|entry| directory_bytes(&entry.path()))
+        .fold(0, u64::saturating_add)
+}
+
+/// Destroys the vault files by literal path, then the now-empty vault folder. Never follows a
+/// link, so a junction beside the old folder cannot make the wipe reach another tree.
+fn destroy_keys_literal(data_dir: &Path) -> std::io::Result<()> {
+    let vault = data_dir.join("vault");
+    let Ok(metadata) = fs::symlink_metadata(&vault) else {
+        return Ok(());
+    };
+    if metadata.file_type().is_symlink() {
+        fs::remove_file(&vault)?;
+        return Ok(());
+    }
+    if !metadata.is_dir() {
+        fs::remove_file(&vault)?;
+        return Ok(());
+    }
+    for entry in fs::read_dir(&vault)?.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            delete_tree_no_links(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    fs::remove_dir(&vault)
+}
+
+fn delete_tree_no_links(path: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || metadata.is_file() {
+        return fs::remove_file(path);
+    }
+    for entry in fs::read_dir(path)?.flatten() {
+        delete_tree_no_links(&entry.path())?;
+    }
+    fs::remove_dir(path)
+}
+
+/// Writes the request file the move leaves for the next start. Called by startup recovery.
+pub(crate) fn write_move_request(data_dir: &Path, moved: &Path) -> std::io::Result<()> {
+    write_source_request(data_dir, moved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_source_is_unavailable_not_an_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let status = status_from_source(resolve_source(directory.path()));
+        assert_eq!(status.state, "unavailable");
+        assert!(status.source.is_none());
+    }
+
+    #[test]
+    fn the_journal_keeps_completed_categories_across_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = SalvageJournal {
+            source: "old".to_owned(),
+            state: SalvageState::Importing,
+            selected: vec!["friends".to_owned(), "dm_history".to_owned()],
+            completed: BTreeMap::from([(
+                "friends".to_owned(),
+                SalvageCategoryDone {
+                    read: 3,
+                    ..Default::default()
+                },
+            )]),
+            report: Some(SalvageReport::default()),
+            account_id: None,
+            old_device_id: None,
+            old_device_generation: None,
+            root_readable: false,
+            root_needs_password: false,
+            device_readable: false,
+            error: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        save_journal(directory.path(), &journal).unwrap();
+        let loaded = load_journal(directory.path()).expect("journal");
+        assert_eq!(loaded.completed["friends"].read, 3);
+        assert_eq!(loaded.state, SalvageState::Importing);
+    }
+
+    #[test]
+    fn a_link_in_an_old_folder_is_removed_without_following_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = directory.path().join("data.moved-20260101-000000");
+        fs::create_dir_all(old.join("vault")).unwrap();
+        fs::write(old.join("vault").join("a.vault"), b"key").unwrap();
+        fs::write(old.join("hub.redb"), b"db").unwrap();
+        destroy_keys_literal(&old).unwrap();
+        assert!(!old.join("vault").exists());
+        assert!(old.join("hub.redb").is_file());
+        delete_tree_no_links(&old).unwrap();
+        assert!(!old.exists());
+    }
+}
