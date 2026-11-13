@@ -684,6 +684,11 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
                 on_topics(scope)
             })
         }
+        // L5: a channel object shows its channel as an operation does.
+        RoomScopedFrameKind::Objects { objects } => objects
+            .as_slice()
+            .iter()
+            .any(|object| on_topics(&object.commitment.identity.scope)),
         RoomScopedFrameKind::GossipPush { topic, .. }
         | RoomScopedFrameKind::GossipIHave { topic, .. }
         | RoomScopedFrameKind::GossipGraft { topic, .. }
@@ -714,6 +719,9 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::ReportRelay { topic, .. }
         | RoomScopedFrameKind::ReportStatusRelay { topic, .. }
         | RoomScopedFrameKind::ReportReceipt { topic, .. }
+        | RoomScopedFrameKind::ReactionStates { topic, .. }
+        | RoomScopedFrameKind::ReactionStatesWant { topic, .. }
+        | RoomScopedFrameKind::KeyWanted { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
         RoomScopedFrameKind::HistoryPull(pull) => topics.contains(&pull.topic),
@@ -1567,6 +1575,29 @@ mod history_cut_tests {
             "lost reader must not receive queued history"
         );
         assert!(!queue.admit(QueuedFrame::new(page, FrameClass::Bulk).unwrap(), true));
+    }
+
+    /// L5: a queued key request of a lost topic is withheld as its history
+    /// is (reaction states and channel objects are matched the same way).
+    #[test]
+    fn authority_loss_discards_queued_key_requests() {
+        let topic = RoomScopeId::from_bytes([0x66; 32]);
+        let frames = [RoomScopedFrameKind::KeyWanted {
+            topic,
+            epoch_id: hub_core::ids::ChannelKeyEpochId::from_bytes([0x67; 32]),
+            device_id: hub_core::ids::DeviceId::from_bytes([0x68; 32]),
+            device_generation: 1,
+        }];
+        let mut queue = QueueState::default();
+        for kind in frames {
+            let frame = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind,
+            };
+            assert!(queue.admit(QueuedFrame::new(frame, FrameClass::Bulk).unwrap(), true));
+        }
+        queue.withhold(&[topic]);
+        assert!(queue.take(Instant::now(), u64::MAX).is_none());
     }
 }
 
