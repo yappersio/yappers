@@ -3654,7 +3654,22 @@ async fn storing_a_title_record_forgets_what_the_room_refused_below_it() {
     let peer = Device::create("title-forget-peer").await;
     register(&peer, &first, room_id);
     register(&peer, &member, room_id);
+    let own: Vec<_> = all
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.author_device_id == second.device_id())
+        .cloned()
+        .collect();
+    let base: Vec<_> = all
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_device_id != second.device_id())
+        .collect();
+    let report = import_operations_report(&second, &peer, room_id, base);
+    assert!(
+        report.rejected.is_empty() && report.pending.is_empty(),
+        "{report:?}"
+    );
     let report = import_operations_report(&second, &peer, room_id, refused.clone());
+    assert_eq!(report.rejected.len(), 3, "{report:?}");
     assert!(
         report.rejected.iter().all(|rejection| matches!(
             rejection.reason,
@@ -3662,14 +3677,20 @@ async fn storing_a_title_record_forgets_what_the_room_refused_below_it() {
         )),
         "{report:?}"
     );
-    let report = import_operations_report(&second, &peer, room_id, all);
+    // Store the title record with its own signer chain.
+    let report = import_operations_report(&second, &peer, room_id, own);
     assert!(
         report.rejected.is_empty() && report.admitted.contains(&offer),
         "{report:?}"
     );
     assert!(space_state(&peer, room_id).is_effective(offer));
+    // The chain alone, without the offer, now passes on the forgotten
+    // refusals.
     let report = import_operations_report(&second, &peer, room_id, refused);
-    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(
+        report.rejected.is_empty() && chain.iter().all(|id| report.admitted.contains(id)),
+        "{report:?}"
+    );
 }
 
 /// ADR 0063 sweep rule: the owner's device closes its own open offer when
