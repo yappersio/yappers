@@ -223,7 +223,7 @@ impl GovernanceEnvelope {
     /// bytes; evidence digests that siblings and friends compare hash these, so devices that
     /// keep different copies still agree.
     pub fn identity_bytes(&self) -> Result<Vec<u8>, CanonicalWireError> {
-        encode_canonical_body(&Self {
+        encode_canonical_body_preserving_unknown(&Self {
             signer: self.signer,
             unsigned: self.unsigned.clone(),
             signature: Ed25519Signature::from_bytes([0; 64]),
