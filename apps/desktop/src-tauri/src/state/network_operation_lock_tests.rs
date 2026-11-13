@@ -710,6 +710,74 @@ async fn device_revoke_releases_operations_during_network_refresh() {
     .expect("device revoke lock extraction test must not hang");
 }
 
+/// #180/DEV-09: a pending removal is written before `remove_devices` answers, so quitting inside
+/// the friends' re-sync wait cannot make the lost device look active again: the next start shows
+/// the removal failed, with Retry where the person has admin access.
+#[tokio::test]
+async fn a_pending_removal_shows_failed_after_the_app_quits_and_reopens() {
+    let fixture = PairingFixture::open().await;
+    timeout(Duration::from_secs(120), async {
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await
+            .unwrap();
+        fixture.wait_for_joiner_ready().await;
+        fixture.joiner.shutdown_network().await;
+        let device = |value: &serde_json::Value| {
+            value["account"]["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|device| device["deviceId"] == approved.paired_device_id)
+                .cloned()
+                .unwrap()
+        };
+        *fixture.owner.removal_resync_override.lock().unwrap() =
+            Some(vec![hub_core::ids::AccountId::from_bytes([7; 32])]);
+        let (response, follow_up) = fixture
+            .owner
+            .remove_devices(vec![(
+                approved.paired_device_id.clone(),
+                approved.paired_device_generation,
+            )])
+            .await
+            .unwrap();
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["pending"], 1);
+        assert_eq!(device(&value["snapshot"])["removal"], "removing");
+        // The quit: the background follow-up never runs.
+        drop(follow_up);
+        fixture.owner.shutdown_network().await;
+        fixture.mailbox.shutdown().await;
+        let PairingFixture {
+            _owner_directory: owner_directory,
+            owner,
+            _joiner_directory,
+            joiner,
+            ..
+        } = fixture;
+        drop(joiner);
+        drop(owner);
+
+        let reopened = DesktopState::open_with_network(
+            Some(owner_directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        let snapshot = serde_json::to_value(reopened.snapshot().unwrap()).unwrap();
+        assert_eq!(
+            device(&snapshot)["status"],
+            "active",
+            "the removal never signed"
+        );
+        assert_eq!(device(&snapshot)["removal"], "failed");
+        reopened.shutdown_network().await;
+    })
+    .await
+    .expect("a pending removal must survive a quit as failed");
+}
+
 /// #180: "Remove unused devices" returns once the signed removal is durable here. It waits
 /// neither on the removed device, which is gone for good, nor on the account network, held
 /// here for the whole call; the device list shows the publication still going out, and the
