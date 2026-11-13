@@ -43,6 +43,7 @@ fn a_thousand_forked_leaves_stay_near_linear() {
         }
     }
     let mut timings = Vec::new();
+    let mut judgments = Vec::new();
     for leaves in [500_usize, 1_000] {
         let mut cast = cast();
         for seed in 0..leaves {
@@ -68,6 +69,7 @@ fn a_thousand_forked_leaves_stay_near_linear() {
         let started = std::time::Instant::now();
         let evaluator = evaluate(&inputs);
         timings.push(started.elapsed());
+        judgments.push(evaluator.judgments());
         eprintln!(
             "OWN-7 {leaves}: judgments {} cut checks {} causal tests {}",
             evaluator.judgments(),
@@ -83,10 +85,14 @@ fn a_thousand_forked_leaves_stay_near_linear() {
         }
         assert!(!evaluator.state().is_member(MEMBER));
     }
-    eprintln!("OWN-7 forked leaves, 500 and 1000: {timings:?}");
+    eprintln!("OWN-7 forked leaves, 500 and 1000: {timings:?}, judgments {judgments:?}");
     assert!(
-        timings[1] < timings[0] * 8,
-        "self-loss evaluation grew superlinearly: {timings:?}"
+        judgments[1] * 2 <= judgments[0] * 5,
+        "self-loss judgments grew faster than 2.5x: {judgments:?}"
+    );
+    assert!(
+        timings[1] <= timings[0] * 3,
+        "self-loss evaluation grew faster than 3x: {timings:?}"
     );
 }
 

@@ -263,12 +263,20 @@ impl Cuts {
                     && matches!(graph.nodes[*namer].action, Action::RevocationCutoff(_))
             }));
         }
+        let had_losses = !self.losses.is_empty();
         self.losses.extend(new.iter().copied());
         for node in &new {
             if let Some(key) = self_loss_key(graph, *node) {
                 self.self_group_of.insert(*node, key);
             }
         }
+        let same_new_group = new
+            .first()
+            .and_then(|node| self.self_group_of.get(node))
+            .is_some_and(|key| {
+                new.iter()
+                    .all(|node| self.self_group_of.get(node) == Some(key))
+            });
         for node in &new {
             let taken = taken_keys(graph, *node);
             let offered = offered_keys(graph, *node);
@@ -280,38 +288,42 @@ impl Cuts {
             }
             self.keys.insert(*node, (taken, offered));
         }
-        for node in &touched {
-            // Only a loss standing on a key this one takes, or taking a key
-            // it stands on, can share an edge with it.
-            let (taken, offered) = self.keys.get(node).cloned().unwrap_or_default();
-            let mut others = BTreeSet::new();
-            for key in &taken {
-                others.extend(self.standers.get(key).into_iter().flatten().copied());
-            }
-            for key in &offered {
-                others.extend(self.takers.get(key).into_iter().flatten().copied());
-            }
-            for other in others {
-                if other == *node || (touched.contains(&other) && other < *node) {
-                    continue;
+        // A first batch of one self-loss group can have no edges among its
+        // members, so skip the pair scan entirely.
+        if !same_new_group || had_losses {
+            for node in &touched {
+                // Only a loss standing on a key this one takes, or taking a key
+                // it stands on, can share an edge with it.
+                let (taken, offered) = self.keys.get(node).cloned().unwrap_or_default();
+                let mut others = BTreeSet::new();
+                for key in &taken {
+                    others.extend(self.standers.get(key).into_iter().flatten().copied());
                 }
-                // One subject's self-losses of one incarnation never cut
-                // each other (ADR 0063 R2).
-                if let (Some(ours), Some(theirs)) =
-                    (self.self_group_of.get(node), self.self_group_of.get(&other))
-                    && ours == theirs
-                {
-                    continue;
+                for key in &offered {
+                    others.extend(self.takers.get(key).into_iter().flatten().copied());
                 }
-                #[cfg(test)]
-                {
-                    self.checks += 1;
-                }
-                if cuts(graph, *node, other) {
-                    self.connect(*node, other);
-                }
-                if cuts(graph, other, *node) {
-                    self.connect(other, *node);
+                for other in others {
+                    if other == *node || (touched.contains(&other) && other < *node) {
+                        continue;
+                    }
+                    // One subject's self-losses of one incarnation never cut
+                    // each other (ADR 0063 R2).
+                    if let (Some(ours), Some(theirs)) =
+                        (self.self_group_of.get(node), self.self_group_of.get(&other))
+                        && ours == theirs
+                    {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    {
+                        self.checks += 1;
+                    }
+                    if cuts(graph, *node, other) {
+                        self.connect(*node, other);
+                    }
+                    if cuts(graph, other, *node) {
+                        self.connect(other, *node);
+                    }
                 }
             }
         }

@@ -406,10 +406,23 @@ impl<'a> Ctx<'a> {
         };
         let mut founders = Vec::new();
         let mut deniers = Vec::new();
-        for chain in self.graph.member_chains.founders(account) {
+        let in_frontier = |chain: &usize| {
+            frontier.maxima.contains_key(chain) || frontier.stubbed.contains_key(chain)
+        };
+        for chain in self
+            .graph
+            .member_chains
+            .founders(account)
+            .filter(in_frontier)
+        {
             founders.extend(at_chain(chain)?);
         }
-        for chain in self.graph.member_chains.deniers(account) {
+        for chain in self
+            .graph
+            .member_chains
+            .deniers(account)
+            .filter(in_frontier)
+        {
             deniers.extend(at_chain(chain)?);
         }
         Ok(live_incarnation(founders, deniers))
@@ -2146,22 +2159,33 @@ impl<'a> Ctx<'a> {
     /// validity through the ban, while the record may itself cut the kick's
     /// author: a cycle whose verdicts flip on every pass.
     pub(super) fn takers(&self, account: AccountId, incarnation: NodeId) -> Vec<NodeId> {
-        let incarnation_id = self.record(incarnation).id();
-        let member = SubjectId::Member(account);
         self.denials_of(account)
             .into_iter()
-            .filter(|denial| match &self.record(*denial).action {
-                Action::Denial(action) => match action.grant_operation_id {
-                    Some(membership) => {
-                        membership == incarnation_id
-                            || self.frontier_contains(*denial, incarnation)
-                            || self.concurrent_join(*denial, account, incarnation)
-                    }
-                    None => !self.dominates(incarnation, member, *denial),
-                },
-                _ => false,
-            })
+            .filter(|denial| self.denial_takes_incarnation(*denial, account, incarnation))
             .collect()
+    }
+
+    /// Whether the valid denial `denial` takes `incarnation` of `account`, as
+    /// [`Ctx::takers`] reads it.
+    fn denial_takes_incarnation(
+        &self,
+        denial: NodeId,
+        account: AccountId,
+        incarnation: NodeId,
+    ) -> bool {
+        let incarnation_id = self.record(incarnation).id();
+        let member = SubjectId::Member(account);
+        match &self.record(denial).action {
+            Action::Denial(action) => match action.grant_operation_id {
+                Some(membership) => {
+                    membership == incarnation_id
+                        || self.frontier_contains(denial, incarnation)
+                        || self.concurrent_join(denial, account, incarnation)
+                }
+                None => !self.dominates(incarnation, member, denial),
+            },
+            _ => false,
+        }
     }
 
     /// Every valid denial taking `incarnation` of `account` as the content
@@ -2705,21 +2729,45 @@ impl<'a> Ctx<'a> {
     ) -> Standing {
         let author = self.record(node).author();
         let self_leave = self.graph.self_loss_key(node).is_some_and(|key| key.0 == 0);
-        let lost = self.takers(author, incarnation).into_iter().any(|denial| {
-            let other_self_leave = self
+        let lost = if self_leave {
+            // A self-leave reads only its own past self-leaves, by their
+            // per-record watches, and denials by other accounts through the
+            // narrow foreign-denial index. It never scans the subject bucket
+            // (ADR 0063 F1).
+            let own_past = self
+                .record(node)
+                .self_leaves_seen
+                .iter()
+                .copied()
+                .filter(|denial| {
+                    *denial != node
+                        && self
+                            .graph
+                            .self_loss_key(*denial)
+                            .is_some_and(|key| key.0 == 0 && key.1 == author)
+                        && self.record(*denial).author() == author
+                        && self.verdict(*denial).is_effective()
+                        && self.denial_takes_incarnation(*denial, author, incarnation)
+                })
+                .any(|denial| self.takes_at(node, at, denial));
+            self.read(Watch::ForeignDenial(author));
+            let foreign = self
                 .graph
-                .self_loss_key(denial)
-                .is_some_and(|key| key.0 == 0);
-            if self_leave
-                && other_self_leave
-                && denial != node
-                && self.record(denial).author() == author
-                && !self.graph.reaches(node, denial)
-            {
-                return false;
-            }
-            self.takes_at(node, at, denial)
-        });
+                .foreign_denials(author)
+                .iter()
+                .copied()
+                .filter(|denial| {
+                    self.record(*denial).is_present()
+                        && self.verdict(*denial).is_effective()
+                        && self.denial_takes_incarnation(*denial, author, incarnation)
+                })
+                .any(|denial| self.takes_at(node, at, denial));
+            own_past || foreign
+        } else {
+            self.takers(author, incarnation)
+                .into_iter()
+                .any(|denial| self.takes_at(node, at, denial))
+        };
         let (default, everyone_had, losses) = self.named_everyone(named, default);
         let mut kept = default;
         let mut had = everyone_had;
@@ -4105,10 +4153,14 @@ impl<'a> Ctx<'a> {
     /// or leave ends with the first (see [`Ctx::ends`]).
     fn live_incarnation_in_past(&self, node: NodeId, account: AccountId) -> bool {
         let subject = SubjectId::Member(account);
-        let denials: Vec<(NodeId, Option<RoomOperationId>)> = self
-            .subject(subject)
+        self.read(Watch::ForeignDenial(account));
+        let mut denials: Vec<(NodeId, Option<RoomOperationId>)> = self
+            .graph
+            .foreign_denials(account)
             .iter()
             .copied()
+            .chain(self.record(node).self_denials_seen.iter().copied())
+            .filter(|denial| self.record(*denial).is_present())
             .filter_map(|denial| match &self.record(denial).action {
                 Action::Denial(action) if action.subject_account_id == account => {
                     Some((denial, action.grant_operation_id))
@@ -4119,6 +4171,7 @@ impl<'a> Ctx<'a> {
                 self.dominates(node, subject, *denial) && self.verdict(*denial).is_admitted()
             })
             .collect();
+        denials.sort_unstable_by_key(|(denial, _)| self.record(*denial).id());
         // Every record descends from the genesis, the founder's first
         // incarnation, which writes no member subject.
         let genesis = self.genesis();

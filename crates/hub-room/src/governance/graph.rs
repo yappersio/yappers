@@ -63,6 +63,8 @@ pub(super) enum Watch {
     OwnershipLink(RoomOperationId),
     /// Every acceptance or close of one ownership offer.
     OwnershipOffer(RoomOperationId),
+    /// Every denial of one account signed by another account (ADR 0063 F1).
+    ForeignDenial(AccountId),
     /// Every record this build cannot apply whose unknown part is critical
     /// (P-FORWARD-COMPAT slice 4).
     CriticalUnknown,
@@ -90,6 +92,8 @@ pub(super) struct Node {
     pub(super) statement_free: bool,
     pub(super) anchor: Option<RoomScopedAnchor>,
     pub(super) chain: usize,
+    /// The record's scope id, derived once when stored (ADR 0063 R3/F1).
+    pub(super) scope_id: RoomScopeId,
     pub(super) presence: Presence,
     /// `up[k]` is the chain operation `2^k` positions below this one.
     pub(super) up: Vec<NodeId>,
@@ -113,6 +117,11 @@ pub(super) struct Node {
     /// other of them has in its own past. Fixed once present, from its
     /// parents' own; a pruned record's stub keeps them.
     pub(super) newest_losses: Vec<NodeId>,
+    /// Every self-leave in its causal past, itself included when it is one
+    /// (ADR 0063 F1).
+    pub(super) self_leaves_seen: Vec<NodeId>,
+    /// Every denial of its own author in its causal past, itself included.
+    pub(super) self_denials_seen: Vec<NodeId>,
     pub(super) verdict: GovernanceVerdict,
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
     /// reached by no index, until the next compaction drops it.
@@ -317,6 +326,8 @@ pub(super) struct Graph {
     /// cutoffs naming one, by (kind, subject, incarnation, scope).
     pub(super) self_losses_by_key:
         BTreeMap<(u8, AccountId, RoomOperationId, RoomScopeId), Vec<NodeId>>,
+    /// Each subject's denials authored by another account (ADR 0063 F1).
+    pub(super) foreign_denials: BTreeMap<AccountId, Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -418,7 +429,7 @@ impl Graph {
     ) -> Option<(u8, AccountId, RoomOperationId, RoomScopeId)> {
         let record = &self.nodes[node];
         let author = record.author();
-        let scope = derive_room_scope_id(&record.body().scope).ok()?;
+        let scope = record.scope_id;
         match &record.action {
             DecodedRoomScopedControlAction::Denial(denial)
                 if denial.kind
@@ -447,6 +458,13 @@ impl Graph {
         }
     }
 
+    /// Every stored denial of `account` signed by another account.
+    pub(super) fn foreign_denials(&self, account: AccountId) -> &[NodeId] {
+        self.foreign_denials
+            .get(&account)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// A bucket's present records.
     pub(super) fn bucket(&self, watch: Watch) -> &[NodeId] {
         self.buckets.get(&watch).map_or(&[], Vec::as_slice)
@@ -473,6 +491,7 @@ impl Graph {
             body.author_device_id,
             body.author_device_generation,
         )?;
+        let scope_id = derive_room_scope_id(&body.scope).ok()?;
         let node = self.nodes.len();
         let operation_id = operation.unsigned.operation_id;
         let control = decode_governance_record(&operation)
@@ -490,6 +509,7 @@ impl Graph {
             statement_free,
             anchor,
             chain,
+            scope_id,
             presence: Presence::Waiting(Vec::new()),
             up: Vec::new(),
             held_from: 0,
@@ -498,6 +518,8 @@ impl Graph {
             checkpoint_frontier: OnceLock::new(),
             restored_checkpoint_frontier: false,
             newest_losses: Vec::new(),
+            self_leaves_seen: Vec::new(),
+            self_denials_seen: Vec::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
@@ -525,6 +547,14 @@ impl Graph {
         let self_loss = self.self_loss_key(node);
         if let Some(key) = self_loss {
             self.self_losses_by_key.entry(key).or_default().push(node);
+        }
+        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action
+            && denial.subject_account_id != self.nodes[node].author()
+        {
+            self.foreign_denials
+                .entry(denial.subject_account_id)
+                .or_default()
+                .push(node);
         }
         if let Some(link) = offered_link {
             self.offers_by_link.entry(link).or_default().push(node);
@@ -662,6 +692,14 @@ impl Graph {
             _ => (None, None),
         };
         let self_loss = self.self_loss_key(node);
+        let foreign_denial = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.subject_account_id != self.nodes[node].author() =>
+            {
+                Some(denial.subject_account_id)
+            }
+            _ => None,
+        };
         let drop_node = |index: &mut BTreeMap<RoomOperationId, Vec<NodeId>>,
                          key: RoomOperationId,
                          node: NodeId| {
@@ -687,6 +725,14 @@ impl Graph {
             nodes.retain(|other| *other != node);
             if nodes.is_empty() {
                 self.self_losses_by_key.remove(&key);
+            }
+        }
+        if let Some(subject) = foreign_denial
+            && let Some(nodes) = self.foreign_denials.get_mut(&subject)
+        {
+            nodes.retain(|other| *other != node);
+            if nodes.is_empty() {
+                self.foreign_denials.remove(&subject);
             }
         }
         self.by_id.remove(&operation_id);
@@ -725,6 +771,8 @@ impl Graph {
         record.checkpoint_frontier = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Vec::new();
+        record.self_leaves_seen = Vec::new();
+        record.self_denials_seen = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
         record.member_summary = None;
         self.member_counts
@@ -770,6 +818,8 @@ impl Graph {
             }
             renumber(&mut record.up);
             renumber(&mut record.newest_losses);
+            renumber(&mut record.self_leaves_seen);
+            renumber(&mut record.self_denials_seen);
             if let Some(frontier) = &mut record.frontier {
                 for maxima in frontier.maxima.values_mut() {
                     renumber(maxima);
@@ -808,6 +858,7 @@ impl Graph {
             .chain(self.acceptances_by_offer.values_mut())
             .chain(self.closes_by_offer.values_mut())
             .chain(self.self_losses_by_key.values_mut())
+            .chain(self.foreign_denials.values_mut())
             .chain(self.buckets.values_mut())
         {
             renumber(nodes);
@@ -1028,6 +1079,13 @@ impl Graph {
             }
         }
         self.nodes[node].newest_losses = self.derive_newest_losses(node);
+        let denials = self.derive_self_denials_seen(node);
+        self.nodes[node].self_leaves_seen = denials
+            .iter()
+            .copied()
+            .filter(|denial| self.self_loss_key(*denial).is_some_and(|key| key.0 == 0))
+            .collect();
+        self.nodes[node].self_denials_seen = denials;
     }
 
     /// ADR 0061: a channel record's causal past in its scope, derived once
@@ -1266,7 +1324,8 @@ impl Graph {
     }
 
     /// The buckets a present record writes into: its written subjects and
-    /// their families, and for a critical record this build cannot apply,
+    /// their families, [`Watch::ForeignDenial`] for a denial of another
+    /// account, and for a critical record this build cannot apply,
     /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
         let record = &self.nodes[node];
@@ -1287,6 +1346,11 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
                 touched.push(Watch::OwnershipOffer(close.offer_operation_id));
+            }
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.subject_account_id != record.author() =>
+            {
+                touched.push(Watch::ForeignDenial(denial.subject_account_id));
             }
             _ => {}
         }
@@ -1369,6 +1433,26 @@ impl Graph {
             stubbed,
             partial_of: None,
         }
+    }
+
+    /// Every denial of `node`'s own author in its causal past, itself
+    /// included when it is one.
+    fn derive_self_denials_seen(&self, node: NodeId) -> Vec<NodeId> {
+        let author = self.nodes[node].author();
+        let mut seen: Vec<NodeId> = self
+            .walk_edges(node)
+            .flat_map(|parent| self.nodes[parent].self_denials_seen.iter().copied())
+            .collect();
+        if matches!(
+            self.nodes[node].action,
+            DecodedRoomScopedControlAction::Denial(ref denial)
+                if denial.subject_account_id == author
+        ) {
+            seen.push(node);
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        seen
     }
 
     /// Whether `node` lies inside `frontier`: an ancestor-or-self of one of
