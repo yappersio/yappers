@@ -825,6 +825,7 @@ impl ScopedRoomRuntime {
         let gossip_rooms = rooms.len();
         let (presence_rooms, presence_held, presence_last_seen, presence_shown) =
             self.space_presence.swarm_entries();
+        let (governance_rooms, governance_records) = self.governances.swarm_entries();
         vec![
             ("authorities", len(&self.authorities, |map| map.len())),
             (
@@ -884,6 +885,10 @@ impl ScopedRoomRuntime {
             ("presence_device_states", presence_held),
             ("presence_last_seen", presence_last_seen),
             ("presence_shown", presence_shown),
+            // B2: the Spaces whose governance graph and state are loaded,
+            // and the records their evaluators hold.
+            ("governance_rooms", governance_rooms),
+            ("governance_records", governance_records),
         ]
     }
 

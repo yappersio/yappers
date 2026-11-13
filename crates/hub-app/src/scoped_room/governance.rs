@@ -275,6 +275,30 @@ impl RoomGovernances {
         Arc::clone(rooms.entry(room_id).or_default())
     }
 
+    /// B2, the bot swarm's memory breakdown (`crate::swarm_hooks`): the
+    /// rooms whose governance is loaded, and the records their evaluators
+    /// hold. A room busy at the time is skipped, never waited for.
+    #[cfg(feature = "swarm-hooks")]
+    pub(super) fn swarm_entries(&self) -> (usize, usize) {
+        let slots: Vec<_> = self
+            .rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(Arc::clone)
+            .collect();
+        let (mut rooms, mut records) = (0, 0);
+        for slot in slots {
+            if let Ok(guard) = slot.try_lock()
+                && let Some(governance) = guard.as_ref()
+            {
+                rooms += 1;
+                records += governance.evaluator.verdicts().count();
+            }
+        }
+        (rooms, records)
+    }
+
     /// `room_id`'s slot when one was ever made, without making it.
     fn existing_slot(&self, room_id: RoomId) -> Option<Arc<Mutex<Option<RoomGovernance>>>> {
         let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
