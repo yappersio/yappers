@@ -107,7 +107,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   revokeLocalNote: "Bu cihazı kullandığın için buradan kaldırılamaz.",
   revokedNote: "Bu cihazın oturumu kapatıldı.",
   revokeNeedsAdminNote:
-    "Cihaz kaldırmak için önce bu cihazda hesap yönetimini aç.",
+    "Cihaz kaldırmak için bu cihazda hesap yönetimini kurtarma kelimelerinle aç.",
   revokeUnavailableNote: "Bu cihaz şu an kaldırılamaz.",
   removedTitle: "Cihaz bulunamadı",
   removedDescription: "Bu cihaz artık hesabının cihaz listesinde yok.",

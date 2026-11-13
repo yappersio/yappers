@@ -1,5 +1,5 @@
 import { DeviceConnectionCue } from "./DeviceConnectionCue";
-import { Laptop, ShieldAlert, ShieldOff } from "lucide-react";
+import { KeyRound, Laptop, ShieldAlert, ShieldOff } from "lucide-react";
 import { useState } from "react";
 
 import { removeDevices } from "../../bridge/backend";
@@ -15,6 +15,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceRemovalCue } from "./DeviceRemovalCue";
 import { DeviceStateCue } from "./DeviceStateCue";
 import { DeviceCleanupPicker } from "./DeviceCleanupPicker";
@@ -55,6 +56,7 @@ export function DeviceInspector({
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const confirm = useConfirm();
+  const openModal = useUtilityStore((state) => state.openModal);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [retryingRemoval, setRetryingRemoval] = useState(false);
   const device = findProjectedDevice(projection, target);
@@ -245,6 +247,13 @@ export function DeviceInspector({
               note={revokeNote(device, projection.isAdmin)}
               text={text}
               onRevoke={() => void revoke()}
+              onEnableAdmin={() =>
+                void openModal({
+                  kind: "enable-device-admin",
+                  target: { accountId: projection.accountId },
+                  origin: "device-admin-trigger",
+                })
+              }
             />
           )}
         </>
@@ -258,10 +267,12 @@ function RevokeSection({
   note,
   text,
   onRevoke,
+  onEnableAdmin,
 }: {
   note: RevokeNote;
   text: MessageCatalog["devices"];
   onRevoke(): void;
+  onEnableAdmin(): void;
 }) {
   return (
     <section className="device-inspector-revoke">
@@ -274,6 +285,17 @@ function RevokeSection({
           onClick={onRevoke}
         >
           {note === "remove" ? text.removeDevice : text.revokeDevice}
+        </HubButton>
+      )}
+      {note === "needs-admin" && (
+        <HubButton
+          type="button"
+          variant="secondary"
+          icon={<KeyRound aria-hidden="true" size={16} />}
+          data-focus-origin="device-admin-trigger"
+          onClick={onEnableAdmin}
+        >
+          {text.enableAdmin}
         </HubButton>
       )}
     </section>

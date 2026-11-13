@@ -107,7 +107,7 @@ export const deviceMessages = {
     "You are using this device, so it can't be revoked from here.",
   revokedNote: "This device was signed out of your account.",
   revokeNeedsAdminNote:
-    "To revoke devices, first enable administration on this device.",
+    "To remove devices, enable administration on this device with your recovery words.",
   revokeUnavailableNote: "This device can't be revoked right now.",
   removedTitle: "Device not found",
   removedDescription:
