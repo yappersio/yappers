@@ -1691,6 +1691,29 @@ impl DesktopState {
         }
         Ok(state)
     }
+
+    /// A read of a ready account's store: shares `operations` with other reads, checks the
+    /// account, and runs `work` off the async worker. `work` must not change anything.
+    pub(crate) async fn read_ready<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, DesktopStateError>,
+    ) -> Result<T, DesktopStateError> {
+        let _operation = self.operations.read().await;
+        self.ready_account()?;
+        hub_app::run_store_work(work)
+    }
+
+    /// A write command's start: excludes every other command, checks the account, and runs
+    /// `work` off the async worker.
+    pub(crate) async fn write_ready<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, DesktopStateError>,
+    ) -> Result<T, DesktopStateError> {
+        let _operation = self.operations.write().await;
+        self.ready_account()?;
+        hub_app::run_store_work(work)
+    }
+
     /// M5/T2: a ready account's device vault must still open with the OS keystore. Run after the
     /// state is managed: the keystore can show a prompt on Linux and macOS, so the check has a
     /// deadline and the start continues when it passes ([`DEVICE_VAULT_CHECK_DEADLINE`]): "not

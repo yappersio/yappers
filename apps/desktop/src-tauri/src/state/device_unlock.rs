@@ -42,6 +42,21 @@ impl std::ops::Deref for BoundDevice<'_> {
     }
 }
 
+/// A read's binding: as [`BoundDevice`], but sharing `operations` with other reads while the
+/// query runs. Dropping it locks the device, then releases the shared lock.
+pub(super) struct BoundReadDevice<'a> {
+    device: UnlockedLocalDevice,
+    _operation: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl std::ops::Deref for BoundReadDevice<'_> {
+    type Target = UnlockedLocalDevice;
+
+    fn deref(&self) -> &UnlockedLocalDevice {
+        &self.device
+    }
+}
+
 impl DesktopState {
     /// The guarded write's start (C23): unlocks the device outside every lock
     /// (`unlock_device_outside_operations`, `not_ready` as there), takes `operations` again and
@@ -63,6 +78,24 @@ impl DesktopState {
         })
     }
 
+    /// [`Self::bind_device_for_write`] for a query: `operations` is taken on its read side, so
+    /// other reads share it. The binding is revalidated exactly as a write's is.
+    pub(super) async fn bind_device_for_read(
+        &self,
+        not_ready: DesktopStateError,
+        stale: impl FnOnce() -> DesktopStateError,
+    ) -> Result<BoundReadDevice<'_>, DesktopStateError> {
+        let (device, binding) = self.unlock_device_outside_operations(not_ready).await?;
+        let operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            return Err(stale());
+        }
+        Ok(BoundReadDevice {
+            device,
+            _operation: operation,
+        })
+    }
+
     /// Captures the session/account/device binding under a short
     /// `self.operations` acquisition. Shared by `unlock_device_outside_operations`
     /// and by callers (such as `enable_device_admin`) that unlock a different
@@ -79,7 +112,7 @@ impl DesktopState {
         &self,
         not_ready: DesktopStateError,
     ) -> Result<DeviceUnlockBinding, DesktopStateError> {
-        let _operation = self.operations.write().await;
+        let _operation = self.operations.read().await;
         let identity = match self.ready_account() {
             Ok(StartupAccount::Ready(identity)) => identity,
             Ok(_) => unreachable!("ready_account returned a non-ready account"),

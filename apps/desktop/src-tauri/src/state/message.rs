@@ -224,7 +224,7 @@ impl DesktopState {
     ) -> Result<ConversationPageResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
         let device = self
-            .bind_device_for_write(DesktopStateError::FriendNetworkUnavailable, || {
+            .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
                 DesktopStateError::MessageHistory
             })
             .await?;
@@ -289,7 +289,7 @@ impl DesktopState {
         let peer_account_id = parse_account_id(&peer_account_id)?;
         let delivery_id = parse_delivery_id(&delivery_id)?;
         let device = self
-            .bind_device_for_write(DesktopStateError::FriendNetworkUnavailable, || {
+            .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
                 DesktopStateError::MessageHistory
             })
             .await?;
