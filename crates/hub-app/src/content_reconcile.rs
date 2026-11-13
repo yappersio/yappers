@@ -5,6 +5,8 @@ use hub_store::PhysicalBlobKey;
 use std::sync::{Arc, Weak};
 use tokio_util::sync::CancellationToken;
 mod worker;
+/// F7: how often the worker retries condemned-hash collection while rows remain.
+const CONDEMNED_COLLECTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContentPinReconciliationReport {
@@ -173,13 +175,16 @@ impl ContentPinReconciliationRuntime {
         let degraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_degraded = Arc::clone(&degraded);
         let join = tokio::spawn(async move {
-            // F7: condemned ciphertext is collected once at start, before the ordinary pages.
+            // F7: condemned ciphertext is collected before the ordinary pages, then retried
+            // every ten minutes while a condemned row remains.
             if let Err(error) = blobs.collect_condemned_blobs().await {
                 tracing::warn!(
                     ?error,
-                    "content store: condemned blobs wait for a later start"
+                    "content store: condemned blobs stay for the next collection retry"
                 );
             }
+            let mut next_condemned_collection =
+                tokio::time::Instant::now() + CONDEMNED_COLLECTION_INTERVAL;
             let mut state = worker::PageState::default();
             let mut dm_repair_account = match request_dm_pin_repair_at_start(&app).await {
                 Ok(account) => account,
@@ -193,6 +198,27 @@ impl ContentPinReconciliationRuntime {
             loop {
                 if cancelled.is_cancelled() {
                     return;
+                }
+                if tokio::time::Instant::now() >= next_condemned_collection {
+                    next_condemned_collection =
+                        tokio::time::Instant::now() + CONDEMNED_COLLECTION_INTERVAL;
+                    match blobs.has_condemned_blobs().await {
+                        Ok(true) => {
+                            if let Err(error) = blobs.collect_condemned_blobs().await {
+                                tracing::warn!(
+                                    ?error,
+                                    "content store: condemned blobs stay for the next collection retry"
+                                );
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                ?error,
+                                "content store: condemned blob rows could not be read"
+                            );
+                        }
+                    }
                 }
                 // D8: one bounded repair page per turn, so content reconciliation always runs
                 // too. The request above already named the durable repair marker once.
@@ -678,6 +704,90 @@ mod tests {
         // And the next pass finds nothing to repair.
         let again = reconcile_content_pins(&app, &blobs, 101).await.unwrap();
         assert_eq!((again.repinned, again.dropped_unbacked), (0, 0));
+        blobs.shutdown().await.unwrap();
+    }
+
+    /// F7: a pin whose hash stays condemned has no blob behind it. Reconciliation skips it
+    /// and goes on to keep what is healthy, without failing the page.
+    #[tokio::test]
+    async fn reconciliation_progresses_past_a_hash_that_stays_condemned() {
+        fn data_file(directory: &std::path::Path) -> Option<std::path::PathBuf> {
+            for entry in std::fs::read_dir(directory).ok()? {
+                let path = entry.ok()?.path();
+                if path.is_dir() {
+                    if let Some(found) = data_file(&path) {
+                        return Some(found);
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "data")
+                {
+                    return Some(path);
+                }
+            }
+            None
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("condemned-blobs");
+        let source = directory.path().join("condemned.bin");
+        std::fs::write(&source, vec![4_u8; 64 * 1024]).unwrap();
+        let bad_id = ContentId::from_bytes([201; 32]);
+        let app = HubApp::open(Some(&directory.path().join("condemned-app"))).unwrap();
+        let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+        let bad = blobs
+            .import_pinned_ciphertext(&source, bad_id)
+            .await
+            .unwrap();
+        let data = data_file(&root).expect("the imported blob has a data file");
+        blobs.close_unclean_for_test().await.unwrap();
+        let mut bytes = std::fs::read(&data).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&data, bytes).unwrap();
+
+        let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+        app.store()
+            .content_pins()
+            .add_reference(bad_id, bad.hash, bad.ciphertext_size, reference(202), 1)
+            .unwrap();
+        let healthy_source = directory.path().join("healthy.bin");
+        std::fs::write(&healthy_source, vec![5_u8; 64 * 1024]).unwrap();
+        let healthy_id = ContentId::from_bytes([203; 32]);
+        let healthy = blobs
+            .import_pinned_ciphertext(&healthy_source, healthy_id)
+            .await
+            .unwrap();
+        app.store()
+            .content_pins()
+            .add_reference(
+                healthy_id,
+                healthy.hash,
+                healthy.ciphertext_size,
+                reference(204),
+                1,
+            )
+            .unwrap();
+
+        let report = reconcile_content_pins(&app, &blobs, 100)
+            .await
+            .unwrap_or_else(|error| panic!("reconciliation stopped: {error:?}"));
+
+        assert_eq!(report.unrepaired, 0);
+        assert_eq!(
+            blobs.content_pin(healthy_id).await.unwrap(),
+            Some(ContentPin {
+                content_id: healthy_id,
+                hash: healthy.hash
+            })
+        );
+        assert!(
+            app.store()
+                .content_pins()
+                .get(healthy_id)
+                .unwrap()
+                .unwrap()
+                .has_live_reference(100)
+        );
         blobs.shutdown().await.unwrap();
     }
 

@@ -213,6 +213,8 @@ async fn apply_pin(
     let pin = blobs.content_pin(job.content_id).await?;
     page.report.scanned_pins += usize::from(pin.is_some());
     let live = record.is_some_and(|record| record.has_live_reference(now));
+    // F7: a condemned hash has no blob behind its pin, whatever its stored bytes say.
+    let mut condemned = false;
     if live && let Some(record) = record {
         if validate_pinned_blob_status(record.content_id, record.ciphertext_bytes, checked.status())
             .is_ok()
@@ -226,36 +228,44 @@ async fn apply_pin(
                 if let Some(pin) = pin {
                     blobs.remove_content_pin_if_hash(pin).await?;
                 }
-                blobs
+                match blobs
                     .restore_content_pin(record.content_id, record.hash)
-                    .await?;
-                page.report.repinned += 1;
+                    .await
+                {
+                    Ok(()) => page.report.repinned += 1,
+                    // The hash stays condemned, so no blob stands behind this pin. Drop the
+                    // pin below rather than failing the page.
+                    Err(hub_net::BlobStoreError::CorruptStoredBlob(_)) => condemned = true,
+                    Err(error) => return Err(error.into()),
+                }
             }
-            if blobs
-                .confirm_checked_content_pin(
-                    ContentPin {
-                        content_id: record.content_id,
-                        hash: record.hash,
-                    },
-                    record.ciphertext_bytes,
-                    checked,
-                    || {
-                        crate::run_store_work(|| {
-                            app.store().content_pins().confirm_content_pin(
-                                record.content_id,
-                                record.revision,
-                                record.hash,
-                                record.ciphertext_bytes,
-                                now,
-                            )
-                        })
-                    },
-                )
-                .await?
-            {
-                page.report.retained_pins += 1;
+            if !condemned {
+                if blobs
+                    .confirm_checked_content_pin(
+                        ContentPin {
+                            content_id: record.content_id,
+                            hash: record.hash,
+                        },
+                        record.ciphertext_bytes,
+                        checked,
+                        || {
+                            crate::run_store_work(|| {
+                                app.store().content_pins().confirm_content_pin(
+                                    record.content_id,
+                                    record.revision,
+                                    record.hash,
+                                    record.ciphertext_bytes,
+                                    now,
+                                )
+                            })
+                        },
+                    )
+                    .await?
+                {
+                    page.report.retained_pins += 1;
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         // Incomplete data can become complete during a fetch. Recheck under the operation
         // barrier, then mutate only while no process content operation is active.
@@ -275,7 +285,7 @@ async fn apply_pin(
         crate::run_store_work(|| {
             app.store()
                 .content_pins()
-                .clear_unbacked_pin_if_current(job, now, !live)
+                .clear_unbacked_pin_if_current(job, now, !live && !condemned)
         })
     });
     match cleared {
@@ -291,7 +301,9 @@ async fn apply_pin(
         page.report.dropped_unbacked += 1;
     }
     let hash = record.map_or(job.hash, |record| record.hash);
-    page.report.admitted_unowned_blobs += admit_checked(app, hash, checked, now)?;
+    if !condemned {
+        page.report.admitted_unowned_blobs += admit_checked(app, hash, checked, now)?;
+    }
     if let Some(pin) = pin
         && blobs.remove_content_pin_if_hash(pin).await?
     {

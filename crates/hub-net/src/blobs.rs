@@ -1333,9 +1333,14 @@ impl FilesystemBlobStore {
             .await
     }
 
+    /// F7: whether any condemned hash still waits for collection.
+    pub async fn has_condemned_blobs(&self) -> Result<bool, BlobStoreError> {
+        Ok(!self.pin_journal.bad_page(None).await?.0.is_empty())
+    }
+
     /// F7: collects every condemned hash, a page at a time. A hash is cleared only when its
-    /// bytes are really gone; any collection error keeps the row and is retried next start.
-    /// Called once by the content reconciliation worker at start, where the GC loop is live.
+    /// bytes are really gone; any collection error keeps the row and is retried by the
+    /// content reconciliation worker every ten minutes while a row remains.
     pub async fn collect_condemned_blobs(&self) -> Result<(), BlobStoreError> {
         let mut after = None;
         loop {
