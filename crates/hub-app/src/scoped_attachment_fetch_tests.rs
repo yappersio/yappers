@@ -652,6 +652,9 @@ mod own_device_tests;
 #[path = "scoped_attachment_fetch_tests/mirror_tests.rs"]
 mod mirror_tests;
 
+#[path = "scoped_attachment_fetch_tests/transfer_bench.rs"]
+mod transfer_bench;
+
 #[path = "scoped_attachment_fetch_tests/deleted_release_tests.rs"]
 mod deleted_release_tests;
 

@@ -618,6 +618,7 @@ pub fn run() {
             scoped_attachment_commands::scoped_send_attachments,
             scoped_attachment_commands::scoped_fetch_attachment,
             scoped_attachment_commands::scoped_cancel_attachment_wait,
+            scoped_attachment_commands::scoped_retry_attachment_wait,
             scoped_attachment_commands::scoped_cancel_attachment_fetch,
             scoped_attachment_commands::scoped_export_attachment,
             scoped_attachment_commands::scoped_preview_attachment,

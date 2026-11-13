@@ -193,6 +193,13 @@ pub struct ScopedCancelAttachmentResponse {
     cancelled: bool,
 }
 
+/// What `scoped_retry_attachment_wait` answers: whether the file waited and is tried now.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedRetryAttachmentResponse {
+    retried: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedExportAttachmentResponse {
@@ -537,7 +544,7 @@ fn scoped_available_attachment_reference(
     match reference.state {
         ScopedAttachmentState::Available => Ok(reference),
         ScopedAttachmentState::NotDownloaded
-        | ScopedAttachmentState::Waiting
+        | ScopedAttachmentState::Waiting(_)
         | ScopedAttachmentState::Pending
         | ScopedAttachmentState::Invalid => {
             Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
@@ -558,7 +565,7 @@ fn require_scoped_previewable_attachment(
     let reference = scoped_message_attachment_reference(content, origin_operation_id)?;
     match reference.state {
         ScopedAttachmentState::Available => Ok(()),
-        ScopedAttachmentState::NotDownloaded | ScopedAttachmentState::Waiting => Err(
+        ScopedAttachmentState::NotDownloaded | ScopedAttachmentState::Waiting(_) => Err(
             DesktopStateError::Scoped(ScopedErrorKind::AttachmentNotDownloaded),
         ),
         ScopedAttachmentState::Pending | ScopedAttachmentState::Invalid => {
@@ -1031,14 +1038,17 @@ impl DesktopState {
                         Ok(ScopedFetchAttachmentResponse::already_available())
                     }
                     Err(other) => {
-                        if fetcher.wait_for_holder(
-                            room_id,
-                            channel_id,
-                            create_operation_id,
-                            origin_operation_id,
-                            &intent,
-                            &other,
-                        ) {
+                        if fetcher
+                            .wait_for_holder(
+                                room_id,
+                                channel_id,
+                                create_operation_id,
+                                origin_operation_id,
+                                &intent,
+                                &other,
+                            )
+                            .await
+                        {
                             // A cancel that came as this fetch settled ends its wait too.
                             if fetch_lease.is_cancelled() {
                                 self.app.scoped_rooms().cancel_attachment_wait(
@@ -1108,6 +1118,28 @@ impl DesktopState {
         let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
         Ok(ScopedCancelAttachmentResponse {
             cancelled: self.app.scoped_rooms().cancel_attachment_wait(
+                room_id,
+                channel_id,
+                origin_operation_id,
+            ),
+        })
+    }
+
+    /// Tries a Space file waiting for a holder again now, as a download the person asked for
+    /// (#212, `hub_app::ScopedRoomUseCases::retry_attachment_wait`): it resumes from the bytes
+    /// already here, and its card reads `retrying` while it runs. `retried: false` when it was
+    /// not waiting (fetched, cancelled or given up meanwhile).
+    pub fn scoped_retry_attachment_wait(
+        &self,
+        space_id: String,
+        channel_id: String,
+        origin_operation_id: String,
+    ) -> Result<ScopedRetryAttachmentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
+        Ok(ScopedRetryAttachmentResponse {
+            retried: self.app.scoped_rooms().retry_attachment_wait(
                 room_id,
                 channel_id,
                 origin_operation_id,

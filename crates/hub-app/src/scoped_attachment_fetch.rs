@@ -618,7 +618,11 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         PhysicalBlobOwnerKind::ScopedAttachment(_)
             | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_)
     );
-    if provider_account_id.is_some() && (own || reshares_copies(&app)) {
+    // A mirror serves every file of its Space whatever the contribution settings say
+    // (`crate::content_serve`), so it says it holds this one (test 0.0.1 #211).
+    if provider_account_id.is_some()
+        && (own || reshares_copies(&app) || app.scoped_rooms().is_mirrored(room_id))
+    {
         app.scoped_rooms()
             .announce_attachment_held(room_id, channel_id, content_id);
     }
@@ -737,7 +741,7 @@ pub(crate) fn resolve_reviewed_reference(
         }
         ScopedAttachmentState::Available
         | ScopedAttachmentState::NotDownloaded
-        | ScopedAttachmentState::Waiting => {}
+        | ScopedAttachmentState::Waiting(_) => {}
     }
     let binding = app
         .scoped_rooms()
@@ -1154,6 +1158,7 @@ async fn fetch_from_a_connected_peer(
         origin_operation_id,
         expected: *expected,
         links: Mutex::default(),
+        stats: Mutex::default(),
     });
     let announced = app
         .scoped_rooms()
@@ -1183,7 +1188,24 @@ async fn fetch_from_a_connected_peer(
             .iter()
             .map(|provider| (provider.account_id(), provider.device_id())),
     );
-    match swarm::fetch_from_holders(source, ordered).await? {
+    let started = std::time::Instant::now();
+    let held_before = blobs
+        .space_blob_local_bytes(expected.ciphertext_blob_hash)
+        .await
+        .unwrap_or(0);
+    let outcome = swarm::fetch_from_holders(Arc::clone(&source), ordered).await;
+    let whole = matches!(outcome, Ok(SwarmOutcome::Whole { .. }));
+    let held_after = blobs
+        .space_blob_local_bytes(expected.ciphertext_blob_hash)
+        .await
+        .unwrap_or(held_before);
+    source.record(
+        app,
+        held_after.saturating_sub(held_before),
+        started.elapsed(),
+        whole,
+    );
+    match outcome? {
         SwarmOutcome::Whole { done, served_by } => {
             Ok((done, served_by.map(ScopedAttachmentProvider::account_id)))
         }
@@ -1373,9 +1395,97 @@ struct HolderSwarm {
     /// reuse while it is open ([`Self::link`]). At most one per holder; closed when the swarm
     /// ends.
     links: Mutex<HashMap<IrohEndpointId, iroh::endpoint::Connection>>,
+    /// What its delivered ranges took (#213).
+    stats: Mutex<SwarmStats>,
+}
+
+/// What one swarm's delivered ranges took, for [`crate::AttachmentTransferStats`].
+#[derive(Default)]
+struct SwarmStats {
+    ranges: u32,
+    /// Their time, each from its permit request to its last byte.
+    range_time: std::time::Duration,
+    holders: BTreeSet<(AccountId, DeviceId)>,
+    direct: bool,
+    relay: bool,
+    rtt: Option<std::time::Duration>,
 }
 
 impl HolderSwarm {
+    /// `holder` delivered a range in `took` over `connection`: counts it, with the transport
+    /// and round trip of the connection's selected path.
+    fn note_range(
+        &self,
+        holder: ScopedAttachmentProvider,
+        connection: &iroh::endpoint::Connection,
+        took: std::time::Duration,
+    ) {
+        let paths = connection.paths();
+        let selected = paths.iter().find(|path| path.is_selected());
+        let rtt = selected
+            .as_ref()
+            .and_then(|path| connection.rtt(path.id()));
+        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        stats.ranges = stats.ranges.saturating_add(1);
+        stats.range_time = stats.range_time.saturating_add(took);
+        stats
+            .holders
+            .insert((holder.account_id(), holder.device_id()));
+        match &selected {
+            Some(path) if path.is_ip() => stats.direct = true,
+            Some(path) if path.is_relay() => stats.relay = true,
+            _ => {}
+        }
+        stats.rtt = match (stats.rtt, rtt) {
+            (Some(known), Some(new)) => Some(known.min(new)),
+            (known, new) => known.or(new),
+        };
+    }
+
+    /// Keeps what this swarm did as one of the app's latest transfers (#213), and logs it:
+    /// `bytes` it brought in over `elapsed`, `whole` when the file is complete now. A swarm
+    /// whose holders delivered nothing is no transfer.
+    fn record(&self, app: &HubApp, bytes: u64, elapsed: std::time::Duration, whole: bool) {
+        let stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        if stats.ranges == 0 {
+            return;
+        }
+        let millis =
+            |duration: std::time::Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        let transfer = crate::AttachmentTransferStats {
+            bytes,
+            elapsed_ms: millis(elapsed),
+            ranges: stats.ranges,
+            holders: u16::try_from(stats.holders.len()).unwrap_or(u16::MAX),
+            transport: match (stats.direct, stats.relay) {
+                (true, false) => crate::AttachmentTransferTransport::Direct,
+                (false, true) => crate::AttachmentTransferTransport::Relay,
+                (true, true) => crate::AttachmentTransferTransport::Mixed,
+                (false, false) => crate::AttachmentTransferTransport::Unknown,
+            },
+            rtt_ms: stats
+                .rtt
+                .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+            mean_range_ms: u32::try_from(millis(stats.range_time) / u64::from(stats.ranges))
+                .unwrap_or(u32::MAX),
+            complete: whole,
+        };
+        drop(stats);
+        tracing::info!(
+            bytes = transfer.bytes,
+            elapsed_ms = transfer.elapsed_ms,
+            bytes_per_second = transfer.bytes_per_second(),
+            ranges = transfer.ranges,
+            holders = transfer.holders,
+            transport = ?transfer.transport,
+            rtt_ms = ?transfer.rtt_ms,
+            mean_range_ms = transfer.mean_range_ms,
+            whole,
+            "scoped attachment transfer"
+        );
+        app.attachment_downloads.record_transfer(transfer);
+    }
+
     /// The connection `provider_endpoint_id`'s next range rides: the one this swarm already
     /// holds to it while that is open, else a fresh dial on [`iroh_blobs::ALPN`], kept for
     /// the ranges after. A holder runs one range at a time, so no two dials of one holder
@@ -1452,6 +1562,7 @@ impl SwarmSource for HolderSwarm {
         range: PreparedSpaceBlobRange,
     ) -> SwarmFuture<'static, Result<(), HolderFailure>> {
         Box::pin(async move {
+            let started = std::time::Instant::now();
             let grant = self
                 .sessions
                 .request_attachment_permit_from_provider(
@@ -1473,9 +1584,11 @@ impl SwarmSource for HolderSwarm {
                 .map_err(HolderFailure::Transfer)?;
             // A failed GET closes its connection, so the holder's next range dials afresh.
             self.blobs
-                .execute_space_blob_range(connection, range)
+                .execute_space_blob_range(connection.clone(), range)
                 .await
-                .map_err(|error| HolderFailure::Transfer(error.into()))
+                .map_err(|error| HolderFailure::Transfer(error.into()))?;
+            self.note_range(holder, &connection, started.elapsed());
+            Ok(())
         })
     }
 

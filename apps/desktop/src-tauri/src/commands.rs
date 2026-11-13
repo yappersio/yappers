@@ -370,6 +370,46 @@ pub struct NetworkDiagnostic {
     last_refresh_failure: Option<&'static str>,
     lifecycle: NetworkLifecycleTraceDiagnostic,
     friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
+    /// The latest Space file transfers, oldest first (#213).
+    attachment_transfers: Vec<AttachmentTransferDiagnostic>,
+}
+
+/// One Space file transfer (#213): how many ciphertext bytes it fetched in how long, over how
+/// many ranges and holders, and the transport the holders' blob connections ran on when it
+/// ended (`direct`, `relay`, `mixed` or `unknown`) with their round trip.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentTransferDiagnostic {
+    bytes: u64,
+    elapsed_ms: u64,
+    bytes_per_second: u64,
+    ranges: u32,
+    holders: u16,
+    transport: &'static str,
+    rtt_ms: Option<u32>,
+    mean_range_ms: u32,
+    complete: bool,
+}
+
+fn attachment_transfer_diagnostic(
+    transfer: hub_app::AttachmentTransferStats,
+) -> AttachmentTransferDiagnostic {
+    AttachmentTransferDiagnostic {
+        bytes: transfer.bytes,
+        elapsed_ms: transfer.elapsed_ms,
+        bytes_per_second: transfer.bytes_per_second(),
+        ranges: transfer.ranges,
+        holders: transfer.holders,
+        transport: match transfer.transport {
+            hub_app::AttachmentTransferTransport::Direct => "direct",
+            hub_app::AttachmentTransferTransport::Relay => "relay",
+            hub_app::AttachmentTransferTransport::Mixed => "mixed",
+            hub_app::AttachmentTransferTransport::Unknown => "unknown",
+        },
+        rtt_ms: transfer.rtt_ms,
+        mean_range_ms: transfer.mean_range_ms,
+        complete: transfer.complete,
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -577,6 +617,11 @@ pub async fn get_network_diagnostic(
         last_refresh_failure: network_diagnostic.last_refresh_failure,
         lifecycle: network_lifecycle_diagnostic(network_diagnostic.lifecycle),
         friend_packet_rejections,
+        attachment_transfers: state
+            .attachment_transfer_stats()
+            .into_iter()
+            .map(attachment_transfer_diagnostic)
+            .collect(),
     })
 }
 
@@ -2039,6 +2084,18 @@ mod tests {
             friend_packet_rejections: vec![FriendPacketRejectionDiagnostic {
                 failure_family: "sender_authority",
             }],
+            attachment_transfers: vec![super::attachment_transfer_diagnostic(
+                hub_app::AttachmentTransferStats {
+                    bytes: 4_000_000,
+                    elapsed_ms: 2_000,
+                    ranges: 16,
+                    holders: 1,
+                    transport: hub_app::AttachmentTransferTransport::Relay,
+                    rtt_ms: Some(40),
+                    mean_range_ms: 125,
+                    complete: true,
+                },
+            )],
         })
         .unwrap();
 
@@ -2052,6 +2109,7 @@ mod tests {
         assert_eq!(
             fields,
             [
+                "attachmentTransfers",
                 "delivery",
                 "friendPacketRejections",
                 "lastRefreshFailure",
@@ -2075,6 +2133,20 @@ mod tests {
         assert_eq!(
             value["friendPacketRejections"],
             serde_json::json!([{ "failureFamily": "sender_authority" }])
+        );
+        assert_eq!(
+            value["attachmentTransfers"],
+            serde_json::json!([{
+                "bytes": 4_000_000,
+                "elapsedMs": 2_000,
+                "bytesPerSecond": 2_000_000,
+                "ranges": 16,
+                "holders": 1,
+                "transport": "relay",
+                "rttMs": 40,
+                "meanRangeMs": 125,
+                "complete": true,
+            }])
         );
         let encoded = serde_json::to_string(&value).unwrap();
         for forbidden in [

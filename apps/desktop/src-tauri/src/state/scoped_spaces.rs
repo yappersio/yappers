@@ -573,6 +573,17 @@ struct ScopedMessageAttachmentDto {
     ciphertext_bytes: u64,
     plaintext_bytes: u64,
     state: ScopedAttachmentStateDto,
+    /// Set exactly while `state` is `waiting` (#212): how far it got and whether a retry runs.
+    wait: Option<ScopedAttachmentWaitDto>,
+}
+
+/// A file waiting for a holder (#212): `receivedBytes` of the ciphertext's `ciphertextBytes`
+/// are held here, verified, as of its last try; `retrying` while a retry of it runs.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedAttachmentWaitDto {
+    received_bytes: u64,
+    retrying: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -798,6 +809,13 @@ fn scoped_message_attachment_dto(
         ciphertext_bytes: attachment.ciphertext_bytes,
         plaintext_bytes: attachment.plaintext_bytes,
         state: scoped_attachment_state_dto(attachment.state),
+        wait: match attachment.state {
+            ScopedAttachmentState::Waiting(wait) => Some(ScopedAttachmentWaitDto {
+                received_bytes: wait.received_bytes.min(attachment.ciphertext_bytes),
+                retrying: wait.retrying,
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -805,7 +823,7 @@ const fn scoped_attachment_state_dto(state: ScopedAttachmentState) -> ScopedAtta
     match state {
         ScopedAttachmentState::Available => ScopedAttachmentStateDto::Available,
         ScopedAttachmentState::NotDownloaded => ScopedAttachmentStateDto::NotDownloaded,
-        ScopedAttachmentState::Waiting => ScopedAttachmentStateDto::Waiting,
+        ScopedAttachmentState::Waiting(_) => ScopedAttachmentStateDto::Waiting,
         ScopedAttachmentState::Pending => ScopedAttachmentStateDto::Pending,
         ScopedAttachmentState::Invalid => ScopedAttachmentStateDto::Invalid,
     }
