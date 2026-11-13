@@ -46,6 +46,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || rank == 18
             || (index == 0 && rank == 31)
             || (index == 0 && rank == 32)
+            || (index == 0 && rank == 33)
             || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23))
         {
             2
@@ -128,11 +129,11 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
         let mut initial = account.clone();
-        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23 | 31 | 32) {
+        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23 | 31 | 32 | 33) {
             initial.devices.truncate(1);
         }
         exec.account_setup(&initial).await;
-        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23 | 31 | 32) {
+        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23 | 31 | 32 | 33) {
             super::enrollment::ready(exec, &initial.devices[0], 2).await?;
             let account_id = exec.real_account(&account.id).ok_or("account missing")?;
             for joiner in &account.devices[1..] {

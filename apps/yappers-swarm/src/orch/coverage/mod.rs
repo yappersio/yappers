@@ -23,6 +23,7 @@ mod messages;
 mod offline_signup;
 mod pressure;
 mod push;
+mod relationships;
 mod relay;
 mod restore;
 mod spaces;
@@ -355,6 +356,7 @@ async fn run_rank(
         30 => offline_signup::run(exec, stores.ok_or("local stores missing")?).await,
         31 => mailbox_switch::run(exec, stores.ok_or("local stores missing")?).await,
         32 => catch_up::stale_authority_issue_210(exec).await,
+        33 => relationships::block_across_devices(exec).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

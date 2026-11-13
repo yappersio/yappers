@@ -181,7 +181,11 @@ export async function prepareRuntimeClients(owner, clientIds) {
   return clients;
 }
 
-export async function runtimeNetworkEnvironment(owner, mode = NETWORK_MODE) {
+export async function runtimeNetworkEnvironment(
+  owner,
+  mode = NETWORK_MODE,
+  { startMailbox = true } = {},
+) {
   if (mode === "public") return {};
   assert.equal(mode, "local");
   const root = await assertOwnedRuntimeRoot(owner);
@@ -194,7 +198,23 @@ export async function runtimeNetworkEnvironment(owner, mode = NETWORK_MODE) {
     ),
   });
   const mailbox = await state.mailbox;
+  if (startMailbox) await mailbox.start();
   return { ...mailbox.env, HUB_NETWORK_LOCAL_ONLY: "1" };
+}
+
+/** Stops the run's local mailbox but keeps its directory and ports for a later start. */
+export async function stopRuntimeMailbox(owner) {
+  await assertOwnedRuntimeRoot(owner);
+  const mailbox = await getOwnerState(owner).mailbox;
+  await mailbox?.stop();
+}
+
+/** Starts the stopped local mailbox again on the hints its clients already hold. */
+export async function restartRuntimeMailbox(owner) {
+  await assertOwnedRuntimeRoot(owner);
+  const mailbox = await getOwnerState(owner).mailbox;
+  assert.ok(mailbox !== undefined, "the local mailbox was never started");
+  return mailbox.start();
 }
 
 /**
@@ -208,6 +228,8 @@ export async function launchDesktopClient({
   startupTimeoutMs = 60_000,
   extraEnv = {},
   background = true,
+  mailboxStopped = false,
+  offline = false,
 }) {
   assert.ok(client !== null && typeof client === "object", "client spec is required");
   const expectedExe = path.resolve(executable);
@@ -228,7 +250,11 @@ export async function launchDesktopClient({
     delete env.HUB_NETWORK_LOCAL_ONLY;
     delete env.HUB_SWARM_MAILBOX_ENDPOINT_HINTS;
     env.HUB_DATA_DIR = client.dataDir;
-    Object.assign(env, await runtimeNetworkEnvironment(client.owner));
+    Object.assign(env, await runtimeNetworkEnvironment(client.owner, NETWORK_MODE, {
+      startMailbox: !mailboxStopped,
+    }));
+    // An offline client keeps the app's own network switch; the harness normally clears it.
+    if (offline) env.HUB_NETWORK_DISABLED = "1";
     if (IS_LINUX) {
       Object.assign(env, {
         TAURI_WEBDRIVER_PORT: String(port),
