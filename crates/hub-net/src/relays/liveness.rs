@@ -129,13 +129,14 @@ type Probe = Pin<Box<dyn Future<Output = (RelayUrl, bool)> + Send>>;
 
 impl Driver {
     async fn run(self, mut stopped: oneshot::Receiver<()>) {
-        let ours = self.ours.iter().cloned().collect();
-        let mut machine = LivenessMachine::new(ours, self.timings, Instant::now());
+        let ours: BTreeSet<_> = self.ours.iter().cloned().collect();
+        let mut machine = LivenessMachine::new(ours.clone(), self.timings, Instant::now());
         let mut watcher = self.endpoint.home_relay_status();
         let closed = self.endpoint.closed();
         tokio::pin!(closed);
         let mut probes: FuturesUnordered<Probe> = FuturesUnordered::new();
-        let mut actions = machine.observe(Instant::now(), connected(&watcher.get()));
+        let mut actions =
+            machine.observe(Instant::now(), our_home(&ours, connected(&watcher.get())));
         loop {
             for action in std::mem::take(&mut actions) {
                 match action {
@@ -159,7 +160,10 @@ impl Driver {
                 _ = &mut stopped => break,
                 () = &mut closed => break,
                 update = watcher.updated() => match update {
-                    Ok(statuses) => machine.observe(Instant::now(), connected(&statuses)),
+                    Ok(statuses) => machine.observe(
+                        Instant::now(),
+                        our_home(&ours, connected(&statuses)),
+                    ),
                     Err(_) => break,
                 },
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
@@ -170,6 +174,12 @@ impl Driver {
         }
         unreachable::clear_unreachable(self.endpoint.id(), DeadBy::Liveness);
     }
+}
+
+/// The connected home relay when it is one of ours; a last-resort n0 relay is
+/// not ours and never feeds the machine.
+fn our_home(ours: &BTreeSet<RelayUrl>, home: Option<RelayUrl>) -> Option<RelayUrl> {
+    home.filter(|url| ours.contains(url))
 }
 
 /// What the machine asks its driver to do.
@@ -192,6 +202,11 @@ struct LivenessMachine {
     timings: RelayLivenessTimings,
     relays: BTreeMap<RelayUrl, RelayState>,
     home: Option<RelayUrl>,
+    /// The last relay observed as home, kept across an absent home.
+    last_home: Option<RelayUrl>,
+    /// A home was connected and then none was: the next home makes the old
+    /// one and every dead relay due at once.
+    home_absent: bool,
     dead: BTreeSet<RelayUrl>,
 }
 
@@ -216,26 +231,43 @@ impl LivenessMachine {
             timings,
             relays,
             home: None,
+            last_home: None,
+            home_absent: false,
             dead: BTreeSet::new(),
         }
     }
 
     /// The connected home relay is now `home`.
     fn observe(&mut self, now: Instant, home: Option<RelayUrl>) -> Vec<Action> {
-        let previous = self.home.clone();
-        self.home = home.clone();
         let Some(home) = home else {
-            if self.dead.is_empty() {
-                return Vec::new();
-            }
-            self.dead.clear();
-            return vec![Action::SetDead(BTreeSet::new())];
+            self.home = None;
+            self.home_absent = true;
+            // The dead set stays: a relay found dead is not exonerated by no
+            // home, and the next home must probe it at once.
+            return Vec::new();
         };
+        let previous = self.last_home.replace(home.clone());
+        let was_absent = self.home_absent;
+        self.home = Some(home.clone());
+        self.home_absent = false;
         if previous.as_ref() != Some(&home)
-            && let Some(previous) = previous
-            && let Some(state) = self.relays.get_mut(&previous)
+            && let Some(previous) = previous.as_ref()
+            && let Some(state) = self.relays.get_mut(previous)
         {
-            state.next_probe = Some(now + self.timings.confirm_after);
+            state.next_probe = Some(if was_absent {
+                // It was home, then no home was: already evidence it died.
+                now
+            } else {
+                now + self.timings.confirm_after
+            });
+        }
+        if was_absent {
+            // A stale dead entry is re-probed at once when a home returns.
+            for (url, state) in &mut self.relays {
+                if url != &home && self.dead.contains(url) {
+                    state.next_probe = Some(now);
+                }
+            }
         }
         if let Some(state) = self.relays.get_mut(&home) {
             state.failures = 0;
@@ -373,7 +405,14 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_probed_and_nothing_is_dead_while_no_relay_is_home() {
+    fn a_last_resort_home_is_not_one_of_ours() {
+        let n0 = url("https://use1-1.relay.n0.iroh.link");
+        assert_eq!(our_home(&ours(), Some(n0)), None);
+        assert_eq!(our_home(&ours(), Some(home())), Some(home()));
+    }
+
+    #[test]
+    fn nothing_is_probed_while_no_relay_is_home_and_the_dead_set_stays() {
         let start = Instant::now();
         let timings = RelayLivenessTimings::default();
         let mut machine = machine(timings, start);
@@ -390,10 +429,8 @@ mod tests {
         assert!(machine.dead.contains(&other()));
 
         let gone = start + Duration::from_secs(20);
-        assert_eq!(
-            machine.observe(gone, None),
-            vec![Action::SetDead(BTreeSet::new())]
-        );
+        assert!(machine.observe(gone, None).is_empty());
+        assert!(machine.dead.contains(&other()));
         assert_eq!(machine.deadline(), None);
         assert!(machine.tick(gone + Duration::from_secs(3_600)).is_empty());
         assert!(
@@ -401,6 +438,38 @@ mod tests {
                 .observe(gone + Duration::from_secs(1), None)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_stale_dead_relay_is_probed_at_once_when_a_home_returns() {
+        let start = Instant::now();
+        let timings = RelayLivenessTimings::default();
+        let mut machine = machine(timings, start);
+        machine.observe(start, Some(home()));
+        let second = fail_twice(&mut machine, start);
+        machine.probe_finished(second, other(), false);
+        assert!(machine.dead.contains(&other()));
+
+        let gone = second + Duration::from_secs(1);
+        assert!(machine.observe(gone, None).is_empty());
+        let back = gone + Duration::from_secs(1);
+        assert!(machine.observe(back, Some(home())).is_empty());
+        assert_eq!(machine.deadline(), Some(back));
+        assert_eq!(machine.tick(back), vec![Action::Probe(other())]);
+    }
+
+    #[test]
+    fn a_home_that_died_through_no_home_is_probed_at_once() {
+        let start = Instant::now();
+        let timings = RelayLivenessTimings::default();
+        let mut machine = machine(timings, start);
+        machine.observe(start, Some(other()));
+        let gone = start + Duration::from_secs(5);
+        assert!(machine.observe(gone, None).is_empty());
+        let rehomed = gone + Duration::from_secs(1);
+        assert!(machine.observe(rehomed, Some(home())).is_empty());
+        assert_eq!(machine.deadline(), Some(rehomed));
+        assert_eq!(machine.tick(rehomed), vec![Action::Probe(other())]);
     }
 
     #[test]
