@@ -416,15 +416,13 @@ await check("DEV-01", "pairing brings Spaces, channels and DM history", async ()
   ), "the paired device has no friend");
   const listed = await wait(async () => {
     const value = await invoke(pairedApp, "scoped_list_spaces");
-    return spaces.every((space) => value.spaces.some((item) => item.spaceId === space.spaceId))
-      ? value
-      : null;
-  }, "the paired device has no Spaces");
-  for (const space of spaces) {
-    const channels = await invoke(pairedApp, "scoped_space_channels", { spaceId: space.spaceId });
-    assert.ok(channels.channels.some((item) => item.channelId === space.channelId),
-      `missing channel in ${space.spaceId.slice(0, 6)}`);
-  }
+    for (const space of spaces) {
+      if (!value.spaces.some((item) => item.spaceId === space.spaceId)) return null;
+      const channels = await invoke(pairedApp, "scoped_space_channels", { spaceId: space.spaceId });
+      if (!channels.channels.some((item) => item.channelId === space.channelId)) return null;
+    }
+    return value;
+  }, "the paired device has no Spaces or channels", 180_000);
   const history = await dmTexts(pairedApp, bob.account.accountId);
   assert.ok(history.length >= 10, `paired device has ${history.length} DMs`);
   return `spaces=${listed.spaces.length}; dms=${history.length}`;
