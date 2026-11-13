@@ -2626,19 +2626,21 @@ impl<'a> IndexBatch<'a> {
 
     /// First equivocation on a previously long unambiguous chain is retained
     /// as real signed evidence, then quarantined. An already forked chain
-    /// cannot grow its retained suffix beyond capacity. No head count is used.
+    /// cannot grow its retained suffix beyond capacity. Returns whether the
+    /// fork verdicts are at capacity, whether this is the first oversized
+    /// fork, whether this is a fork, and whether it lowers the fork floor.
     fn retained_fork_capacity(
         &mut self,
         chain: &IndexChain,
         chain_state: &ChainState,
         seq: u64,
         operation_id: RoomOperationId,
-    ) -> Result<(bool, bool, bool), ScopedRoomError> {
+    ) -> Result<(bool, bool, bool, bool), ScopedRoomError> {
         if chain_state.fork_floor.is_none() && chain_state.tip.is_none_or(|(tip, _)| seq > tip) {
-            return Ok((false, false, false));
+            return Ok((false, false, false, false));
         }
         if self.content(operation_id)?.is_some() {
-            return Ok((false, false, false));
+            return Ok((false, false, false, false));
         }
         let (at_start, at_end) = chain.positions(seq, seq);
         let alternatives = self
@@ -2651,13 +2653,13 @@ impl<'a> IndexBatch<'a> {
         // ([`Self::forks`]), then end the same whatever order the chain's
         // operations arrived in.
         if forks_here && chain_state.fork_floor.is_some_and(|floor| seq < floor) {
-            return Ok((false, false, true));
+            return Ok((false, false, true, true));
         }
         let floor = match (chain_state.fork_floor, forks_here) {
             (Some(floor), true) => floor.min(seq),
             (Some(floor), false) => floor,
             (None, true) => seq,
-            (None, false) => return Ok((false, false, false)),
+            (None, false) => return Ok((false, false, false, false)),
         };
         let (start, end) = chain.positions(floor, u64::MAX);
         let retained = self.rows.range(
@@ -2671,6 +2673,7 @@ impl<'a> IndexBatch<'a> {
             chain_state.fork_floor.is_some() && retained.len() >= HOSTILE_RETAINED_ROWS,
             chain_state.fork_floor.is_none() && retained.len() >= HOSTILE_RETAINED_ROWS,
             forks_here,
+            false,
         ))
     }
 
@@ -3192,15 +3195,19 @@ impl<'a> IndexBatch<'a> {
         let chain = IndexChain::of(self.room_id, lane)?;
         let chain_state = self.chain_state(chain, &state)?;
         let seq = body.author_seq;
-        let (at_capacity, first_oversized_fork, fork) = if self.judging == Judging::Admission {
+        let (at_capacity, first_oversized_fork, fork, lowers_floor) = if self.judging
+            == Judging::Admission
+        {
             self.retained_fork_capacity(&chain, &chain_state, seq, operation.unsigned.operation_id)?
         } else {
-            (false, false, false)
+            (false, false, false, false)
         };
         // H2: a fork adds a head to its lane scope, which every device chain
         // of the account shares; past the bound it is refused alone, so no
-        // commit ever reaches the store's head bound.
-        if at_capacity || (fork && self.lane_heads_full(chain.lane_scope)?) {
+        // commit ever reaches the store's head bound. S2: a fork that lowers
+        // the floor is exempt, so M2's deterministic floor holds at the bound
+        // too.
+        if at_capacity || (fork && !lowers_floor && self.lane_heads_full(chain.lane_scope)?) {
             return Ok(ContentJudgment::HostileCapacity);
         }
         // The store bound comes before the dependencies: a position above it

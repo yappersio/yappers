@@ -1446,6 +1446,128 @@ fn forks_past_the_lane_head_bound_are_refused_alone_and_never_fail_a_commit() {
     assert!(heads(&owner) <= BOUND, "{} heads", heads(&owner));
 }
 
+/// S2: a fork that lowers the chain's floor is admitted even when the lane is
+/// at its head bound, so M2's floor stays deterministic; a fork that does not
+/// lower it is still refused there.
+#[test]
+fn a_floor_lowering_fork_is_admitted_at_the_lane_head_bound() {
+    use hub_core::room_scope::derive_room_scope_id;
+    const BOUND: usize = 2;
+    const LENGTH: u64 = 10;
+    let owner = TestAccount::create("s2-owner");
+    let member = TestAccount::create("s2-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_lane_fork_heads(BOUND);
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2..=LENGTH {
+        let mut nonce = [0x21; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork_at = |seq: u64, byte: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+            Vec::new(),
+        )
+    };
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, operations, Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    let heads = |account: &TestAccount| {
+        account
+            .app
+            .store()
+            .room_scoped_heads(
+                scope_id,
+                authoring::genesis_generation_id(scope_id).unwrap(),
+            )
+            .unwrap()
+            .len()
+    };
+    let high = fork_at(LENGTH - 1, 0x31);
+    let normal = fork_at(LENGTH, 0x32);
+    let low = fork_at(3, 0x33);
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high], Vec::new())
+        .unwrap();
+    assert_eq!(heads(&owner), BOUND, "the first fork reaches the bound");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![normal], Vec::new())
+        .unwrap();
+    assert!(
+        report.rejected.iter().any(|rejection| {
+            rejection.reason == ScopedAdmissionRejectReason::HostileChainCapacity
+        }),
+        "a fork that does not lower the floor is still refused at the bound: {report:?}"
+    );
+    let low_id = low.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![low], Vec::new())
+        .unwrap();
+    assert!(
+        report.admitted.contains(&low_id),
+        "the floor-lowering fork is admitted at the bound: {report:?}"
+    );
+    assert!(
+        authoring::find_scope_operation(owner.app.store(), scope, low_id)
+            .unwrap()
+            .is_some(),
+        "the floor-lowering fork is stored"
+    );
+}
+
 #[test]
 fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
     use hub_core::{
