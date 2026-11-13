@@ -84,16 +84,16 @@
 //! ## Bounds
 //!
 //! A room keeps at most [`REPAIR_MAX_REPAIRS`] repairs, the oldest leaving
-//! first, and every account that advertised a repair has it counted against
-//! [`REPAIR_OPENER_OPENS`]; each repair keeps at most
-//! [`REPAIR_MAX_CANDIDATES`] peers to ask. The ranges an account advertised
-//! have at most [`REPAIR_OPENER_OPERATIONS`] in flight, whichever session
-//! they are asked of, charged to every account whose peer showed the range;
-//! only those accounts' sessions are asked, and the range is given up once
-//! all of them have failed it (F1): a peer pushing far-ahead positions of
-//! chains nobody else holds costs its own requests, never the honest
-//! sessions' attempts and timeouts. A peer that shows the gap later reopens
-//! it. A repair that
+//! first, and a repair is counted against [`REPAIR_OPENER_OPENS`] for the
+//! account of the session actually asked; each repair keeps at most
+//! [`REPAIR_MAX_CANDIDATES`] peers to ask. The ranges asked of an account
+//! have at most [`REPAIR_OPENER_OPERATIONS`] in flight, charged to that
+//! account alone; only advertising accounts' sessions are asked, rotating
+//! among those with budget, and the range is given up after
+//! [`REPAIR_MAX_ATTEMPTS`] failures (G1/G2): a peer pushing far-ahead
+//! positions of chains nobody else holds costs its own requests, never the
+//! honest sessions' attempts and timeouts. A peer that shows the gap later
+//! reopens it. A repair that
 //! fails more than [`REPAIR_MAX_ATTEMPTS`] times is given up, remembering the
 //! peers that failed it ([`RepairState::holds`]). A peer outside them showing
 //! the gap, by a push or a heads round, opens it again at once, and so does
@@ -542,10 +542,12 @@ struct Repair {
     governance: bool,
     /// When it opened, in the room's order.
     created: u64,
-    /// The accounts whose peers showed it, each counted against
-    /// [`REPAIR_OPENER_OPENS`] while it stays open; a range is asked only of
-    /// their sessions.
+    /// The accounts whose peers showed it; a range is asked only of their
+    /// sessions.
     advertisers: BTreeSet<AccountId>,
+    /// G2: the account of the session actually asked, which this repair
+    /// counts against [`REPAIR_OPENER_OPENS`]; `None` until one is asked.
+    open_charged: Option<AccountId>,
     /// The peers to ask, in turn.
     candidates: VecDeque<Candidate>,
     /// Its requests that made no progress.
@@ -646,9 +648,10 @@ struct Flight {
     /// Whether it is an operation repair's, counted against
     /// [`REPAIR_SESSION_OPERATION_IDS`].
     by_id: bool,
-    /// For a range, the advertising accounts each charge these `operations`
-    /// to [`OpenerUsage::operations`].
-    advertisers: Vec<AccountId>,
+    /// G2: the account of the session actually asked, whose
+    /// [`OpenerUsage::operations`] these `operations` count against; `None`
+    /// for an operation repair.
+    opener: Option<AccountId>,
     /// Something it asked for landed.
     progressed: bool,
 }
@@ -666,14 +669,13 @@ struct Outstanding {
 }
 
 /// One account's open repairs and range-repair operations in flight, on any
-/// of its sessions (M5): the budget follows the account, so closing one
-/// session does not lift it.
+/// of its sessions (M5/G2): the budget follows the account, and only the
+/// session actually asked charges it.
 #[derive(Default)]
 struct OpenerUsage {
-    /// The open repairs its peer opened.
+    /// The open repairs actually asked of its sessions.
     opened: usize,
-    /// The range-repair operations in flight, on any session, of the ranges
-    /// its peer opened.
+    /// The range-repair operations in flight on the sessions actually asked.
     operations: u64,
 }
 
@@ -1152,14 +1154,16 @@ impl RepairState {
         }
     }
 
-    /// Whether a repair advertised by `advertisers` finds room: each account
-    /// has not opened its most.
+    /// Whether a repair advertised by `advertisers` finds room: at least one
+    /// account has not opened its most (G2). An empty set is a local want and
+    /// has no account to charge.
     fn may_open(&self, advertisers: &BTreeSet<AccountId>) -> bool {
-        advertisers.iter().all(|advertiser| {
-            self.openers
-                .get(advertiser)
-                .is_none_or(|usage| usage.opened < REPAIR_OPENER_OPENS)
-        })
+        advertisers.is_empty()
+            || advertisers.iter().any(|advertiser| {
+                self.openers
+                    .get(advertiser)
+                    .is_none_or(|usage| usage.opened < REPAIR_OPENER_OPENS)
+            })
     }
 
     /// Opens `repair` as `key`, making room past [`REPAIR_MAX_REPAIRS`] by
@@ -1189,9 +1193,6 @@ impl RepairState {
         for operation_id in repair.target.names() {
             self.name(operation_id, key);
         }
-        for advertiser in &repair.advertisers {
-            self.openers.entry(*advertiser).or_default().opened += 1;
-        }
         if repair.announced {
             self.announced_repairs += 1;
         }
@@ -1219,15 +1220,15 @@ impl RepairState {
         if let Some(flight) = &flight {
             self.unfly(flight);
         }
-        for advertiser in &repair.advertisers {
-            let unused = if let Some(usage) = self.openers.get_mut(advertiser) {
+        if let Some(advertiser) = repair.open_charged {
+            let unused = if let Some(usage) = self.openers.get_mut(&advertiser) {
                 usage.opened = usage.opened.saturating_sub(1);
                 usage.opened == 0 && usage.operations == 0
             } else {
                 false
             };
             if unused {
-                self.openers.remove(advertiser);
+                self.openers.remove(&advertiser);
             }
         }
         if repair.announced {
@@ -1336,15 +1337,15 @@ impl RepairState {
     /// Takes `flight`, just ended, out of the counts.
     fn unfly(&mut self, flight: &Flight) {
         self.operations = self.operations.saturating_sub(flight.operations);
-        for advertiser in &flight.advertisers {
-            let unused = if let Some(usage) = self.openers.get_mut(advertiser) {
+        if let Some(opener) = flight.opener {
+            let unused = if let Some(usage) = self.openers.get_mut(&opener) {
                 usage.operations = usage.operations.saturating_sub(flight.operations);
                 usage.opened == 0 && usage.operations == 0
             } else {
                 false
             };
             if unused {
-                self.openers.remove(advertiser);
+                self.openers.remove(&opener);
             }
         }
         if let Some(session) = self.sessions.get_mut(&flight.session) {
@@ -1469,6 +1470,7 @@ impl RepairState {
                 governance: false,
                 created,
                 advertisers: accounts,
+                open_charged: None,
                 candidates: VecDeque::new(),
                 attempts: 0,
                 failed: VecDeque::new(),
@@ -1488,9 +1490,6 @@ impl RepairState {
         }
         let fresh: Vec<AccountId> = accounts.difference(&repair.advertisers).copied().collect();
         repair.advertisers.extend(fresh.iter().copied());
-        for advertiser in fresh {
-            self.openers.entry(advertiser).or_default().opened += 1;
-        }
         let earlier = not_before < repair.not_before;
         if earlier {
             repair.not_before = not_before;
@@ -1559,9 +1558,6 @@ impl RepairState {
             }
             let fresh: Vec<AccountId> = accounts.difference(&repair.advertisers).copied().collect();
             repair.advertisers.extend(fresh.iter().copied());
-            for advertiser in fresh {
-                self.openers.entry(advertiser).or_default().opened += 1;
-            }
             repair.not_before = repair.not_before.min(not_before);
             if repair.announced {
                 repair.announced = false;
@@ -1582,6 +1578,7 @@ impl RepairState {
             governance,
             created,
             advertisers: accounts,
+            open_charged: None,
             candidates: VecDeque::new(),
             attempts: 0,
             failed: VecDeque::new(),
@@ -1662,6 +1659,7 @@ impl RepairState {
             governance,
             created,
             advertisers: BTreeSet::new(),
+            open_charged: None,
             candidates: VecDeque::new(),
             attempts: 0,
             failed: VecDeque::new(),
@@ -2208,6 +2206,23 @@ impl RepairState {
                     .get(key)
                     .is_some_and(|session| repair.advertisers.contains(&session.peer))
         };
+        // G2: the account of the session actually asked pays for the open
+        // (until one is charged) and for the flight.
+        let need_open = repair.open_charged.is_none();
+        let budget = |key: &SessionKey| {
+            let Some(session) = self.sessions.get(key) else {
+                return false;
+            };
+            let usage = self.openers.get(&session.peer);
+            let open_ok =
+                !need_open || usage.is_none_or(|usage| usage.opened < REPAIR_OPENER_OPENS);
+            let flight_ok = operations.is_none_or(|operations| {
+                usage.is_none_or(|usage| {
+                    usage.operations.saturating_add(operations) <= REPAIR_OPENER_OPERATIONS
+                })
+            });
+            open_ok && flight_ok
+        };
         let tip = match repair.target {
             RepairTarget::Lane { tip: Some(tip), .. } => Some(tip),
             _ => None,
@@ -2220,6 +2235,7 @@ impl RepairState {
             if failed(&candidate.session)
                 || behind(&candidate.session)
                 || !allowed(&candidate.session)
+                || !budget(&candidate.session)
             {
                 continue;
             }
@@ -2247,6 +2263,7 @@ impl RepairState {
                 !failed(key)
                     && !behind(key)
                     && allowed(key)
+                    && budget(key)
                     && reads(key, session)
                     && session.fits(operations)
             })
@@ -2262,6 +2279,7 @@ impl RepairState {
         }
         repair.failed.iter().copied().find(|key| {
             allowed(key)
+                && budget(key)
                 && self
                     .sessions
                     .get(key)
@@ -2318,23 +2336,14 @@ impl RepairState {
             if lane && self.operations.saturating_add(estimate) > REPAIR_ROOM_OPERATIONS {
                 continue;
             }
-            // F1: every advertising account charges the same flight to its
-            // own per-account budget, whether or not another peer showed it.
-            let flight_advertisers: Vec<AccountId> = if lane {
-                repair.advertisers.iter().copied().collect()
-            } else {
-                Vec::new()
-            };
-            if flight_advertisers.iter().any(|advertiser| {
-                self.openers.get(advertiser).is_some_and(|usage| {
-                    usage.operations.saturating_add(estimate) > REPAIR_OPENER_OPERATIONS
-                })
-            }) {
-                continue;
-            }
             let Some(session_key) = self.choose(repair, lane.then_some(estimate)) else {
                 continue;
             };
+            let asked_account = self.sessions.get(&session_key).map(|session| session.peer);
+            let charge_open = self
+                .repairs
+                .get(&key)
+                .is_some_and(|repair| repair.open_charged.is_none());
             let head = repair.head_of(session_key);
             let named = repair.target.named(head);
             let (page_end, operations) = repair.target.page(head);
@@ -2356,9 +2365,12 @@ impl RepairState {
             } else {
                 session.ids += 1;
             }
-            if lane {
-                for advertiser in &flight_advertisers {
-                    let usage = self.openers.entry(*advertiser).or_default();
+            if let Some(account) = asked_account {
+                let usage = self.openers.entry(account).or_default();
+                if charge_open {
+                    usage.opened += 1;
+                }
+                if lane {
                     usage.operations = usage.operations.saturating_add(operations);
                 }
             }
@@ -2390,6 +2402,9 @@ impl RepairState {
             frame.keys.push((key, span));
             self.waiting.remove(&place);
             if let Some(repair) = self.repairs.get_mut(&key) {
+                if charge_open {
+                    repair.open_charged = asked_account;
+                }
                 repair.flight = Some(Flight {
                     same_sequence: matches!(repair.target,RepairTarget::Lane{tip:Some(tip),upto,..} if tip.0==range_bound(tip,upto,head).0 && tip<range_bound(tip,upto,head)),
                     landed_records: 0,
@@ -2399,7 +2414,7 @@ impl RepairState {
                     page_end,
                     operations: if lane { operations } else { 0 },
                     by_id: !lane,
-                    advertisers: flight_advertisers,
+                    opener: asked_account,
                     progressed: false,
                 });
             }
@@ -4038,13 +4053,13 @@ mod not_held_tests {
         assert_eq!(ordered, vec![second, first]);
     }
 
-    /// F1: account X opens far-ahead ranges and account Y shows the same
+    /// G2: account X opens far-ahead ranges and account Y shows the same
     /// chains. Only their sessions are asked, never an honest session that
-    /// did not show the gap, and every flight charges both accounts' own
-    /// budgets. A range is given up only after its attempts; an honest peer
-    /// that shows the gap later opens it again.
+    /// did not show the gap, and each flight and open is charged to the
+    /// account of the session actually asked. A range is given up only after
+    /// its attempts; an honest peer that shows the gap later opens it again.
     #[tokio::test]
-    async fn a_range_is_asked_only_of_its_advertisers_and_charges_each() {
+    async fn a_range_is_asked_only_of_its_advertisers_and_charges_the_asked_account() {
         let (first_queue, _first_frames) = WriterQueue::new_for_test();
         let (second_queue, _second_frames) = WriterQueue::new_for_test();
         let (honest_queue, _honest_frames) = WriterQueue::new_for_test();
@@ -4089,19 +4104,18 @@ mod not_held_tests {
                 continue;
             };
             assert_ne!(flight.session, honest, "the honest session was asked");
-            assert_eq!(
-                flight.advertisers,
-                vec![first_account, second_account],
-                "both advertisers charged"
-            );
-        }
-        for account in [first_account, second_account] {
-            let spent = state
+            let asked = if flight.session == first {
+                first_account
+            } else {
+                second_account
+            };
+            assert_eq!(flight.opener, Some(asked), "the asked account is charged");
+            let usage = state
                 .openers
-                .get(&account)
-                .map_or(0, |usage| usage.operations);
-            assert!(spent <= REPAIR_OPENER_OPERATIONS, "{account:?}: {spent}");
-            assert!(spent > 0, "{account:?} was not charged");
+                .get(&asked)
+                .expect("the asked account's budget");
+            assert!(usage.operations <= REPAIR_OPENER_OPERATIONS);
+            assert!(usage.opened > 0, "the open is charged to the asked account");
         }
         assert!(
             keys.iter()
@@ -4129,6 +4143,66 @@ mod not_held_tests {
         assert!(
             state.repairs.contains_key(&RepairKey::Lane(chain.key())),
             "the honest advertiser did not reopen the range"
+        );
+    }
+
+    /// G2: an account whose own junk ranges fill its open and flight budgets
+    /// does not block a real range it co-advertises while the honest
+    /// co-advertiser still has budget.
+    #[tokio::test]
+    async fn a_junk_filled_advertiser_does_not_block_a_real_range() {
+        let (junk_queue, _junk_frames) = WriterQueue::new_for_test();
+        let (honest_queue, _honest_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let junk = session(&mut state, 1, &junk_queue);
+        let honest = session(&mut state, 2, &honest_queue);
+        let junk_account = AccountId::from_bytes([1; 32]);
+        let honest_account = AccountId::from_bytes([2; 32]);
+        let topic = Some(RoomScopeId::from_bytes([5; 32]));
+        let tip = (10, RoomOperationId::from_bytes([10; 32]));
+        let far = (5_000, RoomOperationId::from_bytes([50; 32]));
+        let chain = |marker: u8| LaneChain {
+            lane_scope: RoomScopeId::from_bytes([marker; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        };
+        let now = Instant::now();
+        // Two junk ranges fill the junk account's flight budget (2 × 64).
+        for marker in [30, 31] {
+            state.want_lane(now, chain(marker), topic, Some(tip), far, far, &[junk], now);
+        }
+        state.dispatch(now);
+        assert_eq!(
+            state
+                .openers
+                .get(&junk_account)
+                .map_or(0, |usage| usage.operations),
+            REPAIR_OPENER_OPERATIONS
+        );
+        // Its open budget is full too.
+        state.openers.entry(junk_account).or_default().opened = REPAIR_OPENER_OPENS;
+
+        let real = chain(32);
+        state.want_lane(now, real, topic, Some(tip), far, far, &[junk, honest], now);
+        state.dispatch(now);
+        assert_eq!(
+            flying(&state, RepairKey::Lane(real.key())),
+            Some(honest),
+            "the honest co-advertiser was not asked"
+        );
+        let usage = state
+            .openers
+            .get(&honest_account)
+            .expect("the honest budget");
+        assert_eq!(usage.opened, 1);
+        assert!(usage.operations <= REPAIR_OPENER_OPERATIONS);
+        assert_eq!(
+            state
+                .openers
+                .get(&junk_account)
+                .map_or(0, |usage| usage.operations),
+            REPAIR_OPENER_OPERATIONS,
+            "the junk range was charged again"
         );
     }
 
