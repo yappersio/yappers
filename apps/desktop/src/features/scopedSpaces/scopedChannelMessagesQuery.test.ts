@@ -179,6 +179,8 @@ describe("the newest page coalesces (MC3 finding F1-a)", () => {
       .mockReturnValueOnce(newest.promise as never)
       .mockResolvedValueOnce({ messages: [message("3", 3), message("2", 2)], nextCursor: "c2" });
     const refresh = loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    // F2: the same key's next load waits out the 200 ms gap before it starts.
+    await new Promise((resolve) => setTimeout(resolve, 220));
     await loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
     newest.resolve({ messages: [message("6", 6), message("5", 5)], nextCursor: "fresh" });
     await refresh;

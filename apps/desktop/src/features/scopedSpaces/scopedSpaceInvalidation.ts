@@ -91,7 +91,13 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
       void fetchScopedVoiceParticipants(store, entry.spaceId, entry.channelId);
       return;
     case "messages":
-      void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
+      // F2: only a channel on screen reads again; an off-screen one is marked stale and reads
+      // when it is shown.
+      if (store.getState().isLeased(key)) {
+        void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
+      } else if (entry.stale !== true) {
+        store.getState().replace(key, { ...entry, stale: true });
+      }
   }
 }
 

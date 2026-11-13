@@ -41,6 +41,23 @@ interface Flight {
 }
 
 const flights = new WeakMap<ScopedSpaceQueryStore, Map<string, Flight>>();
+/** When each key's last load finished, for the minimum gap between loads of one key. */
+const lastFinished = new WeakMap<ScopedSpaceQueryStore, Map<string, number>>();
+/** F2: a burst of invalidations reads one key at most this often. */
+export const SCOPED_LOAD_MIN_GAP_MS = 200;
+
+function finishedAt(store: ScopedSpaceQueryStore, key: string): number | undefined {
+  return lastFinished.get(store)?.get(key);
+}
+
+function markFinished(store: ScopedSpaceQueryStore, key: string, at: number): void {
+  let perStore = lastFinished.get(store);
+  if (perStore === undefined) {
+    perStore = new Map();
+    lastFinished.set(store, perStore);
+  }
+  perStore.set(key, at);
+}
 
 /**
  * Runs `load` for `key` unless one is already in flight: then it only asks
@@ -64,9 +81,20 @@ export function coalesceLoad(store: ScopedSpaceQueryStore, key: string, load: ()
   const table = perStore;
   flight.promise = (async () => {
     try {
+      let trailing = false;
       do {
         flight.again = false;
+        // F2: the first load of a burst starts at once; the trailing one waits out the gap.
+        if (trailing && key.startsWith("messages:")) {
+          const finished = finishedAt(store, key);
+          if (finished !== undefined) {
+            const wait = SCOPED_LOAD_MIN_GAP_MS - (Date.now() - finished);
+            if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+          }
+        }
         await load();
+        markFinished(store, key, Date.now());
+        trailing = true;
       } while (flight.again);
     } finally {
       table.delete(key);
