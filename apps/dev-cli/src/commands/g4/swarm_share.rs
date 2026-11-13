@@ -21,7 +21,7 @@ use clap::{Args, ValueEnum};
 use hub_app::{
     EncodedVideoFrame, EncoderTargets, LiveAudioMediaHandle, LiveViewer, PushOutcome,
     ScreenShareUseCases, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
-    SharerEvent, SharerNotice, StreamSettings, StreamSource,
+    SharerEvent, SharerNotice, StreamSettings, TrackKind,
 };
 use hub_core::{limits::VIDEO_FRAME_PAYLOAD_MAX_BYTES, wire::AudioCodecProfile};
 use serde::{Deserialize, Serialize};
@@ -277,7 +277,7 @@ async fn measure(
                 height,
                 fps: quality.frame_rate.fps(),
                 audio: false,
-                source: StreamSource::SCREEN,
+                source: TrackKind::SCREEN,
             },
         };
         let screen = bot.node.app.screen_share();

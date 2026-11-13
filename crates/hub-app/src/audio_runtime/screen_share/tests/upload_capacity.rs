@@ -39,6 +39,12 @@ impl StreamCarrier for ControlledCarrier {
     fn send_control(&self, _control: StreamControl) -> CarrierFuture<'_, Result<(), CarrierError>> {
         Box::pin(async { Ok(()) })
     }
+    fn send_video_key(
+        &self,
+        _grant: hub_core::audio_media::SignedMediaKeyGrant,
+    ) -> CarrierFuture<'_, Result<(), CarrierError>> {
+        Box::pin(async { Ok(()) })
+    }
     fn open_frame_stream(
         &self,
         _lane: FrameLane,
@@ -127,7 +133,7 @@ struct SenderFixture {
     signer: RawPeer,
     carrier: Arc<ControlledCarrier>,
     sender: LinkSender,
-    _controls: mpsc::Receiver<StreamControl>,
+    _controls: mpsc::Receiver<hub_core::audio_media::SignedMediaKeyGrant>,
 }
 impl SenderFixture {
     fn new(mode: WriterMode) -> Self {
@@ -168,6 +174,7 @@ impl SenderFixture {
             ShareFrame::sign(
                 &self.signer.device,
                 (ROOM, CHANNEL),
+                hub_core::video_media::TrackKind::SCREEN,
                 7,
                 sequence,
                 EncodedVideoFrame {
@@ -217,12 +224,14 @@ async fn offer_second(fixture: &SenderFixture, first: u64) {
 fn receiver_report(frames: u16, bytes: u32) -> StreamReport {
     StreamReport {
         generation: 7,
+        encoding: 0,
         interval_ms: 1000,
         received_frames: frames,
         received_bytes: bytes,
         skipped_frames: 0,
         late_frames: 0,
         decoder_queue: 0,
+        decoded_frames: 0,
     }
 }
 

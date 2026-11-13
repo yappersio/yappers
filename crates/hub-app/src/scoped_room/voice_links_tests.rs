@@ -1469,7 +1469,7 @@ fn share_settings() -> ShareSettings {
             height: 720,
             fps: 30,
             audio: false,
-            source: hub_core::video_media::StreamSource::SCREEN,
+            source: hub_core::video_media::TrackKind::SCREEN,
         },
     }
 }

@@ -292,7 +292,7 @@ pub use audio_runtime::{
     AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
     PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
-    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, StreamSource,
+    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, TrackKind,
     VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
     WatchStatus, WatchTotals,
 };

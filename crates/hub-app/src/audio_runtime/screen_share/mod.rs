@@ -82,7 +82,7 @@ use std::{
 };
 
 use hub_audio::PeerVolume;
-pub use hub_core::video_media::{StreamInfo, StreamPeer, StreamSource, VideoDecoders};
+pub use hub_core::video_media::{StreamInfo, StreamPeer, TrackKind, VideoDecoders};
 use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
     limits::{VIDEO_FRAME_PAYLOAD_MAX_BYTES, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS},
@@ -121,8 +121,9 @@ pub struct StreamSettings {
     /// The stream carries sound: the share sends what
     /// [`ScreenShareUseCases::push_audio`] is handed.
     pub audio: bool,
-    /// A screen or a camera: what viewers show it as.
-    pub source: StreamSource,
+    /// A screen or a camera: what viewers show it as. M2: one of the
+    /// published tracks, with the camera's main and low encodings.
+    pub source: TrackKind,
 }
 
 impl StreamSettings {
@@ -358,6 +359,7 @@ pub struct LiveViewer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnouncedStream {
     pub sharer: StreamPeer,
+    pub track: TrackKind,
     pub info: StreamInfo,
 }
 
@@ -492,7 +494,7 @@ pub(crate) struct ShareScope {
     pub(crate) may_share: bool,
     /// Told whenever this device goes live or stops: a Space shows it in
     /// its presence.
-    pub(crate) on_live: Arc<dyn Fn(Option<StreamSource>) + Send + Sync>,
+    pub(crate) on_live: Arc<dyn Fn(Option<TrackKind>) + Send + Sync>,
 }
 
 impl ShareScope {

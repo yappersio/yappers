@@ -40,12 +40,14 @@ fn snapshot(binding: &UploadBinding, bytes: u64) -> UploadSnapshot {
 fn report() -> StreamReport {
     StreamReport {
         generation: 7,
+        encoding: 0,
         interval_ms: 1000,
         received_frames: 30,
         received_bytes: 312_500,
         skipped_frames: 0,
         late_frames: 0,
         decoder_queue: 0,
+        decoded_frames: 0,
     }
 }
 fn healthy(bytes: u64) -> UploadWindow {

@@ -4,7 +4,8 @@
 use hub_core::{
     ids::{RoomChannelId, RoomId},
     video_media::{
-        SignedVideoFrame, VideoFrameError, VideoFrameFlags, VideoFrameOrigin, video_payload_digest,
+        SignedVideoFrame, TrackKind, VideoFrameError, VideoFrameFlags, VideoFrameOrigin,
+        video_payload_digest,
     },
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
@@ -28,6 +29,7 @@ impl ShareFrame {
     pub(super) fn sign(
         device: &DeviceKeyBundle,
         (room_id, channel_id): (RoomId, RoomChannelId),
+        track: TrackKind,
         generation: u64,
         sequence: u64,
         frame: EncodedVideoFrame,
@@ -39,7 +41,17 @@ impl ShareFrame {
             channel_id,
             sharer_device_id: device.device_id(),
             generation,
+            track,
+            // M2: the encoding and temporal layer come from the encoder that
+            // produced the frame; today there is one encoding, with no layers.
+            encoding: 0,
+            temporal: 0,
             sequence,
+            depends_on: if frame.keyframe {
+                sequence
+            } else {
+                sequence.saturating_sub(1)
+            },
             capture_timestamp_us: frame.capture_timestamp_us,
             flags: if frame.keyframe {
                 VideoFrameFlags::KEYFRAME

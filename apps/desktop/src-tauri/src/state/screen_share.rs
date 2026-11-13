@@ -720,7 +720,7 @@ impl DesktopState {
         }
         .map_err(map_screen_share_error)?;
         let id = session.id;
-        if let Err(error) = self.attach_watch(session, channel, sink) {
+        if let Err(error) = self.attach_watch(session, channel, sink, camera) {
             let _ = share.unwatch(id).await;
             return Err(error);
         }
@@ -736,6 +736,7 @@ impl DesktopState {
         session: WatchSession,
         channel: u32,
         sink: ViewerSink,
+        camera: bool,
     ) -> Result<(), DesktopStateError> {
         let id = session.id;
         let (acks, acked) = FrameAcks::new();
@@ -758,7 +759,7 @@ impl DesktopState {
         let screen = Arc::clone(&self.screen_share);
         let app = Arc::clone(&self.app);
         tokio::spawn(async move {
-            let end = forward_viewer_events(session.events, &sink, acked, &cancel).await;
+            let end = forward_viewer_events(session.events, &sink, acked, &cancel, camera).await;
             screen.finish_watch(channel, id);
             // Cancellation belongs to this accepted ID, even if its slot was retired already.
             if end != ForwardEnd::Ended {

@@ -397,7 +397,12 @@ impl Recorder {
             else {
                 break;
             };
-            let decoders = decoders_for(stream.info.codec);
+            let decoders = decoders_for(
+                stream
+                    .info
+                    .codec()
+                    .unwrap_or(AudioCodecProfile::H264_ANNEXB),
+            );
             let session = match screen.watch(stream.sharer, decoders).await {
                 Ok(session) => session,
                 Err(error) => {
@@ -507,10 +512,10 @@ impl Recorder {
         }
         self.stream = Some(StreamReport {
             generation: info.generation,
-            codec: codec_name(info.codec).to_owned(),
-            width: info.width,
-            height: info.height,
-            fps: info.fps,
+            codec: codec_name(info.codec().unwrap_or(AudioCodecProfile::H264_ANNEXB)).to_owned(),
+            width: info.width().unwrap_or(0),
+            height: info.height().unwrap_or(0),
+            fps: info.fps().unwrap_or(0),
         });
     }
 
@@ -741,13 +746,22 @@ mod tests {
                 account_id: AccountId::from_bytes([mark; 32]),
                 device_id: DeviceId::from_bytes([mark; 32]),
             },
+            track: hub_app::TrackKind::SCREEN,
             info: StreamInfo {
                 generation: 1,
-                codec,
-                width: 1_280,
-                height: 720,
-                fps: 30,
-                audio: false,
+                sound: false,
+                encodings: hub_core::bounded::BoundedVec::new(vec![
+                    hub_core::video_media::EncodingInfo {
+                        id: 0,
+                        codec,
+                        width: 1_280,
+                        height: 720,
+                        fps: 30,
+                        bitrate_kbps: 2_500,
+                        temporal_layers: 0,
+                    },
+                ])
+                .unwrap(),
                 ext: Default::default(),
             },
         }

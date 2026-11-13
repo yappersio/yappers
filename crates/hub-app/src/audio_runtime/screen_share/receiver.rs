@@ -354,7 +354,15 @@ mod tests {
             channel_id: RoomChannelId::from_bytes([2; 32]),
             sharer_device_id: DeviceId::from_bytes([3; 32]),
             generation: 7,
+            track: hub_core::video_media::TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             sequence,
+            depends_on: if keyframe {
+                sequence
+            } else {
+                sequence.saturating_sub(1)
+            },
             capture_timestamp_us: sequence,
             flags: if keyframe {
                 VideoFrameFlags::KEYFRAME

@@ -32,8 +32,9 @@ use std::{
     time::Duration,
 };
 
+use hub_core::audio_media::SignedMediaKeyGrant;
 use hub_core::limits::VIDEO_FRAME_HEADER_BYTES;
-use hub_core::video_media::{EncryptedVideoFrame, StreamControl};
+use hub_core::video_media::EncryptedVideoFrame;
 use hub_net::voice_link::write_video_frame;
 use tokio::{
     sync::{Notify, mpsc},
@@ -193,12 +194,12 @@ impl SendQueue {
 impl LinkSender {
     /// Starts sending on `carrier` with `sealer`, whose grant went out
     /// already; the link's key epochs continue from `epochs`, and rotated
-    /// keys are granted on `controls`.
+    /// keys are granted on `video_keys`.
     pub(super) fn spawn(
         carrier: Arc<dyn StreamCarrier>,
         sealer: VideoSealer,
         epochs: Arc<AtomicU32>,
-        controls: mpsc::Sender<StreamControl>,
+        video_keys: mpsc::Sender<SignedMediaKeyGrant>,
     ) -> Self {
         let queue = Arc::new(SendQueue {
             state: Mutex::new(QueueState {
@@ -219,7 +220,7 @@ impl LinkSender {
             wake: Notify::new(),
             identity: Arc::new(()),
         });
-        let task = tokio::spawn(run(Arc::clone(&queue), carrier, sealer, epochs, controls));
+        let task = tokio::spawn(run(Arc::clone(&queue), carrier, sealer, epochs, video_keys));
         Self { queue, task }
     }
 
@@ -443,7 +444,7 @@ async fn run(
     carrier: Arc<dyn StreamCarrier>,
     mut sealer: VideoSealer,
     epochs: Arc<AtomicU32>,
-    controls: mpsc::Sender<StreamControl>,
+    video_keys: mpsc::Sender<SignedMediaKeyGrant>,
 ) {
     let mut writes = JoinSet::new();
     let mut flights: BTreeMap<u64, Flight> = BTreeMap::new();
@@ -465,7 +466,7 @@ async fn run(
                 };
                 match sealer.rotate(epoch, now_ms, Instant::now() + KEY_SWITCH_DELAY) {
                     Ok(grant) => {
-                        if controls.try_send(StreamControl::KeyGrant(grant)).is_err() {
+                        if video_keys.try_send(grant).is_err() {
                             sealer.abort_rotation();
                         }
                     }
@@ -578,6 +579,8 @@ async fn send_one(
         .unwrap_or(u64::MAX);
     let lane = if identity.sound {
         FrameLane::Sound
+    } else if frame.header.track == hub_core::video_media::TrackKind::CAMERA.code() {
+        FrameLane::Camera
     } else {
         FrameLane::Video
     };

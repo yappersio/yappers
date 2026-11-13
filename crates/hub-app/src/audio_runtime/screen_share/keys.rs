@@ -141,6 +141,8 @@ impl VideoSealer {
         let header = VideoFrameHeader {
             codec: origin.codec,
             flags: origin.flags,
+            track: origin.track.code(),
+            encoding: origin.encoding,
             generation: origin.generation,
             key_epoch: aad.key_epoch,
             sequence,
@@ -391,9 +393,17 @@ mod tests {
             channel_id: RoomChannelId::from_bytes([2; 32]),
             sharer_device_id: DeviceId::from_bytes([3; 32]),
             generation: 7,
+            track: hub_core::video_media::TrackKind::SCREEN,
+            encoding: 0,
+            temporal: 0,
             sequence,
+            depends_on: if sequence == 0 { 0 } else { sequence - 1 },
             capture_timestamp_us: sequence,
-            flags: VideoFrameFlags::NONE,
+            flags: if sequence == 0 {
+                VideoFrameFlags::KEYFRAME
+            } else {
+                VideoFrameFlags::NONE
+            },
             codec: AudioCodecProfile::VP8,
             payload_digest: video_payload_digest(&payload),
         };

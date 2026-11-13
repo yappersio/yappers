@@ -8,7 +8,7 @@
 use hub_app::{
     AnnouncedStream, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
     ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
-    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, StreamSource, VideoDecoders,
+    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, TrackKind, VideoDecoders,
     ViewerNotice, WatchEnd,
 };
 use hub_core::{
@@ -130,7 +130,8 @@ impl ShareQualityInput {
     }
 }
 
-/// What a share shows: a screen or window, or a camera.
+/// What a share shows: a screen or window, or a camera. M4: every command
+/// takes a `TrackKind`; this page-facing name stays until the stage is split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceDto {
@@ -138,7 +139,7 @@ pub enum SourceDto {
     Camera,
 }
 
-impl From<SourceDto> for StreamSource {
+impl From<SourceDto> for TrackKind {
     fn from(source: SourceDto) -> Self {
         match source {
             SourceDto::Screen => Self::SCREEN,
@@ -147,9 +148,9 @@ impl From<SourceDto> for StreamSource {
     }
 }
 
-impl From<StreamSource> for SourceDto {
-    /// A source this build does not know shows as a screen.
-    fn from(source: StreamSource) -> Self {
+impl From<TrackKind> for SourceDto {
+    /// A track this build does not know shows as a screen.
+    fn from(source: TrackKind) -> Self {
         if source.is_camera() {
             Self::Camera
         } else {
@@ -448,15 +449,20 @@ pub struct StreamInfoDto {
 }
 
 impl StreamInfoDto {
-    fn of(info: &StreamInfo) -> Self {
+    /// M4: the DTO carries the track itself once watch commands take
+    /// `(peer, track)`.
+    fn of(info: &StreamInfo, track: TrackKind) -> Self {
         Self {
             generation: generation_text(info.generation),
-            codec: info.codec.into(),
-            width: info.width,
-            height: info.height,
-            fps: info.fps,
-            audio: info.audio,
-            source: info.source().into(),
+            codec: info
+                .codec()
+                .unwrap_or(AudioCodecProfile::H264_ANNEXB)
+                .into(),
+            width: info.width().unwrap_or(0),
+            height: info.height().unwrap_or(0),
+            fps: info.fps().unwrap_or(0),
+            audio: info.sound,
+            source: track.into(),
         }
     }
 }
@@ -544,7 +550,7 @@ impl AnnouncedStreamDto {
     fn of(stream: &AnnouncedStream) -> Self {
         Self {
             sharer: StreamPeerDto::of(stream.sharer),
-            info: StreamInfoDto::of(&stream.info),
+            info: StreamInfoDto::of(&stream.info, stream.track),
         }
     }
 }
@@ -759,9 +765,9 @@ pub enum WatchEndDto {
 }
 
 impl ViewerEventDto {
-    pub(super) fn info(info: StreamInfo) -> Self {
+    pub(super) fn info(info: StreamInfo, track: TrackKind) -> Self {
         Self::Info {
-            info: StreamInfoDto::of(&info),
+            info: StreamInfoDto::of(&info, track),
         }
     }
 
@@ -808,11 +814,19 @@ mod tests {
     fn info() -> StreamInfo {
         StreamInfo {
             generation: u64::MAX - 1,
-            codec: AudioCodecProfile::H264_ANNEXB,
-            width: 1_920,
-            height: 1_080,
-            fps: 30,
-            audio: false,
+            sound: false,
+            encodings: hub_core::bounded::BoundedVec::new(vec![
+                hub_core::video_media::EncodingInfo {
+                    id: 0,
+                    codec: AudioCodecProfile::H264_ANNEXB,
+                    width: 1_920,
+                    height: 1_080,
+                    fps: 30,
+                    bitrate_kbps: 2_500,
+                    temporal_layers: 0,
+                },
+            ])
+            .unwrap(),
             ext: Default::default(),
         }
     }
@@ -877,7 +891,7 @@ mod tests {
         );
         assert_eq!(settings.stream.fps, 30);
         assert!(!settings.stream.audio);
-        assert_eq!(settings.stream.source, StreamSource::CAMERA);
+        assert_eq!(settings.stream.source, TrackKind::CAMERA);
     }
 
     #[test]
@@ -1059,6 +1073,7 @@ mod tests {
             watching: Some(peer(3)),
             streams: vec![AnnouncedStream {
                 sharer: peer(4),
+                track: TrackKind::SCREEN,
                 info: info(),
             }],
         };
@@ -1109,7 +1124,7 @@ mod tests {
                 height: 720,
                 fps: 15,
                 audio: true,
-                source: StreamSource::SCREEN,
+                source: TrackKind::SCREEN,
             },
         }
     }
@@ -1180,7 +1195,7 @@ mod tests {
     #[test]
     fn a_viewer_event_is_a_tagged_camel_case_message() {
         assert_eq!(
-            serde_json::to_value(ViewerEventDto::info(info())).unwrap(),
+            serde_json::to_value(ViewerEventDto::info(info(), TrackKind::SCREEN)).unwrap(),
             json!({
                 "type": "info",
                 "info": {

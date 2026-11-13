@@ -8,7 +8,7 @@ use hub_core::{
         AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MAX_DURATION_MS,
         AUDIO_MIN_BITRATE_BPS, AUDIO_SAMPLE_RATE_HZ,
     },
-    video_media::{StreamControl, StreamInfo, StreamInfoExtensions},
+    video_media::{StreamControl, StreamInfo, TrackKind},
     wire::{AudioAdmissionSecret, derive_audio_admission_capability_id},
 };
 
@@ -52,22 +52,31 @@ fn a_newer_peers_control_is_skipped_and_a_malformed_one_ends_the_link() {
     let read = |bytes: &[u8]| {
         decode_canonical_body::<MediaControlMessage>(bytes).map_err(FrameIoError::Canonical)
     };
-    let mut critical = encode_canonical_body(&MediaControlMessage::Stream(StreamControl::Info(
-        StreamInfo {
+    let mut critical = encode_canonical_body(&MediaControlMessage::Stream(StreamControl::Info {
+        track: TrackKind::SCREEN,
+        info: StreamInfo {
             generation: 1,
-            codec: AudioCodecProfile::VP8,
-            width: 640,
-            height: 360,
-            fps: 15,
-            audio: false,
-            ext: StreamInfoExtensions::default(),
+            sound: false,
+            encodings: hub_core::bounded::BoundedVec::new(vec![
+                hub_core::video_media::EncodingInfo {
+                    id: 0,
+                    codec: AudioCodecProfile::VP8,
+                    width: 640,
+                    height: 360,
+                    fps: 15,
+                    bitrate_kbps: 600,
+                    temporal_layers: 0,
+                },
+            ])
+            .unwrap(),
+            ext: Default::default(),
         },
-    )))
+    }))
     .unwrap();
     critical.extend_from_slice(&[3, 5, 1, 0]);
     // An unknown kind, a screen-share control of an unknown tag, a critical
     // field: each is skipped.
-    for bytes in [vec![3, 0x2a], vec![2, 15, 0x2a], critical] {
+    for bytes in [vec![4, 0x2a], vec![2, 16, 0x2a], critical] {
         assert!(unreadable_control(&read(&bytes)), "{bytes:?}");
     }
     // A known kind cut short, a read failure and a control this build reads
@@ -76,7 +85,7 @@ fn a_newer_peers_control_is_skipped_and_a_malformed_one_ends_the_link() {
         assert!(!unreadable_control(&read(&bytes)), "{bytes:?}");
     }
     assert!(!unreadable_control(&Err(FrameIoError::ReadTimeout)));
-    assert!(!unreadable_control(&read(&[2, 2])));
+    assert!(!unreadable_control(&read(&[2, 2, 2])));
 }
 
 #[test]

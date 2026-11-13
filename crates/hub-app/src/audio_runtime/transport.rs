@@ -596,6 +596,12 @@ async fn run_control_reader(
             }
             Ok(MediaControlMessage::ReceiverReport(report)) => LinkEventKind::Report(report),
             Ok(MediaControlMessage::MediaKeyGrant(grant)) => LinkEventKind::MediaKeyGrant(grant),
+            Ok(MediaControlMessage::VideoKey(grant)) => {
+                if let Some(inbox) = &stream_inbox {
+                    inbox.deliver_video_key(grant);
+                }
+                continue;
+            }
             Ok(MediaControlMessage::Stream(control)) => {
                 if let Some(inbox) = &stream_inbox {
                     inbox.deliver(control);

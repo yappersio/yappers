@@ -35,8 +35,8 @@ use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
     limits::STREAM_MAX_UNI_STREAMS,
     video_media::{
-        EncryptedVideoFrame, ReparentReason, SignedVideoFrame, StreamControl, StreamInfo,
-        StreamParent, StreamPeer, VideoDecoders,
+        EncryptedVideoFrame, ReparentReason, SignedVideoFrame, StreamChild, StreamControl,
+        StreamInfo, StreamParent, StreamPeer, StreamProgress, VideoDecoders,
     },
     voice_state::VoiceJoinId,
     wire::AudioCodecProfile,
@@ -67,6 +67,43 @@ use crate::audio_runtime::runtime_time_ms;
 
 const ROOM: RoomId = RoomId::from_bytes([0x51; 32]);
 const CHANNEL: RoomChannelId = RoomChannelId::from_bytes([0x52; 32]);
+/// M2: today's shim publishes or watches one track; these tests exercise the
+/// screen track unless they say camera.
+const TRACK: hub_core::video_media::TrackKind = hub_core::video_media::TrackKind::SCREEN;
+
+fn info_control(track: hub_core::video_media::TrackKind, info: StreamInfo) -> StreamControl {
+    StreamControl::Info { track, info }
+}
+fn parent_control(track: hub_core::video_media::TrackKind, parent: StreamParent) -> StreamControl {
+    StreamControl::Parent { track, parent }
+}
+fn child_control(track: hub_core::video_media::TrackKind, child: StreamChild) -> StreamControl {
+    StreamControl::Child { track, child }
+}
+fn progress_control(
+    track: hub_core::video_media::TrackKind,
+    progress: StreamProgress,
+) -> StreamControl {
+    StreamControl::Progress { track, progress }
+}
+
+fn stream_info(generation: u64, sound: bool) -> StreamInfo {
+    StreamInfo {
+        generation,
+        sound,
+        encodings: hub_core::bounded::BoundedVec::new(vec![hub_core::video_media::EncodingInfo {
+            id: 0,
+            codec: AudioCodecProfile::H264_ANNEXB,
+            width: 1_280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 2_500,
+            temporal_layers: 0,
+        }])
+        .unwrap(),
+        ext: Default::default(),
+    }
+}
 /// Bound on waiting for what a share delivers.
 const BOUND: Duration = Duration::from_secs(30);
 /// An upload that feeds eight children of any test stream.
@@ -100,7 +137,7 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
             height: 1_080,
             fps: 30,
             audio: false,
-            source: hub_core::video_media::StreamSource::SCREEN,
+            source: hub_core::video_media::TrackKind::SCREEN,
         },
     }
 }
@@ -207,6 +244,28 @@ impl StreamCarrier for MemoryEnd {
                     true
                 }
                 Sink::Raw(raw) => raw.send(control).is_ok(),
+            };
+        Box::pin(async move {
+            if sent {
+                Ok(())
+            } else {
+                Err(CarrierError::ControlClosed)
+            }
+        })
+    }
+
+    fn send_video_key(
+        &self,
+        grant: hub_core::audio_media::SignedMediaKeyGrant,
+    ) -> CarrierFuture<'_, Result<(), CarrierError>> {
+        let sent = !self.down.load(Ordering::Acquire)
+            && match &*lock(&self.sink) {
+                Sink::Pending => true,
+                Sink::Hub(inbox) => {
+                    inbox.deliver_video_key(grant);
+                    true
+                }
+                Sink::Raw(_) => false,
             };
         Box::pin(async move {
             if sent {
@@ -801,8 +860,11 @@ async fn a_viewer_gets_the_stream_in_order_from_a_keyframe_within_a_second() {
     match next_event(&mut watch).await {
         ViewerEvent::Info(info) => {
             assert_eq!(info.generation, generation);
-            assert_eq!(info.codec, AudioCodecProfile::H264_ANNEXB);
-            assert_eq!((info.width, info.height, info.fps), (1_920, 1_080, 30));
+            assert_eq!(info.codec(), Some(AudioCodecProfile::H264_ANNEXB));
+            assert_eq!(
+                (info.width(), info.height(), info.fps()),
+                (Some(1_920), Some(1_080), Some(30))
+            );
         }
         other => panic!("the stream info comes first, not {other:?}"),
     }
@@ -833,7 +895,7 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
     connect(&sharer, &viewer);
     let mut camera = settings(AudioCodecProfile::H264_ANNEXB);
-    camera.stream.source = hub_core::video_media::StreamSource::CAMERA;
+    camera.stream.source = hub_core::video_media::TrackKind::CAMERA;
     let share = sharer
         .runtime
         .start(camera)
@@ -844,13 +906,13 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
         state.streams.iter().any(|stream| {
             stream.sharer == sharer.peer
                 && stream.info.generation == share.generation
-                && stream.info.source().is_camera()
+                && stream.track == hub_core::video_media::TrackKind::CAMERA
         })
     })
     .await;
     let mut watch = viewer.watch(&sharer).await;
     match next_event(&mut watch).await {
-        ViewerEvent::Info(info) => assert!(info.source().is_camera()),
+        ViewerEvent::Info(info) => assert_eq!(info.generation, share.generation),
         other => panic!("the stream info comes first, not {other:?}"),
     }
     assert!(next_frame(&mut watch).await.keyframe);
@@ -1379,28 +1441,28 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     let mut watch = viewer.runtime.watch(sharer.peer, both()).await.unwrap();
     assert!(matches!(
         to_sharer.next_control().await,
-        StreamControl::Watch(_)
+        StreamControl::Subscribe { .. }
     ));
     let generation = 79;
-    to_sharer.inbox.deliver(StreamControl::Info(StreamInfo {
-        generation,
-        codec: AudioCodecProfile::H264_ANNEXB,
-        width: 1280,
-        height: 720,
-        fps: 30,
-        audio: true,
-        ext: Default::default(),
-    }));
-    to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
-        generation,
-        parent: Some(parent.peer),
-        depth: 2,
-    }));
-    to_sharer.inbox.deliver(StreamControl::Child(StreamChild {
-        generation,
-        child: child.peer,
-        action: ChildAction::ADD,
-    }));
+    to_sharer
+        .inbox
+        .deliver(info_control(TRACK, stream_info(generation, true)));
+    to_sharer.inbox.deliver(parent_control(
+        TRACK,
+        StreamParent {
+            generation,
+            parent: Some(parent.peer),
+            depth: 2,
+        },
+    ));
+    to_sharer.inbox.deliver(child_control(
+        TRACK,
+        StreamChild {
+            generation,
+            child: child.peer,
+            action: ChildAction::ADD,
+        },
+    ));
     let keys = |peer: &RawPeer, link: &RawLink| LinkKeys {
         local_device: Arc::clone(&peer.device),
         local_account_id: peer.peer.account_id,
@@ -1413,16 +1475,13 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
         VideoSealer::new(keys(&parent, &to_parent), 1, runtime_time_ms().unwrap()).unwrap();
     let (mut stranger_sealer, stranger_grant) =
         VideoSealer::new(keys(&stranger, &to_stranger), 1, runtime_time_ms().unwrap()).unwrap();
-    to_parent
-        .inbox
-        .deliver(StreamControl::KeyGrant(parent_grant));
-    to_stranger
-        .inbox
-        .deliver(StreamControl::KeyGrant(stranger_grant));
+    to_parent.inbox.deliver_video_key(parent_grant);
+    to_stranger.inbox.deliver_video_key(stranger_grant);
     let video = |sequence, keyframe| {
         ShareFrame::sign(
             &sharer.device,
             (ROOM, CHANNEL),
+            TRACK,
             generation,
             sequence,
             EncodedVideoFrame {
@@ -1466,6 +1525,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     let sound = ShareFrame::sign(
         &sharer.device,
         (ROOM, CHANNEL),
+        TRACK,
         generation,
         0,
         EncodedVideoFrame {
@@ -1494,12 +1554,14 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     assert_eq!(baseline.received_frames, 2);
     assert_eq!(baseline.relayed_frames, 2);
     let stalled = Instant::now();
-    to_sharer
-        .inbox
-        .deliver(StreamControl::Progress(StreamProgress {
+    to_sharer.inbox.deliver(progress_control(
+        TRACK,
+        StreamProgress {
             generation,
+            encoding: 0,
             sequence: 2,
-        }));
+        },
+    ));
     for _ in 0..10 {
         // Each seal uses a new hop sequence, while the valid signed origins repeat.
         to_parent
@@ -1525,7 +1587,10 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
         );
     }
     loop {
-        if let StreamControl::Reparent(request) = to_sharer.next_control().await {
+        if let StreamControl::Reparent {
+            reparent: request, ..
+        } = to_sharer.next_control().await
+        {
             assert_eq!(request.parent, parent.peer);
             assert_eq!(request.reason, ReparentReason::STALLED);
             break;
@@ -1536,11 +1601,14 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
         "authenticated replay cannot postpone the real stall deadline"
     );
     let replacement = RawPeer::new(5);
-    to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
-        generation,
-        parent: Some(replacement.peer),
-        depth: 2,
-    }));
+    to_sharer.inbox.deliver(parent_control(
+        TRACK,
+        StreamParent {
+            generation,
+            parent: Some(replacement.peer),
+            depth: 2,
+        },
+    ));
     sleep(Duration::from_millis(50)).await;
     let during_wait = video(2, false);
     to_parent
@@ -1558,7 +1626,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
         runtime_time_ms().unwrap(),
     )
     .unwrap();
-    to_replacement.inbox.deliver(StreamControl::KeyGrant(grant));
+    to_replacement.inbox.deliver_video_key(grant);
     sleep(Duration::from_millis(50)).await;
     assert_eq!(
         viewer.runtime.watch_status(watch.id).await.unwrap().parent,
@@ -1609,23 +1677,20 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
         .expect("the watch starts");
     assert!(matches!(
         to_sharer.next_control().await,
-        StreamControl::Watch(_)
+        StreamControl::Subscribe { .. }
     ));
     let generation = 77;
-    to_sharer.inbox.deliver(StreamControl::Info(StreamInfo {
-        generation,
-        codec: AudioCodecProfile::H264_ANNEXB,
-        width: 1_280,
-        height: 720,
-        fps: 30,
-        audio: false,
-        ext: Default::default(),
-    }));
-    to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
-        generation,
-        parent: Some(forger.peer),
-        depth: 2,
-    }));
+    to_sharer
+        .inbox
+        .deliver(info_control(TRACK, stream_info(generation, false)));
+    to_sharer.inbox.deliver(parent_control(
+        TRACK,
+        StreamParent {
+            generation,
+            parent: Some(forger.peer),
+            depth: 2,
+        },
+    ));
 
     // The forger keys its link and relays one genuine keyframe.
     let keys = LinkKeys {
@@ -1638,7 +1703,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
     };
     let (mut sealer, grant) =
         VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
-    to_forger.inbox.deliver(StreamControl::KeyGrant(grant));
+    to_forger.inbox.deliver_video_key(grant);
     let encoded = |keyframe| EncodedVideoFrame {
         keyframe,
         capture_timestamp_us: 5,
@@ -1646,7 +1711,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
         payload: vec![0x33; 100],
     };
     let scope = (ROOM, CHANNEL);
-    let genuine = ShareFrame::sign(&sharer.device, scope, generation, 0, encoded(true))
+    let genuine = ShareFrame::sign(&sharer.device, scope, TRACK, generation, 0, encoded(true))
         .expect("the sharer signs");
     to_forger
         .send_frame(&sealer.seal(&genuine, Instant::now()).expect("sealed"))
@@ -1658,8 +1723,15 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
     // Then frames whose signed origin it changed: none reaches the decoder,
     // and after three the viewer asks for another parent.
     for sequence in 1..=3 {
-        let signed = ShareFrame::sign(&sharer.device, scope, generation, sequence, encoded(false))
-            .expect("the sharer signs");
+        let signed = ShareFrame::sign(
+            &sharer.device,
+            scope,
+            TRACK,
+            generation,
+            sequence,
+            encoded(false),
+        )
+        .expect("the sharer signs");
         let mut changed = SignedVideoFrame::decode(&signed.plaintext).expect("a signed frame");
         changed.origin.capture_timestamp_us += 1;
         let forged = ShareFrame::parse(changed.encode().expect("encoded")).expect("parsed");
@@ -1668,7 +1740,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
             .await;
     }
     loop {
-        if let StreamControl::Reparent(reparent) = to_sharer.next_control().await {
+        if let StreamControl::Reparent { reparent, .. } = to_sharer.next_control().await {
             assert_eq!(reparent.generation, generation);
             assert_eq!(reparent.parent, forger.peer);
             assert_eq!(reparent.reason, ReparentReason::FORGED);
@@ -2314,7 +2386,7 @@ async fn a_shares_sound_plays_in_the_viewers_mix_while_its_stage_is_hidden() {
     let mix = Mix::start(&viewer);
     let mut watch = keeping_up(viewer.watch(&sharer).await);
     match next_event(&mut watch).await {
-        ViewerEvent::Info(info) => assert!(info.audio, "the stream says it has sound"),
+        ViewerEvent::Info(info) => assert!(info.sound, "the stream says it has sound"),
         other => panic!("the stream info comes first, not {other:?}"),
     }
     mix.hears(10).await;
@@ -2467,7 +2539,7 @@ async fn a_links_sound_lane_keeps_the_newest_500_ms_even_while_paused() {
             payload: vec![0x11; 200],
         };
         Arc::new(
-            ShareFrame::sign(&sharer.device, (ROOM, CHANNEL), 7, sequence, encoded)
+            ShareFrame::sign(&sharer.device, (ROOM, CHANNEL), TRACK, 7, sequence, encoded)
                 .expect("the sharer signs"),
         )
     };
@@ -2501,23 +2573,20 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
     );
     assert!(matches!(
         to_sharer.next_control().await,
-        StreamControl::Watch(_)
+        StreamControl::Subscribe { .. }
     ));
     let generation = 78;
-    to_sharer.inbox.deliver(StreamControl::Info(StreamInfo {
-        generation,
-        codec: AudioCodecProfile::H264_ANNEXB,
-        width: 1_280,
-        height: 720,
-        fps: 30,
-        audio: true,
-        ext: Default::default(),
-    }));
-    to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
-        generation,
-        parent: None,
-        depth: 1,
-    }));
+    to_sharer
+        .inbox
+        .deliver(info_control(TRACK, stream_info(generation, true)));
+    to_sharer.inbox.deliver(parent_control(
+        TRACK,
+        StreamParent {
+            generation,
+            parent: None,
+            depth: 1,
+        },
+    ));
     let keys = LinkKeys {
         local_device: Arc::clone(&sharer.device),
         local_account_id: sharer.peer.account_id,
@@ -2528,7 +2597,7 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
     };
     let (mut sealer, grant) =
         VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
-    to_sharer.inbox.deliver(StreamControl::KeyGrant(grant));
+    to_sharer.inbox.deliver_video_key(grant);
     let tone = StreamAudioEncoder::new()
         .expect("an encoder")
         .encode(&tone_frame(0))
@@ -2543,6 +2612,7 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
         ShareFrame::sign(
             &sharer.device,
             (ROOM, CHANNEL),
+            TRACK,
             generation,
             sequence,
             encoded,

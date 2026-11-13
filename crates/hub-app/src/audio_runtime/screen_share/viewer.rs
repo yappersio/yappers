@@ -16,7 +16,7 @@ use hub_core::{
     video_media::{
         ChildAction, ReparentReason, StreamCapacity, StreamChild, StreamControl, StreamInfo,
         StreamParent, StreamPeer, StreamProgress, StreamRefusal, StreamReparent, StreamReport,
-        StreamWatch, VideoDecoders,
+        StreamServing, StreamSubscribe, TrackKind, VideoDecoders,
     },
 };
 use tokio::{sync::mpsc, time::Instant};
@@ -62,6 +62,8 @@ const LINK_WAIT: Duration = Duration::from_secs(5);
 pub(super) struct Viewer {
     pub(super) id: u64,
     pub(super) camera: bool,
+    /// M2: the subscription's track; today one camera or one screen.
+    pub(super) track: TrackKind,
     pub(super) decoder_queue: u16,
     pub(super) sharer: StreamPeer,
     decoders: VideoDecoders,
@@ -116,6 +118,7 @@ impl Viewer {
         Self {
             id: 0,
             camera: false,
+            track: TrackKind::SCREEN,
             decoder_queue: 0,
             sharer,
             decoders,
@@ -155,11 +158,9 @@ impl Viewer {
     }
 
     fn is_camera(&self) -> bool {
-        self.camera
-            || self
-                .info
-                .as_ref()
-                .is_some_and(|info| info.source().is_camera())
+        // M2: the subscription's track says it; today's shim keeps the watch
+        // command's flag.
+        self.camera || self.track == TrackKind::CAMERA
     }
 
     fn generation(&self) -> Option<u64> {
@@ -178,10 +179,19 @@ impl Viewer {
     }
 
     fn watch(&self) -> StreamControl {
-        StreamControl::Watch(StreamWatch {
-            video: self.video,
-            decoders: self.decoders,
-        })
+        StreamControl::Subscribe {
+            track: self.track,
+            request: StreamSubscribe {
+                // M2: the viewer picks the encoding and temporal layer; the
+                // shim keeps today's one encoding, video or paused.
+                encoding: self.video.then_some(0),
+                max_temporal: 0,
+                decoders: self.decoders,
+                // M4: the page's probe reports the H.264 level and tile size.
+                h264_level: 0,
+                max_height: 0,
+            },
+        }
     }
 
     /// The stream's bitrate as received: the busiest of the last whole
@@ -218,6 +228,7 @@ impl Viewer {
 impl ShareHub {
     pub(super) fn start_watch(
         &mut self,
+        camera: bool,
         sharer: StreamPeer,
         decoders: VideoDecoders,
         events: mpsc::Sender<ViewerEvent>,
@@ -240,7 +251,13 @@ impl ShareHub {
             }
             let _ = self.stop_watch(WatchEnd::Stopped);
         }
-        let viewer = Viewer::new(sharer, decoders, events);
+        let mut viewer = Viewer::new(sharer, decoders, events);
+        viewer.camera = camera;
+        viewer.track = if camera {
+            TrackKind::CAMERA
+        } else {
+            TrackKind::SCREEN
+        };
         super::log::subscribe(
             super::log::track_label(viewer.camera),
             &super::log::short_peer(sharer),
@@ -259,7 +276,12 @@ impl ShareHub {
             &super::log::short_peer(viewer.sharer),
             super::log::watch_reason(end),
         );
-        self.send_to(viewer.sharer, StreamControl::Stop);
+        self.send_to(
+            viewer.sharer,
+            StreamControl::Unsubscribe {
+                track: viewer.track,
+            },
+        );
         for child in &viewer.children {
             if let Some(link) = self.link_of_mut(*child) {
                 link.relay_sender = None;
@@ -317,7 +339,14 @@ impl ShareHub {
     pub(super) fn viewer_wants_keyframe(&mut self) -> Result<(), ScreenShareError> {
         let viewer = self.viewer.as_ref().ok_or(ScreenShareError::NotWatching)?;
         if let Some(generation) = viewer.generation() {
-            self.send_to(viewer.sharer, StreamControl::KeyframeRequest { generation });
+            self.send_to(
+                viewer.sharer,
+                StreamControl::KeyframeRequest {
+                    track: viewer.track,
+                    generation,
+                    encoding: 0,
+                },
+            );
         }
         Ok(())
     }
@@ -340,13 +369,17 @@ impl ShareHub {
         viewer.last_frame = Some(Instant::now());
         viewer.emit(ViewerEvent::Notice(ViewerNotice::Reconnecting));
         let sharer = viewer.sharer;
+        let track = viewer.track;
         self.send_to(
             sharer,
-            StreamControl::Reparent(StreamReparent {
-                generation,
-                parent,
-                reason,
-            }),
+            StreamControl::Reparent {
+                track,
+                reparent: StreamReparent {
+                    generation,
+                    parent,
+                    reason,
+                },
+            },
         );
     }
 
@@ -405,7 +438,7 @@ impl ShareHub {
             return;
         };
         let sound = origin.codec.is_stream_audio();
-        if (sound && !info.audio) || (!sound && origin.codec != info.codec) {
+        if (sound && !info.sound) || (!sound && info.codec() != Some(origin.codec)) {
             return;
         }
         let Some(viewer) = self.viewer.as_mut() else {
@@ -434,6 +467,7 @@ impl ShareHub {
         // Relayed before it is decoded.
         let bound = viewer.bound();
         let sharer = viewer.sharer;
+        let track = viewer.track;
         let children: Vec<StreamPeer> = viewer.children.iter().copied().collect();
         let (mut relayed, mut dropped, mut skips) = (0_u64, 0_u64, 0_u64);
         for child in children {
@@ -447,13 +481,24 @@ impl ShareHub {
                 Pushed::Queued => relayed += 1,
                 Pushed::Dropped => dropped += 1,
                 Pushed::StartedSkipping => {
-                    link.send(StreamControl::CatchingUp { generation });
+                    link.send(StreamControl::CatchingUp {
+                        track,
+                        generation,
+                        encoding: 0,
+                    });
                     skips += 1;
                 }
             }
         }
         if skips > 0 {
-            self.send_to(sharer, StreamControl::KeyframeRequest { generation });
+            self.send_to(
+                sharer,
+                StreamControl::KeyframeRequest {
+                    track,
+                    generation,
+                    encoding: 0,
+                },
+            );
         }
 
         let Some(viewer) = self.viewer.as_mut() else {
@@ -548,7 +593,15 @@ impl ShareHub {
         {
             viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
             let sharer = viewer.sharer;
-            self.send_to(sharer, StreamControl::KeyframeRequest { generation });
+            let track = viewer.track;
+            self.send_to(
+                sharer,
+                StreamControl::KeyframeRequest {
+                    track,
+                    generation,
+                    encoding: 0,
+                },
+            );
         }
     }
 
@@ -624,24 +677,27 @@ impl ShareHub {
         };
         viewer.children.remove(&child);
         viewer.awaiting_children.remove(&child);
-        let (sharer, generation) = (viewer.sharer, viewer.generation());
+        let (sharer, generation, track) = (viewer.sharer, viewer.generation(), viewer.track);
         if let Some(link) = self.link_of_mut(child) {
             link.relay_sender = None;
         }
         if let Some(generation) = generation {
             self.send_to(
                 sharer,
-                StreamControl::Child(StreamChild {
-                    generation,
-                    child,
-                    action: ChildAction::REMOVE,
-                }),
+                StreamControl::Child {
+                    track,
+                    child: StreamChild {
+                        generation,
+                        child,
+                        action: ChildAction::REMOVE,
+                    },
+                },
             );
         }
     }
 
     /// `from` announced its stream, or a change of it.
-    pub(super) fn viewer_info(&mut self, from: StreamPeer, info: StreamInfo) {
+    pub(super) fn viewer_info(&mut self, from: StreamPeer, track: TrackKind, info: StreamInfo) {
         if !self.stream_allowed(from) {
             return;
         }
@@ -650,6 +706,15 @@ impl ShareHub {
         };
         if viewer.sharer != from {
             return;
+        }
+        if viewer.track != track {
+            // M2: a subscription names its track. The shim keeps today's
+            // behaviour, where a screen watch learned a camera from its Info.
+            if viewer.camera || !(track.is_camera() || track.is_screen()) {
+                return;
+            }
+            viewer.track = track;
+            viewer.camera = track.is_camera();
         }
         if viewer
             .generation()
@@ -661,24 +726,28 @@ impl ShareHub {
             }
             return;
         }
-        if viewer.camera && (!info.source().is_camera() || info.audio) {
+        if viewer.camera && (track != TrackKind::CAMERA || info.sound) {
             let _ = self.stop_watch(WatchEnd::Unavailable);
             return;
         }
-        if !viewer.decoders.decodes(info.codec) {
+        if !info
+            .codec()
+            .is_some_and(|codec| viewer.decoders.decodes(codec))
+        {
             let _ = self.stop_watch(WatchEnd::UnsupportedCodec);
             return;
         }
-        if info.source().is_camera() {
+        if track == TrackKind::CAMERA {
             viewer.reorder.set_limit(CAMERA_REORDER_BYTES);
         }
         viewer.info = Some(info.clone());
         viewer.emit(ViewerEvent::Info(info));
     }
 
-    pub(super) fn viewer_ended(&mut self, from: StreamPeer, generation: u64) {
+    pub(super) fn viewer_ended(&mut self, from: StreamPeer, track: TrackKind, generation: u64) {
         let ended = self.viewer.as_ref().is_some_and(|viewer| {
             viewer.sharer == from
+                && viewer.track == track
                 && viewer
                     .generation()
                     .is_none_or(|watched| watched == generation)
@@ -693,8 +762,17 @@ impl ShareHub {
         }
     }
 
-    pub(super) fn viewer_refused(&mut self, from: StreamPeer, reason: StreamRefusal) {
-        let Some(viewer) = self.viewer.as_ref().filter(|viewer| viewer.sharer == from) else {
+    pub(super) fn viewer_refused(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        reason: StreamRefusal,
+    ) {
+        let Some(viewer) = self
+            .viewer
+            .as_ref()
+            .filter(|viewer| viewer.sharer == from && viewer.track == track)
+        else {
             return;
         };
         super::log::refused(
@@ -716,14 +794,19 @@ impl ShareHub {
     /// viewer this device refuses when a block stands between them. One it
     /// holds no link to yet waits [`LINK_WAIT`] for the link, then is
     /// refused.
-    pub(super) fn viewer_parent(&mut self, from: StreamPeer, parent: StreamParent) {
+    pub(super) fn viewer_parent(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        parent: StreamParent,
+    ) {
         if !self.stream_allowed(from) {
             return;
         }
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
-        if viewer.sharer != from {
+        if viewer.sharer != from || viewer.track != track {
             return;
         }
         if viewer.is_camera() && (parent.parent.is_some() || parent.depth != 1) {
@@ -764,14 +847,14 @@ impl ShareHub {
 
     /// The sharer hands this device a child to relay to, takes one back, or
     /// pauses or resumes one.
-    pub(super) fn viewer_child(&mut self, from: StreamPeer, child: StreamChild) {
+    pub(super) fn viewer_child(&mut self, from: StreamPeer, track: TrackKind, child: StreamChild) {
         if !self.stream_allowed(from) {
             return;
         }
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
-        if viewer.sharer != from {
+        if viewer.sharer != from || viewer.track != track {
             return;
         }
         if viewer.is_camera() {
@@ -782,7 +865,13 @@ impl ShareHub {
                     action: ChildAction::REMOVE,
                     ..child
                 };
-                self.send_to(from, StreamControl::Child(refusal));
+                self.send_to(
+                    from,
+                    StreamControl::Child {
+                        track,
+                        child: refusal,
+                    },
+                );
             }
             return;
         }
@@ -846,7 +935,9 @@ impl ShareHub {
                     self.send_to(
                         from,
                         StreamControl::KeyframeRequest {
+                            track,
                             generation: child.generation,
+                            encoding: 0,
                         },
                     );
                 }
@@ -854,20 +945,48 @@ impl ShareHub {
         }
     }
 
-    pub(super) fn viewer_catching_up(&mut self, generation: u64) {
+    pub(super) fn viewer_catching_up(&mut self, track: TrackKind, generation: u64, _encoding: u8) {
         if let Some(viewer) = self.viewer.as_ref()
+            && viewer.track == track
             && viewer.generation() == Some(generation)
         {
             viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
         }
     }
 
-    pub(super) fn viewer_progress(&mut self, from: StreamPeer, progress: StreamProgress) {
+    pub(super) fn viewer_progress(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        progress: StreamProgress,
+    ) {
         if let Some(viewer) = self.viewer.as_mut()
             && viewer.sharer == from
+            && viewer.track == track
             && viewer.generation() == Some(progress.generation)
         {
             viewer.progress = viewer.progress.max(Some(progress.sequence));
+        }
+    }
+
+    /// The publisher lowered this subscription from what it asked. M3: the
+    /// viewer follows the encoding and asks for the keyframe it starts at.
+    pub(super) fn viewer_serving(
+        &mut self,
+        from: StreamPeer,
+        track: TrackKind,
+        serving: StreamServing,
+    ) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.sharer == from && viewer.track == track)
+        {
+            tracing::debug!(
+                reason = serving.reason,
+                encoding = ?serving.encoding,
+                "screen share: the publisher lowered this subscription"
+            );
         }
     }
 
@@ -878,13 +997,14 @@ impl ShareHub {
             return;
         };
         let sharer = viewer.sharer;
+        let track = viewer.track;
         let parent = viewer
             .awaiting_parent
             .filter(|(placement, _)| placement.parent == Some(peer))
             .map(|(placement, _)| placement);
         let child = viewer.awaiting_children.remove(&peer);
         if let Some(parent) = parent {
-            self.viewer_parent(sharer, parent);
+            self.viewer_parent(sharer, track, parent);
         }
         if let Some((generation, _)) = child {
             let add = StreamChild {
@@ -892,7 +1012,7 @@ impl ShareHub {
                 child: peer,
                 action: ChildAction::ADD,
             };
-            self.viewer_child(sharer, add);
+            self.viewer_child(sharer, track, add);
         }
     }
 
@@ -1000,13 +1120,16 @@ impl ShareHub {
         }
         let report = StreamReport {
             generation,
+            encoding: 0,
             interval_ms: 1_000,
             received_frames: viewer.received_frames,
             skipped_frames: viewer.skipped_frames,
             late_frames: viewer.late_frames.min(viewer.received_frames),
             decoder_queue: viewer.decoder_queue,
+            decoded_frames: 0,
             received_bytes: viewer.received_bytes,
         };
+        let track = viewer.track;
         viewer.received_frames = 0;
         viewer.skipped_frames = 0;
         viewer.late_frames = 0;
@@ -1050,20 +1173,23 @@ impl ShareHub {
         };
 
         let report_parent = viewer.parent.flatten().filter(|parent| *parent != sharer);
-        self.send_to(sharer, StreamControl::Report(report));
+        self.send_to(sharer, StreamControl::Report { track, report });
         if let Some(parent) = report_parent {
             // Same existing shape, current assigned parent only; old parents
             // ignore it and are never credited as clean without feedback.
-            self.send_to(parent, StreamControl::Report(report));
+            self.send_to(parent, StreamControl::Report { track, report });
         }
         if capacity_changed {
             self.send_to(
                 sharer,
-                StreamControl::Capacity(StreamCapacity {
-                    generation,
-                    children: capacity.children,
-                    relayed_children: capacity.relayed,
-                }),
+                StreamControl::Capacity {
+                    track,
+                    capacity: StreamCapacity {
+                        generation,
+                        children: capacity.children,
+                        relayed_children: capacity.relayed,
+                    },
+                },
             );
         }
         if let Some(parent) = stalled

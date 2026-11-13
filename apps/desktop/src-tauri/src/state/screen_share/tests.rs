@@ -715,12 +715,9 @@ async fn camera_slots_isolate_stale_completion_and_lock_cancellation() {
     }
 }
 
-fn accepted_watch(id: u64, camera: bool) -> (WatchSession, mpsc::Sender<ViewerEvent>) {
+fn accepted_watch(id: u64, _camera: bool) -> (WatchSession, mpsc::Sender<ViewerEvent>) {
     let (events, receiver) = mpsc::channel(64);
-    let mut info = forward::tests::info(7);
-    if camera {
-        info.set_source(hub_app::StreamSource::CAMERA);
-    }
+    let info = forward::tests::info(7);
     events.try_send(ViewerEvent::Info(info)).unwrap();
     let sharer = hub_app::StreamPeer {
         account_id: hub_core::ids::AccountId::from_bytes([id as u8; 32]),
@@ -766,17 +763,21 @@ async fn stale_completions_and_retired_cancellation_preserve_newer_frames_and_ac
         let (sink, seen) = forward::tests::recording_sink(100);
         let old_cancel;
         if retired {
-            state.attach_watch(old, 11, Arc::new(|_| true)).unwrap();
+            state
+                .attach_watch(old, 11, Arc::new(|_| true), false)
+                .unwrap();
             old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
             state.screen_share.finish_watch(11, 1);
-            state.attach_watch(new, 22, sink).unwrap();
+            state.attach_watch(new, 22, sink, false).unwrap();
             old_cancel.notify_one();
         } else {
             old_events
                 .try_send(ViewerEvent::Ended(WatchEnd::Stopped))
                 .unwrap();
-            state.attach_watch(new, 22, sink).unwrap();
-            state.attach_watch(old, 11, Arc::new(|_| true)).unwrap();
+            state.attach_watch(new, 22, sink, false).unwrap();
+            state
+                .attach_watch(old, 11, Arc::new(|_| true), false)
+                .unwrap();
             old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
         }
         timeout(Duration::from_secs(1), old_events.closed())
