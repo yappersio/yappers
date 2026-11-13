@@ -1181,6 +1181,13 @@ impl HubApp {
             .publish_state_invalidation(account_id, [StateInvalidationScope::AccountProjection]);
     }
 
+    /// A contact's profile card changed; desktop sees it as an account change, siblings do not
+    /// wake for it (ACC-3).
+    pub(crate) fn notify_contact_profiles_changed(&self, account_id: hub_core::ids::AccountId) {
+        let _ =
+            self.publish_state_invalidation(account_id, [StateInvalidationScope::ContactProfiles]);
+    }
+
     pub(crate) fn notify_profile_photo_ready(&self, owner: hub_core::ids::AccountId) {
         if let Ok(Some(identity)) = self.store.local_identity() {
             let _ = self.publish_state_invalidation(

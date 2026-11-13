@@ -1095,7 +1095,7 @@ impl AccountSyncUseCases {
             observed_now_ms()?,
         ) > 0
         {
-            self.app.notify_account_projection_changed(local_account);
+            self.app.notify_contact_profiles_changed(local_account);
         }
         Ok(())
     }
