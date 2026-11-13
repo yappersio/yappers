@@ -126,6 +126,7 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, RoomScopedControlAction,
+        RoomScopedDenialKind, RoomScopedJoinPolicy,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::{WireVersion, derive_encryption_key_id},
@@ -185,9 +186,11 @@ pub(super) fn epoch_refresh(
         return Ok(EpochRefresh::Rotate);
     }
     let holders = epoch_holders(store, state, current.epoch_id)?;
-    let exposed = holders
-        .iter()
-        .any(|account_id| state.channel_lane_basis(channel_id, *account_id).is_none());
+    let bound = current.audience.is_some();
+    let exposed = holders.iter().any(|account_id| {
+        state.channel_lane_basis(channel_id, *account_id).is_none()
+            && !(bound && left_open_space_by_choice(state, *account_id))
+    });
     if exposed {
         return Ok(EpochRefresh::Rotate);
     }
@@ -197,6 +200,18 @@ pub(super) fn epoch_refresh(
     } else {
         EpochRefresh::Reseal(unsealed)
     })
+}
+
+/// P-KEY-BUNDLE D2: whether `account` is out of an OPEN Space only by its own
+/// leaves: it is no member, at least one denial names it, and every denial
+/// naming it is a voluntary leave. Such an account does not expose the Space root.
+pub(super) fn left_open_space_by_choice(state: &GovernanceState, account: AccountId) -> bool {
+    if state.join_policy() != RoomScopedJoinPolicy::OPEN || state.membership(account).is_some() {
+        return false;
+    }
+    let mut denials = state.denials_of(account).peekable();
+    denials.peek().is_some()
+        && denials.all(|(_, denial)| denial.kind == RoomScopedDenialKind::MEMBER_LEFT)
 }
 
 /// Every current member with effective access to `channel_id` in `state`

@@ -25,7 +25,7 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, decode_room_scoped_control_action,
+        RoomChannelAccessMode, RoomScopedJoinPolicy, decode_room_scoped_control_action,
     },
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, VaultPassword};
@@ -883,6 +883,126 @@ fn leave_is_rotated_by_the_owners_next_send() {
     let expected = ["carol first", "owner first", "owner second"];
     assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+}
+
+/// P-KEY-BUNDLE D2: a voluntary leave from an OPEN Space buys nothing -- the
+/// leaver can rejoin through the open link -- so the next send exposes no
+/// root: neither the channel's epoch nor the Space line's root rotates.
+#[test]
+fn a_leave_from_an_open_space_does_not_rotate_the_space_root() {
+    let owner = TestAccount::create("s7-open-leave-owner");
+    let bob = TestAccount::create("s7-open-leave-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 1_100)
+        .expect("open the Space");
+    import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 2_000)
+        .expect("bob leaves");
+    import_scope(&bob, &owner, room_id, authoring::space_scope(room_id));
+    send(&owner, room_id, channel_id, "after the leave", 2_100);
+
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        channel_before,
+        "an OPEN Space's voluntary leave rotates no channel"
+    );
+    assert_eq!(
+        current_epoch(&owner, room_id, line),
+        root_before,
+        "nor the Space root"
+    );
+}
+
+/// The same leave in an invite-only Space still rotates the channel and the
+/// Space root on the next send.
+#[test]
+fn a_leave_from_an_invite_only_space_still_rotates() {
+    let owner = TestAccount::create("s7-invite-leave-owner");
+    let bob = TestAccount::create("s7-invite-leave-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 2_000)
+        .expect("bob leaves");
+    import_scope(&bob, &owner, room_id, authoring::space_scope(room_id));
+    send(&owner, room_id, channel_id, "after the leave", 2_100);
+
+    assert_ne!(current_epoch(&owner, room_id, channel_id), channel_before);
+    assert_ne!(current_epoch(&owner, room_id, line), root_before);
+}
+
+/// A kick is never a voluntary leave, so an OPEN Space's next send rotates
+/// the channel and the Space root away from the kicked member.
+#[test]
+fn a_kick_from_an_open_space_still_rotates() {
+    let owner = TestAccount::create("s7-open-kick-owner");
+    let bob = TestAccount::create("s7-open-kick-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 1_100)
+        .expect("open the Space");
+    import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    send(&owner, room_id, channel_id, "after the kick", 2_100);
+
+    assert_ne!(current_epoch(&owner, room_id, channel_id), channel_before);
+    assert_ne!(current_epoch(&owner, room_id, line), root_before);
+}
+
+/// A member kicked once and later readmitted still exposes the root when it
+/// leaves: not every denial naming it is a voluntary leave.
+#[test]
+fn a_member_once_kicked_who_later_leaves_an_open_space_still_rotates() {
+    let owner = TestAccount::create("s7-kick-leave-owner");
+    let bob = TestAccount::create("s7-kick-leave-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 1_100)
+        .expect("open the Space");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 1_200)
+        .expect("owner kicks bob");
+    join_new_member(&owner, &bob, &[], room_id, channel_id, 1_300);
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 1_500)
+        .expect("bob leaves after rejoining");
+    import_scope(&bob, &owner, room_id, authoring::space_scope(room_id));
+    send(&owner, room_id, channel_id, "after the leave", 1_600);
+
+    assert_ne!(current_epoch(&owner, room_id, channel_id), channel_before);
+    assert_ne!(current_epoch(&owner, room_id, line), root_before);
 }
 
 /// A message a member writes under the old epoch before it hears of a

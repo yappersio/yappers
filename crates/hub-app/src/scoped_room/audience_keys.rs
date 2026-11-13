@@ -311,6 +311,9 @@ impl ScopedRoomUseCases {
             index::counted_key_holders(self.app.store(), state, epoch.epoch_id)?
         {
             if state.membership(account).is_none() {
+                if epoch_rotation::left_open_space_by_choice(state, account) {
+                    continue;
+                }
                 return Ok(false);
             }
             if let std::collections::btree_map::Entry::Vacant(e) = authorities.entry(account) {
