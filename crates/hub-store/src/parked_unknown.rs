@@ -163,6 +163,15 @@ pub(crate) fn park_in_write(
         held.push(key.value().to_vec());
     }
     let over = held.len().saturating_sub(MAX_PARKED_UNKNOWN_PER_PEER);
+    if over > 0 {
+        // DH-1: never silent: an entry this build cannot read yet is lost here.
+        tracing::warn!(
+            category = ?row.key.category,
+            dropped = over,
+            limit = MAX_PARKED_UNKNOWN_PER_PEER,
+            "parked entries over the per-peer limit were dropped, oldest first"
+        );
+    }
     for key in held.into_iter().take(over) {
         table.remove(key.as_slice())?;
     }

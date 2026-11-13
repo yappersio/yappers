@@ -160,6 +160,8 @@ pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
             } else {
                 None
             };
+        // RS-7: the search file is written before Ready commits.
+        app.open_restore_backup_search(unix_now_ms_saturating());
         *status = with_owned(app, owner, cancel, || {
             if let Some(unlocked) = unlocked {
                 app.replace_app_password_open(Some(unlocked));
@@ -167,7 +169,6 @@ pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
             app.store()
                 .complete_account_restore(status.attempt_generation)
         })?;
-        app.open_restore_backup_search(unix_now_ms_saturating());
         Ok(())
     }
     .await;
