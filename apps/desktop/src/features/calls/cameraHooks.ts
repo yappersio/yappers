@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { isCameraShare } from "../screenShare/cameraActions";
-import { useScreenShareCapabilities, useShareState } from "../screenShare/useScreenShare";
+import { shareController } from "../screenShare/shareController";
+import { screenShareCapabilitiesNow, useScreenShareCapabilities, useShareState } from "../screenShare/useScreenShare";
 
 // Device kinds are listed without asking for permission. A phone always has a camera, and its
 // webview may list none until the camera is allowed.
@@ -36,10 +37,11 @@ export function useCameraDevice(): boolean | null {
   return useSyncExternalStore(subscribeCameraDevice, cameraDeviceSnapshot, cameraDeviceSnapshot);
 }
 
-/** Whether this device sends its camera now, and whether it may: the Camera button's facts. */
-export function useCamera(): { available: boolean; on: boolean; busy: boolean } {
-  const capabilities = useScreenShareCapabilities(), device = useCameraDevice();
-  const share = useShareState();
+function cameraFacts(
+  capabilities: ReturnType<typeof useScreenShareCapabilities>,
+  device: boolean | null,
+  share: ReturnType<typeof shareController.getState>,
+): { available: boolean; on: boolean; busy: boolean } {
   const on = isCameraShare(share);
   return {
     available: (capabilities?.cameraPreset != null && device === true) || on,
@@ -48,6 +50,20 @@ export function useCamera(): { available: boolean; on: boolean; busy: boolean } 
       ? share.phase !== "live" || share.changing
       : share.phase !== "idle" && share.phase !== "live",
   };
+}
+
+/** Whether this device sends its camera now, and whether it may: the Camera button's facts. */
+export function useCamera(): { available: boolean; on: boolean; busy: boolean } {
+  return cameraFacts(useScreenShareCapabilities(), useCameraDevice(), useShareState());
+}
+
+/**
+ * The same facts without subscribing, for an action that runs after the fact (a missed call's
+ * callback): mounting a screen must not start the WebCodecs capability probe at startup.
+ */
+export function cameraAvailableNow(): boolean {
+  return cameraFacts(screenShareCapabilitiesNow(), cameraDevice,
+    shareController.getState()).available;
 }
 
 /** Whether a call offers Join with camera: this device sends a camera and may stream there. */

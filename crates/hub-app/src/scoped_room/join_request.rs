@@ -778,6 +778,7 @@ pub(super) fn test_request(
             requested_at_ms,
             display_name,
             note,
+            ext: Default::default(),
         },
         device_signature: Ed25519Signature::from_bytes([0x76; 64]),
         device_authorization: GovernanceEnvelope {
@@ -798,7 +799,7 @@ pub(super) fn test_request(
             },
             signature: Ed25519Signature::from_bytes([0x78; 64]),
         },
-        ext: hub_core::room_join_link::SignedRoomJoinLinkRequestExt::default(),
+        device_activation: None,
     }
 }
 

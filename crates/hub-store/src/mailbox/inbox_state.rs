@@ -16,14 +16,16 @@ mod maintenance;
 mod placeholders;
 mod planning;
 mod rejection;
+pub(crate) mod skips;
 pub use placeholders::MailboxPlaceholder;
 pub(crate) use rejection::reject_copy_in_write;
+pub use skips::DeferredScope;
 mod prepare;
 pub(crate) mod storage;
 mod types;
 
 pub(crate) use acknowledgements::persist_ack;
-pub(crate) use commit::persist_held;
+pub(crate) use commit::{persist_held, persist_received_held};
 pub use maintenance::{ReceiveCleanupCursor, ReceiveCleanupPage};
 pub use planning::ReceivePlan;
 pub use types::{CopyIdentityKey, PreparedReceive, ReceiveCommit, ReceiveContent, ReceiveInput};

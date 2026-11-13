@@ -241,16 +241,28 @@ impl AccountMailboxFetch {
                         continue;
                     }
                 }
-                if roster.ext.closed != Some(true)
-                    || !self.app.store().mailbox().closed_mailbox_read(
-                        self.account,
-                        self.device.device_id(),
-                        *service,
-                        roster.revision,
-                    )?
-                {
+                if roster.ext.closed != Some(true) {
                     sources.push(*service);
+                    continue;
                 }
+                let mailbox = self.app.store().mailbox();
+                let (device, revision) = (self.device.device_id(), roster.revision);
+                if mailbox.closed_mailbox_read(self.account, device, *service, revision)? {
+                    continue;
+                }
+                // MC-7: a closed store that never answered is dialed no more once every copy
+                // it held has expired.
+                if mailbox.closed_mailbox_read_expired(
+                    self.account,
+                    device,
+                    *service,
+                    revision,
+                    now,
+                )? {
+                    mailbox.finish_closed_mailbox_read(self.account, device, *service, revision)?;
+                    continue;
+                }
+                sources.push(*service);
             }
             resources.fetch_stores(&sources)?
         } else {

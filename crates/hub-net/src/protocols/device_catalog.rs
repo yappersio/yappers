@@ -24,11 +24,13 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AuthenticatedTransportPeer, AuthorityExchangeDeadline,
     AuthorityExchangeFrameBudget, AuthorityExchangePolicy, AuthorityTransferPermit,
-    DEVICE_CATALOG_EXCHANGE_HARD_MAX, FrameIoError, HubConnectError, HubConnection, HubDialer,
-    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    DEVICE_CATALOG_EXCHANGE_HARD_MAX, FrameIoError, HubBiStream, HubConnectError, HubConnection,
+    HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
     ProtocolResourceError, read_frame_with_authority_exchange_admission,
     read_frame_with_authority_exchange_budget, write_frame_until,
 };
+
+use super::connection_pool::CONNECTION_IDLE_TIMEOUT;
 
 use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 #[cfg(test)]
@@ -50,10 +52,10 @@ const MAX_CATALOG_SUMMARY_PAYLOAD_BYTES: usize = 1024 * MAX_CATALOG_SUMMARY_FIXE
         * hub_core::ids::GovernanceOpId::BYTE_LEN;
 // CatalogIdBody bounds all entries, refs and summaries together at64MiB.
 // The referenced manifest/card bodies add at most12MiB. Every legal page
-// consumes one unique element; its fixed signed framing/cursors fit1024B.
+// consumes one unique element; its fixed signed framing/cursors fit768B.
 // Add the supported profile population, at most one frame per card and a terminal empty page.
 // The response cap and finite exchange deadline cover these same bounds together.
-const MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES: usize = 1024;
+const MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES: usize = 768;
 const _: () = assert!(
     hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES
         + MAX_CATALOG_MANIFEST_BYTES
@@ -143,7 +145,7 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
             .cumulative_deadline(0, MAX_DEVICE_CATALOG_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = timeout_at(first_request_deadline, connection.accept_bi())
+        let stream = timeout_at(first_request_deadline, connection.accept_bi())
             .await
             .map_err(|_| {
                 AcceptError::from_err(std::io::Error::new(
@@ -152,6 +154,42 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
                 ))
             })?
             .map_err(AcceptError::from_err)?;
+        self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+            .await?;
+        loop {
+            match timeout(CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
+                Ok(Ok(stream)) => {
+                    let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
+                        .map_err(AcceptError::from_err)?;
+                    let first_request_deadline = deadline
+                        .cumulative_deadline(0, MAX_DEVICE_CATALOG_EXCHANGE_BYTES)
+                        .map_err(AcceptError::from_err)?;
+                    self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+                        .await?;
+                }
+                // A stream past the limit was refused; the connection stays.
+                Ok(Err(HubStreamError::Resource(_))) => continue,
+                // The client closed the connection: the normal end.
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => {
+                    connection.close(0u8.into(), b"device catalog idle");
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+impl<S: DeviceCatalogService> DeviceCatalogHandler<S> {
+    /// Serves one catalog exchange: the request frames, the authority pages, and the response.
+    async fn serve_stream(
+        &self,
+        connection: &HubConnection,
+        peer: AuthenticatedTransportPeer,
+        mut stream: HubBiStream,
+        deadline: AuthorityExchangeDeadline,
+        first_request_deadline: Instant,
+    ) -> Result<(), AcceptError> {
         let request_body_deadline = deadline
             .cumulative_deadline(
                 FRAME_HEADER_LEN as u64 + MAX_DEVICE_CATALOG_WIRE_BODY_BYTES as u64,
@@ -988,12 +1026,17 @@ pub enum DeviceCatalogClientError {
 mod tests {
     use hub_core::{
         bounded::BoundedVec,
-        device_catalog::{CatalogEntry, CatalogPageUnsigned, CatalogRequestUnsigned},
+        device_catalog::{
+            CatalogEntry, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_page_id,
+        },
         device_sync::SyncHeads,
         document::SyncDocumentDescriptor,
         governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
+        hub_card::{HubCard, HubCardUnsigned},
         ids::{AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, ManifestId},
-        wire::{CatalogRequestNonce, DocumentKind, Ed25519Signature, WireVersion},
+        wire::{
+            CatalogRequestNonce, DocumentKind, Ed25519PublicKey, Ed25519Signature, WireVersion,
+        },
     };
 
     use super::*;
@@ -1197,7 +1240,9 @@ mod tests {
         let old_response = 1536 * MAX_CATALOG_ENTRY_BYTES
             + MAX_CATALOG_MANIFEST_BYTES
             + MAX_CATALOG_HUB_CARD_BYTES
-            + (1 + 1536 + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS)
+            + (1 + 1536
+                + MAX_CATALOG_MANIFESTS
+                + hub_core::device_catalog::CATALOG_HUB_CARDS_PER_EXCHANGE)
                 * (FRAME_HEADER_LEN + MAX_CATALOG_PAGE_OVERHEAD_BYTES);
         assert!(
             MAX_DEVICE_CATALOG_RESPONSE_BYTES >= old_response,
@@ -1209,7 +1254,8 @@ mod tests {
                 + MAX_CATALOG_MANIFEST_BYTES
                 + MAX_CATALOG_HUB_CARD_BYTES
                 + MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES
-                + (MAX_CATALOG_PAGES + MAX_CATALOG_PROFILE_PAGES) * 1024
+                + (MAX_CATALOG_PAGES + MAX_CATALOG_PROFILE_PAGES)
+                    * MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES
         );
     }
 
@@ -1230,7 +1276,7 @@ mod tests {
                 initiator_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
                 responder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
                 request_nonce: CatalogRequestNonce::from_bytes([7; 32]),
-                peer_governance_summaries: BoundedVec::new(vec![]).unwrap(),
+                known_catalog_id: None,
                 limit: 256,
             },
             device_signature: Ed25519Signature::from_bytes([8; 64]),
@@ -1438,7 +1484,7 @@ mod tests {
                 initiator_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
                 responder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
                 request_nonce: CatalogRequestNonce::from_bytes([7; 32]),
-                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                known_catalog_id: None,
                 limit: 256,
             },
             device_signature: Ed25519Signature::from_bytes([8; 64]),
@@ -1479,5 +1525,101 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(validate_page_sequence(&request, &pages), Err(()));
+    }
+
+    fn hub_card_fixture(index: u32) -> HubCard {
+        let mut account = [0_u8; 32];
+        account[..4].copy_from_slice(&index.to_be_bytes());
+        let mut device = [0_u8; 32];
+        device[..4].copy_from_slice(&index.to_be_bytes());
+        HubCard {
+            version: WireVersion::new(),
+            unsigned: HubCardUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id: AccountId::from_bytes(account),
+                rotation_epoch: 1,
+                signer_device_id: DeviceId::from_bytes(device),
+                signer_device_generation: 1,
+                signer_public_key: Ed25519PublicKey::from_bytes([7; 32]),
+                iroh_endpoint_id: IrohEndpointId::from_bytes(device),
+                route: None,
+                manifest_id: ManifestId::from_bytes([9; 32]),
+                manifest_generation: 1,
+                inline_manifest_proof: None,
+            },
+            device_signature: Ed25519Signature::from_bytes([11; 64]),
+        }
+    }
+
+    fn hub_card_pages(request: &CatalogRequest, total: u32) -> Vec<CatalogPage> {
+        let cards: Vec<_> = (1..=total).map(hub_card_fixture).collect();
+        let catalog_id = CatalogId::from_bytes([0x55; 32]);
+        cards
+            .chunks(256)
+            .enumerate()
+            .map(|(index, chunk)| {
+                let complete = (index + 1) * 256 >= cards.len();
+                let unsigned = CatalogPageUnsigned {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    request_id: request.request_id,
+                    request_nonce: request.unsigned.request_nonce,
+                    account_id: request.unsigned.account_id,
+                    responder_device_id: DeviceId::from_bytes([0x21; 32]),
+                    responder_device_generation: 1,
+                    responder_manifest_id: ManifestId::from_bytes([0x22; 32]),
+                    initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+                    responder_endpoint_id: request.unsigned.responder_endpoint_id,
+                    catalog_id,
+                    page_index: index as u32,
+                    entries: BoundedVec::new(Vec::new()).unwrap(),
+                    manifests: BoundedVec::new(Vec::new()).unwrap(),
+                    hub_cards: BoundedVec::new(chunk.to_vec()).unwrap(),
+                    peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                    next_cursor: None,
+                    next_manifest_cursor: None,
+                    next_hub_card_cursor: (!complete)
+                        .then(|| derive_catalog_hub_card_ref(chunk.last().unwrap()).unwrap()),
+                    complete,
+                };
+                CatalogPage {
+                    version: WireVersion::new(),
+                    page_id: derive_catalog_page_id(&unsigned).unwrap(),
+                    unsigned,
+                    responder_signature: Ed25519Signature::from_bytes([0x23; 64]),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hub_card_pages_accept_513_cards_and_refuse_4097() {
+        let request = CatalogRequest {
+            version: WireVersion::new(),
+            request_id: CatalogRequestId::from_bytes([0x31; 32]),
+            unsigned: CatalogRequestUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id: AccountId::from_bytes([0xEE; 32]),
+                requester_device_id: DeviceId::from_bytes([0x32; 32]),
+                requester_device_generation: 1,
+                requester_manifest_id: ManifestId::from_bytes([0x33; 32]),
+                initiator_endpoint_id: IrohEndpointId::from_bytes([0x34; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([0x35; 32]),
+                request_nonce: CatalogRequestNonce::from_bytes([0x36; 32]),
+                known_catalog_id: None,
+                limit: 256,
+            },
+            device_signature: Ed25519Signature::from_bytes([0x37; 64]),
+        };
+        assert_eq!(
+            validate_page_sequence(&request, &hub_card_pages(&request, 513)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_page_sequence(&request, &hub_card_pages(&request, 4_097)),
+            Err(())
+        );
     }
 }

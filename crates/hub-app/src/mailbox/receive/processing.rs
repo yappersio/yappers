@@ -114,8 +114,11 @@ pub(super) fn receive(
             receipt_delay_ms: jitter,
             content,
         };
+        let mut held_need = None;
+        let mut held_peer = None;
         let result = match opened.kind() {
             InnerKind::PACKET if !key.own_history() => {
+                held_peer = Some(key.peer());
                 let packet = match decode_canonical_body::<PacketEnvelope>(opened.artifact()) {
                     Ok(packet) => packet,
                     Err(error @ CanonicalWireError::Unknown(_)) => {
@@ -152,6 +155,7 @@ pub(super) fn receive(
                     result = repo
                         .prepare_receive_retry(input(content), device, &retained, &mut entropy, now)
                         .and_then(|prepared| {
+                            held_need = Some(prepared.held_charge_bytes()?);
                             let profile = prepared.profile_card().cloned();
                             let history = prepared.has_history_effect();
                             let known = prepared.has_known_effect();
@@ -199,6 +203,10 @@ pub(super) fn receive(
         };
         return match result {
             Ok(action) => Ok(action),
+            Err(MailboxError::Capacity(hub_store::mailbox::MailboxPool::PeerShare)) => {
+                let peer = held_peer.ok_or(MailboxError::Integrity("peer share sender missing"))?;
+                peer_share_full(store, account, source, &copy, peer, held_need)
+            }
             Err(error) => quarantine(store, account, source, &copy, now, error),
         };
     }
@@ -212,15 +220,76 @@ pub(super) fn receive(
     )
 }
 
+/// MB-2: a full peer share defers an accepted contact's copy until that share has room and never
+/// rejects it; only a non-contact is rejected at the store.
+pub(super) fn peer_share_full(
+    store: &hub_store::Store,
+    account: AccountId,
+    source: StoreId,
+    copy: &CanonicalBytes<Copy, 278762>,
+    peer: AccountId,
+    need: Option<(usize, usize)>,
+) -> MailboxResult<Action> {
+    let header = copy.decode()?.header.decode()?;
+    if accepted_contact(store, account, peer) {
+        let (key_bytes, value_bytes) = need.ok_or(MailboxError::Integrity("peer share charge"))?;
+        let bytes = key_bytes
+            .checked_add(value_bytes)
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(MailboxError::Integrity("peer share charge"))?;
+        store.mailbox().defer_received_copy(
+            account,
+            source,
+            header.copy_id,
+            hub_store::mailbox::inbox_state::DeferredScope::ReceivePeer(peer),
+            1,
+            bytes,
+        )?;
+        return Ok(Action::Done);
+    }
+    store
+        .mailbox()
+        .reject_received_copy(account, source, copy)?;
+    Ok(Action::Done)
+}
+
+/// Whether the account's current view (or its last published one while unchanged) accepts `peer`.
+fn accepted_contact(store: &hub_store::Store, account: AccountId, peer: AccountId) -> bool {
+    let views = store.account_views();
+    match views.accepted_contact_status(account, peer) {
+        Ok(Some(value)) => value,
+        Ok(None) => views
+            .load_current_checkpoint(account)
+            .ok()
+            .flatten()
+            .is_some_and(|checkpoint| {
+                let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+                contacts
+                    .binary_search_by_key(&peer, |contact| contact.peer_account)
+                    .is_ok_and(|index| {
+                        contacts.get(index).is_some_and(|contact| {
+                            contact.state == hub_core::wire::ContactState::ACCEPTED
+                        })
+                    })
+            }),
+        Err(_) => false,
+    }
+}
+
 fn retryable(result: &MailboxResult<Action>) -> bool {
+    result.as_ref().err().is_some_and(lost_race)
+}
+
+/// A compare-and-swap the receive lost to a concurrent write: the copy itself is sound.
+fn lost_race(error: &MailboxError) -> bool {
     matches!(
-        result,
-        Err(MailboxError::StateChanged
+        error,
+        MailboxError::StateChanged
             | MailboxError::Inbox(hub_store::InboxStoreError::PreparedReceiptStateChanged)
             | MailboxError::Inbox(hub_store::InboxStoreError::MessageArchive(
                 hub_store::MessageArchiveStoreError::PreparedStateChanged
             ))
-            | MailboxError::Archive(hub_store::MessageArchiveStoreError::PreparedStateChanged))
+            | MailboxError::Archive(hub_store::MessageArchiveStoreError::PreparedStateChanged)
     )
 }
 
@@ -280,6 +349,15 @@ pub(super) fn quarantine(
             }
             return Ok(Action::Done);
         }
+        // B1: the peer filled its own share of the receive metadata, so its copy is refused
+        // with a REJECTED ACK (as a peer filling its quarantine share is) and never fetched
+        // again.
+        MailboxError::Capacity(hub_store::mailbox::MailboxPool::PeerShare) => {
+            store
+                .mailbox()
+                .reject_received_copy(account, source, copy)?;
+            return Ok(Action::Done);
+        }
         MailboxError::Inbox(
             hub_store::InboxStoreError::CountQuotaExceeded
             | hub_store::InboxStoreError::ByteQuotaExceeded,
@@ -294,6 +372,11 @@ pub(super) fn quarantine(
                 .mailbox()
                 .hold_copy_until_due(account, source, copy, *due_at_ms, now)?;
             return Ok(Action::Done);
+        }
+        // L7: a lost compare-and-swap race is no fault of the copy. It stays held and is tried
+        // again on the retry backoff, like a copy still waiting for its keys.
+        error if lost_race(error) || matches!(error, MailboxError::Conflict) => {
+            QuarantineState::PENDING_KEYS
         }
         MailboxError::PendingAuthority
         | MailboxError::Crypto(hub_crypto::CryptoError::RecipientSlotNotFound) => {
@@ -314,9 +397,7 @@ pub(super) fn quarantine(
         | MailboxError::Outbox(_)
         | MailboxError::Relationship(_)
         | MailboxError::Inbox(_)
-        | MailboxError::StateChanged
         | MailboxError::NotFound
-        | MailboxError::Conflict
         | MailboxError::Stale
         | MailboxError::Integrity(_)
         | MailboxError::InvalidInput(_) => QuarantineState::INTEGRITY_BLOCKED,

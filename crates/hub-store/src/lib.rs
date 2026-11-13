@@ -146,6 +146,7 @@ mod room_scoped_key_bundle;
 pub use room_scoped_key_bundle::{
     HELD_BUNDLES_PER_LINE, RoomScopedKeyBundleError, RoomScopedKeyPart,
 };
+mod room_scoped_deletion_rooms;
 mod room_scoped_last_seen;
 pub use room_scoped_last_seen::{
     MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, ROOM_SCOPED_LAST_SEEN_CACHE_ROWS, RoomScopedLastSeen,
@@ -153,6 +154,7 @@ pub use room_scoped_last_seen::{
 };
 mod room_scoped_member_profile;
 mod room_scoped_outgoing_join;
+mod room_scoped_owed_join_seals;
 pub use room_scoped_member_profile::{
     ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS, RoomScopedMemberName, RoomScopedMemberProfileError,
     RoomScopedMemberProfilePut, RoomScopedMemberProfilePuts,
@@ -161,6 +163,7 @@ pub use room_scoped_outgoing_join::{
     MAX_OUTGOING_JOINS, OUTGOING_JOIN_LIFETIME_MS, RoomScopedOutgoingJoin,
     RoomScopedOutgoingJoinError,
 };
+pub use room_scoped_owed_join_seals::MAX_OWED_JOIN_SEAL_FAILURES;
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedChannelRead, RoomScopedReadHintEvidence,

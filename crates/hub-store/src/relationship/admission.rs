@@ -4,7 +4,7 @@ use super::{RelationshipRepository, RelationshipStoreError};
 use crate::{UntrustedAccountViewEvidence, account_view::PreparedAccountEvidenceCas};
 use hub_core::{codec::encode_canonical_body, ids::AccountId, limits};
 use hub_viewbase::ValidatedAccountViewCheckpoint;
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 // One publication can revive every legal selector of one pair. Reserve the
 // full pair and contact rather than trusting a caller's claimed head delta.
@@ -57,6 +57,16 @@ fn catalog_documents(
     }
     Ok(documents)
 }
+
+/// How many of `documents` a catalog lists: all but the retired relationship documents.
+fn live_documents(
+    documents: impl Iterator<Item = hub_core::ids::DocumentId>,
+    retired: &std::collections::BTreeSet<hub_core::ids::DocumentId>,
+) -> usize {
+    documents
+        .filter(|document_id| !retired.contains(document_id))
+        .count()
+}
 impl PreparedRelationshipGrowthAdmission {
     pub fn snapshot_bytes(&self) -> usize {
         self.snapshot_bytes
@@ -99,9 +109,21 @@ impl RelationshipRepository<'_> {
         if live.saturating_add(new) > limits::MAX_RELATIONSHIP_PEERS {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
-        if existing.len().saturating_add(new) > hub_core::device_catalog::MAX_CATALOG_PEERS
-            || candidate.documents().len().saturating_add(new)
-                > hub_core::device_catalog::MAX_CATALOG_ENTRIES
+        let retired_documents = candidate
+            .reservations()
+            .iter()
+            .filter(|row| row.retired)
+            .map(|row| row.document_id)
+            .collect();
+        if live_documents(
+            candidate
+                .documents()
+                .iter()
+                .map(|document| document.document_id),
+            &retired_documents,
+        )
+        .saturating_add(new)
+            > hub_core::device_catalog::MAX_CATALOG_ENTRIES
             || encode_canonical_body(&checkpoint.snapshot)
                 .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
                 .len()
@@ -135,6 +157,19 @@ impl RelationshipRepository<'_> {
             .prepare_current_checkpoint_cas(receipt, validated)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let checkpoint = validated.checkpoint();
+        let read = self.store.database().begin_read()?;
+        let reservations =
+            super::reservation::account_snapshot_in_read(&read, checkpoint.account_id)?;
+        let retired_peers = reservations
+            .iter()
+            .filter(|row| row.retired)
+            .map(|row| row.descriptor.peer_account)
+            .collect::<std::collections::BTreeSet<_>>();
+        let retired_documents = reservations
+            .iter()
+            .filter(|row| row.retired)
+            .map(|row| row.document_id)
+            .collect::<std::collections::BTreeSet<_>>();
         let already_live = checkpoint
             .frontier
             .peer_governance
@@ -148,17 +183,31 @@ impl RelationshipRepository<'_> {
         {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
+        let live_peers = checkpoint
+            .frontier
+            .peer_governance
+            .as_slice()
+            .iter()
+            .filter(|item| !retired_peers.contains(&item.peer_account))
+            .count();
+        let peer_already_live = checkpoint
+            .frontier
+            .peer_governance
+            .as_slice()
+            .iter()
+            .any(|item| item.peer_account == peer && !retired_peers.contains(&peer));
         if peer == checkpoint.account_id
             || !hub_core::account_view::relationship_growth_fits_encoding(checkpoint)
-            || (checkpoint.frontier.peer_governance.len()
-                >= hub_core::device_catalog::MAX_CATALOG_PEERS
-                && !checkpoint
+            || (live_peers >= hub_core::device_catalog::MAX_CATALOG_PEERS && !peer_already_live)
+            || live_documents(
+                checkpoint
                     .frontier
-                    .peer_governance
+                    .documents
                     .as_slice()
                     .iter()
-                    .any(|item| item.peer_account == peer))
-            || checkpoint.frontier.documents.len() >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
+                    .map(|document| document.document_id),
+                &retired_documents,
+            ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
         {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
         }
@@ -213,13 +262,30 @@ impl RelationshipRepository<'_> {
         }
         // Counts are necessary as well as bytes: existing retained evidence
         // cannot be truncated to make a newly admitted pair encodable.
+        let live_reservations = candidate
+            .reservations()
+            .iter()
+            .filter(|row| !row.retired)
+            .count();
+        let retired_documents = candidate
+            .reservations()
+            .iter()
+            .filter(|row| row.retired)
+            .map(|row| row.document_id)
+            .collect();
         if !hub_core::account_view::relationship_growth_fits_encoding(checkpoint)
-            || (candidate.reservations().len() >= hub_core::device_catalog::MAX_CATALOG_PEERS
+            || (live_reservations >= hub_core::device_catalog::MAX_CATALOG_PEERS
                 && !candidate
                     .reservations()
                     .iter()
                     .any(|reservation| reservation.descriptor.peer_account == peer))
-            || candidate.documents().len() >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
+            || live_documents(
+                candidate
+                    .documents()
+                    .iter()
+                    .map(|document| document.document_id),
+                &retired_documents,
+            ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
         {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
         }
@@ -320,4 +386,45 @@ fn ended_pair(checkpoint: &hub_core::account_view::AccountViewCheckpoint, peer: 
             contact.state != hub_core::wire::ContactState::ACCEPTED
                 && contact.state != hub_core::wire::ContactState::PENDING
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use hub_core::ids::DocumentId;
+
+    use super::live_documents;
+
+    #[test]
+    fn live_documents_counts_only_unretired_documents() {
+        let live_a = DocumentId::from_bytes([1; 32]);
+        let live_b = DocumentId::from_bytes([2; 32]);
+        let retired = DocumentId::from_bytes([3; 32]);
+        let retired_set = BTreeSet::from([retired]);
+        assert_eq!(
+            live_documents([live_a, retired, live_b].into_iter(), &retired_set),
+            2
+        );
+        assert_eq!(live_documents(std::iter::empty(), &retired_set), 0);
+        assert_eq!(
+            live_documents([retired].into_iter(), &retired_set),
+            0,
+            "a retired document frees its catalog slot"
+        );
+    }
+
+    #[test]
+    fn a_retired_document_frees_one_catalog_slot() {
+        // The catalog refusal compares live_documents(...) with MAX_CATALOG_ENTRIES. Counted
+        // the old way (every document row) this candidate is at the bound; with its retired
+        // row excluded it has one free slot.
+        let max = 4;
+        let documents: Vec<_> = (1_u8..=max as u8)
+            .map(|marker| DocumentId::from_bytes([marker; 32]))
+            .collect();
+        let retired = BTreeSet::from([documents[3]]);
+        assert_eq!(documents.len(), max);
+        assert_eq!(live_documents(documents.iter().copied(), &retired), max - 1);
+    }
 }

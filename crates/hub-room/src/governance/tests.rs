@@ -27,8 +27,12 @@ use std::{
 };
 
 use hub_core::{
+    audience_key::{
+        AudienceChannelBinding, AudienceRootContext, AudienceRootEpochIdBody,
+        audience_policy_stamp, derive_audience_root_epoch_id, space_audience_id,
+    },
     bounded::BoundedVec,
-    channel_key_epoch::derive_channel_key_epoch_id,
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
@@ -39,19 +43,20 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction, RoomAdminRemovedAction,
-        RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
-        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId,
-        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipTransferredAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomSpaceArchivedAction,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
+        ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
+        RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
+        RoomNewMemberWaitSetAction, RoomOwnershipTransferredAction, RoomRevocationCutoffAction,
+        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomScopedGenesisIdBody, RoomSpaceArchivedAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
@@ -1688,6 +1693,13 @@ fn subject_model_matches_fold() {
         }
         assert!(compared > 0, "{family}: no record compared");
     }
+    // The random histories themselves must compare records without effect,
+    // not only the hand-built stories below (adversarial review 2026-11-12,
+    // G8).
+    assert!(
+        compared_ineffective > 0,
+        "no record without effect compared in the random histories"
+    );
     let cast_four = cast_with_fourth();
     let stories = [
         ("moderator and Admin", moderation_of_an_admin(&cast).0),
@@ -4405,17 +4417,27 @@ fn new_owner_cannot_be_denied() {
     assert!(!state.is_member(OWNER));
 }
 
-/// MEMBER (`member`) and THIRD have joined; the owner invites MEMBER again
-/// while `kicker` -- its author lagging, having seen THIRD's join only --
-/// kicks MEMBER's first incarnation. MEMBER's other device accepts the new
-/// invite, which the kick had not seen, and the owner hands the Space over
-/// under that acceptance. Returns the kick, the acceptance and the transfer.
+/// MEMBER (`member`) and THIRD have joined, and MEMBER has left; the owner
+/// invites MEMBER again, having seen the leave, while `kicker` -- its author
+/// lagging, having seen THIRD's join only -- kicks MEMBER's first
+/// incarnation. MEMBER's other device accepts the new invite, which the kick
+/// had not seen, and the owner hands the Space over under that acceptance.
+/// (MEMBER leaves first since a member's acceptance that had seen its own
+/// live incarnation has no effect, deep audit 2026-11-12, H1.) Returns the
+/// kick, the acceptance and the transfer.
 fn kick_racing_a_transfer_under_a_rejoin(
     story: &mut Story<'_>,
     kicker: usize,
 ) -> (RoomOperationId, RoomOperationId, RoomOperationId) {
     let (member, third) = join_both(story);
-    let invite = story.invite(0, MEMBER, vec![third]);
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let invite = story.invite(0, MEMBER, vec![left]);
     let kick = story.deny(
         kicker,
         RoomScopedDenialKind::GRANT_REVOKED,
@@ -4540,39 +4562,33 @@ fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
 /// Security hunt 2026-11-12, #2: FOURTH, holding `ban` through a role from
 /// before MEMBER joined, bans MEMBER from a chain that lags behind MEMBER's
 /// join. The ban removes MEMBER from then on, and MEMBER's join keeps its
-/// effect: no join is voided after the fact. What MEMBER did after the
-/// ban's frontier -- its invite of THIRD, so THIRD's join and the role THIRD
-/// got -- still loses effect, as ADR 0055 owner decisions 28 and 92 rule (a
-/// revocation beats a concurrent grant; a join through an invite issued
-/// after its issuer's cutoff has no effect): the accepted residual risk of
-/// a lagging frontier under decision 28's trust model (ADR 0062,
-/// "Consequences"). The fold agrees, in every order.
+/// effect: no join is voided after the fact. MEMBER's invite of THIRD, signed
+/// after the ban's frontier, loses its effect (a revocation beats a
+/// concurrent grant, ADR 0055 decision 28), but the cascade stops at that
+/// first hop (adversarial review G2, decision 92 as amended 2026-11-12):
+/// THIRD's join, which had not seen the ban, keeps its effect and so does
+/// the role THIRD got, since a loss counts at an acceptance only in the
+/// acceptance's causal past. This replaces ADR 0062's residual risk 13. The
+/// fold agrees, in every order.
 #[test]
 fn a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join() {
     let cast = cast_with_fourth();
     let (story, [moderator, member, invite_third, third, third_role, ban]) = lagging_ban(&cast);
     let evaluator = assert_order_independent(&story, 9201);
     let state = fold(&story);
-    for effective in [moderator, member, ban] {
+    for effective in [moderator, member, ban, third, third_role] {
         assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
     }
     assert_eq!(evaluator.membership(MEMBER), None);
     assert!(!state.is_member(MEMBER));
-    // The residual risk, as it behaves now.
-    assert_eq!(
-        verdict(&evaluator, invite_third),
-        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        invite_third,
+        no_effect(ScopedRejectReason::AfterDenialCutoff),
     );
-    for resting in [third, third_role] {
-        assert_eq!(
-            verdict(&evaluator, resting),
-            no_effect(ScopedRejectReason::IneffectiveReference)
-        );
-    }
-    for lost in [invite_third, third, third_role] {
-        assert!(!state.is_effective(lost));
-    }
-    assert_eq!(evaluator.membership(THIRD), None);
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+    assert_eq!(state.membership(THIRD), Some(third));
 }
 
 /// The story of [`a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join`]:
@@ -4643,9 +4659,18 @@ fn a_concurrent_denial_still_takes_a_join_going_forward() {
     assert!(!verdict(&evaluator, after_join).is_effective());
     assert!(!state.is_effective(after_join));
 
+    // MEMBER leaves before its rejoin, which has no effect while its first
+    // incarnation lives in its past (deep audit 2026-11-12, H1).
     let mut story = Story::new(&cast, 9402, member_bits());
     let (member, third) = join_both(&mut story);
-    let invite = story.invite(0, MEMBER, vec![third]);
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let invite = story.invite(0, MEMBER, vec![left]);
     let kick = story.deny(
         4,
         RoomScopedDenialKind::GRANT_REVOKED,
@@ -4896,8 +4921,10 @@ fn invite_used_after_its_issuers_kick_has_no_effect() {
 
 /// Plan slice S39: MEMBER invites through a role giving `invite`, which the
 /// default mask lacks, and the owner then drops `invite` from the role. An
-/// acceptance the update had seen keeps its effect; one after it, or
-/// concurrent with it, has none. The fold agrees.
+/// acceptance the update had seen keeps its effect, and so does one
+/// concurrent with it (ADR 0055 decision 92 as amended 2026-11-12: a loss
+/// counts at an acceptance only in its causal past); one after it has none.
+/// The fold agrees.
 #[test]
 fn role_update_dropping_invite_voids_later_uses_only() {
     let cast = cast();
@@ -4932,9 +4959,13 @@ fn role_update_dropping_invite_voids_later_uses_only() {
         assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
         assert_eq!(verdict(&evaluator, update), GovernanceVerdict::Effective);
         let state = fold(&story);
-        if order == 0 {
-            assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
-            assert!(state.is_effective(used));
+        if order != 1 {
+            assert_eq!(
+                verdict(&evaluator, used),
+                GovernanceVerdict::Effective,
+                "order {order}"
+            );
+            assert!(state.is_effective(used), "order {order}");
         } else {
             assert_eq!(
                 verdict(&evaluator, used),
@@ -5059,20 +5090,24 @@ fn refused_ownership_claim_suppresses_no_loss() {
     }
 }
 
-/// Plan slice S39 (wave-2 review M2): an issuer's loss counts against an
-/// acceptance of its invite only in the acceptance's causal past, or
-/// concurrent with it and signed no later. The owner's kick of MEMBER, and
-/// MEMBER's own leave from its other, stale device, each void an acceptance
-/// signed after them that never saw them, and keep one signed before them.
+/// Plan slice S39, as amended by ADR 0055 decision 92 (2026-11-12,
+/// adversarial review G2, deep audit M3): an issuer's loss counts against an
+/// acceptance of its invite only in the acceptance's causal past. The
+/// owner's kick of MEMBER, and MEMBER's own leave from its other, stale
+/// device, void an acceptance that had seen them, and keep one concurrent
+/// with them however the two are dated -- signed before or after the loss.
 /// The fold agrees.
 #[test]
-fn issuer_loss_voids_only_acceptances_signed_after_it() {
+fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
     let cast = cast();
-    for (seed, leave, loss_first) in [
-        (56, false, true),
-        (57, false, false),
-        (58, true, true),
-        (59, true, false),
+    // (seed, leave, loss signed first, acceptance had seen the loss)
+    for (seed, leave, loss_first, seen) in [
+        (56, false, true, false),
+        (57, false, false, false),
+        (58, true, true, false),
+        (59, true, false, false),
+        (61, false, true, true),
+        (62, true, true, true),
     ] {
         let mut story = Story::new(&cast, seed, member_bits());
         let (member, invite) = member_invites_third(&mut story);
@@ -5083,7 +5118,12 @@ fn issuer_loss_voids_only_acceptances_signed_after_it() {
         };
         let (loss, used) = if loss_first {
             let loss = story.deny(author, kind, MEMBER, Some(member), vec![invite]);
-            (loss, story.accept(4, invite, vec![invite]))
+            let parents = if seen {
+                vec![invite, loss]
+            } else {
+                vec![invite]
+            };
+            (loss, story.accept(4, invite, parents))
         } else {
             let used = story.accept(4, invite, vec![invite]);
             (
@@ -5100,7 +5140,7 @@ fn issuer_loss_voids_only_acceptances_signed_after_it() {
         );
         let state = fold(&story);
         assert!(state.is_effective(loss), "seed {seed}");
-        if loss_first {
+        if seen {
             assert_eq!(
                 verdict(&evaluator, used),
                 no_effect(ScopedRejectReason::InviteIssuerLostRight),
@@ -6290,6 +6330,126 @@ fn space_line_announcement_needs_manage_channels() {
             .channel_key_epoch(state.space_line())
             .map(|epoch| epoch.epoch_id),
         Some(owned_epoch)
+    );
+}
+
+/// P-KEY-BUNDLE: a root carrier that commits to its bundle still stands, and
+/// a channel announcement bound to it does too.
+#[test]
+fn a_root_carrier_committing_to_a_bundle_has_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 83, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let room = story.room();
+    let line = derive_space_key_line_id(room);
+    let audience = space_audience_id(room).unwrap();
+    let author = &cast[0];
+
+    story.tick();
+    let epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: line,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: story.builder.nonce(),
+    };
+    let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
+    let root_epoch = AudienceRootEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        audience_id: audience,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: carrier_id.into_bytes(),
+    };
+    let anchor = space_anchor(vec![story.genesis]);
+    let root = AudienceRootContext {
+        root_id: derive_audience_root_epoch_id(&root_epoch).unwrap(),
+        epoch: root_epoch,
+        key_commitment: [7; 32],
+        history_commitment: [8; 32],
+        anchor: anchor.clone(),
+        previous_root_id: None,
+        history_link: None,
+    };
+    let carrier = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [9; 32],
+        ext: ChannelKeyEpochExtensions {
+            key_bundle: Some(ChannelKeyBundleCommitment {
+                hash: [7; 32],
+                bytes: 1,
+                chunks: 1,
+            }),
+            audience: Some(AudienceChannelBinding {
+                root_id: root.root_id,
+                policy_stamp: [0; 32],
+                audience_id: audience,
+                channel: line,
+                epoch: carrier_id,
+                operation: None,
+            }),
+            audience_root: Some(root.clone()),
+            ..Default::default()
+        },
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&carrier)
+        .unwrap()
+        .anchored(anchor);
+    let carrier = story.space_record(0, &control, vec![story.genesis]);
+
+    story.tick();
+    let channel_epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: channel,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: story.builder.nonce(),
+    };
+    let announcement = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: channel_epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [10; 32],
+        ext: ChannelKeyEpochExtensions {
+            audience: Some(AudienceChannelBinding {
+                root_id: root.root_id,
+                policy_stamp: audience_policy_stamp(room, channel, [grant]),
+                audience_id: audience,
+                channel: line,
+                epoch: carrier_id,
+                operation: Some(carrier),
+            }),
+            ..Default::default()
+        },
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&announcement).unwrap();
+    let announcement = story.channel_record(0, channel, &control, vec![creation, grant]);
+
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, grant), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, carrier), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, announcement),
+        GovernanceVerdict::Effective
     );
 }
 
@@ -8079,6 +8239,9 @@ mod group_approval_tests;
 
 #[path = "infrastructure_tests.rs"]
 mod infrastructure_tests;
+
+#[path = "incarnation_tests.rs"]
+mod incarnation_tests;
 
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking

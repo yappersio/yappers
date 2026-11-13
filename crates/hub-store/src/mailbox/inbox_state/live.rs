@@ -1,6 +1,6 @@
 //! Live friend admission records computed mailbox identities in the same existing inbox writer.
 
-use super::{ack_key, acknowledgements, held_key, identity, persist_held, storage};
+use super::{ack_key, acknowledgements, held_key, identity, persist_received_held, storage};
 use crate::mailbox::{MailboxError, MailboxRepository, MailboxResult, schema};
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -193,8 +193,10 @@ pub(crate) fn note_live_held_in_write(
         held = old.clone();
     }
     let mut rows = u32::from(existing.is_none());
+    let mut charged = held.clone();
+    charged.ext.peer_share = Some(true);
     let mut bytes = if existing.is_none() {
-        key.len() + encode_canonical_body(&held)?.len()
+        key.len() + encode_canonical_body(&charged)?.len()
     } else {
         0
     };
@@ -227,15 +229,17 @@ pub(crate) fn note_live_held_in_write(
             .ok_or(MailboxError::Integrity("live identity bytes"))?;
         wanted.push(ack);
     }
+    let (share, share_key) = storage::peer_share(held.account, held.peer);
     if !storage::can_add(
         tx,
         storage::RECEIVE,
         rows,
         u64::try_from(bytes).map_err(|_| MailboxError::Integrity("live identity bytes"))?,
-    )? {
+    )? || existing.is_none() && !storage::can_add_at(tx, share, &share_key, 1, 0)?
+    {
         return Ok(false);
     }
-    persist_held(tx, &held)?;
+    persist_received_held(tx, &held)?;
     for ack in wanted {
         acknowledgements::persist_ack(tx, &ack)?;
     }

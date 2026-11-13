@@ -140,7 +140,7 @@ impl MailboxRepository<'_> {
         if outcome.retained_unknown {
             retain_evidence(&write, &prepared.evidence, prepared.held.logical_id)?;
         }
-        inbox_state::persist_held(&write, &prepared.held)?;
+        inbox_state::persist_received_held(&write, &prepared.held)?;
         for ack in &prepared.acks {
             inbox_state::persist_ack(&write, ack)?;
             super::super::quarantine::remove_in_write(&write, ack.account, ack.store, ack.copy_id)?;

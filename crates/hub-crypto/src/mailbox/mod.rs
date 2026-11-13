@@ -143,6 +143,9 @@ mod typed_record_tests;
 mod typed_vectors;
 
 #[cfg(test)]
+mod transcript_vectors;
+
+#[cfg(test)]
 mod opaque_tests;
 
 #[cfg(test)]

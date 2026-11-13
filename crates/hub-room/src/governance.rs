@@ -109,10 +109,10 @@
 //! An acceptance also rests on its invite's issuer's right to invite (plan
 //! slice S39): the invite's named sources are judged again at the
 //! acceptance, so a loss taking `invite` from the issuer in the
-//! acceptance's causal past, or concurrent with it and signed no later,
-//! leaves it without effect; one whose frontier holds the acceptance, or a
-//! concurrent one signed after it -- a lagging device's leave or kick --
-//! keeps it. The owner's invite loses effect only through a transfer of its
+//! acceptance's causal past leaves it without effect; one whose frontier
+//! holds the acceptance, or one concurrent with it however either is dated
+//! -- a lagging device's leave or kick -- keeps it (ADR 0055 decision 92 as
+//! amended 2026-11-12). The owner's invite loses effect only through a transfer of its
 //! ownership, when the old owner's member standing lacks `invite`.
 //!
 //! # Cuts and ranking
@@ -586,6 +586,33 @@ impl GovernanceEvaluator {
     pub fn ancestry_walk_visits(&self) -> u64 {
         self.graph
             .ancestry_walk_visits
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every judgment of a record since this evaluator was built.
+    pub fn judgments(&self) -> u64 {
+        self.graph
+            .judgments
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every pair of losses the cut graph checked for a cut since this
+    /// evaluator was built.
+    pub fn cut_checks(&self) -> u64 {
+        self.cuts.checks
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every causal test of one record against another since this evaluator
+    /// was built.
+    pub fn causal_tests(&self) -> u64 {
+        self.graph
+            .causal_tests
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -1068,6 +1095,10 @@ impl GovernanceEvaluator {
             }
             let (verdict, summary, reads) = {
                 let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
+                #[cfg(test)]
+                self.graph
+                    .judgments
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let verdict = ctx.judge(node);
                 let summary = if self.graph.nodes[node].is_present() {
                     ctx.member_summary(node, &verdict).ok()

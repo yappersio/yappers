@@ -41,11 +41,11 @@ import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { deviceDisplayName } from "../devices/deviceModel";
 import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments } from "../settings/accountStateExport";
@@ -55,6 +55,7 @@ import { BackupMergeFacts } from "./BackupMergeFacts";
 import {
   closeRestoreAsk, dismissRestoreAsk, openRestoreAsk, restoreAskDismissed, restoreAskStore,
 } from "./restoreAskStore";
+import { takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
   askOffersItself, coalescedReads, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
   type MergeSummary, type RestorePhase,
@@ -227,10 +228,32 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     }
   }, []);
 
+  // #179: the source chosen with the recovery words. A device or a file suppresses the automatic
+  // friend ask; a friend opens it as soon as the restored account may ask (the ask command needs a
+  // ready account), while no choice keeps the old automatic offer.
+  const chosenSource = useRef<RecoverySource | null | undefined>(undefined);
+  const sourceReadFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (sourceReadFor.current === accountId) return;
+    sourceReadFor.current = accountId;
+    chosenSource.current = takeRecoverySource(accountId);
+  }, [accountId]);
+
   // #59: the ask offers itself once a first read shows no copy found or on its way.
   const offered = useRef(false);
   useEffect(() => {
-    if (offered.current || !askOffersItself(available, restoreAskDismissed(accountId), status)) return;
+    if (offered.current || chosenSource.current === undefined) return;
+    if (chosenSource.current === "device" || chosenSource.current === "file") {
+      offered.current = true;
+      return;
+    }
+    if (chosenSource.current === "friend") {
+      if (!available) return;
+      offered.current = true;
+      openRestoreAsk();
+      return;
+    }
+    if (!askOffersItself(available, restoreAskDismissed(accountId), status)) return;
     offered.current = true;
     openRestoreAsk();
   }, [accountId, available, status]);
@@ -406,18 +429,19 @@ function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
       )}
     </>;
   return (
-    <HubDialog open onClose={installed !== null ? onContinue : onSkip} size="md" title={text.title} closeLabel={messages.common.close}
-      contentProps={{ "data-mobile-page": "", "data-restore-step": "backup" }} footer={footer}>
-      <div data-scope="restore-step" data-part="body" data-status={status.kind} className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-body">
-        {installed === null && status.kind !== "needs_unlock" && <HubSpinner size={24} />}
-        <h3 data-scope="restore-step" data-part="heading" className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-heading" role="status">
-          {installed !== null ? text.installed : status.kind === "found" ? text.found : status.kind === "needs_unlock" ? text.needsUnlock : text.searching}
-        </h3>
-        <p data-scope="restore-step" data-part="detail" className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-detail">
-          {installed !== null ? text.installedDetail(installed.contacts, installed.spaces, installed.contactsWaiting, installed.contactsFailed) : text.searchingDetail}
-        </p>
-      </div>
-    </HubDialog>
+    <HubStatusDialog
+      open
+      onClose={installed !== null ? onContinue : onSkip}
+      size="md"
+      title={text.title}
+      closeLabel={messages.common.close}
+      step={installed !== null ? text.installed : status.kind === "found" ? text.found
+        : status.kind === "needs_unlock" ? text.needsUnlock : text.searching}
+      result={installed === null ? null
+        : text.installedDetail(installed.contacts, installed.spaces, installed.contactsWaiting, installed.contactsFailed)}
+      tip={installed === null ? { label: messages.common.details, children: text.searchingDetail } : undefined}
+      footer={footer}
+    />
   );
 }
 
@@ -456,7 +480,7 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
 
   return (
     <HubDialog open onClose={onDone} size="md" title={text.reviewTitle} description={text.reviewLead} closeLabel={messages.common.close}
-      contentProps={{ "data-mobile-page": "", "data-restore-step": "devices" }}
+      contentProps={{ "data-mobile-page": "" }}
       footer={<>
         <HubButton variant="secondary" disabled={busy} onClick={onDone}>{text.keepAll}</HubButton>
         <HubButton variant="danger" busy={busy} disabled={busy || chosen.size === 0} onClick={() => void remove()}>

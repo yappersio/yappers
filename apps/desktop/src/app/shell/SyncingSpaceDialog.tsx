@@ -1,11 +1,11 @@
 // A Space this device is still fetching is never a dead tile (0.0.1 test #75). Its tile, row or
-// card opens this status dialog: the Space's name (its backup's), how it is getting on --
-// syncing, waiting for an online member, or could not sync -- with when it was last tried and
-// how many members can share it, and two actions: try again now, and leave it (confirmed). The
-// same actions are the tile's context menu (`syncingSpaceMenuEntries`). The dialog is mounted
-// once, by the switcher's host, and opened from anywhere through `openSyncingSpaceStatus`.
+// card opens the shared status dialog (0.0.1 test #184): the Space's name, the look's large
+// animation, one step line, and two actions -- try again now, and leave it (confirmed). When it
+// was last tried and how many members can share it sit behind the one (?) tip. The same actions
+// are the tile's context menu (`syncingSpaceMenuEntries`). The dialog is mounted once, by the
+// switcher's host, and opened from anywhere through `openSyncingSpaceStatus`.
 
-import { CloudOff, Hourglass, Info, LogOut, RotateCcw } from "lucide-react";
+import { Info, LogOut, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -23,12 +23,11 @@ import {
   useScopedSpaceQuery,
 } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { syncingSpaceDetails, syncingSpaceName } from "./syncingSpaceModel";
 
 /** How often an open status refreshes its "last tried" time. */
@@ -133,15 +132,27 @@ function SyncingSpaceStatus({ entry, origin, onClose }: {
   origin: HTMLElement | DOMRect | null;
   onClose(): void;
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
+  const text = messages.shell.syncingSpace;
   const name = syncingSpaceName(entry, messages.shell.switcher.syncingSpace);
+  const details = syncingSpaceDetails(entry, useClock(), localeTag, text);
   return (
-    <HubDialog open onClose={onClose} size="sm" mobilePresentation="compact" morphFrom={origin}
-      closeLabel={messages.common.close} title={<span data-user-text="">{name}</span>}
+    <HubStatusDialog
+      open
+      onClose={onClose}
+      size="sm"
+      mobilePresentation="compact"
+      morphFrom={origin}
+      closeLabel={messages.common.close}
+      title={<span data-user-text="">{name}</span>}
+      step={text.step[entry.state]}
+      state={entry.state}
+      tip={details.length === 0 ? undefined : {
+        label: text.status,
+        children: details.join(" \u00b7 "),
+      }}
       footer={<SyncingSpaceActions entry={entry} name={name} onLeft={onClose} />}
-    >
-      <SyncingSpaceSummary entry={entry} />
-    </HubDialog>
+    />
   );
 }
 
@@ -153,40 +164,6 @@ function useClock(): number {
     return () => window.clearInterval(timer);
   }, []);
   return now;
-}
-
-/** How a Space being fetched is getting on: its state, what that means, when it was last tried and who can share it. */
-export function SyncingSpaceSummary({ entry }: { entry: ScopedSyncingSpace }) {
-  const { messages, localeTag } = useI18n();
-  const text = messages.shell.syncingSpace;
-  const details = syncingSpaceDetails(entry, useClock(), localeTag, text);
-  const icon = entry.state === "connecting" ? <HubSpinner size={16} />
-    : entry.state === "noPeerReachable" ? <Hourglass size={16} aria-hidden="true" />
-      : <CloudOff size={16} aria-hidden="true" />;
-  return (
-    <div data-scope="syncing-space" data-part="root" data-state={entry.state}
-      className="hub-has-scope hub-scope-syncing-space hub-has-part hub-part-root"
-    >
-      <p data-scope="syncing-space" data-part="state" data-type="row-title"
-        className="hub-has-scope hub-scope-syncing-space hub-has-part hub-part-state"
-      >
-        {icon}
-        <span>{text.state[entry.state]}</span>
-      </p>
-      <p data-scope="syncing-space" data-part="explain" data-type="body"
-        className="hub-has-scope hub-scope-syncing-space hub-has-part hub-part-explain"
-      >
-        {text.explain[entry.state]}
-      </p>
-      {details.length > 0 && (
-        <ul data-scope="syncing-space" data-part="details"
-          className="hub-has-scope hub-scope-syncing-space hub-has-part hub-part-details"
-        >
-          {details.map((detail) => <li key={detail} data-type="caption">{detail}</li>)}
-        </ul>
-      )}
-    </div>
-  );
 }
 
 /** Leave (confirmed) and try again, for a Space being fetched; `onLeft` once it is left. */

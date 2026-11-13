@@ -48,6 +48,7 @@ pub(crate) mod tables;
 mod transaction;
 mod types;
 mod wake;
+mod work_floor;
 
 pub use clock::{ClockHealth, ClockSample};
 pub use config::StoreConfig;

@@ -102,7 +102,7 @@ macro_rules! frame_fields {
 const FRAME_KIND_EXPECTED: &str = "a tagged scoped room session frame kind";
 
 frame_kinds! {
-    1 => Heads { scope, generation, heads, page },
+    1 => Heads { scope, heads, page },
     2 => OpsPush { ops, objects, ext },
     3 => WantOps { operation_ids },
     4 => SupportFetchRequest (request),

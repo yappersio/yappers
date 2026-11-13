@@ -21,7 +21,16 @@ import {
 
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 
-export type ScopedMessageGroup = MessageGroup<ScopedMessage>;
+export type ScopedMessageGroup = MessageGroup<ScopedMessage> & {
+  /**
+   * The messages in this group that open a run of locked (`keyPending`) messages (#168). It is
+   * part of the group data so an unchanged group keeps one object, and a new message elsewhere
+   * does not re-render every group.
+   */
+  keyPendingStarts?: ReadonlySet<string>;
+};
+
+const NO_KEY_PENDING_STARTS: ReadonlySet<string> = new Set();
 
 /**
  * One item of the channel's timeline: an ordinary message group (`blocked`
@@ -103,13 +112,57 @@ export function groupScopedMessages(
     }
     start = end;
   }
+  const starts = scopedKeyPendingRunStarts(newestFirst);
+  const startsFor = (messages: readonly ScopedMessage[]): ReadonlySet<string> => {
+    const own = messages.filter((message) => starts.has(message.messageId));
+    return own.length === 0
+      ? NO_KEY_PENDING_STARTS
+      : new Set(own.map((message) => message.messageId));
+  };
+  for (const group of groups) {
+    group.keyPendingStarts = startsFor(group.messages);
+    if (group.blocked !== null) {
+      group.blocked = group.blocked.map((authorGroup) => ({
+        ...authorGroup,
+        keyPendingStarts: startsFor(authorGroup.messages),
+      }));
+    }
+  }
   return groups;
+}
+
+/**
+ * The messages that open a run of locked (`keyPending`) messages, in reading
+ * order (#168). The input is the store's newest-first order, so runs are read
+ * oldest-first and a run is marked on its first message; any other content
+ * kind breaks a run. The timeline shows one (?) per run, on these messages.
+ */
+export function scopedKeyPendingRunStarts(newestFirst: readonly ScopedMessage[]): ReadonlySet<string> {
+  const starts = new Set<string>();
+  let previousLocked = false;
+  for (let index = newestFirst.length - 1; index >= 0; index -= 1) {
+    const locked = newestFirst[index].content.kind === "keyPending";
+    if (locked && !previousLocked) starts.add(newestFirst[index].messageId);
+    previousLocked = locked;
+  }
+  return starts;
 }
 
 function sameGroup(a: ScopedMessageGroup, b: ScopedMessageGroup): boolean {
   return a.key === b.key && a.author === b.author && a.startedAtMs === b.startedAtMs &&
     a.messages.length === b.messages.length &&
-    a.messages.every((message, index) => message === b.messages[index]);
+    a.messages.every((message, index) => message === b.messages[index]) &&
+    sameStartSet(a.keyPendingStarts, b.keyPendingStarts);
+}
+
+function sameStartSet(
+  a: ReadonlySet<string> | undefined,
+  b: ReadonlySet<string> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
 }
 
 function sameTimelineGroup(a: ScopedTimelineGroup, b: ScopedTimelineGroup): boolean {

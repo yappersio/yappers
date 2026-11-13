@@ -64,12 +64,43 @@ fn message_vectors_round_trip_at_the_character_and_byte_bounds() {
 }
 
 #[test]
-fn message_rejects_a_zero_target_and_an_empty_or_over_long_text() {
+fn message_rejects_a_zero_target_and_an_empty_text() {
     assert!(encode_canonical_body(&message(Some(0), "hello")).is_err());
     assert!(DirectMessage::encode_text("", None).is_err());
-    assert!(DirectMessage::encode_text(&"d".repeat(4_001), None).is_err());
     assert!(DirectMessage::encode_text(&"d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1), None).is_err());
     assert!(DirectMessageText::new("d".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1)).is_err());
+}
+
+#[test]
+fn a_received_text_over_the_author_limit_decodes() {
+    let value = message(None, &"a".repeat(4_001));
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DirectMessage>(&encoded).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn a_text_over_the_byte_bound_is_refused() {
+    let byte_bound = DIRECT_MESSAGE_TEXT_BYTES;
+    let encoded = encode_canonical_body(&message(None, &"a".repeat(byte_bound))).unwrap();
+    // Version, the `Some` tag, then the two-byte string length.
+    let mut over = encoded.clone();
+    let mut length = Vec::new();
+    let mut value = byte_bound + 1;
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            length.push(byte);
+            break;
+        }
+        length.push(byte | 0x80);
+    }
+    over.splice(2..4, length);
+    over.push(b'a');
+    assert!(decode_canonical_body::<DirectMessage>(&over).is_err());
 }
 
 #[test]

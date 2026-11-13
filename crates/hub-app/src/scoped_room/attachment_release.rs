@@ -173,6 +173,19 @@ fn release_room(
             continue;
         }
         let binding = publication.commitment.binding;
+        // M11: a mirror of the room keeps no interest in a file nothing references; before
+        // its owners go, so a failure in between leaves the row to retry both.
+        store
+            .release_unreferenced_mirror_interest(room_id, binding.content_id)
+            .map_err(|error| match error {
+                hub_store::MirrorBookkeepingError::Store(error) => ScopedRoomError::Store(error),
+                error => {
+                    tracing::warn!(?error, "a released file's mirror interest stays");
+                    ScopedRoomError::Store(hub_store::StoreError::Corrupt(
+                        "mirror interest release failed",
+                    ))
+                }
+            })?;
         let blob = PhysicalBlobKey::from_bytes(*binding.ciphertext_blob_hash.as_bytes());
         let Some(record) = physical_blobs.get(blob)? else {
             continue;

@@ -59,6 +59,15 @@ export const createFormsMessages = {
   privateDescription:
     "Only members and roles you pick can read and write. Owner and Admins always can.",
 
+  // Create channel: the optional Channel settings section and the settings it saves after creation.
+  channelSettingsTitle: "Channel settings",
+  channelSettingsHint: "Optional. You can change these later.",
+  optional: "Optional",
+  topicSaveFailed: (reason: string) =>
+    `The channel was created, but its topic wasn't saved. ${reason} Set it in channel settings.`,
+  slowModeSaveFailed: (reason: string) =>
+    `The channel was created, but its slow mode wasn't saved. ${reason} Set it in channel settings.`,
+
   // Create channel: the type cards, the announcement's writers and the channel icon.
   channelKindLabel: (kind: "text" | "voice" | "announcement"): string => {
     switch (kind) {

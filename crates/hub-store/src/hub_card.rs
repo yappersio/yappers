@@ -2924,7 +2924,6 @@ impl HubCardStoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_crypto::verify_hub_card;
     use hub_core::{
         governance::GovernanceRefs,
         hub_card::HubCardUnsigned,
@@ -2935,6 +2934,7 @@ mod tests {
         },
         wire::WireVersion,
     };
+    use hub_crypto::verify_hub_card;
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
     };

@@ -37,52 +37,6 @@ pub enum OwnGrantChange {
     Revoke,
 }
 impl MailboxRepository<'_> {
-    /// Retains a checked temporary grant's revocation so ordinary grant reconciliation stays exact.
-    pub fn retain_mailbox_probe_revocation(
-        &self,
-        check: &hub_core::mailbox::storage_types::client_enrollment::ClientMailboxCheck,
-        update: CanonicalBytes<GrantUpdate, 219>,
-    ) -> MailboxResult<()> {
-        let saved = self
-            .mailbox_check(check.account, check.store)?
-            .ok_or(MailboxError::PendingAuthority)?;
-        if saved.seed != check.seed
-            || saved.grant_tag != check.grant_tag
-            || saved.device != check.device
-        {
-            return Err(MailboxError::StateChanged);
-        }
-        let roster = check
-            .roster
-            .as_ref()
-            .ok_or(MailboxError::PendingAuthority)?
-            .decode()?;
-        let value = update.decode()?;
-        let grant: Grant = decode_canonical_body(value.payload.as_slice())?;
-        if value.kind != GrantKind::WRITE
-            || grant.state != GrantState::REVOKED
-            || grant.revision != 2
-            || value.ext.allocation_tag != Some(check.grant_tag)
-            || hub_core::mailbox::allocation_binding::grant_id(roster.allocation, &check.grant_tag)
-                .map_err(|_| MailboxError::Integrity("probe grant binding"))?
-                != value.id
-        {
-            return Err(MailboxError::InvalidInput("probe revocation"));
-        }
-        let tx = crate::durable_write(&self.store.database())?;
-        super::owner::merge_grant_decisions(
-            &tx,
-            check.account,
-            &hub_core::mailbox::grants::StoreGrantState {
-                store_id: check.store,
-                updates: hub_core::bounded::BoundedVec::new(vec![update])
-                    .map_err(|_| MailboxError::InvalidInput("probe grant count"))?,
-                ext: Default::default(),
-            },
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
     /// Durably composes one root-free GrantBatch payload. Current local authority,
     /// MRS/roster and the prior exact decision are checked again in one writer.
     /// No root signing key or network action is used; retry transport with these

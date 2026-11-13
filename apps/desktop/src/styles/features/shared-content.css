@@ -40,7 +40,8 @@
    own header steps aside there as every results panel's does (spaces-channel.css). */
 
 .hub-scope-shared-content.hub-part-search {
-  padding: 0 var(--hub-space-2-5) var(--hub-space-2);
+  /* Equal air above and below the search, so it never sits against the header rule. */
+  padding: var(--hub-space-2) var(--hub-space-2-5);
 }
 
 /* The tab strip sits over the lists, which scroll on their own. */
@@ -94,7 +95,8 @@
 }
 
 .hub-scope-shared-list.hub-part-grid {
-  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  /* Two columns in a narrow panel, more as it widens (#207). */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr));
   gap: var(--hub-space-1-5);
 }
 
@@ -106,7 +108,7 @@
 }
 
 .hub-scope-shared-list.hub-part-grid > .hub-part-entry {
-  contain-intrinsic-size: auto 112px;
+  contain-intrinsic-size: auto 146px;
 }
 
 .hub-scope-shared-list.hub-part-skeleton {
@@ -115,7 +117,7 @@
 }
 
 .hub-scope-shared-list.hub-part-skeleton[data-layout="tile"] {
-  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr));
 }
 
 .hub-scope-shared-list.hub-part-skeleton-item {
@@ -344,26 +346,52 @@
   color: var(--hub-danger-ink);
 }
 
-/* The Media tab's tile: the file's glyph over its name, the actions on the corner while it is used. */
+/* The Media tab's tile (#207): the picture fills the square to its edges, the name and size sit
+ * on a scrim at its foot, and the actions keep the top corner while it is used. */
 .hub-scope-shared-item[data-layout="tile"] {
   --_tile: var(--hub-shared-tile-large, 44px);
-  grid-template-columns: minmax(0, 1fr);
+  position: relative;
+  display: block;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  isolation: isolate;
   border-radius: var(--hub-shared-tile-frame-radius, var(--hub-radius-row));
   background: var(--hub-shared-tile-frame-bg, var(--hub-surface-content-muted));
 }
 
 .hub-scope-shared-item[data-layout="tile"] .hub-part-primary {
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  row-gap: var(--hub-space-1-5);
-  min-block-size: 108px;
-  padding: var(--hub-space-3) var(--hub-space-1-5) var(--hub-space-2);
-  text-align: center;
+  position: absolute;
+  inset: 0;
+  display: block;
+  padding: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+.hub-scope-shared-item[data-layout="tile"] .hub-part-icon {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: hidden;
+  border-radius: inherit;
 }
 
 .hub-scope-shared-item[data-layout="tile"] .hub-part-text {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: var(--hub-layer-local-raised);
+  display: grid;
   justify-items: start;
+  gap: 0;
   inline-size: 100%;
+  padding: var(--hub-space-3) var(--hub-space-2) var(--hub-space-1-5);
+  background: linear-gradient(to top, var(--hub-surface-scrim), transparent);
+  color: var(--hub-text-on-art);
+  text-align: start;
+  text-shadow: var(--hub-text-on-art-shadow);
+  pointer-events: none;
 }
 
 .hub-scope-shared-item[data-layout="tile"] .hub-part-name {
@@ -371,9 +399,25 @@
   inline-size: 100%;
   min-inline-size: 0;
   text-align: start;
+  color: inherit;
   font: var(--hub-type-caption);
   font-stretch: var(--hub-type-caption-stretch);
   letter-spacing: var(--hub-type-caption-tracking);
+}
+
+.hub-scope-shared-item[data-layout="tile"] .hub-part-facts {
+  gap: 0;
+  color: inherit;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+}
+
+/* A waiting or failed file keeps its corner mark inside the tile's clipped square. */
+.hub-scope-shared-item[data-layout="tile"] .hub-part-state-glyph {
+  inset-block: var(--hub-space-2) auto;
+  inset-inline: var(--hub-space-2) auto;
+  z-index: var(--hub-layer-local-raised);
 }
 
 /* The tile keeps to the name and the size; the rest is for a screen reader. */

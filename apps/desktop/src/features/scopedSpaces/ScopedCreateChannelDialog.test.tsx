@@ -117,10 +117,12 @@ describe("ScopedChannelAccessFields", () => {
 function renderFields({
   state = CREATE_CHANNEL_START,
   categories = [],
+  settingsOpen = false,
   locale = "en",
 }: {
   state?: CreateChannelState;
   categories?: readonly ScopedCategorySummary[];
+  settingsOpen?: boolean;
   locale?: "en" | "tr";
 } = {}) {
   return inLocale(
@@ -132,9 +134,13 @@ function renderFields({
       members={MEMBERS}
       roles={ROLES}
       loading={false}
+      settingsOpen={settingsOpen}
+      onSettingsOpenChange={() => {}}
       onNameChange={() => {}}
       onChannelTypeChange={() => {}}
       onIconChange={() => {}}
+      onTopicChange={() => {}}
+      onSlowModeChange={() => {}}
       onCategoryChange={() => {}}
       onPrivateChange={() => {}}
       onToggle={() => {}}
@@ -202,6 +208,42 @@ describe("ScopedCreateChannelFields", () => {
     expect(byRole(html, "textbox", "Channel name")?.attrs["aria-invalid"]).toBe("true");
   });
 
+  it("offers the optional Channel settings section, closed by default", () => {
+    const html = renderFields();
+    const trigger = byRole(html, "button", "Channel settings");
+    expect(trigger).not.toBeNull();
+    expect(trigger?.attrs["aria-expanded"]).toBe("false");
+    expect(html).toContain("Optional. You can change these later.");
+    // The content is present in the markup even while the disclosure is closed.
+    expect(byRole(html, "textbox", "Topic")).not.toBeNull();
+    expect(byRole(html, "combobox", "Slow mode")).not.toBeNull();
+  });
+
+  it("shows the disclosure open when asked", () => {
+    const html = renderFields({ settingsOpen: true });
+    expect(byRole(html, "button", "Channel settings")?.attrs["aria-expanded"]).toBe("true");
+  });
+
+  it("shows the topic and slow mode chosen, the topic tagged optional", () => {
+    const html = renderFields({
+      state: { ...CREATE_CHANNEL_START, topic: "Trip photos", slowModeSeconds: 60 },
+    });
+    const topic = byRole(html, "textbox", "Topic");
+    expect(textContent(topic!)).toContain("Trip photos");
+    expect(describedBy(html, "textbox", "Topic")).toBe("Shown in the channel's header. Optional.");
+    expect(textContent(byRole(html, "combobox", "Slow mode")!)).toContain("1m");
+    expect(describedBy(html, "combobox", "Slow mode")).toBe("How long members wait between messages.");
+    expect(html).toContain(">Optional</span>");
+  });
+
+  it("shows the topic's error at the topic field", () => {
+    const html = renderFields({
+      state: { ...CREATE_CHANNEL_START, topicError: "That topic is too long." },
+    });
+    expect(html).toContain("That topic is too long.");
+    expect(byRole(html, "textbox", "Topic")?.attrs["aria-invalid"]).toBe("true");
+  });
+
   it("offers a category select only while the Space has categories, with No category chosen by default", () => {
     expect(byRole(renderFields(), "combobox", "Category")).toBeNull();
 
@@ -223,13 +265,22 @@ describe("ScopedCreateChannelFields", () => {
 
   it("locks the fields but the category once the channel exists", () => {
     const html = renderFields({
-      state: { ...CREATE_CHANNEL_START, name: "news", createdChannelId: "b".repeat(64), categoryId: TRIPS },
+      state: {
+        ...CREATE_CHANNEL_START,
+        name: "news",
+        createdChannelId: "b".repeat(64),
+        categoryId: TRIPS,
+        topic: "Trip photos",
+        slowModeSeconds: 60,
+      },
       categories: CATEGORIES,
     });
     expect(byRole(html, "textbox", "Channel name")?.attrs.disabled).toBeDefined();
     expect(byRole(html, "radio", "Voice channel")?.attrs.disabled).toBeDefined();
     expect(byRole(html, "radio", "Announcement channel")?.attrs.disabled).toBeDefined();
     expect(byRole(html, "button", "Choose icon")?.attrs["aria-disabled"]).toBe("true");
+    expect(byRole(html, "textbox", "Topic")?.attrs.disabled).toBeDefined();
+    expect(byRole(html, "combobox", "Slow mode")?.attrs.disabled).toBeDefined();
     expect(byRole(html, "switch", "Private channel")?.attrs.disabled).toBeDefined();
     expect(byRole(html, "combobox", "Category")?.attrs.disabled).toBeUndefined();
   });
@@ -245,6 +296,11 @@ describe("ScopedCreateChannelFields", () => {
     expect(byRole(html, "button", "Simge seç")).not.toBeNull();
     expect(byRole(html, "switch", "Özel kanal")).not.toBeNull();
     expect(textContent(byRole(html, "combobox", "Kategori")!)).toContain("Kategorisiz");
+    expect(byRole(html, "button", "Kanal ayarları")).not.toBeNull();
+    expect(html).toContain("İsteğe bağlı. Sonradan değiştirebilirsin.");
+    expect(byRole(html, "textbox", "Konu")).not.toBeNull();
+    expect(byRole(html, "combobox", "Yavaş mod")).not.toBeNull();
+    expect(html).not.toContain("Channel settings");
     expect(countRole(html, "radio")).toBe(3);
   });
 });
@@ -283,12 +339,21 @@ describe("ScopedCreateChannelDialogView", () => {
     expect(byRole(html, "button", "Try again")).toBeNull();
   });
 
-  it("turns into Try again and Skip once the channel exists, for the category move that is owed", () => {
-    const html = renderDialog({ ...CREATE_CHANNEL_START, createdChannelId: "b".repeat(64), categoryId: TRIPS });
+  it("turns into Try again and Skip once the channel exists, with its settings still shown but locked", () => {
+    const html = renderDialog({
+      ...CREATE_CHANNEL_START,
+      createdChannelId: "b".repeat(64),
+      categoryId: TRIPS,
+      topic: "Trip photos",
+      slowModeSeconds: 60,
+    });
     expect(byRole(html, "button", "Try again")).not.toBeNull();
     expect(byRole(html, "button", "Skip")).not.toBeNull();
     expect(byRole(html, "button", "Create")).toBeNull();
     expect(byRole(html, "button", "Cancel")).toBeNull();
+    expect(byRole(html, "textbox", "Topic")?.attrs.disabled).toBeDefined();
+    expect(byRole(html, "combobox", "Slow mode")?.attrs.disabled).toBeDefined();
+    expect(byRole(html, "combobox", "Category")?.attrs.disabled).toBeUndefined();
   });
 });
 

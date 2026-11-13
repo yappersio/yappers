@@ -13,6 +13,9 @@ pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// DM history entry payload, its length prefix included. Like every body bound it may be
 /// lowered but never raised after v1; a field that does not fit needs a new kind.
 pub const SMALL_EXTENSION_BYTES: usize = 256;
+/// The device manifest's extension region cap: room for a commitment to, or a
+/// small set of, additional device keys.
+pub const MANIFEST_EXTENSION_BYTES: usize = 4_096;
 /// The extension region cap of a profile body.
 pub const PROFILE_EXTENSION_BYTES: usize = 512;
 /// Every live relationship plus the owner; 3,000 friends retain over 1,000 slots of headroom.
@@ -72,7 +75,8 @@ pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
 /// Bounded audience-root context and channel binding extension region.
 pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize = 8_192;
-pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// Owner decision: a targeted Space invite lives thirty days.
+pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const MEDIA_ADMISSION_LEASE_SIGNED_BYTES: usize =
@@ -130,10 +134,12 @@ pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 1
 /// (2 + 256 * 32) and its extension region (256). The next are an `AccountCheckpoint` (20,558),
 /// `SiblingWakeReads` (13,827) and a maximal `ProfileSet` (9,918). 7,418 bytes stay free.
 pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 49_152;
-/// The governance action payload budget. The largest is a `DeviceAuthorizedPayload`, 422 bytes:
-/// version (1), device id (32), generation (5), four keys and ids (4 * 32) and its extension
-/// region (256); a `DeviceRevokedWithLanesPayload` is 402 and a `DeviceActivatedPayload` 390.
-pub const GOVERNANCE_ACTION_PAYLOAD_BYTES: usize = 1_024;
+/// The governance action payload budget, raised before the freeze to leave room for a
+/// commitment to, or a small set of, additional device keys. The largest current payload is a
+/// `DeviceAuthorizedPayload`, 422 bytes: version (1), device id (32), generation (5), four keys
+/// and ids (4 * 32) and its extension region (256); a `DeviceRevokedWithLanesPayload` is 402
+/// and a `DeviceActivatedPayload` 390. The action's own region cap is now 2,048.
+pub const GOVERNANCE_ACTION_PAYLOAD_BYTES: usize = 8_192;
 /// The private relationship policy budget. The largest is a `PrivateRelationshipPolicyPayload`,
 /// 2,824 bytes: version (1), kind (3), 32 operation and 32 relationship parents (1 + 32 * 32
 /// each), its policy body (2 + `PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES`) and its extension
@@ -200,8 +206,9 @@ pub const ROOM_OPERATION_CAUSAL_PARENTS: usize = 32;
 pub const ROOM_SCOPE_BODY_BYTES: usize = 160;
 pub const ROOM_SCOPE_GENERATION_BODY_BYTES: usize = 80;
 pub const ROOM_SCOPED_WRITER_LANE_BODY_BYTES: usize = 192;
-pub const ROOM_SCOPE_PROOF_REF_BYTES: usize = 144;
-pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 280;
+/// Space scope (at most 39) + option tag (1) + channel scope (at most 71) +
+/// grant reference (at most 36) = 147, rounded up.
+pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 160;
 pub const ROOM_SCOPED_CONTROL_BODY_BYTES: usize = 8 * 1024;
 pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
 /// Exact maximum canonical `OBSERVED_UNBAN` body: V1 byte + 32-byte subject +
@@ -514,6 +521,7 @@ pub const ROOM_WORD_FILTER_PAGES: usize = 10;
 /// Built-in lists a `WORD_FILTER_SET` switches on at most: one each.
 pub const ROOM_WORD_FILTER_PRESETS: usize = 2;
 /// The longest a held message waits for review before it is gone, in days.
+/// A product limit, checked where the setting is written; readers accept any value.
 pub const ROOM_WORD_FILTER_MAX_HOLD_DAYS: u8 = 90;
 /// Exact maximum canonical `WORD_FILTER_SET` body: V1 byte + a one-byte
 /// length prefix and `ROOM_WORD_FILTER_PRESETS` presets, each a one-byte list
@@ -673,8 +681,9 @@ pub const ROOM_SCOPED_JOIN_LINK_NOTE_BYTES: usize = 1_024;
 /// The extension region cap of a session frame: [`FRAME_EXTENSION_BYTES`] beside its largest
 /// known fields, a join-link request's note -- field (1), value length (2), the note's own
 /// length prefix (2) and `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` -- and its signed request (TH-36)
-/// -- field (1), value length (2) and `ROOM_JOIN_LINK_REQUEST_BYTES` -- so a full request
-/// still leaves a newer build the frame cap = 1,024 + 1,029 + 5,405 = 7,458.
+/// -- field (1), value length (2) and `ROOM_JOIN_LINK_REQUEST_BYTES`, which already names its
+/// option tag and device activation -- so a full request still leaves a newer build the frame
+/// cap = 1,024 + 1,029 + 13,846 = 15,899.
 pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES
     + 1
     + 2
@@ -686,8 +695,8 @@ pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYT
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 /// The most characters (Unicode scalar values) in DM, Space or group text,
-/// including replies, captions and edits. Invalid on every admission/opening;
-/// wire byte bounds also apply.
+/// including replies, captions and edits. Checked where text is written; readers
+/// enforce only the wire byte bound.
 pub const MESSAGE_TEXT_CHARS: usize = 4_000;
 /// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;
@@ -1252,9 +1261,10 @@ const _: () = assert!(
 );
 /// Exact maximum canonical `MemberCardsRequest` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + 64 entries of a 32-byte account
-/// id and a ten-byte held revision = 1 + 1 + 32 + 1 + 64 * 42 = 2,723.
+/// id, a five-byte manifest generation and a ten-byte held revision =
+/// 1 + 1 + 32 + 1 + 64 * 47 = 3,043.
 pub const ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES: usize =
-    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED * (32 + 10);
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED * (32 + 5 + 10);
 const _: () = assert!(
     ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
@@ -1530,6 +1540,9 @@ pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;
 pub const DOCUMENT_SYNC_HEADS: usize = 1_024;
 pub const RELATIONSHIP_CAUSAL_PARENTS: usize = 32;
+/// Events in one relationship lane (one device generation toward one peer). Fixed: a lane
+/// proof carries the whole lane, so this is also the proof's size bound. A lane that fills
+/// continues in a new lane epoch (ADR 0065), never by raising this number.
 pub const RELATIONSHIP_LANE_EVENTS: usize = 64;
 pub const RELATIONSHIP_LANE_MAP_HEADS: usize = 10_000;
 pub const SPARSE_MERKLE_SIBLINGS: usize = 256;
@@ -1619,13 +1632,16 @@ pub const MAX_JS_SAFE_INTEGER: u64 = (1 << 53) - 1;
 pub const SPACE_MESSAGE_RATE_LIMIT_CREATES: usize = 5;
 pub const SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS: u64 = 5_000;
 /// P-MODERATION-SCALE section 5: the longest slow-mode interval, 6 hours.
-pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u16 = 21_600;
+/// A product limit, checked where the setting is written; readers accept any value.
+pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u32 = 21_600;
 /// P-MODERATION-SCALE section 6: the longest new-member posting wait, a day;
 /// the client offers 5, 10 and 30 minutes.
-pub const NEW_MEMBER_WAIT_MAX_MINUTES: u16 = 1_440;
+/// A product limit, checked where the setting is written; readers accept any value.
+pub const NEW_MEMBER_WAIT_MAX_MINUTES: u32 = 1_440;
 /// P-MODERATION-SCALE section 3: the most pinned messages one prune keeps.
 pub const ROOM_CONTENT_PRUNE_KEPT: usize = 64;
 /// 6e E1: the most uses a join link may allow; a link without a limit names none.
+/// A product limit, checked where the setting is written; readers accept any value.
 pub const ROOM_JOIN_LINK_MAX_USES: u16 = 100;
 /// 6e E1: the most join links a Space keeps active; a device creates no more while that many
 /// admit.
@@ -1644,7 +1660,8 @@ pub const ROOM_JOIN_LINK_POSSESSION_BYTES: usize =
     1 + 32 + 32 + 32 + crate::limits::SMALL_EXTENSION_BYTES;
 /// TH-36: a join-link request's signed statement at its largest: version (1), room, account
 /// and device (32 each), the device generation (5), the link (32), the time (10), an optional
-/// display name (1 + 1 + 64) and an optional note (1 + 2 + 1,024) = 1,237.
+/// display name (1 + 1 + 64), an optional note (1 + 2 + 1,024) and its extension region (256)
+/// = 1,493.
 pub const ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES: usize = 1
     + 32
     + 32
@@ -1657,24 +1674,23 @@ pub const ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES: usize = 1
     + ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES
     + 1
     + 2
-    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
+    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES
+    + SMALL_EXTENSION_BYTES;
 /// TH-36: the requester device's root-signed authorization a join-link request carries, at
-/// its largest. A real one, with a full list of 32 parents, is about 1.3 KiB.
-pub const ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES: usize = 2_048;
+/// its largest: an authorization envelope of about 1.3 KiB around a governance action payload
+/// of at most 8 KiB.
+pub const ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES: usize = 10_240;
 /// TH-36: the requester device's own `DEVICE_ACTIVATED` a join-link request carries beside a
 /// pairing authorization, at its largest. A real one, with a full list of 32 parents, is about
 /// 1.3 KiB.
 pub const ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES: usize = 2_048;
-/// TH-36: a signed join-link request's extension region at its largest: its length (2) and the
-/// activation's entry -- field (1), value length (2) and the activation.
-pub const ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES: usize =
-    2 + 1 + 2 + ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES;
 /// TH-36: a signed join-link request at its largest: its statement, the device's signature
-/// (64), the device's authorization and the extension region with the device's activation.
+/// (64), the device's authorization and the option tag and device activation.
 pub const ROOM_JOIN_LINK_REQUEST_BYTES: usize = ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES
     + 64
     + ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES
-    + ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
+    + 1
+    + ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;
 // does not extend QR or initial unauthenticated pairing acceptance.

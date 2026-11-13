@@ -265,7 +265,7 @@ impl Fixture {
                 initiator_endpoint_id: REQUESTER_ENDPOINT,
                 responder_endpoint_id: RESPONDER_ENDPOINT,
                 request_nonce: CatalogRequestNonce::from_bytes([55; 32]),
-                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                known_catalog_id: None,
                 limit: bundle.catch_up.document_catalog_page_records,
             })
             .unwrap();

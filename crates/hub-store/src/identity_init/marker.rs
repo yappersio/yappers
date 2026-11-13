@@ -467,7 +467,7 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
     let (version, _) = postcard::take_from_bytes::<u16>(body)
         .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;
     if version > MARKER_VERSION {
-        return Err(StoreError::NeedsNewerApp("the local identity marker"));
+        return Err(StoreError::VersionUnreadable("the local identity marker"));
     }
     let (wire, trailing) = postcard::take_from_bytes::<MarkerWire>(body)
         .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;

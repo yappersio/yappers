@@ -19,14 +19,26 @@ const GROUP = SHORT_CODE_LENGTH / 2;
 
 /** What a lookup code starts with (`hub_core::friend_code::PERMANENT_CODE_PREFIX`). */
 export const PERMANENT_CODE_PREFIX = "YAPPERS:";
+/** The link's host and fragment, as it may appear with or without a scheme (any case). */
+export const PERMANENT_CODE_LINK_HOST = "yappers.io/#";
 /** Its link spelling: the code rides in the fragment, which no server receives. */
-export const PERMANENT_CODE_LINK_PREFIX = "https://yappers.io/#";
+export const PERMANENT_CODE_LINK_PREFIX = `https://${PERMANENT_CODE_LINK_HOST}`;
 /** The base32 body's length: 128 bits. */
-const PERMANENT_CODE_BODY_LENGTH = 26;
+export const PERMANENT_CODE_BODY_LENGTH = 26;
 /** The prefixes a lookup code may come behind, uppercased. */
-const LOOKUP_PREFIXES = [PERMANENT_CODE_PREFIX, PERMANENT_CODE_LINK_PREFIX.toUpperCase(), "HTTP://YAPPERS.IO/#", "YAPPERS.IO/#"];
+const LOOKUP_PREFIXES = [
+  PERMANENT_CODE_PREFIX,
+  PERMANENT_CODE_LINK_PREFIX.toUpperCase(),
+  `HTTP://${PERMANENT_CODE_LINK_HOST.toUpperCase()}`,
+  PERMANENT_CODE_LINK_HOST.toUpperCase(),
+];
 /** 26 base32 characters whose last leaves the two unused bits zero. */
 const LOOKUP_BODY = /^[A-Z2-7]{25}[AEIMQUY4]$/u;
+
+/** Whether `body` is a lookup code's 26-character base32 body (pure). */
+export function isLookupCodeBody(body: string): boolean {
+  return body.length === PERMANENT_CODE_BODY_LENGTH && LOOKUP_BODY.test(body);
+}
 
 /**
  * The lookup code `text` spells (pure): `{ code }` for any spelling of the prefix or the link,
@@ -41,7 +53,7 @@ function lookupCode(text: string): { code: string | null } | null {
   const prefix = LOOKUP_PREFIXES.find((candidate) => compact.startsWith(candidate));
   if (prefix === undefined) return null;
   const body = compact.slice(prefix.length);
-  return { code: body.length === PERMANENT_CODE_BODY_LENGTH && LOOKUP_BODY.test(body) ? `${PERMANENT_CODE_PREFIX}${body}` : null };
+  return { code: isLookupCodeBody(body) ? `${PERMANENT_CODE_PREFIX}${body}` : null };
 }
 
 /**

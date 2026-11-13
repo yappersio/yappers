@@ -46,7 +46,7 @@ pub struct DeviceAuthorizedPayload {
     pub encryption_public_key: X25519PublicKey,
     /// Nonzero transport endpoint bound by the root authorization.
     pub iroh_endpoint_id: IrohEndpointId,
-    /// Final extension region, with 256 encoded bytes reserved.
+    /// Final extension region, with 2,048 encoded bytes reserved.
     pub ext: AuthorizationExtensions,
 }
 
@@ -82,5 +82,5 @@ canonical_body!(
     "device-authorized-v1",
     GOVERNANCE_ACTION_PAYLOAD_BYTES,
     DeviceAuthorizedPayload::validate_shape_without_account;
-    ext = 256
+    ext = 2_048
 );

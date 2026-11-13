@@ -16,6 +16,7 @@ mod android_push;
 mod android_vault;
 mod app_health_commands;
 mod app_lock_commands;
+mod app_lock_guard;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
@@ -160,6 +161,52 @@ pub(crate) fn block_on_worker<T: Send + 'static>(
     work: impl std::future::Future<Output = T> + Send + 'static,
 ) -> Option<T> {
     tauri::async_runtime::block_on(tauri::async_runtime::spawn(work)).ok()
+}
+
+/// H3/H4: the store lives in a folder of its own inside the app's data folder. The app's data
+/// folder itself sits in a parent the app may neither list nor write (Android's `/data/user/0`),
+/// so a wipe could not look for moved-aside folders there and Start fresh could not rename it.
+/// Inside it, the store's parent is the app's own. Android keeps it under `files`, its usual
+/// private files folder.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn mobile_store_dir(app_data_dir: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(target_os = "android") {
+        app_data_dir.join("files").join("yappers")
+    } else {
+        app_data_dir.join("yappers")
+    }
+}
+
+/// H4: restarts the app after a wipe or a confirmed Start fresh. Android relaunches its activity
+/// in a new process; iOS allows no relaunch, so the app ends and the next launch is a fresh
+/// start; the desktop restarts as before.
+pub(crate) async fn restart_app(app: &AppHandle) {
+    #[cfg(target_os = "android")]
+    if !matches!(
+        tauri::async_runtime::spawn_blocking(android_background::relaunch).await,
+        Ok(true)
+    ) {
+        tracing::warn!("the Android relaunch was refused; the app exits instead");
+    }
+    app.request_restart();
+}
+
+/// L10: while an app password is set, the OS shows no app content outside the app: Android's
+/// window is secure (no screenshots, no recents preview) and iOS covers its app-switcher
+/// snapshot. Mirrored at start and on every app lock change.
+pub(crate) fn mirror_privacy_cover(enabled: bool) {
+    #[cfg(target_os = "android")]
+    android_background::secure_window(enabled);
+    #[cfg(target_os = "ios")]
+    {
+        unsafe extern "C" {
+            fn hub_ios_privacy_cover(enabled: bool);
+        }
+        // A Cargo-linked symbol (`src/ios_privacy_cover.m`); it hops to the main queue itself.
+        unsafe { hub_ios_privacy_cover(enabled) };
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let _ = enabled;
 }
 
 /// The network shutdown at exit, on a worker, within `timeout`; `None` past it or without state.
@@ -349,7 +396,7 @@ pub fn run() {
             ios_push::install(app.handle());
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
-            let startup_data_dir = Some(app.path().app_data_dir()?);
+            let startup_data_dir = Some(mobile_store_dir(&app.path().app_data_dir()?));
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             app.manage(startup);
@@ -366,7 +413,7 @@ pub fn run() {
             spawn_startup_open(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(app_lock_guard::guarded(tauri::generate_handler![
             push_commands::push_settings_get,
             push_commands::push_settings_set,
             push_commands::push_token_updated,
@@ -780,8 +827,10 @@ pub fn run() {
             link_preview_commands::cancel_link_image,
             link_preview_commands::fetch_link_metadata,
             link_preview_commands::fetch_link_media,
+            link_preview_commands::link_previews_get,
+            link_preview_commands::link_previews_set,
             link_video_window::link_video_browser_required
-        ]);
+        ]));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         // The files the operating system drops on the window are the only paths a drop may add to
@@ -830,7 +879,14 @@ fn spawn_startup_open(app: tauri::AppHandle) {
             #[cfg(all(feature = "runtime-e2e", feature = "swarm-hooks"))]
             runtime_e2e::install_synthetic_voice(&state);
             app.manage(state);
-            start_services(&app);
+            // T2: the OS keystore check runs after the state is managed, with its own deadline;
+            // only a start whose vault is known good runs the services (Retry starts them later).
+            let checked = startup
+                .check_device_vault(&app.state::<state::DesktopState>())
+                .await;
+            if checked.is_none() {
+                startup.start_services_once(&app);
+            }
         }
         // Failure is retained too: the same Retry/Start-fresh screen handles it.
         startup.initial_open_done.send_replace(true);
@@ -920,6 +976,7 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// startup error screen's Retry opened it (`startup_recovery.rs`).
 fn start_services(app: &AppHandle) {
     heap_trim::start();
+    window_lifecycle::spawn_dormancy_watch(app.clone());
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]
@@ -944,7 +1001,20 @@ fn start_services(app: &AppHandle) {
     spawn_content_storage_start(app.clone());
     spawn_content_gc(app.clone());
     spawn_backup_production(app.clone());
+    spawn_device_cleanup_resume(app.clone());
+    if let Ok(status) = app.state::<state::DesktopState>().app_lock_status() {
+        mirror_privacy_cover(status.password_set());
+    }
     content_signals::spawn(app.clone());
+}
+
+/// L5: finishes a removed device's message cleanup a quit or crash left half done.
+fn spawn_device_cleanup_resume(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        app.state::<state::DesktopState>()
+            .resume_device_cleanups()
+            .await;
+    });
 }
 
 /// P-ACCOUNT-BACKUP: produces the backup for trusted friends when the account's friends,
@@ -1130,6 +1200,20 @@ async fn content_gc_loop<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    /// H3/H4: the mobile store sits inside the app's own data folder, so its parent is a folder
+    /// the app lists and writes: a wipe finds no foreign siblings and Start fresh can rename it.
+    #[test]
+    fn the_mobile_store_is_a_folder_inside_the_app_data_folder() {
+        let app_data = tempfile::tempdir().unwrap();
+        let store = super::mobile_store_dir(app_data.path());
+        assert!(store.starts_with(app_data.path()));
+        assert_ne!(store, app_data.path());
+        std::fs::create_dir_all(&store).unwrap();
+        let moved = store.with_file_name("yappers.moved-1790000000");
+        std::fs::rename(&store, &moved).unwrap();
+        assert!(moved.exists() && !store.exists());
+    }
+
     /// Code review P5 #2: the exit work runs on a runtime worker, not on the calling thread.
     #[test]
     fn exit_work_runs_on_a_worker_and_its_result_comes_back() {

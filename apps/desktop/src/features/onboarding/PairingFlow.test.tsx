@@ -47,13 +47,13 @@ describe("interrupted pairing", () => {
     expect(html).not.toContain("The sync can pick up");
   });
 
-  it("keeps Cancel busy while cancelling, with the motif paused", () => {
+  it("keeps Cancel busy while cancelling, with the shared status stage", () => {
     const html = render({ session_id: "orphan", state: "cancelling" });
     const all = buttons(html);
     expect(all).toHaveLength(1);
     expect(all[0]).toContain('aria-busy="true"');
     expect(html).toContain("Cancelling pairing");
-    expect(html).toMatch(/data-scope="pairing-motif" data-part="root" data-state="paused" aria-hidden="true"/);
+    expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
   });
 
   it("offers Resume and Cancel in recovery", () => {
@@ -65,9 +65,9 @@ describe("interrupted pairing", () => {
 });
 
 describe("pairing progress", () => {
-  it("plays the motif with Cancel while catching up", () => {
+  it("plays the shared status animation with Cancel while catching up", () => {
     const html = render({ session_id: "s", state: "catching_up" });
-    expect(html).toMatch(/data-scope="pairing-motif" data-part="root" data-state="running"/);
+    expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
     expect(html).toContain("Catching up with your device");
     expect(buttons(html)).toHaveLength(1);
   });

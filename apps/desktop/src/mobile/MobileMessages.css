@@ -1,6 +1,17 @@
 /* Phone chat identity, actions and timeline touch states (hub.mobile). */
 @layer hub.mobile {
   :root[data-mobile-runtime] .group-info-drawer { padding: var(--hub-space-4); }
+  /* m18: the group's action rows get air between their icon tiles and the compact icon sits
+     inside the row's 48 px target, so the controls no longer touch. */
+  :root[data-mobile-runtime] .group-info-card {
+    row-gap: var(--hub-space-2);
+    padding-block: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime] .group-card-row { padding-block: var(--hub-space-1); }
+  :root[data-mobile-runtime] .group-card-icon {
+    inline-size: var(--hub-space-10);
+    block-size: var(--hub-space-10);
+  }
   :root[data-mobile-runtime] .mobile-drawer-right:has(
     .hub-scope-messages-profile.hub-part-root, .group-info-drawer
   ) {

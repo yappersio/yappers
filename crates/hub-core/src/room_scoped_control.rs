@@ -60,8 +60,8 @@ use crate::{
         ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
         ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
         ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
-        ROOM_WORD_FILTER_MAX_HOLD_DAYS, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES,
-        ROOM_WORD_FILTER_PRESETS, ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES, ROOM_WORD_FILTER_PRESETS,
+        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -769,8 +769,10 @@ pub enum ChannelKeyEpochContextError {
     BindingMismatch,
     #[error("channel key epoch names a previous epoch but none was supplied for comparison")]
     MissingPreviousEpoch,
-    #[error("channel key epoch is not strictly greater than its named previous epoch")]
-    NonIncreasingEpoch,
+    #[error(
+        "channel key epoch is not one above its named previous epoch, or an initial one is not 1"
+    )]
+    EpochNotNext,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),
     #[error(transparent)]

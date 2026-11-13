@@ -35,6 +35,7 @@ export const composerMessages: MessageCatalog["composer"] = {
 
   // Mentions (T22).
   mentionListLabel: "Bahsedebileceğin kişiler",
+  channelListLabel: "Bahsedebileceğin kanallar",
   mentionOnline: "Çevrimiçi",
 
   emojiSuggestionLabel: "Emoji \u00f6nerileri",

@@ -12,6 +12,7 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
+import { usePersonProfileHost } from "../profile/PersonProfileHost";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import { useNameLook } from "./ScopedRoleName";
@@ -153,9 +154,10 @@ function Meter({ bars }: { bars: number }) {
  * level bar) are decoration beside words that carry the same facts, so they
  * are hidden from assistive technology. The ripples and the level bar stay
  * mounted and only animate while `speaking`, so a speaker change adds and
- * removes nothing. A tile is read, never pressed; its one action is the menu
- * of the person (right-click, the Menu key or Shift+F10) on anyone but this
- * device: their volume here, Mute for me and the person actions of `spaceId`.
+ * removes nothing. A person's avatar and name open their profile without
+ * leaving the call; the rest of the card is read, and the person's menu
+ * (right-click, the Menu key or Shift+F10) on anyone but this device offers
+ * their volume here, Mute for me and the person actions of `spaceId`.
  * A device that shares its screen wears the LIVE badge under its avatar, with
  * one click to watch (`onWatch`); the tile says `data-live`, for a look whose
  * name rides up over the avatar to step below the badge. While the person's
@@ -171,6 +173,10 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   onWatch,
   video,
   pressable = false,
+  callRole,
+  flipKey,
+  onActivate,
+  activateLabel,
 }: {
   tile: VoiceTileModel;
   /** Whether the speaking set holds this device now. */
@@ -182,9 +188,21 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   /** The person's camera, shown as the card's face. */
   video?: VoiceTileVideo;
   pressable?: boolean;
+  /** In a one-to-one call: the whole-stage picture, or the small draggable one. */
+  callRole?: "big" | "pip";
+  /** The call's stable key for an element that moves between the grid and the enlarged slot. */
+  flipKey?: string;
+  /** A tile with no camera enlarges on a press of its whole face. */
+  onActivate?(): void;
+  /** The activation button's name (the person's name is already in the card). */
+  activateLabel?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
+  const profileHost = usePersonProfileHost();
+  const openProfile = profileHost === null || tile.accountId.trim().length === 0
+    ? null
+    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor);
   const menu = useVoiceParticipantMenu({
     accountId: tile.accountId,
     name: tile.name,
@@ -193,14 +211,15 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
     pressable,
     detail: voicePathLabel(tile, text),
   });
+  const { onContextMenu, ...menuTargetProps } = menu.targetProps;
   const state = voiceTileState(tile.baseState, speaking);
   const shownSpeaking = state === "speaking";
   const label = stateLabel(state, text);
   const path = voicePathLabel(tile, text);
   const corner = pathShort(tile, text);
   const look = useNameLook(tile.accountId);
-  // The LIVE badge, compact, in the card's flow between the avatar and the name (test 0.0.1
-  // #92), or over a camera picture's corner; one click on it watches.
+  // The LIVE badge, in the card's flow between the avatar and the name (test 0.0.1 #92), or
+  // over a camera picture's corner; one click on its Watch watches (#191).
   const liveBadge = tile.live && (
     <span data-scope="voice-tile" data-part="live" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-live">
       <ParticipantLiveBadge
@@ -209,7 +228,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         name={tile.name}
         own={tile.isLocal}
         blocked={tile.blocked}
-        size="sm"
+        size="md"
         onWatch={onWatch}
       />
     </span>
@@ -240,7 +259,9 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
 "data-speaking": shownSpeaking ? "" : undefined,
 "data-video": video ? "" : undefined,
 "data-focused": video?.focused ? "" : undefined,
-...(video ? {} : menu.targetProps)
+"data-call-role": callRole,
+"data-flip-key": flipKey,
+...(video ? {} : pressable ? { onContextMenu } : menu.targetProps)
 })}
     >
       <span data-scope="voice-tile" data-part="frame" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-frame">
@@ -277,6 +298,21 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
           speaking={shownSpeaking}
           standalone={false}
         />
+        {openProfile !== null && (
+          <button type="button" tabIndex={-1} aria-hidden="true"
+            data-scope="voice-tile" data-part="avatar-open"
+            className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-avatar-open"
+            onClick={(event) => {
+              event.stopPropagation();
+              openProfile(
+                event.currentTarget
+                  .closest('[data-scope="voice-tile"]')
+                  ?.querySelector<HTMLElement>('button[data-part="name-full"]') ??
+                  event.currentTarget,
+              );
+            }}
+          />
+        )}
         {(state === "muted" || state === "deafened") && (
           <span data-scope="voice-tile" data-part="badge" data-state={state} aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-badge">
             {state === "muted" ? <MicOff size={16} /> : <HeadphoneOff size={16} />}
@@ -286,15 +322,35 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       {liveBadge}
       {tile.path === "relayed" && relayChip}
       <span data-scope="voice-tile" data-part="name" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name">
-        <span
-          data-scope="voice-tile"
-          data-part="name-full"
-          data-truncate=""
-          data-user-text=""
-          style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
-        >
-          {tile.name}
-        </span>
+        {openProfile === null ? (
+          <span
+            data-scope="voice-tile"
+            data-part="name-full"
+            data-truncate=""
+            data-user-text=""
+            style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
+          >
+            {tile.name}
+          </span>
+        ) : (
+          <button
+            type="button"
+            data-scope="voice-tile"
+            data-part="name-full"
+            data-truncate=""
+            data-user-text=""
+            data-focus-origin="person-profile-trigger"
+            aria-label={messages.messages.openProfile(tile.name)}
+            aria-haspopup="dialog"
+            style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
+            onClick={(event) => {
+              event.stopPropagation();
+              openProfile(event.currentTarget);
+            }}
+          >
+            {tile.name}
+          </button>
+        )}
         <span
           data-scope="voice-tile"
           data-part="name-first"
@@ -337,6 +393,13 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       <span data-scope="voice-tile" data-part="level" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-level">
         <i />
       </span>
+      {!video && ((pressable && menu.available) || onActivate) && (
+        <button type="button"
+          {...(pressable && menu.available ? menuTargetProps : { onClick: onActivate })}
+          data-scope="voice-tile" data-part="tile-activate"
+          aria-label={pressable && menu.available ? text.participantActions(tile.name) : activateLabel}
+          className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-tile-activate" />
+      )}
       {video && <VoiceVideoFace tile={tile} video={video} menu={menu.targetProps}
         lookStyle={look.style} live={liveBadge} />}
       {menu.layer}
@@ -366,7 +429,14 @@ export function VoiceVideoFace({ tile, video, menu, lookStyle, live }: {
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
+  const profile = usePersonProfileHost();
   const { tabIndex: _tabIndex, ...menuProps } = menu;
+  const label = <>
+    <HubAvatar seed={tile.accountId} name={tile.name} size="xs" standalone={false} />
+    <span data-truncate="" data-user-text="" dir="auto" style={lookStyle}>{tile.name}</span>
+    {tile.isLocal && <small>{text.youSuffix}</small>}
+    {tile.deafened ? <HeadphoneOff size={14} /> : tile.muted ? <MicOff size={14} /> : null}
+  </>;
   return <>
     <button type="button" {...menuProps} data-scope="voice-tile" data-part="video"
       className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video"
@@ -375,13 +445,24 @@ export function VoiceVideoFace({ tile, video, menu, lookStyle, live }: {
       onClick={video.onFocus}>
       {video.picture}
     </button>
-    <span data-scope="voice-tile" data-part="video-label" aria-hidden="true"
-      className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-label">
-      <HubAvatar seed={tile.accountId} name={tile.name} size="xs" standalone={false} />
-      <span data-truncate="" data-user-text="" dir="auto" style={lookStyle}>{tile.name}</span>
-      {tile.isLocal && <small>{text.youSuffix}</small>}
-      {tile.deafened ? <HeadphoneOff size={14} /> : tile.muted ? <MicOff size={14} /> : null}
-    </span>
+    {profile === null ? (
+      <span data-scope="voice-tile" data-part="video-label" aria-hidden="true"
+        className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-label">
+        {label}
+      </span>
+    ) : (
+      <button type="button" data-scope="voice-tile" data-part="video-label"
+        data-focus-origin="person-profile-trigger"
+        aria-label={messages.messages.openProfile(tile.name)}
+        aria-haspopup="dialog"
+        className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-label"
+        onClick={(event) => {
+          event.stopPropagation();
+          profile(tile.accountId, event.currentTarget);
+        }}>
+        {label}
+      </button>
+    )}
     {live && <span data-scope="voice-tile" data-part="video-live"
       className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-video-live">{live}</span>}
     {video.controls && <span role="group" aria-label={text.callControls}
@@ -394,31 +475,32 @@ export function VoiceVideoFace({ tile, video, menu, lookStyle, live }: {
 
 /**
  * One participant in the stage's compact list, used past 25 participants
- * (design-system 10.3): the same facts as a tile in one row, and the same
- * menu of the person, and the LIVE badge of a device that shares its screen.
+ * (design-system 10.3): the same facts as a tile in one row, the same profile
+ * action and menu of the person, and the LIVE badge of a device that shares its screen.
  */
 export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
   tile,
   speaking,
   spaceId,
   onWatch,
-  pressable = false,
 }: {
   tile: VoiceTileModel;
   speaking: boolean;
   /** The Space of the channel: the person's menu offers their person actions in it. */
   spaceId?: string;
   onWatch?(): void;
-  pressable?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
+  const profileHost = usePersonProfileHost();
+  const openProfile = profileHost === null || tile.accountId.trim().length === 0
+    ? null
+    : (anchor: HTMLElement) => profileHost(tile.accountId, anchor);
   const menu = useVoiceParticipantMenu({
     accountId: tile.accountId,
     name: tile.name,
     isLocal: tile.isLocal,
     spaceId: spaceId ?? null,
-    pressable,
     detail: voicePathLabel(tile, text),
   });
   const state = voiceTileState(tile.baseState, speaking);
@@ -437,17 +519,56 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
 ...(menu.targetProps)
 })}
     >
-      <HubAvatar
-        seed={tile.accountId}
-        name={tile.name}
-        size="lg"
-        speaking={state === "speaking"}
-        standalone={false}
-      />
+      {openProfile === null ? (
+        <HubAvatar
+          seed={tile.accountId}
+          name={tile.name}
+          size="lg"
+          speaking={state === "speaking"}
+          standalone={false}
+        />
+      ) : (
+        <button type="button" tabIndex={-1} aria-hidden="true"
+          data-scope="voice-list-row" data-part="avatar-open"
+          className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-avatar-open"
+          onClick={(event) => {
+            event.stopPropagation();
+            openProfile(
+              event.currentTarget
+                .closest('[data-scope="voice-list-row"]')
+                ?.querySelector<HTMLElement>('[data-part="name"] button') ??
+                event.currentTarget,
+            );
+          }}
+        >
+          <HubAvatar
+            seed={tile.accountId}
+            name={tile.name}
+            size="lg"
+            speaking={state === "speaking"}
+            standalone={false}
+          />
+        </button>
+      )}
       <span data-scope="voice-list-row" data-part="name" className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-name">
-        <span data-truncate="" data-user-text="" style={look.style}>
-          {tile.name}
-        </span>
+        {openProfile === null ? (
+          <span data-truncate="" data-user-text="" style={look.style}>
+            {tile.name}
+          </span>
+        ) : (
+          <button type="button" data-truncate="" data-user-text=""
+            data-focus-origin="person-profile-trigger"
+            aria-label={messages.messages.openProfile(tile.name)}
+            aria-haspopup="dialog"
+            style={look.style}
+            onClick={(event) => {
+              event.stopPropagation();
+              openProfile(event.currentTarget);
+            }}
+          >
+            {tile.name}
+          </button>
+        )}
         {look.badge}
         {tile.video && <Video size={14} aria-label={messages.screenShare.camera} />}
         {tile.isLocal && (
@@ -458,6 +579,8 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
         {path !== null && <VoicePathMark scope="voice-list-row" path={tile.path} label={path} />}
         {tile.blocked && <ScopedVoiceBlockedTag />}
         <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-list-row" />
+      </span>
+      <span data-scope="voice-list-row" data-part="state" data-state={state} className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-state">
         {tile.live && (
           <ParticipantLiveBadge
             accountId={tile.accountId}
@@ -469,8 +592,6 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
             onWatch={onWatch}
           />
         )}
-      </span>
-      <span data-scope="voice-list-row" data-part="state" data-state={state} className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-state">
         {stateIcon(state)}
         {label}
       </span>

@@ -45,7 +45,7 @@ fn vault_throttle_restart_and_serialized_transitions_preserve_backoff() {
     let persisted = reopened.vault().load(key).expect("load vault");
     assert_eq!(persisted.revision(), 3);
     assert_eq!(persisted.throttle().consecutive_failures(), 2);
-    assert!(persisted.throttle().retry_not_before_ms() > 2_000);
+    assert!(persisted.throttle().retry_not_before_ms(2_000) > 2_000);
 }
 
 #[test]

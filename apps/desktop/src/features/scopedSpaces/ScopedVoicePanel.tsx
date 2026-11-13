@@ -1,6 +1,7 @@
 import { useActiveCallOwner } from "../calls/useCallMedia";
 import { CameraIconButton } from "../calls/CameraViews";
 import { CallStripPortal } from "../calls/CallStripPortal";
+import { openCanvasCallIfActive } from "../calls/callPresentation";
 import {
   AudioLines,
   HeadphoneOff,
@@ -37,6 +38,7 @@ import {
   ScreenSharePanelSection,
   ShareScreenIconButton,
 } from "../calls/ScreenSharePanelSection";
+import { useLiveCardCollapsed } from "../screenShare/liveCardPreference";
 import { useShareScreenAvailable } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
@@ -209,10 +211,13 @@ function ConnectedVoicePanel({
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const self = participants.find((participant) => participant.isLocal);
   const channelName = channels.find((item) => item.channelId === channel.channelId)?.name ?? null;
-  const openStage = () =>
+  const openStage = () => {
+    // On a Canvas the floating call panel is the call's place; elsewhere its voice stage is.
+    if (openCanvasCallIfActive()) return;
     void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
       state: productLocationState(accountId),
     });
+  };
   const shareText = messages.screenShare;
   const canStream = channel.canShare;
   const shareDescription =
@@ -221,6 +226,7 @@ function ConnectedVoicePanel({
   // so the channel list keeps its height in a call.
   const experience = useVoiceExperience();
   const shareAvailable = useShareScreenAvailable();
+  const liveCard = useLiveCardCollapsed();
   const dockedShare = getThemePack(experience).voiceSharePlacement === "controls" && shareAvailable;
   return (
     <ScopedVoicePanel
@@ -255,6 +261,8 @@ function ConnectedVoicePanel({
             voicePart="panel-share"
             canShare={pending !== "join" && canStream}
             description={shareDescription}
+            onSharingPress={liveCard.toggle}
+            sharingDetailsShown={!liveCard.collapsed}
           />
         ) : null}</>
       }
@@ -406,12 +414,15 @@ export function ScopedVoicePanel({
           <p data-scope="voice-panel" data-part="state" data-state={state} role="status"
             className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-state"
           >
-            <AudioLines aria-hidden="true" size={15} />
-            {state === "joining"
-              ? text.joining
-              : state === "no_audio"
-                ? text.connectedNoAudio
-                : text.connected}
+            <button type="button" aria-label={text.openStage(place)} onClick={onOpenStage}
+              className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-title-button">
+              <AudioLines aria-hidden="true" size={15} />
+              {state === "joining"
+                ? text.joining
+                : state === "no_audio"
+                  ? text.connectedNoAudio
+                  : text.connected}
+            </button>
           </p>
           <div
             data-scope="voice-panel"

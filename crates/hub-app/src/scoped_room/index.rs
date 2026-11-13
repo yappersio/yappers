@@ -182,6 +182,11 @@ pub(super) type IndexRowSnapshot = BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec
 /// section 3.2, decision 94), beyond any a statement's cutoff keeps.
 const STORE_BOUND: u64 = 256;
 const HOSTILE_RETAINED_ROWS: usize = 256;
+/// H2: the most heads one writer lane scope (one account in one channel)
+/// holds while forks are admitted into it: a fork adds a head, and the
+/// store refuses a whole commit past its own head bound (1,024), which every
+/// device chain of the account shares. Honest chains hold one head each.
+const MAX_LANE_FORK_HEADS: usize = 256;
 
 /// The fallout rows an admission's own transaction writes (design section 5.8).
 const FIRST_CHUNK_ROWS: usize = 1_024;
@@ -500,6 +505,12 @@ pub(super) enum ContentKind {
 }
 
 impl ContentKind {
+    /// L1: whether its effect stands whatever forks its author's lane holds:
+    /// a tombstone and a key seal, which are monotonic.
+    const fn survives_forks(self) -> bool {
+        matches!(self, Self::Tombstone | Self::KeysSealed)
+    }
+
     const fn code(self) -> u8 {
         match self {
             Self::Opened => 0,
@@ -1947,6 +1958,27 @@ fn store_bound(app: &HubApp) -> u64 {
     STORE_BOUND
 }
 
+/// H2: the most heads a governance scope may hold, the store's own bound
+/// (`hub_store`'s per-scope head bound); a test lowers it.
+pub(super) fn governance_head_bound(app: &HubApp) -> usize {
+    #[cfg(test)]
+    if let Some(bound) = app.scoped_room_runtime.index_knobs().governance_heads() {
+        return bound;
+    }
+    let _ = app;
+    hub_core::limits::DOCUMENT_SYNC_HEADS
+}
+
+/// The lane fork head bound a test lowers (see [`IndexTestKnobs`]).
+fn lane_fork_heads(app: &HubApp) -> usize {
+    #[cfg(test)]
+    if let Some(bound) = app.scoped_room_runtime.index_knobs().lane_fork_heads() {
+        return bound;
+    }
+    let _ = app;
+    MAX_LANE_FORK_HEADS
+}
+
 /// What [`IndexBatch::finish`] hands the commit: the rows its transaction
 /// writes, and whether fallout is left queued once it commits, for
 /// [`drain`] to apply -- none left, the drain after the commit reads nothing
@@ -1975,6 +2007,9 @@ pub(super) struct IndexBatch<'a> {
     chains: BTreeMap<IndexChain, ChainState>,
     /// Fork verdicts of forked chains.
     forks: BTreeMap<IndexChain, LaneForks>,
+    /// H2: each lane scope's heads as this batch judged them: those stored
+    /// as the scope was first read, plus the forks the batch stores.
+    lane_heads: BTreeMap<RoomScopeId, usize>,
     /// The writer-lane operations this batch stores.
     stored: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
     /// The local account's read marker of each channel a stored create's
@@ -2125,6 +2160,7 @@ impl<'a> IndexBatch<'a> {
             permission_reconciling: false,
             chains: BTreeMap::new(),
             forks: BTreeMap::new(),
+            lane_heads: BTreeMap::new(),
             stored: BTreeMap::new(),
             read_markers: BTreeMap::new(),
             own_read_candidates: BTreeSet::new(),
@@ -2518,7 +2554,7 @@ impl<'a> IndexBatch<'a> {
             .get(&chain)
             .is_some_and(|old| old.tip.is_some() && old.profile != chain_state.profile)
         {
-            self.counter_stale(chain.lane.channel_id);
+            self.counter_stale(chain.lane.channel_id)?;
         }
         self.rows
             .put(Table::Chains, &chain.key(), chain_state.encode(&chain));
@@ -2590,19 +2626,21 @@ impl<'a> IndexBatch<'a> {
 
     /// First equivocation on a previously long unambiguous chain is retained
     /// as real signed evidence, then quarantined. An already forked chain
-    /// cannot grow its retained suffix beyond capacity. No head count is used.
+    /// cannot grow its retained suffix beyond capacity. Returns whether the
+    /// fork verdicts are at capacity, whether this is the first oversized
+    /// fork, whether this is a fork, and whether it lowers the fork floor.
     fn retained_fork_capacity(
         &mut self,
         chain: &IndexChain,
         chain_state: &ChainState,
         seq: u64,
         operation_id: RoomOperationId,
-    ) -> Result<(bool, bool), ScopedRoomError> {
+    ) -> Result<(bool, bool, bool, bool), ScopedRoomError> {
         if chain_state.fork_floor.is_none() && chain_state.tip.is_none_or(|(tip, _)| seq > tip) {
-            return Ok((false, false));
+            return Ok((false, false, false, false));
         }
         if self.content(operation_id)?.is_some() {
-            return Ok((false, false));
+            return Ok((false, false, false, false));
         }
         let (at_start, at_end) = chain.positions(seq, seq);
         let alternatives = self
@@ -2610,11 +2648,18 @@ impl<'a> IndexBatch<'a> {
             .range(Table::ChainPositions, &at_start, &at_end, 1)?;
         self.note_fork_scan(alternatives.len());
         let forks_here = !alternatives.is_empty();
+        // M2: evidence that lowers the fork floor is never refused for the
+        // budget: the floor, and the quarantine its verdicts read from it
+        // ([`Self::forks`]), then end the same whatever order the chain's
+        // operations arrived in.
+        if forks_here && chain_state.fork_floor.is_some_and(|floor| seq < floor) {
+            return Ok((false, false, true, true));
+        }
         let floor = match (chain_state.fork_floor, forks_here) {
             (Some(floor), true) => floor.min(seq),
             (Some(floor), false) => floor,
             (None, true) => seq,
-            (None, false) => return Ok((false, false)),
+            (None, false) => return Ok((false, false, false, false)),
         };
         let (start, end) = chain.positions(floor, u64::MAX);
         let retained = self.rows.range(
@@ -2627,7 +2672,29 @@ impl<'a> IndexBatch<'a> {
         Ok((
             chain_state.fork_floor.is_some() && retained.len() >= HOSTILE_RETAINED_ROWS,
             chain_state.fork_floor.is_none() && retained.len() >= HOSTILE_RETAINED_ROWS,
+            forks_here,
+            chain_state.fork_floor.is_none() && forks_here,
         ))
+    }
+
+    /// H2: whether one more fork would take `lane_scope` past
+    /// [`MAX_LANE_FORK_HEADS`]; the scope's stored heads are read once a batch.
+    fn lane_heads_full(&mut self, lane_scope: RoomScopeId) -> Result<bool, ScopedRoomError> {
+        let heads = match self.lane_heads.get(&lane_scope) {
+            Some(heads) => *heads,
+            None => {
+                let generation = authoring::genesis_generation_id(lane_scope)?;
+                let heads = self
+                    .app
+                    .store()
+                    .room_scoped_heads(lane_scope, generation)
+                    .map_err(ScopedRoomError::from)?
+                    .len();
+                self.lane_heads.insert(lane_scope, heads);
+                heads
+            }
+        };
+        Ok(heads >= lane_fork_heads(self.app))
     }
 
     /// J_reach for one operation (design section 3.2): its chain's `Reach` verdict
@@ -2684,16 +2751,6 @@ impl<'a> IndexBatch<'a> {
         created_at_ms: u64,
         original_anchor: Option<&RoomScopedAnchor>,
     ) -> Result<ContentStanding, ScopedRoomError> {
-        // Re-evaluate immutable plaintext when its key/object are available, including an
-        // index rebuild. The rule is identical to admission and opening; no stored marker.
-        if matches!(kind, ContentKind::Create | ContentKind::Edit)
-            && let Some(operation) = self.operation(chain.lane_scope, operation_id)?
-            && self.oversized_message_object(&operation, &BTreeMap::new())?
-        {
-            return Ok(ContentStanding::NoEffect(
-                ScopedRejectReason::InvalidPayload,
-            ));
-        }
         if self.waits_for_its_time(&chain, kind, created_at_ms)? {
             return Ok(ContentStanding::NotDue);
         }
@@ -2750,7 +2807,12 @@ impl<'a> IndexBatch<'a> {
         // removal of its anchor must not rename the same signed fork, so a
         // fork's verdict stands before the missing anchor its removal leaves,
         // which, unlike it, withholds the operation's object for good.
+        // L1: a deletion or a key seal keeps its effect when its author's
+        // lane is later found forked: both only ever take away or hand out
+        // what the author could already, so a fork never un-deletes a message
+        // or un-seals a key.
         if chain_state.fork_floor.is_some()
+            && !kind.survives_forks()
             && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
         {
             return Ok(ContentStanding::NoEffect(reason));
@@ -2840,9 +2902,11 @@ impl<'a> IndexBatch<'a> {
     ///
     /// P-RANGED-HISTORY part 1: what lies below a floor this device holds
     /// a chain of the lane from counts as stored -- its own chain's previous
-    /// position when that lies below the chain's floor, and, the lane being
-    /// floored, a causal parent of another chain, whose position no
-    /// operation names. Below its own chain's floor an operation is taken
+    /// position when that lies below the chain's floor. M3: a causal parent
+    /// other than the previous operation never blocks, on any device, held
+    /// whole or from a floor: causal parents order content, they are not
+    /// authority, so the verdict never depends on what a device holds.
+    /// Below its own chain's floor an operation is taken
     /// only as the one the floor's operation names as previous, which
     /// extends the floor down when stored, or as part of the chain's lower
     /// segment ([`Self::rests_below_floor`]); any other waits for the
@@ -2879,7 +2943,6 @@ impl<'a> IndexBatch<'a> {
                 floor.previous,
             )])));
         }
-        let mut floored: Option<bool> = None;
         let mut candidates = body.causal_parents.as_slice().to_vec();
         candidates.extend(body.previous_operation_id);
         candidates.sort_unstable();
@@ -2893,23 +2956,9 @@ impl<'a> IndexBatch<'a> {
                         ScopedRejectReason::CrossScopeDependency,
                     )));
                 }
-                let below_floor = if body.previous_operation_id == Some(parent_id) {
-                    floor.is_some_and(|floor| body.author_seq <= floor.seq)
-                } else {
-                    match floored {
-                        Some(floored) => floored,
-                        None => {
-                            let seeded = self.history_floors.iter().any(|(key, floor)| {
-                                floor.is_some() && key[..32] == *lane_scope.as_bytes()
-                            });
-                            let lane_floored =
-                                seeded || store.room_scoped_lane_floored(lane_scope)?;
-                            floored = Some(lane_floored);
-                            lane_floored
-                        }
-                    }
-                };
-                if !below_floor {
+                let waits = body.previous_operation_id == Some(parent_id)
+                    && floor.is_none_or(|floor| body.author_seq > floor.seq);
+                if waits {
                     missing.push((body.scope, parent_id));
                 }
                 continue;
@@ -3124,7 +3173,7 @@ impl<'a> IndexBatch<'a> {
         let state = self.state()?;
         if !state.is_admitted(lane.membership) {
             return Ok(ContentJudgment::Pending(vec![(
-                body.authority.space_proof.scope,
+                body.authority.space_scope,
                 lane.membership,
             )]));
         }
@@ -3136,12 +3185,19 @@ impl<'a> IndexBatch<'a> {
         let chain = IndexChain::of(self.room_id, lane)?;
         let chain_state = self.chain_state(chain, &state)?;
         let seq = body.author_seq;
-        let (at_capacity, first_oversized_fork) = if self.judging == Judging::Admission {
+        let (at_capacity, first_oversized_fork, fork, lowers_floor) = if self.judging
+            == Judging::Admission
+        {
             self.retained_fork_capacity(&chain, &chain_state, seq, operation.unsigned.operation_id)?
         } else {
-            (false, false)
+            (false, false, false, false)
         };
-        if at_capacity {
+        // H2: a fork adds a head to its lane scope, which every device chain
+        // of the account shares; past the bound it is refused alone, so no
+        // commit ever reaches the store's head bound. S2: a fork that lowers
+        // the floor is exempt, so M2's deterministic floor holds at the bound
+        // too.
+        if at_capacity || (fork && !lowers_floor && self.lane_heads_full(chain.lane_scope)?) {
             return Ok(ContentJudgment::HostileCapacity);
         }
         // The store bound comes before the dependencies: a position above it
@@ -3199,7 +3255,10 @@ impl<'a> IndexBatch<'a> {
             body.created_at_ms,
             anchor_of(operation).as_ref(),
         )?;
-        if first_oversized_fork {
+        if fork && let Some(heads) = self.lane_heads.get_mut(&chain.lane_scope) {
+            *heads += 1;
+        }
+        if first_oversized_fork && !parsed.kind.survives_forks() {
             // Preserve the first opposing signature, but never temporarily
             // show it as effective while bounded fallout quarantines history.
             standing = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
@@ -3393,7 +3452,7 @@ impl<'a> IndexBatch<'a> {
         // from its row is compared here, against the state it had. A chain
         // that stored nothing yet lists nothing to count.
         if old.tip.is_some() && old.profile != recomputed.profile {
-            self.counter_stale(chain.lane.channel_id);
+            self.counter_stale(chain.lane.channel_id)?;
         }
         if recomputed.store_floor != old.store_floor {
             let marker = refusals_key(
@@ -3434,6 +3493,20 @@ impl<'a> IndexBatch<'a> {
             message.encode(),
         );
         let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        // P2: a listed create at or below the newest the channel already shows is a late
+        // arrival, not an append: an after-read cannot return it.
+        let mut late = false;
+        if row.listed() && self.judging != Judging::Rebuild {
+            let floor = timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID));
+            let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+            late = self
+                .rows
+                .last(Table::Timeline, &floor, &ceiling)?
+                .is_some_and(|(key, _)| {
+                    timeline_position(&key)
+                        .is_ok_and(|newest| newest >= (row.created_at_ms, operation_id))
+                });
+        }
         if row.listed() {
             self.rows.put(
                 Table::Timeline,
@@ -3442,6 +3515,9 @@ impl<'a> IndexBatch<'a> {
             );
             self.write_author_row(topic, operation_id, row, true);
             self.counter_appended(row.chain.lane.channel_id, operation_id);
+            if late {
+                self.note_channel_changed(row.chain.lane.channel_id)?;
+            }
         }
         if let Some(message_id) = row.message_id {
             self.rows.put(
@@ -3658,6 +3734,8 @@ impl<'a> IndexBatch<'a> {
         if effect != had_effect {
             self.aggregate_touch(target, row.kind, (row.created_at_ms, operation_id), effect)?;
         }
+        // P2: an edit or delete below an after-cursor changes a row the reader already shows.
+        self.note_channel_changed(row.chain.lane.channel_id)?;
         Ok(())
     }
 
@@ -3924,6 +4002,8 @@ impl<'a> IndexBatch<'a> {
         }
         self.rows
             .put(Table::Messages, &messages_key(target), message.encode());
+        // P2: the message's view changed in place, below any cursor above it.
+        self.note_channel_changed(create.chain.lane.channel_id)?;
         let derived_before = derives(create.standing, before.tombstones);
         if tombstone {
             return self.derive_message(target, derived_before);
@@ -4156,7 +4236,7 @@ impl<'a> IndexBatch<'a> {
         }
         match row.kind {
             ContentKind::Create => {
-                self.counter_stale(row.chain.lane.channel_id);
+                self.counter_stale(row.chain.lane.channel_id)?;
                 let mut message = self.message(operation_id, &row)?;
                 let derived_before = derives(message.standing, message.tombstones);
                 message.standing = standing;
@@ -4275,7 +4355,23 @@ impl<'a> IndexBatch<'a> {
     }
 
     fn release_epoch(&mut self, epoch: ChannelKeyEpochId) -> Result<(), ScopedRoomError> {
-        derived::release(&mut self.rows, self.room_id, epoch)?;
+        // S9: a key that arrives makes the content waiting for it readable, which changes what a
+        // reader's page shows below its after-cursor. Only a release that found something waiting
+        // changes a channel.
+        let mut changed = BTreeSet::new();
+        if derived::release(&mut self.rows, self.room_id, epoch)? {
+            let state = self.state()?;
+            changed.extend(
+                state
+                    .channels()
+                    .filter(|(channel, _)| {
+                        state
+                            .channel_key_epochs(*channel)
+                            .any(|candidate| candidate.epoch_id == epoch)
+                    })
+                    .map(|(channel, _)| channel),
+            );
+        }
         let state = self.state()?;
         if state.is_space_line_epoch(epoch) {
             for (channel, _) in state.channels() {
@@ -4283,9 +4379,14 @@ impl<'a> IndexBatch<'a> {
                     .channel_key_epochs(channel)
                     .filter(|e| e.audience.is_some_and(|b| b.epoch == epoch))
                 {
-                    derived::release(&mut self.rows, self.room_id, bound.epoch_id)?;
+                    if derived::release(&mut self.rows, self.room_id, bound.epoch_id)? {
+                        changed.insert(channel);
+                    }
                 }
             }
+        }
+        for channel in changed {
+            self.note_channel_changed(channel)?;
         }
         Ok(())
     }
@@ -4472,6 +4573,20 @@ impl<'a> IndexBatch<'a> {
             }
         }
         self.release_named_seals(operations)?;
+        // S9: a pin, unpin or approval changes what a page a reader already holds shows, which
+        // an append-only after-read can never return. Both this device's own operations and a
+        // peer's admitted ones pass through here.
+        for operation in operations {
+            if matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::MessagePinned(_)
+                    | DecodedRoomScopedControlAction::MessageUnpinned(_)
+                    | DecodedRoomScopedControlAction::MessageApproved(_))
+            ) && let Some(channel_id) = operation.unsigned.id_body.scope.channel_id
+            {
+                self.note_channel_changed(channel_id)?;
+            }
+        }
         // Retained states can count again without a new reaction arriving.
         for operation in operations {
             let reactor = match decode_room_scoped_control_action(operation) {
@@ -4603,7 +4718,7 @@ impl<'a> IndexBatch<'a> {
         // P-MODERATION-SCALE: a moderation record changes no content row, only
         // what its channels show, which their unread counters count again.
         for channel_id in moderated_channels(&*self.state()?, operations) {
-            self.counter_stale(channel_id);
+            self.counter_stale(channel_id)?;
         }
         self.snapshot_losses(operations)?;
         if affected
@@ -5192,7 +5307,7 @@ impl<'a> IndexBatch<'a> {
                         self.recompute_chain(chain, &old, old.clone(), &state)?;
                         if revision == REPAIR_REVISION {
                             self.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
-                            self.counter_stale(actual_channel);
+                            self.counter_stale(actual_channel)?;
                             super::reaction_states::recount(
                                 &mut self.rows,
                                 self.room_id,
@@ -5682,17 +5797,6 @@ impl<'a> IndexBatch<'a> {
 /// Whether a create stored as `standing`, with `tombstones` tombstones with
 /// effect, shows undeleted, as what this device's decrypt worker derives
 /// from it requires (ADR 0055 plan slice S46f, `super::derived`).
-// Read only the borrowed plaintext prefix. This keeps malformed-payload handling unchanged
-// while applying the same character rule regardless of arrival, storage or rebuild history.
-fn exceeds_text_limit(plaintext: &[u8]) -> bool {
-    let Ok(((_, Some(text)), _)) =
-        postcard::take_from_bytes::<(hub_core::wire::WireVersion, Option<&str>)>(plaintext)
-    else {
-        return false;
-    };
-    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS).is_err()
-}
-
 fn derives(standing: ContentStanding, tombstones: u32) -> bool {
     standing == ContentStanding::Effective && tombstones == 0
 }
@@ -5729,88 +5833,6 @@ impl<'a> IndexBatch<'a> {
         self.settle_counters()?;
         self.note_pin_changes();
         Ok(self.rows.into_delta(self.app))
-    }
-
-    /// Plaintext validity is deterministic. Recompute it whenever content can be opened;
-    /// no arrival-time marker or separate durable refusal table is needed.
-    pub(super) fn refuse_oversized_text(
-        &mut self,
-        operation_id: RoomOperationId,
-        plaintext: &[u8],
-    ) -> Result<bool, ScopedRoomError> {
-        let key = content_key(operation_id);
-        if !exceeds_text_limit(plaintext) {
-            return Ok(false);
-        }
-        let Some(mut row) = self
-            .content(operation_id)?
-            .filter(|row| matches!(row.kind, ContentKind::Create | ContentKind::Edit))
-        else {
-            return Ok(false);
-        };
-        row.standing = ContentStanding::NoEffect(ScopedRejectReason::InvalidPayload);
-        self.rows.put(Table::Content, &key, row.encode());
-        match row.kind {
-            ContentKind::Create => {
-                self.counter_stale(row.chain.lane.channel_id);
-                let mut message = self.message(operation_id, &row)?;
-                message.standing = row.standing;
-                self.rows.put(
-                    Table::Messages,
-                    &messages_key(operation_id),
-                    message.encode(),
-                );
-                let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-                self.rows.delete(
-                    Table::Timeline,
-                    &timeline_key(topic, row.created_at_ms, operation_id),
-                );
-                self.write_author_row(topic, operation_id, &row, false);
-                self.derive_message(operation_id, true)?;
-            }
-            ContentKind::Edit => self.recompute_touch(operation_id, &row)?,
-            _ => {}
-        }
-        Ok(true)
-    }
-
-    pub(super) fn oversized_message_object(
-        &mut self,
-        operation: &SignedRoomScopedOperation,
-        objects: &BTreeMap<ChannelObjectCommitmentDigest, hub_store::RoomScopedAdmissionObject>,
-    ) -> Result<bool, ScopedRoomError> {
-        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
-            return Ok(false);
-        }
-        let Ok(publication) = decode_scoped_channel_publication(operation) else {
-            return Ok(false);
-        };
-        if publication.kind == ChannelPublicationKind::ATTACHMENT {
-            return Ok(false);
-        }
-        let state = self.state()?;
-        let Some(channel) = operation.unsigned.id_body.scope.channel_id else {
-            return Ok(false);
-        };
-        let Some(key) =
-            super::cached_channel_epoch_key(self.app, &state, channel, publication.epoch_id)?
-        else {
-            return Ok(false);
-        };
-        let Some(plaintext) = derived::open_publication(operation, &key, |digest| {
-            if let Some(object) = objects.get(&digest) {
-                return Ok(Some(Cow::Borrowed(object.ciphertext.as_slice())));
-            }
-            Ok(self
-                .app
-                .store()
-                .room_scoped_object(digest)?
-                .map(|object| Cow::Owned(object.ciphertext)))
-        })?
-        else {
-            return Ok(false);
-        };
-        Ok(exceeds_text_limit(&plaintext))
     }
 
     /// Queues `operation_id` for the worker again: stored content whose
@@ -5930,6 +5952,7 @@ impl<'a> IndexBatch<'a> {
     pub(super) fn derive_folded<'o>(
         &mut self,
         objects: impl Fn(ChannelObjectCommitmentDigest) -> Option<&'o [u8]>,
+        mentioned: &mut BTreeSet<RoomChannelId>,
     ) -> Result<BTreeSet<RoomChannelId>, ScopedRoomError> {
         let mut channels = BTreeSet::new();
         let Some(folds) = self.folds.take() else {
@@ -5939,6 +5962,9 @@ impl<'a> IndexBatch<'a> {
         for (operation_id, epoch) in folds {
             match self.fold(operation_id, &objects, &mut keys) {
                 Ok(Some((channel_id, planned))) => {
+                    if planned.mentions_reader() {
+                        mentioned.insert(channel_id);
+                    }
                     planned.apply(&mut self.rows);
                     channels.insert(channel_id);
                 }
@@ -6020,9 +6046,6 @@ impl<'a> IndexBatch<'a> {
         else {
             return Ok(None);
         };
-        if self.refuse_oversized_text(operation_id, &plaintext)? {
-            return Ok(None);
-        }
         let body = ChannelMessageBody::decode(&plaintext).ok();
         let app = self.app;
         let room_id = self.room_id;
@@ -6154,9 +6177,34 @@ impl<'a> IndexBatch<'a> {
     }
 
     /// Notes that this batch changed what `channel_id` shows otherwise.
-    fn counter_stale(&mut self, channel_id: RoomChannelId) {
+    fn counter_stale(&mut self, channel_id: RoomChannelId) -> Result<(), ScopedRoomError> {
         activity::invalidate(&mut self.rows, self.room_id, channel_id);
         self.counters.insert(channel_id, CounterChange::Stale);
+        self.note_channel_changed(channel_id)
+    }
+
+    /// P2: raises `channel_id`'s durable change counter in this batch's own write. A normal
+    /// append does not call it; an edit, delete, reaction or late create does.
+    pub(super) fn note_channel_changed(
+        &mut self,
+        channel_id: RoomChannelId,
+    ) -> Result<(), ScopedRoomError> {
+        // A rebuild reproduces history, not new changes; bumping per row would overwrite the
+        // committed counter with the rebuild's blind copy of it.
+        if self.judging == Judging::Rebuild {
+            return Ok(());
+        }
+        let key = channel_change_key(self.room_id, channel_id);
+        let next = self
+            .rows
+            .get(Table::IndexMeta, &key)?
+            .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
+            .map(u64::from_be_bytes)
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.rows
+            .put(Table::IndexMeta, &key, next.to_be_bytes().to_vec());
+        Ok(())
     }
 
     /// Whether the listed create `operation_id` counts as unread for
@@ -7343,7 +7391,7 @@ pub(super) fn release_due_held(app: &HubApp, room_id: RoomId) -> Result<(), Scop
         .set_content_due(room_id, next_due(app.store(), room_id)?);
     if !channels.is_empty() {
         drain(app, room_id)?;
-        derived::publish_channels(app, room_id, &channels);
+        derived::publish_channels(app, room_id, &channels, &BTreeSet::new());
     }
     Ok(())
 }
@@ -7473,7 +7521,7 @@ pub(super) fn settle_permissions_held(
             continue;
         }
         let chunk = reconcile_permission_chunk(app, room_id)?;
-        derived::publish_channels(app, room_id, &chunk.channels);
+        derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
         settled |= chunk.settled;
     }
     Ok(settled)
@@ -7575,6 +7623,65 @@ pub(super) fn lane_anchor_at(
         decode_canonical_body::<RoomScopedAnchor>(&value)?,
         created_at_ms,
     )))
+}
+
+/// What sync compares and lists for `lane_scope` when one of its chains is
+/// forked (S3): `None` while none is, so the store's heads serve.
+pub(super) struct LaneSyncHeads {
+    /// What the topic's heads digest hashes for the scope.
+    pub(super) digest: Vec<RoomOperationId>,
+    /// What a heads frame lists for the scope.
+    pub(super) listed: Vec<RoomOperationId>,
+}
+
+/// S3: a forked lane chain contributes its floor, never the forks above it,
+/// so peers holding different forks compare equal. A chain without a fork
+/// contributes its tip. `None` while no chain of the scope is forked.
+pub(super) fn lane_sync_heads(
+    store: &Store,
+    room_id: RoomId,
+    lane_scope: RoomScopeId,
+) -> Result<Option<LaneSyncHeads>, ScopedRoomError> {
+    let _ = room_id;
+    let (start, end) = (
+        lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
+        lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+    );
+    let chains =
+        store.room_scoped_index_range(Table::Chains, &start, &end, MAX_LANE_FORK_HEADS + 8)?;
+    let mut forked = false;
+    let mut digest = Vec::new();
+    let mut listed = Vec::new();
+    for (key, value) in chains {
+        let (chain, state) = ChainState::decode(&key, &value)?;
+        if let Some(floor) = state.fork_floor {
+            forked = true;
+            let (start, end) = chain.positions(floor, floor);
+            for (key, _) in store.room_scoped_index_range(Table::ChainPositions, &start, &end, 2)? {
+                listed.push(position_of(&key)?.1);
+            }
+            let mut material = Vec::with_capacity(32 + 32 + 4 + 8);
+            material.extend_from_slice(lane_scope.as_bytes());
+            material.extend_from_slice(chain.lane.device_id.as_bytes());
+            material.extend_from_slice(&chain.lane.device_generation.to_be_bytes());
+            material.extend_from_slice(&floor.to_be_bytes());
+            digest.push(RoomOperationId::from_bytes(blake3::derive_key(
+                "hub.sync.forked-chain.v1",
+                &material,
+            )));
+        } else if let Some((_, tip)) = state.tip {
+            digest.push(tip);
+            listed.push(tip);
+        }
+    }
+    if !forked {
+        return Ok(None);
+    }
+    digest.sort_unstable();
+    digest.dedup();
+    listed.sort_unstable();
+    listed.dedup();
+    Ok(Some(LaneSyncHeads { digest, listed }))
 }
 
 /// The bounded writer-chain context shared by full and ranged-history readers.
@@ -8040,27 +8147,50 @@ pub(super) fn history_seed(
     spend(work)?;
     let floor =
         store.room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?;
-    let start = chain.position_key(
-        floor.map_or(0, |floor| floor.seq),
-        RoomOperationId::from_bytes(ZERO_ID),
-    );
-    let mut ceiling = chain
-        .position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID))
-        .to_vec();
-    loop {
+    let floor_seq = floor.map_or(0, |floor| floor.seq);
+    let start = chain.position_key(floor_seq, RoomOperationId::from_bytes(ZERO_ID));
+    // M9: the highest recorded anchor at or below `at`, with when it was made.
+    let mut anchor_at = |at: u64| -> Result<Option<(u64, RoomOperationId, u64)>, ScopedRoomError> {
         spend(work)?;
+        let ceiling = match at.checked_add(1) {
+            Some(next) => chain.position_key(next, RoomOperationId::from_bytes(ZERO_ID)),
+            None => chain.position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+        };
         let Some((key, _)) = store
             .room_scoped_index_range_reverse(Table::LaneAnchors, &start, &ceiling, 1)?
             .pop()
         else {
-            break;
+            return Ok(None);
         };
         let (seq, operation_id) = position_of(&key)?;
         let created = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
+        Ok(Some((seq, operation_id, created)))
+    };
+    // M9: the anchor is sought by time, halving the chain's positions, so a
+    // chain anchoring at every operation costs a bounded number of reads
+    // rather than one per anchor above the window. A writer's anchors are
+    // made in order; where their times are not, an anchor found is still at
+    // or below the window's start, a lower seed than the highest at worst.
+    let mut found = None;
+    if let Some((seq, operation_id, created)) = anchor_at(u64::MAX)? {
         if created <= since_ms {
             return Ok(Some((seq, operation_id)));
         }
-        ceiling = before(&key);
+        let (mut low, mut high) = (floor_seq, seq);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match anchor_at(middle)? {
+                Some((seq, operation_id, created)) if created <= since_ms => {
+                    found = Some((seq, operation_id));
+                    low = middle + 1;
+                }
+                Some((seq, _, _)) => high = seq,
+                None => low = middle + 1,
+            }
+        }
+    }
+    if found.is_some() {
+        return Ok(found);
     }
     match floor {
         Some(floor) => {
@@ -8199,6 +8329,31 @@ pub(super) fn history_successor(
 /// start must be.
 pub(super) fn carries_anchor(operation: &SignedRoomScopedOperation) -> bool {
     anchor_of(operation).is_some()
+}
+
+/// L4: the lanes of `channel_id` this device indexes for `account_id` alone
+/// (one per membership incarnation): one range read of the account's rows,
+/// never of every member's.
+pub(super) fn account_channel_lanes(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let (start, end) = (
+        lanes_key(topic, account_id, RoomOperationId::from_bytes(ZERO_ID)),
+        lanes_key(topic, account_id, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    let mut memberships = BTreeSet::new();
+    for (key, _) in store.room_scoped_index_range(Table::Lanes, &start, &end, usize::MAX)? {
+        let mut key_input = RowReader(&key);
+        key_input.id()?;
+        key_input.id()?;
+        memberships.insert(RoomOperationId::from_bytes(key_input.id()?));
+        key_input.finish()?;
+    }
+    Ok(memberships)
 }
 
 #[cfg(test)]
@@ -8919,7 +9074,7 @@ pub(super) fn ensure_index_ready_held(
         .history_backfill()
         .index_room_ready(app, room_id);
     let chunk = reconcile_permission_chunk(app, room_id)?;
-    derived::publish_channels(app, room_id, &chunk.channels);
+    derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
     // R6-I-02: whoever clears the room's last marker -- this read, the
     // worker or a write -- has the pending buffer swept at once, since
     // nothing else comes back for it. One task a room; the room lock before
@@ -9386,7 +9541,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         ..snapshot_header
                     },
                 )?;
-                batch.counter_stale(chain.lane.channel_id);
+                batch.counter_stale(chain.lane.channel_id)?;
                 batch.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
                 batch.rows.put(
                     Table::Fingerprints,
@@ -9753,6 +9908,35 @@ const UNREAD_BADGE_SCAN_ROWS: usize = 1_024;
 
 /// The position a `RoomScopedIndexTable::Timeline` key names: its `created_at_ms` and operation
 /// id, after the leading topic.
+/// T4/P2: the change counter's key, one row per channel in `IndexMeta`. 0x77 is the moderation
+/// deletion cursor and 0x78/0x79 the activity rows, so the counter takes 0x7a.
+const CHANNEL_CHANGE_TAG: u8 = 0x7a;
+
+fn channel_change_key(room_id: RoomId, channel_id: RoomChannelId) -> Vec<u8> {
+    let mut key = room_id.as_bytes().to_vec();
+    key.push(CHANNEL_CHANGE_TAG);
+    key.extend(channel_id.as_bytes());
+    key
+}
+
+/// P2: the channel's change counter: one for every edit, delete, reaction or late create since
+/// this index began, never for a normal append. An after-read cursor carries it.
+pub(super) fn channel_change_counter(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<u64, ScopedRoomError> {
+    Ok(store
+        .room_scoped_index_get(
+            RoomScopedIndexTable::IndexMeta,
+            &channel_change_key(room_id, channel_id),
+        )?
+        .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
+        .map(u64::from_be_bytes)
+        .unwrap_or(0))
+}
+
+/// The created time and operation a timeline key names.
 fn timeline_position(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
     let mut input = RowReader(key);
     input.take(32)?;
@@ -9920,6 +10104,8 @@ pub(super) struct IndexTestKnobs {
     /// One more than the drain transactions a drain runs.
     drain_transactions: std::sync::atomic::AtomicUsize,
     store_bound: std::sync::atomic::AtomicUsize,
+    lane_fork_heads: std::sync::atomic::AtomicUsize,
+    governance_heads: std::sync::atomic::AtomicUsize,
     /// The most rows one drain transaction wrote, and how many drain
     /// transactions wrote any, since the last [`Self::take_drains`].
     drain_rows: std::sync::atomic::AtomicUsize,
@@ -10029,6 +10215,26 @@ impl IndexTestKnobs {
 
     fn store_bound(&self) -> Option<u64> {
         Self::read(&self.store_bound).map(|bound| bound as u64)
+    }
+
+    fn lane_fork_heads(&self) -> Option<usize> {
+        Self::read(&self.lane_fork_heads)
+    }
+
+    fn governance_heads(&self) -> Option<usize> {
+        Self::read(&self.governance_heads)
+    }
+
+    /// H2: lowers [`governance_head_bound`].
+    pub(super) fn lower_governance_heads(&self, bound: usize) {
+        self.governance_heads
+            .store(bound, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// H2: lowers [`MAX_LANE_FORK_HEADS`].
+    pub(super) fn lower_lane_fork_heads(&self, bound: usize) {
+        self.lane_fork_heads
+            .store(bound, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn note_drain(&self, rows: usize) {

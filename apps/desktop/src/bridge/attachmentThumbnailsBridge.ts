@@ -23,6 +23,7 @@ export interface AttachmentThumbnailBytes {
 }
 
 const MAX_PNG_BYTES = 320 * 1_024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /** Native selection bytes remain native; only a bounded, metadata-free PNG reaches the tray. */
 export async function attachmentSelectionThumbnail(
@@ -34,7 +35,7 @@ export async function attachmentSelectionThumbnail(
   assertSpaceAttachmentSelectionToken(selection.selectionToken);
   assertSafeCount(selection.generation, "generation", U32_MAX);
   assertSafeCount(attachmentIndex, "attachmentIndex", U32_MAX);
-  const value = await invoke<unknown>("attachment_selection_thumbnail", {
+  const value = await invoke<ArrayBuffer>("attachment_selection_thumbnail", {
     target, selectionToken: selection.selectionToken, generation: selection.generation, attachmentIndex,
   });
   return parseThumbnail(value);
@@ -56,7 +57,7 @@ export function validateAttachmentThumbnailTarget(target: AttachmentThumbnailTar
 /** Same authorization as manual previews, with native dimension/allocation limits before decode. */
 export async function storedAttachmentThumbnail(target: StoredAttachmentThumbnailTarget): Promise<AttachmentThumbnailBytes | null> {
   validateStoredAttachmentThumbnailTarget(target);
-  return parseThumbnail(await invoke<unknown>("attachment_stored_thumbnail", { target }));
+  return parseThumbnail(await invoke<ArrayBuffer>("attachment_stored_thumbnail", { target }));
 }
 
 export function validateStoredAttachmentThumbnailTarget(target: StoredAttachmentThumbnailTarget): void {
@@ -76,22 +77,23 @@ export function validateStoredAttachmentThumbnailTarget(target: StoredAttachment
   }
 }
 
+/**
+ * The native side answers raw PNG bytes (an `ArrayBuffer`, no JSON or base64); empty means no
+ * thumbnail. The size comes from the PNG's IHDR chunk: width and height big-endian at 16 and 20.
+ */
 function parseThumbnail(value: unknown): AttachmentThumbnailBytes | null {
-  if (value === null) return null;
-  const response = record(value, "Attachment thumbnail");
-  exactKeys(response, ["bytesBase64", "mimeType", "width", "height"], "Attachment thumbnail");
-  assertSafeCount(response.width, "width", 256);
-  assertSafeCount(response.height, "height", 256);
-  if (response.width === 0 || response.height === 0 || response.mimeType !== "image/png" ||
-    typeof response.bytesBase64 !== "string" || response.bytesBase64.length > Math.ceil(MAX_PNG_BYTES / 3) * 4 ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(response.bytesBase64)) {
+  if (!(value instanceof ArrayBuffer)) throw new BridgeValidationError("Attachment thumbnail is invalid");
+  if (value.byteLength === 0) return null;
+  const bytes = new Uint8Array(value);
+  if (bytes.length > MAX_PNG_BYTES || bytes.length < 24 || !PNG_SIGNATURE.every((byte, index) => bytes[index] === byte) ||
+    String.fromCharCode(...bytes.subarray(12, 16)) !== "IHDR") {
     throw new BridgeValidationError("Attachment thumbnail is invalid");
   }
-  const decoded = atob(response.bytesBase64);
-  if (decoded.length > MAX_PNG_BYTES || !decoded.startsWith("\x89PNG\r\n\x1a\n")) {
+  const view = new DataView(value);
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  if (width === 0 || height === 0 || width > 256 || height > 256) {
     throw new BridgeValidationError("Attachment thumbnail is invalid");
   }
-  const bytes = new Uint8Array(decoded.length);
-  for (let index = 0; index < decoded.length; index += 1) bytes[index] = decoded.charCodeAt(index);
-  return { bytes: bytes.buffer, width: response.width, height: response.height };
+  return { bytes: value, width, height };
 }

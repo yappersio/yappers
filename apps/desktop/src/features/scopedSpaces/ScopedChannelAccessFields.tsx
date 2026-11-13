@@ -17,8 +17,8 @@ import { useScopedNaming } from "./useScopedNaming";
  * on, the grantee checklist -- roles, then members -- naming who reads and
  * writes the channel beside its creator, the owner and the Admins, with its
  * loading and nothing-to-pick lines. An `announcement` channel (test round 1,
- * T29g) is read by every member, so it has no switch: its checklist, always
- * shown, names who writes it beside the same three. Presentational: the
+ * T29g) is read by every member, so it has no switch: its checklist, in the
+ * settings section, names who writes it beside the same three. Presentational: the
  * dialog holds `isPrivate` and `chosen`; `members` and `roles` are what the
  * Space's entries hold, and `loading` is true while either still loads with
  * nothing to show.

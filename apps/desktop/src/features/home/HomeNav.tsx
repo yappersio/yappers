@@ -26,6 +26,7 @@ import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceSt
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubContextMenu } from "../../shared/ui/primitive/HubMenu";
+import { SpaceContextMenu } from "../scopedSpaces/spaceContextMenu";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import type { UiLayoutDocument } from "../../state/layout/schema";
@@ -122,7 +123,6 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
           ))}
         </ul>
       )}
-      {reorder.menuNode}
       {!empty && phase !== "loading" && (
         <Link
           to={productRoutePaths.spaces}
@@ -171,10 +171,13 @@ function HomeSpaceRow({
 
   return (
     <li data-scope="home-nav" data-part="item" data-row="space" data-home-space={spaceId} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
-      <Link
-        to={`${productRoutePaths.spaces}/${encodeURIComponent(spaceId)}`}
-        state={productLocationState(accountId)}
-        {...anatomyProps("a", {
+      <SpaceContextMenu accountId={accountId} spaceId={spaceId} name={name}
+        renderTarget={(targetProps) => (
+          <Link
+            {...targetProps}
+            to={`${productRoutePaths.spaces}/${encodeURIComponent(spaceId)}`}
+            state={productLocationState(accountId)}
+            {...anatomyProps("a", {
 "data-scope": "nav-item",
 "data-part": "root",
 "data-row": "space",
@@ -182,22 +185,23 @@ function HomeSpaceRow({
 ...(prepare),
 ...(reorder)
 })}
-      >
-        <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
-          <ScopedSpaceAvatar spaceId={spaceId} name={name} avatar={avatar} size="lg" />
-        </span>
-        <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
-          <span data-scope="home-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
-            {name}
-          </span>
-        </span>
-        {unread !== null && unread > 0 && (
-          <span data-scope="nav-item" data-part="end" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-end">
-            <HubBadge kind="count" tone="accent" size="sm" value={unread} />
-            <span className="hub-visually-hidden">{messages.home.spaceUnreadCount(unread)}</span>
-          </span>
-        )}
-      </Link>
+          >
+            <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
+              <ScopedSpaceAvatar spaceId={spaceId} name={name} avatar={avatar} size="lg" />
+            </span>
+            <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
+              <span data-scope="home-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
+                {name}
+              </span>
+            </span>
+            {unread !== null && unread > 0 && (
+              <span data-scope="nav-item" data-part="end" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-end">
+                <HubBadge kind="count" tone="accent" size="sm" value={unread} />
+                <span className="hub-visually-hidden">{messages.home.spaceUnreadCount(unread)}</span>
+              </span>
+            )}
+          </Link>
+        )} />
     </li>
   );
 }

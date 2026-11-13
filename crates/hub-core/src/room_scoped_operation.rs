@@ -16,23 +16,13 @@ use crate::{
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, ManifestId, RoomOperationId},
     limits::{
-        ROOM_SCOPE_PROOF_REF_BYTES, ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_ANCHOR_HEADS,
-        ROOM_SCOPED_AUTHORITY_BYTES, SIGNED_ROOM_OPERATION_BYTES,
+        ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_ANCHOR_HEADS, ROOM_SCOPED_AUTHORITY_BYTES,
+        SIGNED_ROOM_OPERATION_BYTES,
     },
     room_operation::{RoomOperationBody, RoomOperationCausalParents, RoomOperationKind},
-    room_scope::{
-        RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopeShapeError,
-        derive_room_scope_id,
-    },
+    room_scope::{RoomScopeIdBody, RoomScopeKind, RoomScopeShapeError},
     wire::{Ed25519Signature, WireVersion},
 };
-
-/// References partition state, not an actor's permission to act in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomScopeProofReference {
-    pub scope: RoomScopeIdBody,
-    pub generation: RoomScopeGenerationIdBody,
-}
 
 open_u16_registry!(
     /// What authorizes a scoped operation. Open (P-FORWARD-COMPAT D3): a grant of a kind this
@@ -44,7 +34,7 @@ open_u16_registry!(
     }
 );
 
-/// The operation must belong to the selected proof's scope and retained closure.
+/// The operation must belong to the named scopes and retained closure.
 /// Genesis is only the still-current public genesis owner's authority. A
 /// writer lane names its author's membership incarnation as a public
 /// operation (ADR 0055 owner decision 31).
@@ -56,8 +46,8 @@ pub struct RoomScopedGrantReference {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedOperationAuthority {
-    pub space_proof: RoomScopeProofReference,
-    pub channel_proof: Option<RoomScopeProofReference>,
+    pub space_scope: RoomScopeIdBody,
+    pub channel_scope: Option<RoomScopeIdBody>,
     pub authorizing_grant: RoomScopedGrantReference,
 }
 
@@ -134,28 +124,6 @@ fn scope_error(error: RoomScopeShapeError) -> RoomScopedOperationShapeError {
     }
 }
 
-impl RoomScopeProofReference {
-    pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
-        self.scope.validate_shape().map_err(scope_error)?;
-        if !matches!(
-            self.scope.kind,
-            RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
-        ) {
-            return Err(RoomScopedOperationShapeError::InvalidScope);
-        }
-        self.generation
-            .validate_shape()
-            .map_err(|_| RoomScopedOperationShapeError::InvalidScope)?;
-        if self.generation.scope_id
-            != derive_room_scope_id(&self.scope)
-                .map_err(|_| RoomScopedOperationShapeError::InvalidScope)?
-        {
-            return Err(RoomScopedOperationShapeError::InvalidScope);
-        }
-        Ok(())
-    }
-}
-
 impl RoomScopedGrantReference {
     pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
         if !self.kind.is_known() {
@@ -174,15 +142,15 @@ impl RoomScopedGrantReference {
 
 impl RoomScopedOperationAuthority {
     pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
-        self.space_proof.validate_shape()?;
-        self.authorizing_grant.validate_shape()?;
-        if self.space_proof.scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
+        self.space_scope.validate_shape().map_err(scope_error)?;
+        if self.space_scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
             return Err(RoomScopedOperationShapeError::InvalidScope);
         }
-        if let Some(channel) = &self.channel_proof {
-            channel.validate_shape()?;
-            if channel.scope.kind != RoomScopeKind::CHANNEL_AUTHORITY
-                || channel.scope.room_id != self.space_proof.scope.room_id
+        self.authorizing_grant.validate_shape()?;
+        if let Some(channel) = &self.channel_scope {
+            channel.validate_shape().map_err(scope_error)?;
+            if channel.kind != RoomScopeKind::CHANNEL_AUTHORITY
+                || channel.room_id != self.space_scope.room_id
             {
                 return Err(RoomScopedOperationShapeError::InvalidScope);
             }
@@ -197,30 +165,30 @@ impl RoomScopedOperationIdBody {
     pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
         self.scope.validate_shape().map_err(scope_error)?;
         self.authority.validate_shape()?;
-        if self.authority.space_proof.scope.room_id != self.scope.room_id {
+        if self.authority.space_scope.room_id != self.scope.room_id {
             return Err(RoomScopedOperationShapeError::InvalidScope);
         }
         match self.scope.kind {
             RoomScopeKind::SPACE_GOVERNANCE
             | RoomScopeKind::ADMIN_CONTROL
             | RoomScopeKind::ACCOUNT_CATALOG => {
-                if self.authority.channel_proof.is_some() {
+                if self.authority.channel_scope.is_some() {
                     return Err(RoomScopedOperationShapeError::InvalidScope);
                 }
             }
             RoomScopeKind::CHANNEL_AUTHORITY | RoomScopeKind::WRITER_LANE => {
-                if let Some(channel) = &self.authority.channel_proof
-                    && channel.scope.channel_id != self.scope.channel_id
+                if let Some(channel) = &self.authority.channel_scope
+                    && channel.channel_id != self.scope.channel_id
                 {
                     return Err(RoomScopedOperationShapeError::InvalidScope);
                 }
                 // A writer lane belongs to its author's membership
                 // incarnation (ADR 0055 owner decision 31): a Space-scope
                 // operation, the Space genesis for the owner. It still writes
-                // under its channel, so it carries that channel's proof.
+                // under its channel, so it carries that channel's scope.
                 if self.scope.kind == RoomScopeKind::WRITER_LANE
                     && (self.scope.subject_account_id != Some(self.author_account_id)
-                        || self.authority.channel_proof.is_none()
+                        || self.authority.channel_scope.is_none()
                         || self.authority.authorizing_grant.kind
                             != RoomScopedGrantKind::PUBLIC_OPERATION
                         || self.authority.authorizing_grant.operation_id
@@ -357,13 +325,6 @@ fn operation_shape_error(
     }
 }
 
-canonical_body!(
-    RoomScopeProofReference,
-    "room-scope-proof-reference-v1",
-    ROOM_SCOPE_PROOF_REF_BYTES,
-    RoomScopeProofReference::validate_shape
-        => |error| operation_shape_error(error, "invalid room-scope-proof-reference-v1")
-);
 canonical_body!(
     RoomScopedOperationAuthority,
     "room-scoped-operation-authority-v1",

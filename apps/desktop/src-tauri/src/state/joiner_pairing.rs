@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 #[cfg(test)]
 use super::enter_network_operation_gate;
-use super::{AppSnapshot, DesktopState, DesktopStateError, StartupAccount};
+use super::{AppSnapshot, DesktopState, DesktopStateError, StartupAccount, lock_unpoisoned};
 
 mod completion;
 mod discard;
@@ -952,10 +952,7 @@ impl DesktopState {
     }
 
     fn require_uninitialized_account(&self) -> Result<StartupAccount, DesktopStateError> {
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account = *lock_unpoisoned(&self.account);
         if matches!(account, StartupAccount::Uninitialized) {
             Ok(account)
         } else {

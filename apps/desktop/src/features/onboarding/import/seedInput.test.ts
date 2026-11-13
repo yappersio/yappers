@@ -49,6 +49,20 @@ describe("seed import input", () => {
     expect(composeSeedWords(["alpha", "", " beta "])).toBe("alpha beta");
   });
 
+  it.each([
+    ["spaces and mixed case", "Abandon ability able about above absent absorb abstract absurd abuse access accident"],
+    ["newlines", "abandon\nability\nable\nabout\nabove\nabsent\nabsorb\nabstract\nabsurd\nabuse\naccess\naccident"],
+    ["commas", "abandon, ability, able, about, above, absent, absorb, abstract, absurd, abuse, access, accident"],
+    ["numbered dots on one line", "1. abandon 2. ability 3. able 4. about 5. above 6. absent 7. absorb 8. abstract 9. absurd 10. abuse 11. access 12. accident"],
+    ["numbered lines", "1) ABANDON\n2) Ability\n3) able\n4) about\n5) above\n6) absent\n7) absorb\n8) abstract\n9) absurd\n10) abuse\n11) access\n12) accident"],
+    ["bullets", "• abandon\n• ability\n• able\n• about\n• above\n• absent\n• absorb\n• abstract\n• absurd\n• abuse\n• access\n• accident"],
+  ])("reads a pasted phrase with %s", (_name, pasted) => {
+    expect(splitSeedWords(pasted)).toEqual([
+      "abandon", "ability", "able", "about", "above", "absent",
+      "absorb", "abstract", "absurd", "abuse", "access", "accident",
+    ]);
+  });
+
   it("rejects input beyond backend byte bound", () => {
     const oversized = Array.from(
       { length: 12 },

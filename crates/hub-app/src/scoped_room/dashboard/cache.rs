@@ -133,6 +133,10 @@ impl DashboardCache {
             matches!(
                 scope,
                 Scope::Space { .. }
+                    | Scope::SpaceMember { .. }
+                    | Scope::SpaceRoles { .. }
+                    | Scope::SpaceChannels { .. }
+                    | Scope::SpaceModeration { .. }
                     | Scope::SpaceChannel { .. }
                     | Scope::SpacePresence { .. }
                     | Scope::SpaceDashboard { .. }
@@ -140,6 +144,7 @@ impl DashboardCache {
         });
         if scopes.contains(&Scope::SpacesDashboard)
             || scopes.contains(&Scope::AccountProjection)
+            || scopes.contains(&Scope::ContactProfiles)
             || (!named && scopes.contains(&Scope::SpaceList))
         {
             self.entries.clear();
@@ -154,7 +159,13 @@ impl DashboardCache {
                 } => {
                     self.remove((room_id, channel_id));
                 }
-                Scope::Space { room_id } => {
+                // B4: a Space's members, roles, channels and moderation
+                // settings change what its channels show as the whole does.
+                Scope::Space { room_id }
+                | Scope::SpaceMember { room_id, .. }
+                | Scope::SpaceRoles { room_id }
+                | Scope::SpaceChannels { room_id }
+                | Scope::SpaceModeration { room_id } => {
                     for key in self.room_keys(room_id) {
                         self.remove(key);
                     }
@@ -181,5 +192,21 @@ impl DashboardCache {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contact_profiles_event_clears_the_dashboard_cache() {
+        let mut cache = DashboardCache {
+            bytes: 7,
+            ..DashboardCache::default()
+        };
+        cache.invalidate(&[Scope::ContactProfiles]);
+        assert_eq!(cache.bytes, 0);
+        assert!(cache.entries.is_empty());
     }
 }

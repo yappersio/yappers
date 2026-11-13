@@ -60,8 +60,7 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 /// `stage_attachments` take. It sits beside `content-blobs` so the import
 /// stays on one volume, and apart from the legacy path's own staging so the
 /// two protocols never race over the same files.
-const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";
-
+pub(super) const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";
 // -- Response DTOs --
 //
 // Flat and explicit, matching `scoped_spaces.rs`'s own convention: no
@@ -1452,6 +1451,8 @@ impl DesktopState {
             now,
         );
         let operation_id = result.map_err(map_scoped_join_link_create_error)?;
+        // The bound device holds `self.operations`, which retiring the code takes again.
+        drop(device);
         // The link's code, if this device shares one, stops with it.
         if let Err(error) = self
             .app

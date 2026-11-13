@@ -5,13 +5,9 @@ mod account_authority;
 mod account_authority_tests;
 mod content_moderation;
 mod governance;
-mod scoped_log_staging;
 mod scoped_space;
 mod scoped_support_dependency;
 mod scoped_support_signature;
-mod scoped_writer_index;
-mod scoped_writer_segment;
-mod staging_document;
 
 pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 pub use content_moderation::{
@@ -30,10 +26,8 @@ pub use governance::{
     MemberCountCache, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
     governance_chain_ref, has_frontier,
 };
-pub use scoped_log_staging::{
-    MAX_SCOPED_LOG_ACTIONS, RoomScopedLogStagingDocument, RoomScopedLogStagingError,
-    RoomScopedLogStagingSnapshot,
-};
+/// The most operations one scoped admission or fold takes at once.
+pub const MAX_SCOPED_LOG_ACTIONS: usize = 10_000;
 pub use scoped_space::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
     LaneChainId, LaneChainOperations, LaneForks, LaneOverlay, LanePosition, LaneProfile,
@@ -62,13 +56,4 @@ pub use scoped_support_signature::{
     ScopedSupportSignatureError, VerifiedRoomScopedOperation, VerifiedScopedSupportSignature,
     verify_device_past_fix_provenance, verify_scoped_support_signature,
     verify_signed_before_device_removal,
-};
-pub use scoped_writer_index::{
-    MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, RoomScopedWriterFrontier, RoomScopedWriterFrontierTip,
-    RoomScopedWriterIndexError, RoomScopedWriterIndexSnapshot,
-    RoomScopedWriterIndexStagingDocument,
-};
-pub use scoped_writer_segment::{
-    MAX_SCOPED_WRITER_SEGMENT_ACTIONS, RoomScopedWriterSegmentError,
-    RoomScopedWriterSegmentSnapshot, RoomScopedWriterSegmentStagingDocument,
 };

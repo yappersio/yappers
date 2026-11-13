@@ -142,13 +142,44 @@ impl MailboxRepository<'_> {
             old.as_ref().map(Vec::len),
             Some(encoded.len()),
         );
+        // MC-5: a peer that fills its own share has its copy refused; a pool it shares with
+        // other friends that is full leaves the copy at the store for a later fetch, so no
+        // friend's copy is refused for another's flood.
         if let Err(MailboxError::Capacity(_)) = &charged
             && peer.is_some()
         {
-            drop(table);
-            super::inbox_state::reject_copy_in_write(&write, account, store, copy)?;
-            write.commit()?;
-            return Ok(());
+            if bounds::own_scope_full(
+                &write,
+                &row,
+                key.len(),
+                old.as_ref().map(Vec::len),
+                Some(encoded.len()),
+            )? {
+                drop(table);
+                super::inbox_state::reject_copy_in_write(&write, account, store, copy)?;
+                write.commit()?;
+                return Ok(());
+            }
+            // B1/MB-1: the shared scope that refused the copy is stored with the deferral, so
+            // a relisted copy is fetched again only when that exact scope has room.
+            if let Some(scope) = bounds::shared_scope_full(
+                &write,
+                &row,
+                key.len(),
+                old.as_ref().map(Vec::len),
+                Some(encoded.len()),
+            )? {
+                let need = u64::try_from(
+                    key.len()
+                        .checked_add(encoded.len())
+                        .ok_or(MailboxError::Integrity("deferred copy bytes"))?,
+                )
+                .map_err(|_| MailboxError::Integrity("deferred copy bytes"))?;
+                drop(table);
+                super::inbox_state::skips::defer(&write, account, store, id, scope, 1, need)?;
+                write.commit()?;
+                return Err(MailboxError::Capacity(super::MailboxPool::Quarantine));
+            }
         }
         charged?;
         table.insert(key.as_slice(), encoded.as_slice())?;

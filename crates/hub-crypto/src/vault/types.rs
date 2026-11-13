@@ -112,15 +112,23 @@ impl UnlockThrottle {
         self.consecutive_failures
     }
 
+    /// When the next attempt is allowed, never later than one full backoff from `now_ms`: a
+    /// stored time far ahead (a clock that was set forward, a copied vault) cannot lock the owner
+    /// out for longer than the failures it counts.
     #[must_use]
-    pub fn retry_not_before_ms(self) -> u64 {
+    pub fn retry_not_before_ms(self, now_ms: u64) -> u64 {
         self.retry_not_before_ms
+            .min(now_ms.saturating_add(delay_for(self.consecutive_failures)))
     }
 
-    pub fn ensure_allowed(self, now_ms: u64) -> Result<(), VaultError> {
+    /// Refuses an attempt before the backoff ends. A stored time further ahead than one full
+    /// backoff is pulled back to it here, and the caller persists the throttle after every
+    /// attempt, so the wait it reports does not move with the clock.
+    pub fn ensure_allowed(&mut self, now_ms: u64) -> Result<(), VaultError> {
         if self.version != 1 {
             return Err(VaultError::InvalidRecord);
         }
+        self.retry_not_before_ms = self.retry_not_before_ms(now_ms);
         if now_ms < self.retry_not_before_ms {
             Err(VaultError::UnlockThrottled {
                 retry_at_ms: self.retry_not_before_ms,
@@ -164,16 +172,24 @@ impl UnlockThrottle {
             *self = Self::default();
         }
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        let shift = self.consecutive_failures.saturating_sub(1).min(31);
-        let delay = FIRST_FAILURE_DELAY_MS
-            .saturating_mul(1_u64 << shift)
-            .min(MAX_FAILURE_DELAY_MS);
-        self.retry_not_before_ms = now_ms.saturating_add(delay);
+        self.retry_not_before_ms = now_ms.saturating_add(delay_for(self.consecutive_failures));
     }
 
     pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
+}
+
+/// The wait after `failures` wrong attempts in a row: none before the first, then doubling from
+/// [`FIRST_FAILURE_DELAY_MS`] up to [`MAX_FAILURE_DELAY_MS`].
+fn delay_for(failures: u32) -> u64 {
+    if failures == 0 {
+        return 0;
+    }
+    let shift = failures.saturating_sub(1).min(31);
+    FIRST_FAILURE_DELAY_MS
+        .saturating_mul(1_u64 << shift)
+        .min(MAX_FAILURE_DELAY_MS)
 }
 
 impl From<UnlockThrottle> for UnlockThrottleWire {

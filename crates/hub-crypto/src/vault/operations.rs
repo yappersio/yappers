@@ -352,7 +352,9 @@ impl VaultRecord {
             &payload_aad(self.kind, self.account_id, self.protector_kind())?,
         )
         .map(Zeroizing::new)
-        .map_err(|_| VaultError::UnlockFailed)
+        // The keystore released its key and the sealed payload still failed its
+        // authentication: the bytes are damaged, not the keystore.
+        .map_err(|_| VaultError::InvalidPayload)
     }
 
     pub fn unlock_root_android_with(
@@ -371,7 +373,7 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_android_raw_with(store)?;
         decode_device_session(&plaintext)
-            .map_err(|_| VaultError::UnlockFailed)?
+            .map_err(|_| VaultError::InvalidPayload)?
             .bind_opened_record(self)
     }
 
@@ -711,14 +713,14 @@ impl VaultRecord {
         {
             let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
             decode_device_session(&plaintext)
-                .map_err(|_| VaultError::UnlockFailed)?
+                .map_err(|_| VaultError::InvalidPayload)?
                 .bind_opened_record(self)
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let plaintext = self.unlock_macos_raw_with(&SYSTEM_DEK_STORE).await?;
             decode_device_session(&plaintext)
-                .map_err(|_| VaultError::UnlockFailed)?
+                .map_err(|_| VaultError::InvalidPayload)?
                 .bind_opened_record(self)
         }
         #[cfg(not(any(
@@ -921,7 +923,9 @@ impl VaultRecord {
             &payload_aad(self.kind, self.account_id, self.protector_kind())?,
         )
         .map(Zeroizing::new)
-        .map_err(|_| VaultError::UnlockFailed)
+        // The keystore released its key and the sealed payload still failed its
+        // authentication: the bytes are damaged, not the keystore.
+        .map_err(|_| VaultError::InvalidPayload)
     }
 
     pub fn unlock_root_windows(&self) -> Result<RootVaultSession, VaultError> {
@@ -934,7 +938,7 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_windows_raw()?;
         decode_device_session(&plaintext)
-            .map_err(|_| VaultError::UnlockFailed)?
+            .map_err(|_| VaultError::InvalidPayload)?
             .bind_opened_record(self)
     }
 
@@ -1307,7 +1311,7 @@ impl VaultRecord {
         };
         let dek = dpapi::unprotect(protected_dek, &dpapi_entropy(self.kind, self.account_id)?)?;
         if dek.len() != 32 {
-            return Err(VaultError::UnlockFailed);
+            return Err(VaultError::InvalidRecord);
         }
         let mut dek_bytes = Zeroizing::new([0_u8; 32]);
         dek_bytes.copy_from_slice(&dek);
@@ -1318,7 +1322,9 @@ impl VaultRecord {
             &payload_aad(self.kind, self.account_id, self.protector_kind())?,
         )
         .map(Zeroizing::new)
-        .map_err(|_| VaultError::UnlockFailed)
+        // The keystore released its key and the sealed payload still failed its
+        // authentication: the bytes are damaged, not the keystore.
+        .map_err(|_| VaultError::InvalidPayload)
     }
 
     #[cfg(target_os = "linux")]
@@ -1338,7 +1344,9 @@ impl VaultRecord {
             &payload_aad(self.kind, self.account_id, self.protector_kind())?,
         )
         .map(Zeroizing::new)
-        .map_err(|_| VaultError::UnlockFailed)
+        // The keystore released its key and the sealed payload still failed its
+        // authentication: the bytes are damaged, not the keystore.
+        .map_err(|_| VaultError::InvalidPayload)
     }
 
     #[cfg(any(test, target_os = "macos", target_os = "ios"))]
@@ -1358,7 +1366,9 @@ impl VaultRecord {
             &payload_aad(self.kind, self.account_id, self.protector_kind())?,
         )
         .map(Zeroizing::new)
-        .map_err(|_| VaultError::UnlockFailed)
+        // The keystore released its key and the sealed payload still failed its
+        // authentication: the bytes are damaged, not the keystore.
+        .map_err(|_| VaultError::InvalidPayload)
     }
 
     #[cfg(test)]

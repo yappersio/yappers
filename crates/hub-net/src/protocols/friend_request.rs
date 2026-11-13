@@ -26,12 +26,14 @@ use crate::resources::ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
 use crate::resources::AUTHORITY_TRANSFER_HARD_MAX;
 use crate::{
     AuthenticatedTransportPeer, AuthorityExchangeDeadline, AuthorityExchangeFrameBudget,
-    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubConnectError, HubConnection,
-    HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
+    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubBiStream, HubConnectError,
+    HubConnection, HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr,
     ProtocolLimits, ProtocolResourceError, read_frame_with_authority_exchange_admission,
     read_frame_with_authority_exchange_budget, write_frame_until,
 };
+
+use super::connection_pool::CONNECTION_IDLE_TIMEOUT;
 
 use super::artifact_authority::{InboundArtifactAuthority, OutboundArtifactAuthority};
 mod request;
@@ -328,14 +330,50 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
-        // Dropping a QUIC send stream may otherwise implicitly finish it. A failed
-        // or cancelled stage must reset, never look like approved empty completion.
-        let mut stream = ResponseGuard::new(stream);
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
         let first_request_deadline = deadline
             .cumulative_deadline(0, MAX_FRIEND_REQUEST_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
+        self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+            .await?;
+        loop {
+            match timeout(CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
+                Ok(Ok(stream)) => {
+                    let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
+                        .map_err(AcceptError::from_err)?;
+                    let first_request_deadline = deadline
+                        .cumulative_deadline(0, MAX_FRIEND_REQUEST_EXCHANGE_BYTES)
+                        .map_err(AcceptError::from_err)?;
+                    self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+                        .await?;
+                }
+                // A stream past the limit was refused; the connection stays.
+                Ok(Err(HubStreamError::Resource(_))) => continue,
+                // The client closed the connection: the normal end.
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => {
+                    connection.close(0u8.into(), b"friend request idle");
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+impl<S: FriendRequestService> FriendRequestHandler<S> {
+    /// Serves one friend request or decision and its receipt.
+    async fn serve_stream(
+        &self,
+        connection: &HubConnection,
+        peer: AuthenticatedTransportPeer,
+        stream: HubBiStream,
+        deadline: AuthorityExchangeDeadline,
+        first_request_deadline: Instant,
+    ) -> Result<(), AcceptError> {
+        // Dropping a QUIC send stream may otherwise implicitly finish it. A failed
+        // or cancelled stage must reset, never look like approved empty completion.
+        let mut stream = ResponseGuard::new(stream);
         let mut request_budget = AuthorityExchangeFrameBudget::new(
             usize::try_from(MAX_FRIEND_REQUEST_REQUEST_BYTES).map_err(AcceptError::from_err)?,
         );
@@ -841,10 +879,6 @@ mod authority_page_tests {
 
     fn envelope() -> GovernanceEnvelope {
         let payload = DeviceRevokedWithLanesPayload {
-            ext: hub_core::governance::DeviceRevokedExt {
-                revoked_at_ms: Some(1),
-                ..Default::default()
-            },
             version: WireVersion::new(),
             device_id: DEVICE,
             device_generation: 1,
@@ -852,6 +886,8 @@ mod authority_page_tests {
             frozen_head: None,
             relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
             room_lane_map_root: None,
+            revoked_at_ms: 1,
+            ext: Default::default(),
         };
         let id_body = GovernanceOpIdBody {
             ext: Default::default(),

@@ -17,6 +17,8 @@ export interface PickerNote {
 export function pickerNote(
   state: Pick<InviteFlowState, "chosen" | "rows" | "skipped" | "finished">,
   words: MessageCatalog["inviteFlow"],
+  /** A successful run is a toast on the phone (m43); only what needs attention stays inline. */
+  successAsToast = false,
 ): PickerNote {
   const summary =
     state.finished && state.rows.length > 0 ? summarizeInvites(state.rows, state.skipped) : null;
@@ -24,6 +26,9 @@ export function pickerNote(
     state.skipped.length > 0
       ? words.picker.leftOut(state.skipped.map(({ person, reason }) => ({ name: person.name, reason })))
       : null;
+  if (successAsToast && summary !== null && summary.failed === 0 && leftOut === null) {
+    return { tone: "neutral", text: words.picker.hint, dismissible: false };
+  }
   if (summary !== null || leftOut !== null) {
     const text = [summary === null ? null : words.summary(summary), leftOut]
       .filter((part): part is string => part !== null)

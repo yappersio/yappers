@@ -174,6 +174,12 @@ beforeAll(async () => {
 const fixed = (look: LookId) => ({ selection: { kind: "fixed", look } as const, schemePreference: "dark" as const });
 const lookOnScreen = () => appliedAppearanceStore.getState().effective.look;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** Runs the frame callbacks the fake window holds (the switch's next-frame cleanup). */
+function runFrame(): void {
+  const callbacks = frameCallbacks;
+  frameCallbacks = [];
+  for (const callback of callbacks) callback(0);
+}
 
 describe("essential theme readiness", () => {
   it("keeps the old look and stored choice beyond the optional preparation budget", async () => {
@@ -312,6 +318,24 @@ afterEach(async () => {
   await tick();
   setSwitchAnnouncer(null);
   removeDom();
+});
+
+describe("theme swap transitions", () => {
+  it("marks the document as switching only while the new tokens are applied", async () => {
+    let duringApply: string | undefined;
+    onClassChange = () => {
+      duringApply = document.documentElement.dataset.hubSwitching;
+    };
+    await switchLook(fixed("relay-dark"), { commit: true });
+    expect(duringApply).toBe("");
+    // The attribute survives the frame the swapped tokens render in; the next frame
+    // removes it, so no token transition can start from the swap.
+    runFrame();
+    expect(document.documentElement.dataset.hubSwitching).toBe("");
+    runFrame();
+    expect(document.documentElement.dataset.hubSwitching).toBeUndefined();
+    onClassChange = null;
+  });
 });
 
 describe("experience switch requests", () => {

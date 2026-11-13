@@ -106,6 +106,7 @@ pub(crate) async fn wipe_and_restart<T>(
     if let Err(error) = state.deadhand_wipe().await {
         restore_wipe_window(was_visible, state.deadhand_wiping(), || {
             if let Some(window) = &window {
+                crate::window_lifecycle::mark_main_window_shown(app);
                 let _ = window.show();
             }
         });
@@ -116,12 +117,34 @@ pub(crate) async fn wipe_and_restart<T>(
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::received_file_safety::wipe_mobile_caches(app);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    disable_native_push(app).await;
     #[cfg(target_os = "ios")]
     if let Some(alias) = biometric_alias {
         crate::ios_biometric::delete(alias);
     }
-    app.request_restart();
+    crate::restart_app(app).await;
     std::future::pending().await
+}
+
+/// M9: a wiped device stops receiving pushes at once. The OS registration is dropped (iOS
+/// unregisters and clears `yappers.nativePushRegistered`; Android turns delivery off and deletes
+/// the FCM token), and on Android the `hub-fcm` prefs and cold notices go too. Bounded: a stuck
+/// native side never holds the restart.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+async fn disable_native_push(app: &AppHandle) {
+    const NATIVE_PUSH_WIPE: std::time::Duration = std::time::Duration::from_secs(5);
+    if let Some(adapter) = app.try_state::<crate::push_commands::NativePushAdapter>() {
+        let provider = std::sync::Arc::clone(&adapter.0);
+        if !matches!(
+            tokio::time::timeout(NATIVE_PUSH_WIPE, provider.disable()).await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("deadhand: native push could not be turned off");
+        }
+    }
+    #[cfg(target_os = "android")]
+    crate::android_push::forget_native().await;
 }
 
 // A failed retry must preserve a tray-hidden window, and another wipe owns hiding it.

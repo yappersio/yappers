@@ -173,3 +173,32 @@ fn a_backup_revocation_of_the_record_publisher_blocks_both_selection_capabilitie
     ));
     assert_eq!(f.store.persisted_rows_fingerprint().unwrap(), before);
 }
+
+/// RS-1: one unusable friend history (here another account's) is left out; the agreeing
+/// history still selects, so a single bad answer never aborts the restore. With the mailbox's
+/// publisher revoked, the friends' history alone still selects, without the mailbox control.
+#[test]
+fn an_unusable_friend_history_is_left_out_and_friends_alone_still_select() {
+    let f = Fixture::new();
+    let foreign = f
+        .store
+        .prepare_mailbox_account_restore_history(
+            &f.peer.authority,
+            f.local.endpoint.endpoint_id(),
+            [218; 32],
+        )
+        .unwrap();
+    let selected = select(
+        &f,
+        RestoreHistorySources {
+            mailbox: Vec::new(),
+            histories: vec![foreign, history(&f)],
+        },
+    )
+    .unwrap();
+    assert!(selected.control.is_none());
+    assert_eq!(
+        selected.history.governance(),
+        f.local.authority.operations()
+    );
+}

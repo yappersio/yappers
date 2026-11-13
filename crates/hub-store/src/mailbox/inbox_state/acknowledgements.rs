@@ -122,6 +122,29 @@ impl MailboxRepository<'_> {
                 continue;
             }
             let old_len = encode_canonical_body(&row)?.len();
+            // MC-2: a confirmed REJECTED or NOT_ADDRESSED ACK leaves the store's listing and
+            // has no message behind it, so its row holds nothing more unless sibling catch-up
+            // still waits on it. A STORED row stays until its deadline: it answers a relisted
+            // copy without another GET.
+            if row.disposition != AckDisposition::STORED && !row.catchup_pending {
+                storage::charge(&write, storage::RECEIVE, key.len(), Some(old_len), None)?;
+                // A2: a store listing the copy again is answered from a tombstone, no GET.
+                super::skips::tombstone(
+                    &write,
+                    account,
+                    store,
+                    row.copy_id,
+                    row.disposition,
+                    row.identity,
+                    row.not_after,
+                )?;
+                write
+                    .open_table(schema::MAILBOX_RECEIVE_ACKS)?
+                    .remove(key.as_slice())?;
+                super::ack_scan::remove_due(&write, &key, &mut outcome.issues)?;
+                outcome.applied += 1;
+                continue;
+            }
             row.state = ReceiveAckState::ACKED;
             let bytes = encode_canonical_body(&row)?;
             if bytes.len() != old_len {

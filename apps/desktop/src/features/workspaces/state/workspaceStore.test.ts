@@ -36,6 +36,19 @@ describe("Workspace store transactions", () => {
     expect(store.active().name).toBe("  Mixed Case İ  ");
     expect(Object.keys(before.document.workspaces[workspaceId].windows)).toHaveLength(0);
   });
+  it("persists the Canvas column fold in the account's layout document", () => {
+    const storage = memory(), store = createWorkspaceStore(() => storage); store.hydrate("alice");
+    const id = store.addWindow({ kind: "dm", peerId: "elif" })!;
+    const workspaceId = store.active().id;
+    expect(store.setNavCollapsed(workspaceId, true)).toBe(true);
+    expect(store.active().navCollapsed).toBe(true);
+    const restored = createWorkspaceStore(() => storage); restored.hydrate("alice");
+    expect(restored.active().navCollapsed).toBe(true);
+    expect(restored.setNavCollapsed(workspaceId, false)).toBe(true);
+    expect(restored.active().navCollapsed).toBe(false);
+    expect(id).not.toBeNull();
+  });
+
   it("isolates accounts and leaves unrelated old-layout preferences untouched", () => {
     const storage = memory(); storage.values.set("hub.ui-layout.v1.alice", "unchanged");
     const store = createWorkspaceStore(() => storage); store.hydrate("alice"); store.addWindow({ kind: "dm", peerId: "elif" });

@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -34,6 +37,31 @@ use crate::{
         DeviceSyncRuntimeConfig, DeviceSyncTarget,
     },
 };
+
+/// Ticks whenever a pass finishes a unit of work, so a slow pass is told from a stuck one.
+#[derive(Clone, Default)]
+pub(crate) struct PassProgress {
+    ticks: Arc<AtomicU64>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl PassProgress {
+    /// Records one finished unit of work.
+    pub(crate) fn tick(&self) {
+        self.ticks.fetch_add(1, Ordering::AcqRel);
+        self.notify.notify_one();
+    }
+
+    /// How many units of work finished since this pass started.
+    pub(crate) fn count(&self) -> u64 {
+        self.ticks.load(Ordering::Acquire)
+    }
+
+    /// Resolves at the next finished unit of work.
+    pub(crate) async fn ticked(&self) {
+        self.notify.notified().await;
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerAccountSyncStatus {
@@ -227,6 +255,7 @@ impl AccountSyncUseCases {
         peer_device_generation: u32,
         entropy: &mut E,
     ) -> Result<AccountSyncReport, AccountSyncError> {
+        let progress = PassProgress::default();
         self.sync_peer_inner(
             node,
             destination,
@@ -234,6 +263,7 @@ impl AccountSyncUseCases {
             peer_device_generation,
             entropy,
             false,
+            &progress,
         )
         .await
     }
@@ -245,6 +275,7 @@ impl AccountSyncUseCases {
         peer_device_id: DeviceId,
         peer_device_generation: u32,
         entropy: &mut E,
+        progress: &PassProgress,
     ) -> Result<AccountSyncReport, AccountSyncError> {
         self.sync_peer_inner(
             node,
@@ -253,10 +284,12 @@ impl AccountSyncUseCases {
             peer_device_generation,
             entropy,
             true,
+            progress,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn sync_peer_inner<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
@@ -265,6 +298,7 @@ impl AccountSyncUseCases {
         peer_device_generation: u32,
         entropy: &mut E,
         coordinate_background: bool,
+        progress: &PassProgress,
     ) -> Result<AccountSyncReport, AccountSyncError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = crate::scoped_room::metrics::Timer::start(
@@ -284,19 +318,75 @@ impl AccountSyncUseCases {
             .store()
             .account_views()
             .load_current_checkpoint(identity.account_id())?;
+        let local_id = crate::run_store_work(|| {
+            crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
+        })?;
+        let memo_key = (
+            identity.account_id(),
+            peer_device_id,
+            peer_device_generation,
+        );
+        let memo = self
+            .app
+            .catalog_memos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&memo_key);
+        let known = memo
+            .filter(|(_, local)| *local == local_id)
+            .map(|(remote, _)| remote);
         let (fetched, manifest_refreshed, authority) = self
             .fetch_sibling_catalog(
                 node,
                 &destination,
                 peer_device_id,
                 peer_device_generation,
+                known,
                 entropy,
             )
             .await?;
+        progress.tick();
         // Root-signed buddy state is catalog metadata, even on an otherwise unchanged pass.
         let backup_changed = crate::run_store_work(|| {
             crate::device_catalog::adopt_catalog_backup_trust(&self.app, &fetched, &authority)
         })?;
+        // P-1: the sibling answered with this device's last known catalog id. Only the newest
+        // core session runs, for mailbox state; no catalog data is adopted or synced.
+        if fetched.unchanged() {
+            self.adopt_profile_cards(identity.account_id(), &fetched)?;
+            let (documents, core_document_id) = self
+                .sync_newest_core(
+                    node,
+                    destination.clone(),
+                    peer_device_id,
+                    peer_device_generation,
+                    progress,
+                )
+                .await?;
+            // The memo stays only while the core session applied nothing.
+            if documents
+                .iter()
+                .all(|document| document.sync.applied_changes == 0)
+            {
+                self.remember_catalog(memo_key, fetched.catalog_id(), local_id)?;
+            }
+            return Ok(AccountSyncReport {
+                account_id: identity.account_id(),
+                manifest_id: authority.manifest().manifest_id,
+                peer_device_id,
+                peer_device_generation,
+                catalog_id: fetched.catalog_id(),
+                manifest_refreshed,
+                refreshed_peer_governance: 0,
+                changed: backup_changed || !documents.is_empty(),
+                documents,
+                account_core_document_id: Some(core_document_id),
+                disposition: AccountSyncDisposition::DeferredToPeer,
+                skipped_contacts: 0,
+                superseded_contacts: 0,
+                last_contact_skip: None,
+            });
+        }
         let background_plan = if coordinate_background {
             self.classify_background_sync(&fetched)?
         } else {
@@ -312,7 +402,7 @@ impl AccountSyncUseCases {
             // Contact cards are catalog data, not a document delta: a deferred pass adopts them.
             self.adopt_profile_cards(identity.account_id(), &fetched)?;
             // Mailbox state can change without changing any document heads.
-            let (documents, core_document_id, _) = self
+            let (documents, core_document_id, skipped_documents, refused_pushes) = self
                 .sync_documents(
                     node,
                     destination,
@@ -322,6 +412,7 @@ impl AccountSyncUseCases {
                     &fetched,
                     self.app
                         .account_core_target_generation(identity.account_id())?,
+                    progress,
                 )
                 .await?;
             let mut scopes = adoption.invalidation_scopes();
@@ -334,6 +425,9 @@ impl AccountSyncUseCases {
                 let _ = self
                     .app
                     .publish_state_invalidation(identity.account_id(), scopes);
+            }
+            if skipped_documents == 0 && refused_pushes == 0 && adoption.skipped_contacts == 0 {
+                self.remember_catalog(memo_key, fetched.catalog_id(), local_id)?;
             }
             return Ok(AccountSyncReport {
                 account_id: identity.account_id(),
@@ -366,26 +460,30 @@ impl AccountSyncUseCases {
         // refreshing those peers draws on the relationship budget, never the room one, and their
         // documents commit into the reservation. A relationship past a local limit stays
         // unreserved and is skipped like any other peer.
-        let growth_view = crate::account_view_publication::prepare_growth_account_view(
-            self.app.store(),
-            identity.account_id(),
-            None,
-        )
+        let growth_view = crate::run_store_work(|| {
+            crate::account_view_publication::prepare_growth_account_view(
+                self.app.store(),
+                identity.account_id(),
+                None,
+            )
+        })
         .map_err(RebuildAccountViewError::from)?;
         let reservations = self.app.store().relationships();
-        let reserved = reservations
-            .prepare_catalog_growth_admission(
-                &growth_view.evidence,
-                &growth_view.checkpoint,
-                fetched.entries(),
-            )
-            .and_then(|proof| {
-                reservations.reserve_sibling_catalog_with_growth_admission(
-                    identity.account_id(),
+        let reserved = crate::run_store_work(|| {
+            reservations
+                .prepare_catalog_growth_admission(
+                    &growth_view.evidence,
+                    &growth_view.checkpoint,
                     fetched.entries(),
-                    &proof,
                 )
-            });
+                .and_then(|proof| {
+                    reservations.reserve_sibling_catalog_with_growth_admission(
+                        identity.account_id(),
+                        fetched.entries(),
+                        &proof,
+                    )
+                })
+        });
         match reserved {
             Ok(()) => {}
             Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
@@ -400,9 +498,16 @@ impl AccountSyncUseCases {
             ),
         }
         let (refreshed_peer_governance, peer_refresh_failure) = self
-            .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
+            .refresh_peer_governance(
+                node,
+                destination.clone(),
+                &authority,
+                &fetched,
+                entropy,
+                progress,
+            )
             .await?;
-        let (reports, core_document_id, skipped_documents) = self
+        let (reports, core_document_id, skipped_documents, refused_pushes) = self
             .sync_documents(
                 node,
                 destination,
@@ -411,6 +516,7 @@ impl AccountSyncUseCases {
                 &authority,
                 &fetched,
                 growth_view.core_target_generation(),
+                progress,
             )
             .await?;
         // Code review app-sync-dm #6: a pass that changed nothing keeps the current view.
@@ -433,7 +539,7 @@ impl AccountSyncUseCases {
         };
         let final_checkpoint = match current {
             Some(checkpoint) => checkpoint,
-            None => {
+            None => crate::run_store_work(|| -> Result<_, AccountSyncError> {
                 let rebuilt = self.app.rebuild_account_view(identity.account_id())?;
                 if self
                     .app
@@ -444,8 +550,8 @@ impl AccountSyncUseCases {
                 {
                     return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
                 }
-                rebuilt
-            }
+                Ok(rebuilt)
+            })?,
         };
         let adoption = self.adopt_catalog_once(
             identity.account_id(),
@@ -486,6 +592,13 @@ impl AccountSyncUseCases {
         if let Some(detail) = peer_refresh_failure {
             return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
         }
+        if skipped_documents == 0
+            && refused_pushes == 0
+            && adoption.skipped_contacts == 0
+            && peer_refresh_failure.is_none()
+        {
+            self.remember_catalog(memo_key, fetched.catalog_id(), local_id)?;
+        }
         let changed = pass_changed(
             initial_revision,
             self.app
@@ -522,12 +635,14 @@ impl AccountSyncUseCases {
     /// Catalog phase: the sibling's catalog under this device's current authority; a stream
     /// the sibling closed is read once more, then the own manifest is refreshed from the
     /// sibling and the catalog read again (whether it was is the second value).
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_sibling_catalog<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
         destination: &IrohEndpointAddr,
         peer_device_id: DeviceId,
         peer_device_generation: u32,
+        known: Option<hub_core::ids::CatalogId>,
         entropy: &mut E,
     ) -> Result<(FetchedDeviceCatalog, bool, crate::CurrentManifestAuthority), AccountSyncError>
     {
@@ -540,6 +655,7 @@ impl AccountSyncUseCases {
                 &authority,
                 peer_device_id,
                 peer_device_generation,
+                known,
                 entropy,
             )
             .await;
@@ -555,6 +671,7 @@ impl AccountSyncUseCases {
                     &authority,
                     peer_device_id,
                     peer_device_generation,
+                    known,
                     entropy,
                 )
                 .await
@@ -584,6 +701,7 @@ impl AccountSyncUseCases {
                         &authority,
                         peer_device_id,
                         peer_device_generation,
+                        known,
                         entropy,
                     )
                     .await?,
@@ -609,11 +727,13 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         core_target_generation: u32,
-    ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId, u32), AccountSyncError> {
+        progress: &PassProgress,
+    ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId, u32, u32), AccountSyncError> {
         let identity = node.identity();
         let local_entries = self.local_catalog_entries(identity.account_id())?;
         let mut entries = self.union_entries(&local_entries, fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
+        let mut pass = self.client.open_pass(target.clone());
         let mut reports = Vec::with_capacity(entries.len());
         let remote_entries: BTreeMap<_, _> = fetched
             .entries()
@@ -643,8 +763,9 @@ impl AccountSyncUseCases {
                 continue;
             }
             let sync = self
-                .sync_entry(node, target.clone(), identity.account_id(), core)
+                .sync_entry(node, target.clone(), identity.account_id(), core, &mut pass)
                 .await?;
+            progress.tick();
             if document_changed || sync.applied_changes > 0 || sync.mailbox_changed {
                 reports.push(AccountDocumentSyncReport {
                     document_id: core.document_id,
@@ -659,6 +780,7 @@ impl AccountSyncUseCases {
 
         let failures = &self.app.relationship_sync_failures;
         let mut skipped_documents = 0_u32;
+        let mut refused_pushes = 0_u32;
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
@@ -696,8 +818,10 @@ impl AccountSyncUseCases {
             );
             if !failures.should_attempt(key, fingerprint, Instant::now()) {
                 skipped_documents = skipped_documents.saturating_add(1);
+                progress.tick();
                 continue;
             }
+            progress.tick();
             let sync = match self
                 .client
                 .sync_managed_document(
@@ -706,6 +830,7 @@ impl AccountSyncUseCases {
                     target.clone(),
                     node.signing_device(),
                     descriptor,
+                    &mut pass,
                 )
                 .await
             {
@@ -713,6 +838,7 @@ impl AccountSyncUseCases {
                     failures.succeeded(key);
                     sync
                 }
+                Err(error) if error.is_transport_failure() => return Err(error.into()),
                 Err(error) if relationship_failures::is_local_failure(&error) => {
                     return Err(error.into());
                 }
@@ -776,8 +902,11 @@ impl AccountSyncUseCases {
             );
             if !failures.should_attempt(key, fingerprint, Instant::now()) {
                 skipped_documents = skipped_documents.saturating_add(1);
+                progress.tick();
                 continue;
             }
+            progress.tick();
+            let peer = descriptor.id_body.peer_account;
             let sync = match self
                 .client
                 .sync_managed_relationship_document(
@@ -786,23 +915,41 @@ impl AccountSyncUseCases {
                     target.clone(),
                     node.signing_device(),
                     descriptor,
+                    &mut pass,
                 )
                 .await
             {
                 Ok(sync) => {
                     failures.succeeded(key);
+                    if sync.applied_changes > 0 {
+                        let reconciled = crate::run_store_work(|| {
+                            crate::relationship_publication::reconcile_peer_retirement(
+                                &self.app,
+                                identity.account_id(),
+                                peer,
+                            )
+                        });
+                        if let Err(error) = reconciled {
+                            tracing::warn!(
+                                ?error,
+                                "account sync: a re-friended peer's retirement was not reconciled"
+                            );
+                        }
+                    }
                     sync
                 }
                 // A new contact's lane: the sibling holds no authority for that contact yet,
                 // so it refused the push and pulls the document itself, refreshing the
                 // authority first (P-SIBLING-SYNC). This pass goes on with the rest.
                 Err(error) if error.sibling_pulls_refused_relationship() => {
+                    refused_pushes = refused_pushes.saturating_add(1);
                     tracing::debug!(
                         document = ?entry.document_id,
                         "account sync: the sibling pulls a pushed relationship itself"
                     );
                     continue;
                 }
+                Err(error) if error.is_transport_failure() => return Err(error.into()),
                 Err(error) if relationship_failures::is_local_failure(&error) => {
                     return Err(error.into());
                 }
@@ -827,7 +974,41 @@ impl AccountSyncUseCases {
         }) {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
-        Ok((reports, core_document_id, skipped_documents))
+        Ok((reports, core_document_id, skipped_documents, refused_pushes))
+    }
+
+    /// The newest account-core session alone: mailbox state rides it even when no document
+    /// changed.
+    async fn sync_newest_core(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        progress: &PassProgress,
+    ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId), AccountSyncError> {
+        let account = node.identity().account_id();
+        let local_entries = self.local_catalog_entries(account)?;
+        let core = core_entries_newest_first(local_entries.values())
+            .into_iter()
+            .next()
+            .map(|(_, entry)| entry.clone())
+            .ok_or(AccountSyncError::AccountCoreMissing)?;
+        let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
+        let mut pass = self.client.open_pass(target.clone());
+        let sync = self
+            .sync_entry(node, target, account, &core, &mut pass)
+            .await?;
+        progress.tick();
+        let documents = if sync.applied_changes > 0 || sync.mailbox_changed {
+            vec![AccountDocumentSyncReport {
+                document_id: core.document_id,
+                sync,
+            }]
+        } else {
+            Vec::new()
+        };
+        Ok((documents, core.document_id))
     }
 
     fn classify_background_sync(
@@ -849,8 +1030,29 @@ impl AccountSyncUseCases {
         let (_, local_governance) =
             crate::device_catalog::manifest_and_summaries_from_checkpoint(&self.app, &checkpoint)?;
         let governance_delta = local_governance.as_slice() != fetched.peer_governance_summaries();
-        let document_delta =
-            catalog_document_delta(checkpoint.frontier.documents.as_slice(), fetched.entries())?;
+        let retired: BTreeSet<AccountId> = self
+            .app
+            .store()
+            .relationships()
+            .retired_peers(fetched.account_id())
+            .map_err(crate::device_catalog::DeviceCatalogError::from)?
+            .into_iter()
+            .collect();
+        let live_documents: Vec<_> = checkpoint
+            .frontier
+            .documents
+            .as_slice()
+            .iter()
+            .filter(|frontier| {
+                frontier
+                    .descriptor
+                    .relationship
+                    .as_ref()
+                    .is_none_or(|relationship| !retired.contains(&relationship.peer_account))
+            })
+            .cloned()
+            .collect();
+        let document_delta = catalog_document_delta(&live_documents, fetched.entries())?;
         let plan = if governance_delta || document_delta {
             BackgroundSyncPlan::Full
         } else {
@@ -883,7 +1085,7 @@ impl AccountSyncUseCases {
             observed_now_ms()?,
         ) > 0
         {
-            self.app.notify_account_projection_changed(local_account);
+            self.app.notify_contact_profiles_changed(local_account);
         }
         Ok(())
     }
@@ -1099,6 +1301,7 @@ impl AccountSyncUseCases {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_catalog<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
@@ -1106,6 +1309,7 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         peer_device_id: DeviceId,
         peer_device_generation: u32,
+        known_catalog_id: Option<hub_core::ids::CatalogId>,
         entropy: &mut E,
     ) -> Result<FetchedDeviceCatalog, AccountSyncError> {
         Ok(self
@@ -1118,6 +1322,7 @@ impl AccountSyncUseCases {
                 authority,
                 peer_device_id,
                 peer_device_generation,
+                known_catalog_id,
                 entropy,
             )
             .await?)
@@ -1146,14 +1351,37 @@ impl AccountSyncUseCases {
         Ok(entries)
     }
 
+    /// Keeps the route's catalog memo only when the pass left this device's catalog as it found
+    /// it: then the sibling's catalog `remote` and this device's `start` were compared in full
+    /// with nothing left to exchange (P-1).
+    fn remember_catalog(
+        &self,
+        key: (AccountId, DeviceId, u32),
+        remote: hub_core::ids::CatalogId,
+        start: hub_core::ids::CatalogId,
+    ) -> Result<(), AccountSyncError> {
+        let current =
+            crate::run_store_work(|| crate::device_catalog::local_catalog_id(&self.app, key.0))?;
+        if current != start {
+            return Ok(());
+        }
+        let mut memos = self
+            .app
+            .catalog_memos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&key) {
+            memos.clear();
+        }
+        memos.insert(key, (remote, start));
+        Ok(())
+    }
+
     fn local_catalog_entries(
         &self,
         account_id: AccountId,
     ) -> Result<BTreeMap<DocumentId, CatalogEntry>, AccountSyncError> {
-        self.app
-            .store()
-            .documents()
-            .catalog_entries(account_id)?
+        crate::device_catalog::live_catalog_entries(&self.app, account_id)?
             .into_iter()
             .map(|local| {
                 Ok((
@@ -1176,6 +1404,7 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
+        progress: &PassProgress,
     ) -> Result<(u32, Option<&'static str>), AccountSyncError> {
         let mut refreshed = 0_u32;
         let mut failure = None;
@@ -1236,6 +1465,7 @@ impl AccountSyncUseCases {
                             fetched.account_id(),
                             requirement.peer_account,
                         );
+                        progress.tick();
                         continue;
                     }
                     ("target_mismatch", None)
@@ -1255,10 +1485,12 @@ impl AccountSyncUseCases {
                             "account sync: peer authority exceeds a local quota, skipped"
                         );
                     }
+                    progress.tick();
                     continue;
                 }
                 Err(error) => return Err(error.into()),
             };
+            progress.tick();
             if CONTACT_SKIP_WARNINGS.admit((requirement.peer_account, detail), Instant::now()) {
                 tracing::warn!(
                     peer = ?requirement.peer_account,
@@ -1281,13 +1513,13 @@ impl AccountSyncUseCases {
         }
         Ok((refreshed, failure))
     }
-
     async fn sync_entry(
         &self,
         node: &LocalDeviceNode,
         target: DeviceSyncTarget,
         account_id: AccountId,
         entry: &CatalogEntry,
+        pass: &mut crate::sync::DeviceSyncPass,
     ) -> Result<DeviceSyncReport, AccountSyncError> {
         if let Some(body) = entry.descriptor.account.clone() {
             let descriptor = AccountDocumentDescriptor::new(account_id, body)
@@ -1303,6 +1535,7 @@ impl AccountSyncUseCases {
                     target,
                     node.signing_device(),
                     descriptor,
+                    pass,
                 )
                 .await?);
         }
@@ -1321,6 +1554,7 @@ impl AccountSyncUseCases {
                     target,
                     node.signing_device(),
                     descriptor,
+                    pass,
                 )
                 .await?);
         }
@@ -2467,5 +2701,41 @@ mod manifest_fallback_tests {
                 hub_store::PeerGovernanceRefreshStoreError::QuotaExceeded,
             )
         ));
+    }
+}
+
+#[cfg(test)]
+mod catalog_memo_tests {
+    use super::*;
+
+    #[test]
+    fn a_local_change_during_a_pass_keeps_no_memo() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        let app = fixture.app.clone();
+        let account = fixture.local.account_id();
+        let current = crate::device_catalog::local_catalog_id(&app, account).unwrap();
+        let key = (account, DeviceId::from_bytes([1; 32]), 1);
+        app.account_sync()
+            .remember_catalog(
+                key,
+                CatalogId::from_bytes([0xAA; 32]),
+                CatalogId::from_bytes([0xBB; 32]),
+            )
+            .unwrap();
+        assert!(
+            !app.catalog_memos
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&key)
+        );
+        app.account_sync()
+            .remember_catalog(key, CatalogId::from_bytes([0xAA; 32]), current)
+            .unwrap();
+        assert!(
+            app.catalog_memos
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&key)
+        );
     }
 }

@@ -3,6 +3,10 @@ mod region_growth;
 use region_growth::encode_canonical_body;
 
 use hub_core::{
+    audience_key::{
+        AudienceChannelBinding, AudienceRootContext, AudienceRootEpochIdBody,
+        derive_audience_root_epoch_id,
+    },
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{CompactKeyGrantAad, CompactKeyGrantDevice, CompactKeyGrantGroup},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
@@ -16,11 +20,14 @@ use hub_core::{
         COMPACT_KEY_GRANT_AAD_BYTES,
     },
     room_operation::RoomOperationKind,
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::*,
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
-    wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion},
+    wire::{
+        ChannelKeyHistoryLink, ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation,
+        WireVersion,
+    },
 };
 
 fn scope(
@@ -35,17 +42,6 @@ fn scope(
         channel_id,
         subject_account_id: None,
         authority_grant_id: None,
-    }
-}
-
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
     }
 }
 
@@ -112,8 +108,8 @@ fn epoch_announcement_operation(
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(space_scope),
-            channel_proof: Some(proof(channel_scope)),
+            space_scope,
+            channel_scope: Some(channel_scope),
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::CHANNEL_OPERATION,
                 operation_id: Some(RoomOperationId::from_bytes([50; 32])),
@@ -240,7 +236,7 @@ fn space_epoch_announcement_operation(
     let mut operation = epoch_announcement_operation(action);
     let body = &mut operation.unsigned.id_body;
     body.scope = scope(RoomScopeKind::SPACE_GOVERNANCE, action.epoch.room_id, None);
-    body.authority.channel_proof = None;
+    body.authority.channel_scope = None;
     body.authority.authorizing_grant = RoomScopedGrantReference {
         kind: RoomScopedGrantKind::PUBLIC_OPERATION,
         operation_id: Some(RoomOperationId::from_bytes([51; 32])),
@@ -310,7 +306,7 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
     // rejected by shape alone, which would mask the allow-list check this
     // case exists to exercise.
     let mut no_proof = valid.clone();
-    no_proof.unsigned.id_body.authority.channel_proof = None;
+    no_proof.unsigned.id_body.authority.channel_scope = None;
     no_proof.unsigned.id_body.authority.authorizing_grant = RoomScopedGrantReference {
         kind: RoomScopedGrantKind::PUBLIC_OPERATION,
         operation_id: Some(RoomOperationId::from_bytes([51; 32])),
@@ -331,7 +327,7 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
         Some(other_channel_id),
     );
     wrong_channel.unsigned.id_body.scope = other_channel_scope;
-    wrong_channel.unsigned.id_body.authority.channel_proof = Some(proof(other_channel_scope));
+    wrong_channel.unsigned.id_body.authority.channel_scope = Some(other_channel_scope);
     wrong_channel.unsigned.operation_id =
         derive_room_scoped_operation_id(&wrong_channel.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -349,8 +345,8 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
         Some(channel_id),
     );
     wrong_room.unsigned.id_body.scope = foreign_channel_scope;
-    wrong_room.unsigned.id_body.authority.space_proof = proof(foreign_space_scope);
-    wrong_room.unsigned.id_body.authority.channel_proof = Some(proof(foreign_channel_scope));
+    wrong_room.unsigned.id_body.authority.space_scope = foreign_space_scope;
+    wrong_room.unsigned.id_body.authority.channel_scope = Some(foreign_channel_scope);
     wrong_room.unsigned.operation_id =
         derive_room_scoped_operation_id(&wrong_room.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -395,29 +391,41 @@ fn rotated_from(
     }
 }
 
+/// Deep audit 2026-11-12, M4: an epoch steps by exactly one -- one above the
+/// previous epoch it names, 1 when it names none -- so no announcement jumps,
+/// to `u32::MAX` least of all, past which no rotation could follow.
 #[test]
-fn epoch_announcement_rejects_non_increasing_epoch() {
+fn epoch_announcement_steps_by_exactly_one() {
     let previous_body = epoch_id_body(5, 1);
     let previous_id = derive_channel_key_epoch_id(&previous_body).unwrap();
 
-    let equal = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 5));
-    assert!(matches!(
-        validate_channel_key_epoch_context(&equal, Some(&previous_body)),
-        Err(ChannelKeyEpochContextError::NonIncreasingEpoch)
-    ));
+    for epoch in [5, 3, 7, u32::MAX] {
+        let skipped =
+            epoch_announcement_operation(&rotated_from(previous_body, previous_id, epoch));
+        assert!(
+            matches!(
+                validate_channel_key_epoch_context(&skipped, Some(&previous_body)),
+                Err(ChannelKeyEpochContextError::EpochNotNext)
+            ),
+            "epoch {epoch} after 5"
+        );
+    }
 
-    let smaller = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 3));
-    assert!(matches!(
-        validate_channel_key_epoch_context(&smaller, Some(&previous_body)),
-        Err(ChannelKeyEpochContextError::NonIncreasingEpoch)
-    ));
+    let next = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 6));
+    validate_channel_key_epoch_context(&next, Some(&previous_body)).unwrap();
 
-    let greater = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 6));
-    validate_channel_key_epoch_context(&greater, Some(&previous_body)).unwrap();
+    // The last possible epoch has no successor.
+    let last_body = epoch_id_body(u32::MAX, 1);
+    let last_id = derive_channel_key_epoch_id(&last_body).unwrap();
+    let after_last = epoch_announcement_operation(&rotated_from(last_body, last_id, u32::MAX));
+    assert!(matches!(
+        validate_channel_key_epoch_context(&after_last, Some(&last_body)),
+        Err(ChannelKeyEpochContextError::EpochNotNext)
+    ));
 
     // Named but not supplied for comparison.
     assert!(matches!(
-        validate_channel_key_epoch_context(&greater, None),
+        validate_channel_key_epoch_context(&next, None),
         Err(ChannelKeyEpochContextError::MissingPreviousEpoch)
     ));
 
@@ -425,20 +433,28 @@ fn epoch_announcement_rejects_non_increasing_epoch() {
     let mut unrelated_previous = previous_body;
     unrelated_previous.nonce = [123; 32];
     assert!(matches!(
-        validate_channel_key_epoch_context(&greater, Some(&unrelated_previous)),
+        validate_channel_key_epoch_context(&next, Some(&unrelated_previous)),
         Err(ChannelKeyEpochContextError::BindingMismatch)
     ));
 
-    // INITIAL never compares, regardless of what is supplied.
-    let initial = epoch_announcement_operation(&ChannelKeyEpochAnnouncementAction {
-        version: WireVersion::new(),
-        epoch: epoch_id_body(1, 1),
-        reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [13; 32],
-        ext: Default::default(),
-    });
-    validate_channel_key_epoch_context(&initial, Some(&previous_body)).unwrap();
+    // INITIAL compares with nothing supplied and is epoch 1.
+    let initial = |epoch: u32| {
+        epoch_announcement_operation(&ChannelKeyEpochAnnouncementAction {
+            version: WireVersion::new(),
+            epoch: epoch_id_body(epoch, 1),
+            reason: ChannelKeyEpochReasonKind::INITIAL,
+            previous_epoch_id: None,
+            key_commitment: [13; 32],
+            ext: Default::default(),
+        })
+    };
+    validate_channel_key_epoch_context(&initial(1), Some(&previous_body)).unwrap();
+    for epoch in [2, u32::MAX] {
+        assert!(matches!(
+            validate_channel_key_epoch_context(&initial(epoch), None),
+            Err(ChannelKeyEpochContextError::EpochNotNext)
+        ));
+    }
 }
 
 fn compact_aad(generation: u32) -> CompactKeyGrantAad {
@@ -533,4 +549,134 @@ fn compact_key_grant_rejects_zero_selectors_ciphertexts_and_trailing_bytes() {
     for end in 0..canonical.len() {
         assert!(decode_canonical_body::<CompactKeyGrantAad>(&canonical[..end]).is_err());
     }
+}
+
+/// A root carrier: a Space-line epoch whose binding names no operation and
+/// whose root context carries the public audience.
+fn root_carrier() -> ChannelKeyEpochAnnouncementAction {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let line = derive_space_key_line_id(room_id);
+    let epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id,
+        channel_id: line,
+        epoch: 1,
+        issuer_account_id: AccountId::from_bytes([3; 32]),
+        issuer_device_id: DeviceId::from_bytes([4; 32]),
+        issuer_device_generation: 1,
+        nonce: [6; 32],
+    };
+    let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
+    let root_epoch = AudienceRootEpochIdBody {
+        version: WireVersion::new(),
+        room_id,
+        audience_id: [7; 32],
+        epoch: 1,
+        issuer_account_id: epoch.issuer_account_id,
+        issuer_device_id: epoch.issuer_device_id,
+        issuer_device_generation: epoch.issuer_device_generation,
+        nonce: carrier_id.into_bytes(),
+    };
+    let root_id = derive_audience_root_epoch_id(&root_epoch).unwrap();
+    let root = AudienceRootContext {
+        epoch: root_epoch,
+        root_id,
+        key_commitment: [8; 32],
+        history_commitment: [9; 32],
+        anchor: RoomScopedAnchor {
+            space: BoundedVec::new(vec![RoomOperationId::from_bytes([10; 32])]).unwrap(),
+            channel: BoundedVec::new(vec![]).unwrap(),
+        },
+        previous_root_id: None,
+        history_link: None,
+    };
+    let binding = AudienceChannelBinding {
+        root_id,
+        policy_stamp: [11; 32],
+        audience_id: [7; 32],
+        channel: line,
+        epoch: carrier_id,
+        operation: None,
+    };
+    ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [12; 32],
+        ext: ChannelKeyEpochExtensions {
+            audience: Some(binding),
+            audience_root: Some(root),
+            ..Default::default()
+        },
+    }
+}
+
+/// A channel announcement bound to a root carrier by `operation`.
+fn bound_announcement() -> ChannelKeyEpochAnnouncementAction {
+    ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: epoch_id_body(1, 1),
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [13; 32],
+        ext: ChannelKeyEpochExtensions {
+            audience: Some(AudienceChannelBinding {
+                root_id: [20; 32],
+                policy_stamp: [21; 32],
+                audience_id: [7; 32],
+                channel: RoomChannelId::from_bytes([2; 32]),
+                epoch: ChannelKeyEpochId::from_bytes([22; 32]),
+                operation: Some(RoomOperationId::from_bytes([23; 32])),
+            }),
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn a_bound_channel_announcement_carries_no_bundle() {
+    let bound = bound_announcement();
+    bound.validate_shape().unwrap();
+    let mut bundled = bound.clone();
+    bundled.ext.key_bundle = Some(ChannelKeyBundleCommitment {
+        hash: [1; 32],
+        bytes: 1,
+        chunks: 1,
+    });
+    assert!(bundled.validate_shape().is_err());
+}
+
+#[test]
+fn an_audience_announcement_carries_no_channel_history_link() {
+    let mut bound = bound_announcement();
+    bound.ext.history = Some(ChannelKeyHistory {
+        key_commitment: [1; 32],
+        link: Some(ChannelKeyHistoryLink::from_bytes(
+            [2; ChannelKeyHistoryLink::BYTE_LEN],
+        )),
+    });
+    assert!(bound.validate_shape().is_err());
+
+    bound.ext.history = Some(ChannelKeyHistory {
+        key_commitment: [1; 32],
+        link: None,
+    });
+    bound.validate_shape().unwrap();
+}
+
+#[test]
+fn a_root_carrier_may_commit_to_a_bundle() {
+    let mut carrier = root_carrier();
+    carrier.ext.key_bundle = Some(ChannelKeyBundleCommitment {
+        hash: [7; 32],
+        bytes: 1,
+        chunks: 1,
+    });
+    carrier.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&carrier).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelKeyEpochAnnouncementAction>(&encoded).unwrap(),
+        carrier
+    );
 }

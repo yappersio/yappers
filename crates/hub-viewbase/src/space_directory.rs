@@ -3,12 +3,18 @@
 //! of the account learns through account sync. The Space's own operations
 //! remain the only membership authority.
 //!
-//! The fold is a two-phase set of membership incarnations: an incarnation
-//! is live once a `SPACE_DIRECTORY_JOINED` record names it and until a
-//! `SPACE_DIRECTORY_LEFT` record names it, after which no joined record
-//! revives it (a rejoin is a new incarnation). It reads no causal parents
-//! and is commutative, so any delivery order of the same records reduces to
-//! the same directory. When several joined records name one incarnation,
+//! The fold is a set of membership incarnations: an incarnation is live
+//! once a `SPACE_DIRECTORY_JOINED` record names it and until a
+//! `SPACE_DIRECTORY_LEFT` record names it. A rejoin is a new incarnation, but
+//! a joined record that names a left record of its incarnation
+//! (`relists_left`) lists it again over that record and every one no later
+//! by `(created_at_ms, operation_id)`: the explicit rejoin of a Space the
+//! directory hid while the Space's own governance still held the account a
+//! member there -- a directory LEFT is a local view and never outlives a live
+//! incarnation (deep audit 2026-11-12, H1). Naming the record it overrides,
+//! the joined record had seen it, so a joined record concurrent with a leave
+//! never revives it. The fold reads no causal parents and is commutative, so
+//! any delivery order of the same records reduces to the same directory. When several joined records name one incarnation,
 //! the latest by `(created_at_ms, operation_id)` supplies its bootstrap hints
 //! and the earliest `created_at_ms` its join time: when the account first
 //! recorded it.
@@ -45,7 +51,8 @@ type JoinedRank = (u64, OperationId);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceDirectoryReduction {
     entries: Vec<SpaceDirectoryView>,
-    left: BTreeSet<Incarnation>,
+    /// Each incarnation a left record ended, with its latest left record.
+    left: BTreeMap<Incarnation, OperationId>,
     dropped: BTreeSet<Incarnation>,
 }
 
@@ -59,10 +66,23 @@ impl SpaceDirectoryReduction {
     }
 
     /// Whether a `SPACE_DIRECTORY_LEFT` record ended `membership_operation_id`
-    /// of `room_id`: no joined record can list that incarnation again.
+    /// of `room_id`, and no later joined record listed it again (see the
+    /// module doc).
     #[must_use]
     pub fn has_left(&self, room_id: RoomId, membership_operation_id: RoomOperationId) -> bool {
-        self.left.contains(&(room_id, membership_operation_id))
+        self.left.contains_key(&(room_id, membership_operation_id))
+    }
+
+    /// The latest left record of `membership_operation_id` of `room_id`,
+    /// while it keeps the incarnation left: the record a joined record names
+    /// to list it again (see the module doc).
+    #[must_use]
+    pub fn latest_left(
+        &self,
+        room_id: RoomId,
+        membership_operation_id: RoomOperationId,
+    ) -> Option<OperationId> {
+        self.left.get(&(room_id, membership_operation_id)).copied()
     }
 
     /// Rooms with proven LEFT records and no live incarnation, including live
@@ -76,7 +96,7 @@ impl SpaceDirectoryReduction {
             .chain(self.dropped.iter().map(|(room, _)| *room))
             .collect();
         self.left
-            .iter()
+            .keys()
             .map(|(room, _)| *room)
             .filter(|room| !live.contains(room))
             .collect()
@@ -117,9 +137,11 @@ enum DirectoryRecord {
         incarnation: Incarnation,
         rank: JoinedRank,
         bootstrap: SpaceDirectoryBootstrap,
+        relists_left: Option<OperationId>,
     },
     Left {
         incarnation: Incarnation,
+        rank: JoinedRank,
     },
 }
 
@@ -141,9 +163,11 @@ pub fn reduce_space_directory(
                 incarnation: (joined.room_id, joined.membership_operation_id),
                 rank: (unsigned.id_body.created_at_ms, unsigned.operation_id),
                 bootstrap: joined.bootstrap.clone(),
+                relists_left: joined.ext.relists_left,
             }),
             DecodedDomainBody::SpaceDirectoryLeft(left) => Some(DirectoryRecord::Left {
                 incarnation: (left.room_id, left.membership_operation_id),
+                rank: (unsigned.id_body.created_at_ms, unsigned.operation_id),
             }),
             _ => None,
         }
@@ -153,14 +177,18 @@ pub fn reduce_space_directory(
 fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDirectoryReduction {
     let mut joined = BTreeMap::<Incarnation, (JoinedRank, SpaceDirectoryBootstrap)>::new();
     let mut first_joined = BTreeMap::<Incarnation, u64>::new();
-    let mut left = BTreeSet::new();
+    let mut latest_left = BTreeMap::<Incarnation, JoinedRank>::new();
+    let mut left_records = BTreeMap::<OperationId, (Incarnation, JoinedRank)>::new();
+    let mut relisted = Vec::<(Incarnation, OperationId)>::new();
     for record in records {
         match record {
             DirectoryRecord::Joined {
                 incarnation,
                 rank,
                 bootstrap,
+                relists_left,
             } => {
+                relisted.extend(relists_left.map(|left| (incarnation, left)));
                 let first = first_joined.entry(incarnation).or_insert(rank.0);
                 *first = (*first).min(rank.0);
                 let newer = joined
@@ -170,14 +198,38 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
                     joined.insert(incarnation, (rank, bootstrap));
                 }
             }
-            DirectoryRecord::Left { incarnation } => {
-                left.insert(incarnation);
+            DirectoryRecord::Left { incarnation, rank } => {
+                let latest = latest_left.entry(incarnation).or_insert(rank);
+                *latest = (*latest).max(rank);
+                left_records.insert(rank.1, (incarnation, rank));
             }
         }
     }
+    // The latest left record of each incarnation a joined record named.
+    let mut relisted_through = BTreeMap::<Incarnation, JoinedRank>::new();
+    for (incarnation, left) in relisted {
+        if let Some((left_incarnation, rank)) = left_records.get(&left)
+            && *left_incarnation == incarnation
+        {
+            let through = relisted_through.entry(incarnation).or_insert(*rank);
+            *through = (*through).max(*rank);
+        }
+    }
+    // An incarnation stays left unless a joined record named its latest
+    // left record (see the module doc).
+    let left: BTreeMap<Incarnation, OperationId> = latest_left
+        .into_iter()
+        .filter(|(incarnation, latest)| {
+            !joined.contains_key(incarnation)
+                || relisted_through
+                    .get(incarnation)
+                    .is_none_or(|through| through < latest)
+        })
+        .map(|(incarnation, (_, operation_id))| (incarnation, operation_id))
+        .collect();
     let mut entries = Vec::new();
     for (incarnation, (_, bootstrap)) in joined {
-        if left.contains(&incarnation) {
+        if left.contains_key(&incarnation) {
             continue;
         }
         let (room_id, membership_operation_id) = incarnation;
@@ -249,12 +301,39 @@ mod tests {
             incarnation: incarnation(room_marker, marker),
             rank: (at_ms, OperationId::from_bytes([hint_marker; 32])),
             bootstrap: SpaceDirectoryBootstrap::new(hints).unwrap(),
+            relists_left: None,
         }
     }
 
+    /// A joined record at `at_ms` listing its incarnation again over the left
+    /// record `left_at_ms` of it (see [`left_at`]).
+    fn relisting(room_marker: u32, marker: u8, at_ms: u64, left_at_ms: u64) -> DirectoryRecord {
+        DirectoryRecord::Joined {
+            incarnation: incarnation(room_marker, marker),
+            rank: (at_ms, OperationId::from_bytes([0xee; 32])),
+            bootstrap: SpaceDirectoryBootstrap::new(Vec::new()).unwrap(),
+            relists_left: Some(left_id(room_marker, marker, left_at_ms)),
+        }
+    }
+
+    /// The id of the left record of an incarnation signed at `at_ms`.
+    fn left_id(room_marker: u32, marker: u8, at_ms: u64) -> OperationId {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&room_marker.to_be_bytes());
+        bytes[4] = marker;
+        bytes[5..13].copy_from_slice(&at_ms.to_be_bytes());
+        OperationId::from_bytes(bytes)
+    }
+
+    /// A left record, signed after every joined record of these tests.
     fn left(room_marker: u32, marker: u8) -> DirectoryRecord {
+        left_at(room_marker, marker, 1_000_000)
+    }
+
+    fn left_at(room_marker: u32, marker: u8, at_ms: u64) -> DirectoryRecord {
         DirectoryRecord::Left {
             incarnation: incarnation(room_marker, marker),
+            rank: (at_ms, left_id(room_marker, marker, at_ms)),
         }
     }
 
@@ -334,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn a_left_incarnation_stays_left_and_a_rejoin_is_a_new_incarnation() {
+    fn a_left_incarnation_stays_left_until_a_later_joined_record_lists_it_again() {
         let records = [left(1, 1), joined(1, 1, 10, 0), joined(1, 1, 30, 0)];
         let reduction = fold_directory(records);
         assert!(reduction.entries().is_empty());
@@ -346,6 +425,34 @@ mod tests {
         assert_eq!(live(&rejoined), vec![incarnation(1, 2)]);
         let second = RoomOperationId::from_bytes([2; 32]);
         assert!(!rejoined.has_left(room(1), second));
+
+        // A joined record that names the incarnation's latest left record
+        // lists it again (an explicit rejoin while governance still holds it
+        // live), in any order; a later joined record that names none, as a
+        // concurrent one, does not, nor does one naming an older left record
+        // while a later one stands.
+        let relisted = [
+            joined(1, 1, 10, 0),
+            left_at(1, 1, 20),
+            relisting(1, 1, 30, 20),
+        ];
+        let expected = fold_directory(relisted.clone());
+        let mut reversed = relisted.to_vec();
+        reversed.reverse();
+        assert_eq!(fold_directory(reversed), expected);
+        assert_eq!(live(&expected), vec![incarnation(1, 1)]);
+        assert!(!expected.has_left(room(1), first));
+        assert!(!expected.is_departed(room(1)));
+        let unnamed = fold_directory([joined(1, 1, 10, 0), left_at(1, 1, 20), joined(1, 1, 30, 0)]);
+        assert!(unnamed.has_left(room(1), first));
+        let older = fold_directory([
+            joined(1, 1, 10, 0),
+            left_at(1, 1, 20),
+            relisting(1, 1, 30, 20),
+            left_at(1, 1, 40),
+        ]);
+        assert!(older.has_left(room(1), first));
+        assert_eq!(older.latest_left(room(1), first), Some(left_id(1, 1, 40)));
 
         // Two live incarnations of one room are both listed until one ends.
         let both = [joined(1, 1, 10, 0), joined(1, 2, 40, 0)];

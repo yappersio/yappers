@@ -258,6 +258,16 @@ async fn a_deleted_messages_file_leaves_the_author_and_a_mirror() {
         released(&owner.app, key(reference)).await;
         released(&mirror.app, key(reference)).await;
     }
+    // M11: the enabled mirror keeps no interest in, and counts no bytes of, a file nothing
+    // references any more.
+    let store = mirror.app.store();
+    assert!(
+        store
+            .mirror_interest_observation(room_id, mirrored.1.content_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.mirror_room_held_bytes(room_id).unwrap(), 0);
     with_timeout(runtime.shutdown()).await.unwrap();
     let _ = session.stop().await;
     let _ = mirror.sessions.shutdown().await;

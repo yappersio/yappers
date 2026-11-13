@@ -200,6 +200,8 @@ interface SlotRegistration {
   userText?: string;
   /** The shell's own panel, shown only where the route has none (the network panel, #138). */
   fallback?: boolean;
+  /** The column's state until the user chooses one (a voice room starts closed). */
+  defaultShown?: boolean;
 }
 
 interface SlotState {
@@ -362,6 +364,19 @@ export function useSlotLabel(kind: keyof SlotState): string | null {
   return entries.at(-1)?.label ?? null;
 }
 
+/**
+ * The newest mounted slot of `kind`'s default visibility, or null when the slot does not name
+ * one. A user's own show/hide choice outranks it in the shell.
+ */
+export function useSlotDefaultShown(kind: keyof SlotState): boolean | null {
+  const entries = useSyncExternalStore(
+    subscribe,
+    () => state[kind],
+    () => EMPTY,
+  );
+  return entries.at(-1)?.defaultShown ?? null;
+}
+
 /** Whether the route on the stage renders a context column of its own (not the shell's fallback). */
 export function useRouteContextPresent(): boolean {
   return useSyncExternalStore(
@@ -373,12 +388,13 @@ export function useRouteContextPresent(): boolean {
 
 function useRegistration(
   kind: keyof SlotState, label: string, active: boolean, userText?: string, fallback?: boolean,
+  defaultShown?: boolean,
 ) {
   const id = useId();
   useLayoutEffect(() => {
     if (!active) return undefined;
-    return register(kind, { id, label, userText, fallback });
-  }, [active, id, kind, label, userText, fallback]);
+    return register(kind, { id, label, userText, fallback, defaultShown });
+  }, [active, defaultShown, id, kind, label, userText, fallback]);
 }
 
 /**
@@ -457,13 +473,18 @@ export function StageNoticeSlot({ children }: { children?: ReactNode }) {
  * as `titleName` (drawn as typed where a look capitalises the title). The column's width comes
  * from the experience and the responsive rules only, never from this content.
  */
-export function ContextSlot({ title, titleName, children, present = true, fallback }: {
+export function ContextSlot({ title, titleName, children, present = true, fallback, defaultShown = true }: {
   title: string; titleName?: string; children?: ReactNode; present?: boolean;
   /** The shell's own panel, for a route with none (`useRouteContextPresent`). */
   fallback?: boolean;
+  /**
+   * Whether the column starts shown on this route when the user has not chosen yet. A voice
+   * room passes false: joining a call never opens the sidebar by itself.
+   */
+  defaultShown?: boolean;
 }) {
   const hosts = useContext(RegionHostsContext);
-  useRegistration("context", title, hosts !== null && present, titleName, fallback);
+  useRegistration("context", title, hosts !== null && present, titleName, fallback, defaultShown);
   // A retained physical presentation must never declare a logical column.
   if (hosts === null) return present ? <>{children}</> : null;
   return createPortal(children, hosts.context);

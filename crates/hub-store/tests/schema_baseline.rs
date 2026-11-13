@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 240] = [
+const EXPECTED_TABLES: [&str; 243] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -86,6 +86,7 @@ const EXPECTED_TABLES: [&str; 240] = [
     "room_scoped_admission_objects",
     "room_scoped_read_markers",
     "room_scoped_delivery_watermarks",
+    "room_scoped_deletion_rooms",
     "room_scoped_join_requests",
     "room_scoped_join_denials",
     "room_scoped_join_refusals",
@@ -164,6 +165,7 @@ const EXPECTED_TABLES: [&str; 240] = [
     "mailbox_receive_acks",
     "mailbox_receive_ack_due",
     "mailbox_receive_usage",
+    "mailbox_receive_skips",
     "mailbox_receipt_intents",
     "mailbox_receipt_usage",
     "mailbox_receipt_evidence",
@@ -296,6 +298,7 @@ const EXPECTED_TABLES: [&str; 240] = [
     "account_view_accepted_contacts",
     "account_view_touched_pairs",
     "room_scoped_outgoing_joins",
+    "room_scoped_owed_join_seals",
     "room_scoped_pending_leaves",
     "room_scoped_seal_holders",
     "room_scoped_reaction_states",
@@ -308,7 +311,7 @@ const EXPECTED_TABLES: [&str; 240] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 137);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 138);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

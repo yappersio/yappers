@@ -1,5 +1,5 @@
 @layer hub.mobile {
-  :root[data-mobile-runtime] .hub-scope-lock.hub-part-root:has(.hub-part-ring) {
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-root:has([data-scope="lock"][data-part="ring"]) {
     max-block-size: calc(100dvh - var(--hub-layout-chrome-h) - var(--hub-space-6));
     overflow-y: auto;
   }
@@ -7,7 +7,7 @@
     position: static;
     margin-block-end: var(--hub-space-3);
   }
-  :root[data-mobile-runtime] .hub-scope-lock.hub-part-root:has(.hub-part-ring)
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-root:has([data-scope="lock"][data-part="ring"])
     .hub-scope-onboarding-card.hub-part-hero {
     display: none;
   }

@@ -205,6 +205,13 @@ pub(crate) fn persist(data_dir: &Path) -> io::Result<()> {
     written
 }
 
+/// Closes the log file handles. Windows' Start fresh renames the data folder while this process
+/// still runs: `app.log` inside it must not stay open, or the rename fails (D1). Logging keeps
+/// going to the memory ring; [`persist`] installs the file writer again.
+pub(crate) fn release() {
+    *FILES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// Reading and rotation share a lock, so an export never races a rename.
 pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
     let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);

@@ -607,3 +607,25 @@ it.each([
     lease.release(); await settle();
   },
 );
+
+it("opens a 1:1 screen share on its own once per generation", async () => {
+  const f = fixture(), peer = f.session.participants[0]!;
+  const screen = (generation: string): CallMediaSession => ({
+    ...f.session, autoWatchScreen: true, cap: 1, participants: [peer],
+    streams: [{ sharer: peer, info: { source: "screen", generation } }] as AnnouncedStream[],
+  });
+  const lease = await enter(f, screen("1"));
+  await settle();
+  expect(f.screen.watch).toHaveBeenCalledTimes(1);
+  expect(f.runtime.getSnapshot().mode).toBe("screen");
+  f.runtime.showCameras();
+  await settle();
+  expect(f.runtime.getSnapshot().mode).toBe("cameras");
+  // Closing the same stream stays closed; a new one opens on its own.
+  lease.update(screen("1")); await settle();
+  expect(f.screen.watch).toHaveBeenCalledTimes(1);
+  lease.update(screen("2")); await settle();
+  expect(f.screen.watch).toHaveBeenCalledTimes(2);
+  expect(f.runtime.getSnapshot().mode).toBe("screen");
+  lease.release(); await settle();
+});

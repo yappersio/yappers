@@ -14,7 +14,7 @@ mod pairing_dispatch;
 mod pairing_recovery;
 mod peer_governance;
 
-pub use connection_pool::ConnectionPool;
+pub use connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool};
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
     DeviceCatalogServiceError, MAX_DEVICE_CATALOG_RESPONSE_BYTES,

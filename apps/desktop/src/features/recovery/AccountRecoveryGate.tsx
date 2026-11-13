@@ -15,11 +15,14 @@ import type { ConfirmActionResult } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
+import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
+import { peekRecoverySource } from "./recoverySource";
 import { resolveRestoreAccountBackupSelection, stageRestoreAccountBackup, type RestoreBackupStageResult } from "../settings/accountStateExport";
 
 type RecoveryAccount = Extract<AccountSnapshot, { state: "recovery_required" }>;
@@ -46,6 +49,7 @@ export function AccountRecoveryGate({
   const [refreshing, setRefreshing] = useState(false);
   const [backupFile, setBackupFile] = useState<Extract<RestoreBackupStageResult, { kind: "staged" | "kept_newest" | "failed" }> | null>(null);
   const [addingBackup, setAddingBackup] = useState(false);
+  const fileSourceOpened = useRef(false);
   const currentTarget = useRef("");
   const olderSelection = useRef<{ id: string; targetKey: string } | null>(null);
   const restoreKey = restore === null ? "" : JSON.stringify(restore.binding);
@@ -132,6 +136,16 @@ export function AccountRecoveryGate({
     }
   }
 
+  // #179: the source step's "I have a backup file" opens the picker as the gate appears. The
+  // backend stages it now and imports it once the restore finishes; peek leaves the source for the
+  // restore owner, which must not also open the friend ask.
+  useEffect(() => {
+    if (fileSourceOpened.current || restore === null || account.accountId === null) return;
+    if (peekRecoverySource(account.accountId) !== "file") return;
+    fileSourceOpened.current = true;
+    void addBackupFile();
+  }, [account.accountId, restore === null]);
+
   function startOver() {
     void confirm({
       title: copy.startOverTitle,
@@ -150,16 +164,34 @@ export function AccountRecoveryGate({
     });
   }
 
+  const chosenSource = account.accountId === null ? null : peekRecoverySource(account.accountId);
+  const step = restore === null ? "" : chosenSource === "friend" && restore.phase !== "incomplete"
+    ? copy.restoreWaitingForFriend
+    : restore.phase === "pending"
+      ? copy.restorePhasePending
+      : restore.phase === "fetching_history" ? copy.restorePhaseFetching
+        : restore.phase === "authorizing_device" ? copy.restorePhaseAuthorizing
+          : restore.phase === "activating" ? copy.restorePhaseActivating
+            : [
+              copy.restoreReason(restore.reason),
+              restore.retrying ? copy.restoreRetrying : copy.restorePaused,
+            ].join(" ");
+  const result = restore === null ? copy.accountDetail
+    : backupFile === null ? null
+      : backupFile.kind === "failed" ? copy.restoreBackupFailed(backupFile.code)
+        : backupFile.kind === "kept_newest" ? copy.restoreBackupNewestKept : copy.restoreBackupAdded;
+  const details = restore === null ? undefined : (
+    <>
+      <span>{copy.normalActionsBlocked}</span>{" "}
+      <span>{copy.restoreBackupWarning} {copy.restoreBackupNewestDefault}</span>
+      {restore.reason === "history_not_found" && <> <span>{copy.startOverHint}</span></>}
+      {health !== undefined && <> {health}</>}
+    </>
+  );
+
   return (
     <OnboardingCard
       title={restore === null ? copy.accountRequired : restore.phase === "incomplete" ? copy.restoreIncomplete : copy.restoreTitle}
-      lead={restore === null ? <p>{copy.accountDetail}</p> : (
-        <div role="status" aria-live="polite" aria-atomic="true">
-          <p>{copy.restoreReason(restore.reason)}</p>
-          <p>{restore.retrying ? copy.restoreRetrying : copy.restorePaused}</p>
-          {restore.reason === "history_not_found" ? <p>{copy.startOverHint}</p> : null}
-        </div>
-      )}
       feedback={
         refreshState.kind === "error" ? (
           <HubCallout tone="danger" title={copy.refreshFailed} role="alert">
@@ -196,33 +228,12 @@ export function AccountRecoveryGate({
         </>
       }
     >
-      {health !== undefined ? (
-        <div data-scope="onboarding" data-part="health"
-          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-health"
-        >
-          {health}
-        </div>
-      ) : null}
-      <p data-scope="onboarding" data-part="note" data-type="body"
-        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
+      <div data-scope="onboarding" data-part="status"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-status"
       >
-        {copy.normalActionsBlocked}
-      </p>
-      {restore !== null ? (
-        <p data-scope="onboarding" data-part="note" data-type="body"
-          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
-        >
-          {copy.restoreBackupWarning}
-          {" "}{copy.restoreBackupNewestDefault}
-        </p>
-      ) : null}
-      {backupFile !== null ? (
-        <HubCallout tone={backupFile.kind === "failed" ? "danger" : "positive"}
-          role={backupFile.kind === "failed" ? "alert" : "status"}
-          title={backupFile.kind === "failed" ? copy.restoreBackupFailed(backupFile.code)
-            : backupFile.kind === "kept_newest" ? copy.restoreBackupNewestKept : copy.restoreBackupAdded}
-        />
-      ) : null}
+        {details !== undefined && <HubInfoTip label={messages.common.details}>{details}</HubInfoTip>}
+        <HubStatusStage step={step} result={result} />
+      </div>
     </OnboardingCard>
   );
 }

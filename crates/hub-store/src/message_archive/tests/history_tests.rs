@@ -193,7 +193,15 @@ fn copied_entry_is_idempotent_and_conflict_fails_closed() {
         created_at_ms: copy.created_at_ms + 1,
         ..copy
     };
-    for conflicting in [other_body, other_packet, other_direction, other_time] {
+    // DH-2: the packet is the carrier's: a sibling's copy that came in another packet is
+    // still this very message.
+    assert_eq!(
+        archive
+            .admit_copied(&device, account, other_packet, 3_002, &mut TestEntropy(162))
+            .unwrap(),
+        MessageArchiveInsertOutcome::AlreadyPresent { archive_seq: 1 }
+    );
+    for conflicting in [other_body, other_direction, other_time] {
         assert!(matches!(
             archive.admit_copied(&device, account, conflicting, 3_002, &mut TestEntropy(162)),
             Err(MessageArchiveStoreError::DeliveryConflict)

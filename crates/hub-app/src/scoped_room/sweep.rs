@@ -4,9 +4,12 @@
 //! wherever that batch's author could not.
 //!
 //! A grant of channel access, a role assignment, an Admin appointment and a
-//! loss each carry, in their own batch, the keys, records and rotations of
-//! every channel their author reads ([`ScopedRoomUseCases::grant_channel_access`],
-//! `super::roles`, `super::denial`). A channel its author does not read, or
+//! loss each carry, in their own batch, the keys and records of every channel
+//! their author reads ([`ScopedRoomUseCases::grant_channel_access`],
+//! `super::roles`, `super::denial`). A loss also rotates the channels it
+//! leaves exposed when its line epoch is old enough; otherwise the send path
+//! and this sweep rotate them, the sweep also for the loss's own author
+//! ([`sweep_trigger`]). A channel its author does not read, or
 //! whose keys its author cannot open, is left behind: a new reader there
 //! holds no key, the subject of a loss keeps its content there waiting for a
 //! record, and a reader that lost access still holds the current key. So a
@@ -138,13 +141,17 @@
 //! # Expired invites
 //!
 //! Each watcher also cancels, with a signed `TARGET_INVITE_CANCELLED`, the
-//! open targeted invites its own account issued in the room once they
-//! expired ([`ScopedRoomUseCases::cancel_expired_own_invites`]): first a
-//! while after it starts, then at the earliest expiry ahead, at least every
+//! open targeted invites its own device issued in the room once they
+//! expired by more than the allowed clock skew
+//! ([`ScopedRoomUseCases::cancel_expired_own_invites`]): first a while after
+//! it starts, then when the earliest invite ahead is due, at least every
 //! [`INVITE_EXPIRY_RECHECK`]. An acceptance only claims its own signing
 //! time, so one that had seen the cancellation has no effect whatever time
-//! it claims. Only the account's own invites are looked at, the open ones
-//! alone, never the members.
+//! it claims. Only the issuing device cancels, so an invite is cancelled
+//! once, not by every sibling, and the skew margin keeps a fast clock from
+//! cancelling an invite its invitee may still accept in time. Only the
+//! account's own invites are looked at, the open ones alone, never the
+//! members.
 //!
 //! # Who seals a changed account's devices
 //!
@@ -228,6 +235,8 @@ const RANK_STEP: Duration = Duration::from_secs(15);
 const MAX_RANK_WAIT: u32 = 40;
 /// The context of [`sweep_rank`]'s hash.
 const SWEEP_RANK_CONTEXT: &str = "hub.sweep-rank.v1";
+/// The context of [`rank_wait`]'s spread past [`MAX_RANK_WAIT`].
+const SWEEP_SPREAD_CONTEXT: &str = "hub.sweep-spread.v1";
 
 /// The ranked steps of one channel (see the module doc's "Who acts").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -278,9 +287,22 @@ pub(super) struct DeferredSteps {
 }
 
 /// How long a step deferred at `rank` waits after the sweep that deferred it:
-/// [`RANK_STEP`] per rank, up to rank [`MAX_RANK_WAIT`].
-pub(super) fn rank_wait(rank: u32) -> Duration {
-    RANK_STEP * rank.min(MAX_RANK_WAIT)
+/// [`RANK_STEP`] per rank, up to rank [`MAX_RANK_WAIT`]. Past that rank each
+/// device waits as long again at most, by a hash of `spread` (its own id),
+/// so the devices ranked past it do not all act at once (security review
+/// 2026-11-12, verified-6 H3).
+pub(super) fn rank_wait(rank: u32, spread: &[u8]) -> Duration {
+    let ranked = RANK_STEP * rank.min(MAX_RANK_WAIT);
+    if rank <= MAX_RANK_WAIT {
+        return ranked;
+    }
+    let window = u64::try_from((RANK_STEP * MAX_RANK_WAIT).as_millis()).unwrap_or(u64::MAX);
+    let hash = blake3::Hasher::new_derive_key(SWEEP_SPREAD_CONTEXT)
+        .update(spread)
+        .finalize();
+    let mut first = [0; 8];
+    first.copy_from_slice(&hash.as_bytes()[..8]);
+    ranked + Duration::from_millis(u64::from_be_bytes(first) % window.max(1))
 }
 
 /// `device_id`'s rank among `eligible` for one sweep step of `channel_id`
@@ -479,8 +501,10 @@ fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> O
 /// with the greatest `created_at_ms` among the operations that ask it -- the
 /// floor of every operation the sweep authors, which follows them -- and the
 /// smallest of their ids, the trigger its ranks hash (see the module doc's
-/// "Who acts"), or `None` when it asks nothing (see the module doc). Only an operation that
-/// arrived from elsewhere asks: a Space-scope denial, role assignment,
+/// "Who acts"), or `None` when it asks nothing (see the module doc). A batch
+/// this device authored asks only for the losses it carries, whose rotations
+/// the sweep owes; a batch that arrived from elsewhere also asks for its
+/// grants: a Space-scope denial, role assignment,
 /// unassignment, update or deletion, Admin appointment or removal, device
 /// loss (ADR 0055 plan slice S37g) or ownership transfer (plan slice S38)
 /// asks for every channel, a channel access grant or revoke for its own
@@ -496,9 +520,7 @@ pub(super) fn sweep_trigger(
     let mut trigger: Option<RoomOperationId> = None;
     for live in &admission.operations {
         let body = &live.operation.unsigned.id_body;
-        if live.path == ScopedAdmissionPath::Broadcast
-            || body.operation_kind != RoomOperationKind::GOVERNANCE
-        {
+        if body.operation_kind != RoomOperationKind::GOVERNANCE {
             continue;
         }
         let Ok(action) = decode_room_scoped_control_action(&live.operation) else {
@@ -527,6 +549,11 @@ pub(super) fn sweep_trigger(
             }
             _ => continue,
         };
+        // A batch authored here carried its own keys and records; only its
+        // losses still owe a rotation, which the ranked sweep makes.
+        if live.path == ScopedAdmissionPath::Broadcast && !loss {
+            continue;
+        }
         swept = Some(match swept {
             Some(earlier) => earlier.union(channels),
             None => channels,
@@ -670,9 +697,10 @@ impl RankedSweep {
         accounts: Option<BTreeSet<AccountId>>,
         floor_ms: u64,
         exchanges: u64,
+        device_id: DeviceId,
     ) -> Self {
         Self {
-            at: Instant::now() + rank_wait(steps.rank),
+            at: Instant::now() + rank_wait(steps.rank, device_id.as_bytes()),
             steps: steps.steps,
             accounts,
             floor_ms,
@@ -1021,10 +1049,10 @@ async fn off_runtime(
 }
 
 /// Security hunt 2026-11-12, #10: cancels, as `device` and off the async
-/// runtime, the expired open invites its account issued in `room_id`, and
-/// returns when to look again: at the earliest expiry still ahead, at most
-/// [`INVITE_EXPIRY_RECHECK`] from now. A failure is logged and looked at
-/// again then.
+/// runtime, the expired open invites `device` issued in `room_id`, and
+/// returns when to look again: when the earliest invite still ahead is due,
+/// at most [`INVITE_EXPIRY_RECHECK`] from now. A failure is logged and looked
+/// at again then.
 async fn cancel_expired_invites(
     app: &Arc<HubApp>,
     device: &Arc<DeviceKeyBundle>,
@@ -1037,7 +1065,7 @@ async fn cancel_expired_invites(
             .scoped_rooms()
             .cancel_expired_own_invites(&device, room_id, now_ms)
         {
-            Ok(next) => next.map(|expires_at_ms| expires_at_ms.saturating_sub(now_ms)),
+            Ok(next) => next.map(|due_ms| due_ms.saturating_sub(now_ms)),
             Err(error) => {
                 tracing::warn!(room = ?room_id, ?error, "scoped sweep: the invite expiry look failed");
                 None
@@ -1230,7 +1258,13 @@ fn run_sweep(
         };
         let exchanges = runtime.equal_exchanges(room_id, topic);
         let accounts = sweep.target.accounts.clone();
-        let later = RankedSweep::new(&steps, accounts, sweep.floor_ms, exchanges);
+        let later = RankedSweep::new(
+            &steps,
+            accounts,
+            sweep.floor_ms,
+            exchanges,
+            device.device_id(),
+        );
         let joined = match ranked.remove(&steps.channel_id) {
             Some(earlier) => earlier.joined(later),
             None => later,

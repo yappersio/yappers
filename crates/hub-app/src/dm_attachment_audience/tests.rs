@@ -908,10 +908,10 @@ async fn maintenance_runs_on_a_request_and_retries_a_pending_source_without_a_ti
     runtime.shutdown().await.unwrap();
 }
 
-/// Pass-3 D2-01: a file DM that settles after the pending pass waits for its next retry (or
+/// Pass-3 D2-01/P5: a file DM that settles after the pending pass waits for its next retry (or
 /// used them all up) still wakes maintenance, which releases the pin kept only for it.
 #[tokio::test]
-async fn settling_an_awaited_file_dm_wakes_maintenance_without_its_retry() {
+async fn settling_a_file_dm_wakes_maintenance_without_its_retry() {
     let fixture = Fixture::new();
     let account = fixture.local.root.account_id();
     let peer = fixture.peer.root.account_id();
@@ -940,21 +940,7 @@ async fn settling_an_awaited_file_dm_wakes_maintenance_without_its_retry() {
         .message_history()
         .clear_conversation(account, peer)
         .unwrap();
-    // The pending pass ran and now waits an hour for its retry.
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        while !fixture
-            .local
-            .app
-            .dm_pin_awaited_deliveries
-            .lock()
-            .unwrap()
-            .contains(&delivery_id)
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the pending pass awaits the file DM");
+    // Startup's pass has run and now waits an hour for its retry.
     assert!(pinned(&fixture.local.app));
     fixture
         .local

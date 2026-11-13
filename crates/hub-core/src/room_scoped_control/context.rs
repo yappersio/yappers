@@ -135,7 +135,7 @@ pub fn validate_channel_created_context(
     let expected_channel_id = derive_room_channel_id(&action.channel)?;
     if body.scope.channel_id != Some(expected_channel_id)
         || action.channel.room_id != body.scope.room_id
-        || body.authority.channel_proof.is_some()
+        || body.authority.channel_scope.is_some()
     {
         return Err(RoomChannelCreatedContextError::BindingMismatch);
     }
@@ -170,9 +170,12 @@ pub fn validate_category_created_context(
 /// that this announcement is the channel's still-current epoch. `previous`
 /// must be supplied whenever the announcement itself names a previous epoch
 /// (`MEMBERSHIP_CHANGED`/`ROTATED`); its identity must then equal the named
-/// `previous_epoch_id` and its epoch number must be strictly smaller than
-/// the announcement's own. Full authority/causal replay of both the
-/// announcement and its named predecessor remain required separately.
+/// `previous_epoch_id` and the announcement's epoch number must be exactly
+/// one above it. An initial announcement, naming none, is epoch 1. An epoch
+/// so never jumps -- to `u32::MAX` least of all, past which no rotation
+/// could follow (deep audit 2026-11-12, M4). Full authority/causal replay of
+/// both the announcement and its named predecessor remain required
+/// separately.
 pub fn validate_channel_key_epoch_context(
     operation: &SignedRoomScopedOperation,
     previous: Option<&ChannelKeyEpochIdBody>,
@@ -201,14 +204,15 @@ pub fn validate_channel_key_epoch_context(
         return Err(ChannelKeyEpochContextError::BindingMismatch);
     }
     match (action.previous_epoch_id, previous) {
-        (None, _) => Ok(()),
+        (None, _) if action.epoch.epoch == 1 => Ok(()),
+        (None, _) => Err(ChannelKeyEpochContextError::EpochNotNext),
         (Some(_), None) => Err(ChannelKeyEpochContextError::MissingPreviousEpoch),
         (Some(id), Some(previous)) => {
             if id != derive_channel_key_epoch_id(previous)? {
                 return Err(ChannelKeyEpochContextError::BindingMismatch);
             }
-            if action.epoch.epoch <= previous.epoch {
-                return Err(ChannelKeyEpochContextError::NonIncreasingEpoch);
+            if previous.epoch.checked_add(1) != Some(action.epoch.epoch) {
+                return Err(ChannelKeyEpochContextError::EpochNotNext);
             }
             Ok(())
         }

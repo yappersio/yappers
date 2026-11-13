@@ -486,6 +486,14 @@ impl ScopedRoomUseCases {
         for entry in &rule.entries {
             entry.validate_shape()?;
         }
+        if !(1..=hub_core::limits::ROOM_WORD_FILTER_MAX_HOLD_DAYS).contains(&rule.hold_days) {
+            return Err(ScopedRoomError::Limit(
+                hub_core::bounded::LimitError::Items {
+                    actual: usize::from(rule.hold_days),
+                    limit: usize::from(hub_core::limits::ROOM_WORD_FILTER_MAX_HOLD_DAYS),
+                },
+            ));
+        }
         let mut presets = rule.presets.clone();
         presets.sort_by_key(|preset| preset.list.code());
         let settings = RoomWordFilterSetAction {

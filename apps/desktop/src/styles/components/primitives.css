@@ -761,6 +761,21 @@
   cursor: pointer;
   transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
 }
+/* m58: the checked card fades its own outline in place; no frame travels between cards. */
+.hub-scope-choice-cards.hub-part-item::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-behind);
+  border-radius: inherit;
+  box-shadow: var(--hub-shadow-components-primitives-10);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+.hub-scope-choice-cards.hub-part-item[data-state="checked"]::after {
+  opacity: 1;
+}
 .hub-scope-choice-cards.hub-part-item:active:not([data-disabled]) {
   transform: scale(0.985);
 }
@@ -802,14 +817,6 @@
   position: absolute;
   inset-block-start: var(--hub-space-2);
   inset-inline-end: var(--hub-space-2);
-}
-.hub-scope-choice-cards.hub-part-selection {
-  position: absolute;
-  inset: 0;
-  z-index: var(--hub-layer-local-behind);
-  border-radius: var(--hub-radius-lg);
-  box-shadow: var(--hub-shadow-components-primitives-10);
-  pointer-events: none;
 }
 .hub-scope-choice-cards.hub-part-message { color: var(--hub-danger-ink); }
 
@@ -1613,6 +1620,7 @@
   border-radius: var(--hub-radius-avatar);
   background: currentColor;
 }
+.hub-scope-stepper.hub-part-labels { display: none; }
 .hub-scope-stepper.hub-part-step[data-state="upcoming"] .hub-part-marker { background: var(--hub-line-strong); }
 
 /* VisuallyHidden / LiveRegion (6.45) */
@@ -1763,7 +1771,7 @@
     outline: 1px solid CanvasText;
     outline-offset: -1px;
   }
-  .hub-scope-choice-cards.hub-part-selection,
+  .hub-scope-choice-cards.hub-part-item[data-state="checked"],
   .hub-scope-segmented.hub-part-indicator {
     outline: 2px solid Highlight;
     outline-offset: -2px;

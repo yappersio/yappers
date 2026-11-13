@@ -385,10 +385,81 @@ impl DesktopState {
     }
 }
 
-/// Deletes every copy an earlier run staged for pasted files. No selection outlives a run, so none
-/// of them is wanted any more; called once as the state opens.
+/// Deletes every copy an earlier run staged for pasted files, every orphan left in the scoped
+/// staging folder (ciphertext temps and stripped photo copies), and this app's own export temp
+/// files. No selection or send outlives a run, so none of them is wanted any more; called once as
+/// the state opens (D7).
 pub(super) fn sweep_staged_files(data_dir: &Path) {
     let _ = std::fs::remove_dir_all(data_dir.join(PASTED_ATTACHMENT_DIRECTORY));
+    sweep_staging_directory(
+        &data_dir.join(super::scoped_space_settings::SCOPED_CONTENT_STAGING_DIRECTORY),
+    );
+    sweep_export_temps(data_dir);
+}
+
+/// Removes every entry of `directory`: files by literal path, real directories with their
+/// contents. A link or junction is removed as a link, never followed; a directory that does not
+/// exist is already clean.
+fn sweep_staging_directory(directory: &Path) {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(%error, path = %directory.display(), "staging could not be swept");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let removed = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => std::fs::remove_file(&path),
+            Ok(metadata) if metadata.file_type().is_symlink() => std::fs::remove_file(&path),
+            Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = removed {
+            tracing::warn!(%error, path = %path.display(), "an orphaned staging entry stayed");
+        }
+    }
+}
+
+/// Deletes `.hub-export-<pid>-<seconds>-<nonce>.tmp` files a crashed save left in `data_dir`.
+/// The shape is this app's own (`save_file_commands.rs`), so a lookalike is never touched.
+fn sweep_export_temps(data_dir: &Path) {
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(%error, "export temp files could not be swept");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(is_export_temp_name) {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_file(entry.path()) {
+            tracing::warn!(%error, "an export temp file stayed");
+        }
+    }
+}
+
+/// The app's own export staging name: `.hub-export-<pid>-<seconds>-<nonce>.tmp`, three groups of
+/// digits between the prefix and the suffix.
+fn is_export_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(".hub-export-") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(".tmp") else {
+        return false;
+    };
+    let groups = rest.split('-').collect::<Vec<_>>();
+    groups.len() == 3
+        && groups
+            .iter()
+            .all(|group| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn map_add_error(error: AttachmentAddError) -> DesktopStateError {
@@ -803,6 +874,35 @@ mod tests {
         assert!(directory.path().join("keep.txt").exists());
         // A data directory that never staged anything is no error.
         sweep_staged_files(directory.path());
+    }
+
+    /// D7: the open also clears the scoped staging folder (ciphertext temps and stripped photo
+    /// copies) and this app's own export temps, and leaves everything else.
+    #[test]
+    fn a_new_run_deletes_orphaned_scoped_staging_and_export_temps() {
+        let directory = tempfile::tempdir().unwrap();
+        let staging = directory
+            .path()
+            .join(super::super::scoped_space_settings::SCOPED_CONTENT_STAGING_DIRECTORY);
+        std::fs::create_dir_all(staging.join("outgoing-photos-00112233445566778899aabbccddeeff"))
+            .unwrap();
+        let ciphertext = staging.join(".tmpciphertext");
+        std::fs::write(&ciphertext, b"ciphertext").unwrap();
+        let photo = staging
+            .join("outgoing-photos-00112233445566778899aabbccddeeff")
+            .join("0");
+        std::fs::write(&photo, b"clean photo").unwrap();
+        let export = directory.path().join(".hub-export-4242-1790000000-7.tmp");
+        std::fs::write(&export, b"crashed export").unwrap();
+        let lookalike = directory.path().join(".hub-export-report.tmp");
+        std::fs::write(&lookalike, b"not ours").unwrap();
+
+        sweep_staged_files(directory.path());
+
+        assert!(!ciphertext.exists());
+        assert!(!photo.exists());
+        assert!(!export.exists());
+        assert!(lookalike.exists());
     }
 
     #[tokio::test]

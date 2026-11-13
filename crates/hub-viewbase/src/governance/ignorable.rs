@@ -14,6 +14,7 @@ pub(super) fn validate_ignorable_device_signers<F: Family>(
     statuses: &mut BTreeMap<GovernanceOpId, DagStatus>,
     max_ancestry_steps: usize,
     steps: &mut usize,
+    void: &BTreeSet<GovernanceOpId>,
 ) -> Result<(), GovernanceReduceError> {
     let device_signed = |node: &Node<'_, F>| {
         matches!(node.action, Action::Ignorable)
@@ -71,9 +72,7 @@ pub(super) fn validate_ignorable_device_signers<F: Family>(
                 max_ancestry_steps,
                 steps,
                 None,
-                // No void activation needed: one a removal voids leaves its generation frozen,
-                // never active, and a repeat stands beside the first (finding #4).
-                &BTreeSet::new(),
+                void,
             )?;
             pasts.insert(key.clone(), devices);
         }

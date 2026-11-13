@@ -342,3 +342,140 @@ crate::codec::validate_nested_body(nested_0)?;
 Ok(())
 }
 );
+
+#[cfg(test)]
+mod unknown_ext_tests {
+    use crate::{
+        codec::{
+            CanonicalWireError, OpaqueExtensions, UnknownPart, decode_canonical_body,
+            encode_canonical_body,
+        },
+        ids::{AccountId, DeviceId, ManifestId},
+        wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
+    };
+
+    use super::{
+        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneProof,
+        SignedRelationshipEvent, derive_relationship_event_id,
+    };
+
+    fn event(ext: OpaqueExtensions) -> SignedRelationshipEvent {
+        let id_body = RelationshipEventIdBody {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            peer_account: AccountId::from_bytes([2; 32]),
+            author_device_id: DeviceId::from_bytes([3; 32]),
+            author_device_generation: 1,
+            author_manifest_id: ManifestId::from_bytes([4; 32]),
+            lane_seq: 1,
+            previous_event_id: None,
+            causal_parents: crate::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            created_at_ms: 5,
+            event_kind: RelationshipEventKind::from_code(9).unwrap(),
+            event_body: crate::bounded::BoundedBytes::new(Vec::new()).unwrap(),
+            ext,
+        };
+        SignedRelationshipEvent {
+            version: WireVersion::new(),
+            unsigned: RelationshipEventUnsigned {
+                version: WireVersion::new(),
+                event_id: derive_relationship_event_id(&id_body).unwrap(),
+                id_body,
+            },
+            device_signature: Ed25519Signature::from_bytes([6; 64]),
+        }
+    }
+
+    fn even_ext() -> OpaqueExtensions {
+        let mut ext = OpaqueExtensions::empty();
+        ext.unknown.push(4, vec![7; 5]);
+        ext
+    }
+
+    /// The encoder refuses to produce an unknown critical field, as it should; a later build's
+    /// bytes are simulated by relabelling the ignoble field 4 as critical field 3.
+    fn critical_event_bytes() -> Vec<u8> {
+        let mut bytes = encode_canonical_body(&event(even_ext())).unwrap();
+        let entry = [4, 5, 7, 7, 7, 7, 7];
+        let offset = bytes
+            .windows(entry.len())
+            .position(|window| window == entry)
+            .expect("the even extension entry is in the event bytes");
+        bytes[offset] = 3;
+        bytes
+    }
+
+    #[test]
+    fn an_event_with_an_unknown_critical_field_is_reported_unknown() {
+        let bytes = critical_event_bytes();
+        assert!(matches!(
+            decode_canonical_body::<SignedRelationshipEvent>(&bytes),
+            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+        ));
+    }
+
+    #[test]
+    fn an_event_with_an_unknown_ignorable_field_keeps_it() {
+        let base = event(OpaqueExtensions::empty());
+        let kept = event(even_ext());
+        assert_ne!(kept.unsigned.event_id, base.unsigned.event_id);
+        let bytes = encode_canonical_body(&kept).unwrap();
+        let decoded = decode_canonical_body::<SignedRelationshipEvent>(&bytes).unwrap();
+        assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
+        assert_eq!(
+            decoded
+                .unsigned
+                .id_body
+                .ext
+                .unknown
+                .iter()
+                .collect::<Vec<_>>(),
+            [(4, [7_u8; 5].as_slice())]
+        );
+    }
+
+    #[test]
+    fn a_lane_proof_with_an_unknown_critical_event_field_fails_as_a_whole() {
+        let event = event(even_ext());
+        let proof = RelationshipLaneProof {
+            version: WireVersion::new(),
+            target_event_id: event.unsigned.event_id,
+            events: crate::bounded::BoundedVec::new(vec![event]).unwrap(),
+        };
+        let mut bytes = encode_canonical_body(&proof).unwrap();
+        let entry = [4, 5, 7, 7, 7, 7, 7];
+        let offset = bytes
+            .windows(entry.len())
+            .position(|window| window == entry)
+            .expect("the even extension entry is in the proof bytes");
+        bytes[offset] = 3;
+        assert!(matches!(
+            decode_canonical_body::<RelationshipLaneProof>(&bytes),
+            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+        ));
+    }
+
+    #[test]
+    fn a_lane_proof_with_an_unknown_ignorable_event_field_keeps_it() {
+        let event = event(even_ext());
+        let proof = RelationshipLaneProof {
+            version: WireVersion::new(),
+            target_event_id: event.unsigned.event_id,
+            events: crate::bounded::BoundedVec::new(vec![event]).unwrap(),
+        };
+        let bytes = encode_canonical_body(&proof).unwrap();
+        let decoded = decode_canonical_body::<RelationshipLaneProof>(&bytes).unwrap();
+        assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
+        assert_eq!(decoded.events.as_slice().len(), 1);
+        assert_eq!(
+            decoded.events.as_slice()[0]
+                .unsigned
+                .id_body
+                .ext
+                .unknown
+                .iter()
+                .collect::<Vec<_>>(),
+            [(4, [7_u8; 5].as_slice())]
+        );
+    }
+}

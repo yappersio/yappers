@@ -424,9 +424,9 @@
 //! slice S39): a denial of the issuer that had seen the invite, a role or
 //! Admin revocation, or a transfer of the issuer's ownership leaves the
 //! acceptance without effect when it takes `invite` from the issuer there
-//! and lies in the acceptance's causal past, or is concurrent with it and
-//! signed no later -- a lagging device's leave or kick signed after the
-//! acceptance keeps it. An invite the owner issued thus loses effect only
+//! and lies in the acceptance's causal past -- a loss concurrent with the
+//! acceptance keeps it, however either is dated (ADR 0055 decision 92 as
+//! amended 2026-11-12). An invite the owner issued thus loses effect only
 //! through a transfer, and only when the old owner's member standing lacks
 //! `invite`.
 //!
@@ -624,8 +624,9 @@ pub struct ScopedSpaceDenial {
     pub subject_account_id: AccountId,
     pub cutoffs: ScopedChainCutoffs,
     /// The founding operations of the incarnations this denial ends: the one
-    /// a kick or a leave names; for a ban, every incarnation of its subject
-    /// founded in the ban's causal past that no denial there already ended.
+    /// a kick or a leave names, every incarnation of its subject founded in
+    /// its causal past that no denial there already ended, and every one
+    /// concurrent with it (deep audit 2026-11-12, H1 and L3).
     pub ended: BTreeSet<RoomOperationId>,
     /// Where the denial stands in the Space scope, which tells whether a
     /// later revocation had seen it (ADR 0055 plan slice S34a), and whether
@@ -1000,6 +1001,10 @@ struct ScopedEnforcement {
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
     transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
     device_fixes: DeviceFixes,
+    /// The Admin appointments with effect, which protect their subject from
+    /// a denial or purge they race (adversarial review 2026-11-12, G1),
+    /// whichever canonical order folds first.
+    appointments: BTreeMap<RoomOperationId, ScopedRoleGrant>,
 }
 
 impl ScopedEnforcement {
@@ -1025,6 +1030,7 @@ impl ScopedEnforcement {
         operations.extend(self.role_removals.keys().copied());
         operations.extend(self.access_revocations.keys().copied());
         operations.extend(self.transfers.keys().copied());
+        operations.extend(self.appointments.keys().copied());
         operations
     }
 }
@@ -1051,6 +1057,12 @@ pub struct ScopedSpaceState {
     /// account, ended or not (ADR 0055 owner decision 28).
     incarnations: BTreeMap<RoomOperationId, AccountId>,
     invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
+    /// Each invite a loss of its issuer left without effect -- a denial or a
+    /// revocation outside whose frontier it was signed -- which an acceptance
+    /// still judges at its own position: the loss counts there only in its
+    /// causal past (ADR 0055 decision 92 as amended 2026-11-12, adversarial
+    /// review G2), so the loss voids the invite and no join past it.
+    lost_invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
     channels: BTreeMap<RoomChannelId, ScopedSpaceChannel>,
     /// Every effective `CHANNEL_ACCESS_GRANTED`, keyed by its own operation
     /// id, revoked or not (ADR 0055 plan slice S34c).
@@ -1226,6 +1238,7 @@ impl ScopedSpaceState {
             memberships: BTreeMap::new(),
             incarnations: BTreeMap::new(),
             invites: BTreeMap::new(),
+            lost_invites: BTreeMap::new(),
             channels: BTreeMap::new(),
             access_grants: BTreeMap::new(),
             channel_access_grants: BTreeMap::new(),
@@ -1467,16 +1480,28 @@ impl ScopedSpaceState {
         self.genesis.as_ref().map(|genesis| genesis.operation_id)
     }
 
-    /// The account's current membership incarnation: its latest one, unless
-    /// a kick, ban or leave ended it or an effective ban holds the account
-    /// (ADR 0055 owner decision 28).
+    /// The account's current membership incarnation: the latest, by time
+    /// then id, of its incarnations no kick, ban or leave ended, while no
+    /// effective ban holds the account (ADR 0055 owner decision 28; deep
+    /// audit 2026-11-12, H1).
     #[must_use]
     pub fn membership(&self, account_id: AccountId) -> Option<RoomOperationId> {
-        let founding = *self.memberships.get(&account_id)?;
-        if self.incarnation_ended(founding) || self.is_banned(account_id) {
+        if self.is_banned(account_id) {
             return None;
         }
-        Some(founding)
+        self.incarnations
+            .iter()
+            .filter(|(founding, account)| {
+                **account == account_id && !self.incarnation_ended(**founding)
+            })
+            .map(|(founding, _)| *founding)
+            .max_by_key(|founding| {
+                let created_at_ms = self
+                    .admitted
+                    .get(founding)
+                    .map(|operation| operation.unsigned.id_body.created_at_ms);
+                (created_at_ms, *founding)
+            })
     }
 
     #[must_use]
@@ -2025,15 +2050,9 @@ impl ScopedSpaceState {
         admitted.iter().chain(enforced)
     }
 
-    /// Test-only: the revocations the fold's last enforcement pass enforced
-    /// whose enforcement differs from the records admitted with effect, in either
-    /// direction -- only ever there when [`admit_enforcing`]'s passes ended without
-    /// settling (difference 3 of the `governance` module: mutual losses are
-    /// ranked there, settled by passes here). The fold judged operations
-    /// against them all the same.
-    #[cfg(test)]
-    pub(crate) fn unsettled_revocations(&self) -> BTreeSet<RoomOperationId> {
-        let admitted = ScopedEnforcement {
+    /// What a later pass of [`admit_enforcing`] enforces of this state.
+    fn enforcement(&self) -> ScopedEnforcement {
+        ScopedEnforcement {
             denials: self.denials.clone(),
             records: self.revocation_records.clone(),
             roles: role_changes(&self.roles),
@@ -2043,8 +2062,24 @@ impl ScopedSpaceState {
             access_revocations: self.access_revocations.clone(),
             transfers: self.transfers.clone(),
             device_fixes: self.device_fixes.clone(),
-        };
-        let admitted = admitted.operations();
+            appointments: self
+                .role_grants
+                .iter()
+                .filter(|(_, grant)| grant.role_id.is_none())
+                .map(|(id, grant)| (*id, grant.clone()))
+                .collect(),
+        }
+    }
+
+    /// Test-only: the revocations the fold's last enforcement pass enforced
+    /// whose enforcement differs from the records admitted with effect, in either
+    /// direction -- only ever there when [`admit_enforcing`]'s passes ended without
+    /// settling (difference 3 of the `governance` module: mutual losses are
+    /// ranked there, settled by passes here). The fold judged operations
+    /// against them all the same.
+    #[cfg(test)]
+    pub(crate) fn unsettled_revocations(&self) -> BTreeSet<RoomOperationId> {
+        let admitted = self.enforcement().operations();
         self.enforced
             .operations()
             .symmetric_difference(&admitted)
@@ -3093,17 +3128,7 @@ fn admit_enforcing(
         attempt.enforced = Arc::new(enforcement.clone());
         let mut remaining = unadmitted.clone();
         admit_to_fixed_point(&mut attempt, &mut remaining);
-        let admitted = ScopedEnforcement {
-            denials: attempt.denials.clone(),
-            records: attempt.revocation_records.clone(),
-            roles: role_changes(&attempt.roles),
-            everyone_writes: attempt.everyone_writes.clone(),
-            override_writes: attempt.override_writes.clone(),
-            role_removals: attempt.role_removals.clone(),
-            access_revocations: attempt.access_revocations.clone(),
-            transfers: attempt.transfers.clone(),
-            device_fixes: attempt.device_fixes.clone(),
-        };
+        let admitted = attempt.enforcement();
         passes.push(enforcement);
         if passes.contains(&admitted) || passes.len() == MAX_ENFORCEMENT_PASSES {
             *state = attempt;
@@ -3423,10 +3448,12 @@ fn authorize_governance(
             authorize_target_invite_created(state, operation)
         }
         DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
-            authorize_target_invite_accepted(state, operation, &action)
+            repeated_invite_response(state, operation, action.invite_operation_id)
+                .unwrap_or_else(|| authorize_target_invite_accepted(state, operation, &action))
         }
         DecodedRoomScopedControlAction::TargetInviteCancelled(action) => {
-            authorize_target_invite_cancelled(state, operation, &action)
+            repeated_invite_response(state, operation, action.invite_operation_id)
+                .unwrap_or_else(|| authorize_target_invite_cancelled(state, operation, &action))
         }
         DecodedRoomScopedControlAction::ChannelAccessGranted(action) => {
             authorize_channel_access_granted(state, operation, &action)
@@ -3902,10 +3929,16 @@ fn authorize_target_invite_accepted(
     }
     let Some(invitation) = state.admitted.get(&action.invite_operation_id) else {
         return ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, action.invite_operation_id)],
+            missing: vec![(body.authority.space_scope, action.invite_operation_id)],
         };
     };
-    let Some(invite) = state.invites.get(&action.invite_operation_id) else {
+    // An invite a loss of its issuer left without effect is judged at the
+    // acceptance below, which that loss voids only in its causal past.
+    let invite = state
+        .invites
+        .get(&action.invite_operation_id)
+        .or_else(|| state.lost_invites.get(&action.invite_operation_id));
+    let Some(invite) = invite else {
         // An invite without effect is admitted but never recorded as one, and
         // a join through it has no effect either.
         let joined_through_ineffective =
@@ -3928,6 +3961,9 @@ fn authorize_target_invite_accepted(
     }
     if let Err(verdict) = join_standing(state, operation, invitation) {
         return verdict;
+    }
+    if live_incarnation_in_past(state, operation, action.target_account_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::TargetAlreadyMember);
     }
     if group_approval_required_at(state, invitation) {
         let view = RoleView::at_acceptance(state, operation);
@@ -4099,6 +4135,80 @@ fn join_standing(
     Ok(())
 }
 
+/// Whether the acceptance `operation` by `account` had seen an incarnation
+/// of `account` that no denial it had seen took (ADR 0054
+/// `TargetAlreadyMember`; deep audit 2026-11-12, H1), as the evaluator's
+/// `Ctx::live_incarnation_in_past` reads it: a denial, admitted with effect
+/// or without, takes an incarnation it names or that was not founded after
+/// it.
+fn live_incarnation_in_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    account: AccountId,
+) -> bool {
+    let past = causal_past(state, operation);
+    let denials: Vec<(RoomOperationId, Option<RoomOperationId>)> = past
+        .iter()
+        .filter_map(
+            |id| match decode_room_scoped_control_action(state.admitted.get(id)?) {
+                Ok(DecodedRoomScopedControlAction::Denial(action))
+                    if action.subject_account_id == account =>
+                {
+                    Some((*id, action.grant_operation_id))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    state.incarnations.iter().any(|(founding, founder)| {
+        *founder == account
+            && past.contains(founding)
+            && state
+                .admitted
+                .get(founding)
+                .is_some_and(|founding_operation| {
+                    let founding_past = causal_past(state, founding_operation);
+                    !denials.iter().any(|(denial, named)| {
+                        *named == Some(*founding) || !founding_past.contains(denial)
+                    })
+                })
+    })
+}
+
+/// The refusal of an acceptance or cancellation of `invite_id` whose causal
+/// past holds one of that invite by its own account (deep audit 2026-11-12,
+/// H2), but for an acceptance that found the Space full, as the evaluator's
+/// `Ctx::invite_response` reads it.
+fn repeated_invite_response(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    invite_id: RoomOperationId,
+) -> Option<ScopedAuthorization> {
+    let author = operation.unsigned.id_body.author_account_id;
+    causal_past(state, operation).iter().find_map(|id| {
+        let earlier = state.admitted.get(id)?;
+        if earlier.unsigned.id_body.author_account_id != author
+            || state.ineffective.get(id) == Some(&ScopedRejectReason::SpaceFull)
+        {
+            return None;
+        }
+        let reason = match decode_room_scoped_control_action(earlier) {
+            Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action))
+                if action.invite_operation_id == invite_id =>
+            {
+                ScopedRejectReason::TargetInviteAlreadyAccepted
+            }
+            Ok(DecodedRoomScopedControlAction::TargetInviteCancelled(action))
+                if action.invite_operation_id == invite_id =>
+            {
+                ScopedRejectReason::TargetInviteAlreadyCancelled
+            }
+            _ => return None,
+        };
+        Some(ScopedAuthorization::Reject(reason))
+    })
+}
+
 fn authorize_target_invite_cancelled(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -4107,7 +4217,7 @@ fn authorize_target_invite_cancelled(
     let body = &operation.unsigned.id_body;
     let Some(invitation) = state.admitted.get(&action.invite_operation_id) else {
         return ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, action.invite_operation_id)],
+            missing: vec![(body.authority.space_scope, action.invite_operation_id)],
         };
     };
     let Some(invite) = state.invites.get(&action.invite_operation_id) else {
@@ -4287,7 +4397,7 @@ fn granted_role_standing(
     role_id: RoomOperationId,
 ) -> Result<(), ScopedAuthorization> {
     let Some(definition) = state.admitted.get(&role_id) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, role_id)],
         });
@@ -4401,15 +4511,12 @@ fn grant_membership(
     membership: RoomOperationId,
 ) -> Result<(), ScopedAuthorization> {
     let Some(founding) = state.admitted.get(&membership) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, membership)],
         });
     };
-    let latest = state.memberships.get(&subject) == Some(&membership);
-    let ended = state.incarnations.get(&membership) == Some(&subject)
-        && state.incarnation_ended(membership);
-    if latest || ended {
+    if state.incarnations.get(&membership) == Some(&subject) {
         return Ok(());
     }
     // A membership without effect is admitted but never recorded as one,
@@ -4826,7 +4933,9 @@ fn authorize_member_purged(
     if verdict != ScopedAuthorization::Admit || by_owner {
         return verdict;
     }
-    if admin_seen_at(state, &place, action.subject_account_id) {
+    if admin_seen_at(state, &place, action.subject_account_id)
+        || admin_racing_at(state, &place, action.subject_account_id)
+    {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     verdict
@@ -5415,10 +5524,10 @@ impl<'a> RoleView<'a> {
     }
 
     /// The view an acceptance judges its invite's issuer through (ADR 0055
-    /// plan slice S39): a loss or role write counts there only when it lies
-    /// in the acceptance's causal past, or is concurrent with it and signed
-    /// no later, so a lagging device's loss signed after the acceptance
-    /// never voids it.
+    /// plan slice S39, decision 92 as amended 2026-11-12): a loss or role
+    /// write counts there only when it lies in the acceptance's causal past,
+    /// so a loss concurrent with the acceptance never voids it, however
+    /// either is dated.
     fn at_acceptance(
         state: &'a ScopedSpaceState,
         acceptance: &'a SignedRoomScopedOperation,
@@ -5434,10 +5543,7 @@ impl<'a> RoleView<'a> {
     /// [`RoleView::at_acceptance`] counts.
     fn revoked_by(&self, place: &ScopedSpacePlace) -> bool {
         !place.has_seen_operation(self.operation)
-            && self
-                .acceptance
-                .as_ref()
-                .is_none_or(|at| place.created_at_ms <= at.created_at_ms || at.has_seen(place))
+            && self.acceptance.as_ref().is_none_or(|at| at.has_seen(place))
     }
 
     /// Whether an unassignment or Admin removal the fold knows of ends
@@ -6459,6 +6565,22 @@ fn admin_seen_at(state: &ScopedSpaceState, place: &ScopedSpacePlace, account: Ac
     grant_seen_at(state, place, None, account)
 }
 
+/// Whether an Admin appointment of `account` with effect races the denial or
+/// purge at `place`: neither had seen the other (adversarial review
+/// 2026-11-12, G1), as the evaluator's `Ctx::admin_racing` reads it: one the
+/// fold applied so far, or one the previous pass did (see
+/// [`admit_enforcing`]), since canonical order may fold the appointment
+/// after the record it races.
+fn admin_racing_at(state: &ScopedSpaceState, place: &ScopedSpacePlace, account: AccountId) -> bool {
+    let enforced = state.enforced.appointments.values();
+    state.role_grants.values().chain(enforced).any(|grant| {
+        grant.role_id.is_none()
+            && grant.account_id == account
+            && !place.has_seen(&grant.place)
+            && !grant.place.has_seen(place)
+    })
+}
+
 /// An issuer's Admin class at its position, kept against concurrent removals.
 /// The class comes from an appointment, never from a role's permission mask.
 fn author_is_admin(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> bool {
@@ -6744,7 +6866,7 @@ fn authorize_denial(
     if let Some(membership) = action.grant_operation_id {
         if !state.admitted.contains_key(&membership) {
             return ScopedAuthorization::Pending {
-                missing: vec![(body.authority.space_proof.scope, membership)],
+                missing: vec![(body.authority.space_scope, membership)],
             };
         }
         if !is_incarnation_of(state, membership, action.subject_account_id) {
@@ -6795,7 +6917,9 @@ fn authorize_denial(
     {
         return verdict;
     }
-    if admin_seen_at(state, &place, action.subject_account_id) {
+    if admin_seen_at(state, &place, action.subject_account_id)
+        || admin_racing_at(state, &place, action.subject_account_id)
+    {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     verdict
@@ -6815,7 +6939,7 @@ fn authorize_observed_unban(
     let mut missing = Vec::new();
     for ban_id in action.observed_ban_ids.as_slice() {
         let Some(ban) = state.admitted.get(ban_id) else {
-            missing.push((body.authority.space_proof.scope, *ban_id));
+            missing.push((body.authority.space_scope, *ban_id));
             continue;
         };
         let bans_subject = matches!(
@@ -6881,7 +7005,7 @@ fn authorize_revocation_cutoff(
     }
     let Some(revocation) = state.admitted.get(&action.revocation_id) else {
         return ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, action.revocation_id)],
+            missing: vec![(body.authority.space_scope, action.revocation_id)],
         };
     };
     if validate_revocation_cutoff_context(revocation, operation).is_err() {
@@ -7130,7 +7254,7 @@ fn removal_standing(
     binds: impl Fn(&SignedRoomScopedOperation) -> bool,
 ) -> Result<ScopedSpacePlace, ScopedAuthorization> {
     let Some(grant) = state.admitted.get(&grant_id) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, grant_id)],
         });
@@ -7163,7 +7287,7 @@ fn role_standing(
     place: &ScopedSpacePlace,
 ) -> Result<ScopedRoleRecord, ScopedAuthorization> {
     let Some(definition) = state.admitted.get(&role_id) else {
-        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        let scope = operation.unsigned.id_body.authority.space_scope;
         return Err(ScopedAuthorization::Pending {
             missing: vec![(scope, role_id)],
         });
@@ -7215,44 +7339,43 @@ fn require_grant(
     verdict
 }
 
-/// Adds to the kick or leave `denial_id`'s ended incarnations each of
-/// `founded` concurrent with it -- neither had seen the other -- so it wins
-/// over a concurrent rejoin from then on, as the evaluator's `Ctx::ends`
-/// does, without voiding the join (security hunt 2026-11-12, #2). A ban
-/// takes such an incarnation as it holds the account instead.
+/// Adds to the denial `denial_id`'s ended incarnations each of `founded`
+/// concurrent with it -- neither had seen the other -- so it wins over a
+/// concurrent join from then on, as the evaluator's `Ctx::ends` does,
+/// without voiding the join (security hunt 2026-11-12, #2): a ban too, so an
+/// unban revives no such join (deep audit 2026-11-12, L3). `founded`
+/// are the founding operations themselves, since an acceptance being
+/// applied is not yet among the admitted ones.
 fn end_concurrent_incarnations(
     state: &mut ScopedSpaceState,
     denial_id: RoomOperationId,
-    founded: &BTreeSet<RoomOperationId>,
+    founded: &[&SignedRoomScopedOperation],
 ) {
     let Some(denial) = state.denials.get(&denial_id) else {
         return;
     };
-    if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED {
-        return;
-    }
     let raced: Vec<RoomOperationId> = founded
         .iter()
-        .copied()
-        .filter(|founding| !denial.ended.contains(founding))
+        .filter(|founding| !denial.ended.contains(&founding.unsigned.operation_id))
         .filter(|founding| {
-            state.admitted.get(founding).is_some_and(|operation| {
-                !denial.place.has_seen_operation(&operation.unsigned.id_body)
-                    && !ScopedSpacePlace::of(state, operation).has_seen(&denial.place)
-            })
+            !denial.place.has_seen_operation(&founding.unsigned.id_body)
+                && !ScopedSpacePlace::of(state, founding).has_seen(&denial.place)
         })
+        .map(|founding| founding.unsigned.operation_id)
         .collect();
     if let Some(denial) = state.denials.get_mut(&denial_id) {
         denial.ended.extend(raced);
     }
 }
 
-/// The membership incarnations a ban ends (see [`ScopedSpaceDenial::ended`]):
-/// every effective incarnation of `subject` founded in the ban's causal past
-/// that no denial in that past already ended. A concurrent kick of one of
-/// them therefore intersects with the ban, while a kick the ban's author
-/// had seen stays that incarnation's only cut.
-fn ban_ended_incarnations(
+/// The membership incarnations a denial ends besides the one a kick or leave
+/// names (see [`ScopedSpaceDenial::ended`]): every effective incarnation of
+/// `subject` founded in the denial's causal past that no denial in that past
+/// already ended, so no second incarnation outlives a kick (deep audit
+/// 2026-11-12, H1). A concurrent kick of one of them therefore intersects
+/// with the denial, while a kick its author had seen stays that
+/// incarnation's only cut.
+fn held_incarnations(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     subject: AccountId,
@@ -7302,7 +7425,7 @@ fn writer_lane_context(
     };
     if !state.admitted.contains_key(&membership) {
         return Err(ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, membership)],
+            missing: vec![(body.authority.space_scope, membership)],
         });
     }
     if !is_incarnation_of(state, membership, account_id) {
@@ -7801,10 +7924,7 @@ fn authorize_message_edited(
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
     let Some(original) = state.admitted.get(&create_operation_id) else {
-        let scope = body
-            .authority
-            .channel_proof
-            .map_or(body.scope, |proof| proof.scope);
+        let scope = body.authority.channel_scope.unwrap_or(body.scope);
         return ScopedAuthorization::Pending {
             missing: vec![(scope, create_operation_id)],
         };
@@ -7854,7 +7974,7 @@ fn authorize_message_edited(
 ///    The scope named in the `Pending` tuple is the best this reducer can
 ///    state without the very evidence it is waiting for: the channel
 ///    authority scope every `WRITER_LANE` operation's own authority already
-///    proves (`body.authority.channel_proof`, guaranteed `Some` for a
+///    proves (`body.authority.channel_scope`, guaranteed `Some` for a
 ///    `WRITER_LANE` operation by `RoomScopedOperationAuthority::validate_shape`),
 ///    not the exact writer lane the create turns out to live in -- this
 ///    reducer cannot name that lane yet because it does not yet know the
@@ -7909,10 +8029,7 @@ fn authorize_moderation(
     let body = &operation.unsigned.id_body;
     let create_operation_id = tombstone.original_create_operation_id;
     let Some(original) = state.admitted.get(&create_operation_id) else {
-        let scope = body
-            .authority
-            .channel_proof
-            .map_or(body.scope, |proof| proof.scope);
+        let scope = body.authority.channel_scope.unwrap_or(body.scope);
         return ScopedAuthorization::Pending {
             missing: vec![(scope, create_operation_id)],
         };
@@ -7973,8 +8090,43 @@ fn apply_ineffective_operation(
     reason: ScopedRejectReason,
 ) {
     let operation_id = operation.unsigned.operation_id;
+    if lost_to_a_loss(reason)
+        && let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(action)) =
+            decode_room_scoped_control_action(&operation)
+    {
+        state.lost_invites.insert(
+            operation_id,
+            scoped_space_invite(&operation.unsigned.id_body, &action),
+        );
+    }
     state.ineffective.insert(operation_id, reason);
     state.admitted.insert(operation_id, operation);
+}
+
+/// The invite record of `body`'s `action`, neither accepted nor cancelled.
+fn scoped_space_invite(
+    body: &RoomScopedOperationIdBody,
+    action: &hub_core::room_scoped_control::RoomTargetInviteAction,
+) -> ScopedSpaceInvite {
+    ScopedSpaceInvite {
+        issuer_account_id: body.author_account_id,
+        issuer_device_id: body.author_device_id,
+        target_account_id: action.target_account_id,
+        issued_at_ms: body.created_at_ms,
+        expires_at_ms: action.expires_at_ms,
+        accepted_by: None,
+        cancelled: false,
+    }
+}
+
+/// Whether `reason` is a loss of its author's standing: the effect a later
+/// record judged at its own position may still find standing (see
+/// `lost_invites`), as the evaluator's `Ctx::acceptance_alone` reads it.
+fn lost_to_a_loss(reason: ScopedRejectReason) -> bool {
+    matches!(
+        reason,
+        ScopedRejectReason::AfterDenialCutoff | ScopedRejectReason::PermissionRevoked
+    )
 }
 
 /// `MESSAGE_CREATED` needs no bookkeeping beyond `admitted` itself (its own
@@ -8127,20 +8279,16 @@ fn apply_admitted_governance(
             }
         }
         DecodedRoomScopedControlAction::TargetInviteCreated(action) => {
-            state.invites.insert(
-                operation_id,
-                ScopedSpaceInvite {
-                    issuer_account_id: body.author_account_id,
-                    target_account_id: action.target_account_id,
-                    issued_at_ms: body.created_at_ms,
-                    expires_at_ms: action.expires_at_ms,
-                    accepted_by: None,
-                    cancelled: false,
-                },
-            );
+            state
+                .invites
+                .insert(operation_id, scoped_space_invite(body, &action));
         }
         DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
-            if let Some(invite) = state.invites.get_mut(&action.invite_operation_id) {
+            let invite_id = action.invite_operation_id;
+            if let Some(invite) = state.invites.get_mut(&invite_id) {
+                invite.accepted_by = Some(operation_id);
+            }
+            if let Some(invite) = state.lost_invites.get_mut(&invite_id) {
                 invite.accepted_by = Some(operation_id);
             }
             state
@@ -8149,7 +8297,6 @@ fn apply_admitted_governance(
             state
                 .incarnations
                 .insert(operation_id, action.target_account_id);
-            let founded = BTreeSet::from([operation_id]);
             let denials: Vec<RoomOperationId> = state
                 .denials
                 .iter()
@@ -8157,7 +8304,7 @@ fn apply_admitted_governance(
                 .map(|(denial_id, _)| *denial_id)
                 .collect();
             for denial_id in denials {
-                end_concurrent_incarnations(state, denial_id, &founded);
+                end_concurrent_incarnations(state, denial_id, &[operation]);
             }
             let history = join_history_policy(state, operation);
             state.join_histories.insert(operation_id, history);
@@ -8324,10 +8471,8 @@ fn apply_admitted_governance(
                 .insert(operation_id, (applied, action.history));
         }
         DecodedRoomScopedControlAction::Denial(action) => {
-            let ended = match action.grant_operation_id {
-                Some(membership) => BTreeSet::from([membership]),
-                None => ban_ended_incarnations(state, operation, action.subject_account_id),
-            };
+            let mut ended = held_incarnations(state, operation, action.subject_account_id);
+            ended.extend(action.grant_operation_id);
             let place = ScopedSpacePlace::of(state, operation);
             state.denials.insert(
                 operation_id,
@@ -8344,12 +8489,14 @@ fn apply_admitted_governance(
                     place,
                 },
             );
-            let founded: BTreeSet<RoomOperationId> = state
+            let founded: Vec<Arc<SignedRoomScopedOperation>> = state
                 .incarnations
                 .iter()
                 .filter(|(_, account)| **account == action.subject_account_id)
-                .map(|(founding, _)| *founding)
+                .filter_map(|(founding, _)| state.admitted.get(founding).cloned())
                 .collect();
+            let founded: Vec<&SignedRoomScopedOperation> =
+                founded.iter().map(|founding| founding.as_ref()).collect();
             end_concurrent_incarnations(state, operation_id, &founded);
         }
         DecodedRoomScopedControlAction::ObservedUnban(action) => {

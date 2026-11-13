@@ -854,3 +854,292 @@ async fn download_intent_is_durable_and_protects_live_resumes() {
     assert!(store.download_lease(hash).await.unwrap().is_none());
     store.shutdown().await.unwrap();
 }
+
+/// S10: an unsupported pin journal version is data a newer app wrote, not damage that warrants
+/// moving the whole content store aside; real damage still classifies.
+#[test]
+fn corruption_classification_ignores_an_unknown_journal_version() {
+    assert!(
+        !BlobStoreError::upstream("open the pin journal", "unsupported pin journal version")
+            .is_corruption()
+    );
+    assert!(
+        BlobStoreError::upstream("open the pin journal", "pin journal is corrupt: bad page")
+            .is_corruption()
+    );
+}
+
+/// E1: an import flushes at least one real blob file to disk before the pin that names it.
+#[tokio::test]
+async fn imports_sync_their_blob_before_naming_a_pin() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("sync.bin");
+    std::fs::write(&source, vec![7_u8; 64 * 1024]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("sync-blobs"))
+        .await
+        .unwrap();
+    let stored = store
+        .import_pinned_ciphertext(&source, ContentId::from_bytes([8; 32]))
+        .await
+        .unwrap();
+    assert!(
+        store.import_sync_count_for_test() >= 1,
+        "a 64 KiB import has at least one file to flush"
+    );
+    let data = store
+        .paths
+        .data_path(&Hash::from_bytes(stored.hash.into_bytes()));
+    assert!(data.exists(), "the file-backed import reached the disk");
+
+    let scoped_source = directory.path().join("scoped-sync.bin");
+    let scoped_bytes = vec![9_u8; 64 * 1024];
+    std::fs::write(&scoped_source, &scoped_bytes).unwrap();
+    let scoped_hash = CiphertextBlobHash::from_bytes(*blake3::hash(&scoped_bytes).as_bytes());
+    store
+        .import_pinned_scoped_attachment_ciphertext(
+            &scoped_source,
+            ContentId::from_bytes([10; 32]),
+            scoped_hash,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert!(
+        store.import_sync_count_for_test() >= 2,
+        "a scoped attachment import syncs before its pin too"
+    );
+    store.shutdown().await.unwrap();
+}
+
+/// E1: after an unclean start, an import whose stored bytes no longer hash to its name is
+/// dropped, while the healthy import beside it keeps its pin.
+#[tokio::test]
+async fn unclean_start_drops_only_an_import_whose_bytes_do_not_hash() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("unclean-blobs");
+    let healthy_source = directory.path().join("healthy.bin");
+    let bad_source = directory.path().join("bad.bin");
+    std::fs::write(&healthy_source, vec![3_u8; 64 * 1024]).unwrap();
+    std::fs::write(&bad_source, vec![4_u8; 64 * 1024]).unwrap();
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let healthy_id = ContentId::from_bytes([11; 32]);
+    let bad_id = ContentId::from_bytes([12; 32]);
+    store
+        .import_pinned_ciphertext(&healthy_source, healthy_id)
+        .await
+        .unwrap();
+    let bad = store
+        .import_pinned_ciphertext(&bad_source, bad_id)
+        .await
+        .unwrap();
+    let bad_data = store
+        .paths
+        .data_path(&Hash::from_bytes(bad.hash.into_bytes()));
+    store.close_unclean_for_test().await.unwrap();
+
+    let mut bytes = std::fs::read(&bad_data).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(&bad_data, bytes).unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(
+        reopened.content_pin(healthy_id).await.unwrap().is_some(),
+        "a verified import keeps its pin"
+    );
+    assert!(
+        reopened.content_pin(bad_id).await.unwrap().is_none(),
+        "the failed import names no pin, so its message shows the file unavailable"
+    );
+    assert!(reopened.download_lease(bad.hash).await.unwrap().is_none());
+    assert!(matches!(
+        reopened.restore_content_pin(bad_id, bad.hash).await,
+        Err(BlobStoreError::CorruptStoredBlob(hash)) if hash == bad.hash
+    ));
+    reopened.collect_condemned_blobs().await.unwrap();
+    assert!(matches!(
+        reopened
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(bad.hash.into_bytes()))
+            .await
+            .unwrap(),
+        BlobStatus::NotFound
+    ));
+    reopened.shutdown().await.unwrap();
+}
+
+/// F7: an unclean start whose unacknowledged download never stored a byte does not condemn
+/// the hash. It drops the pin and rows, and the same hash downloads again later.
+#[tokio::test]
+async fn unclean_start_forgets_a_download_that_stored_no_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("absent-unclean");
+    let source = directory.path().join("absent.bin");
+    let bytes = vec![8_u8; 32 * 1024];
+    std::fs::write(&source, &bytes).unwrap();
+    let hash = CiphertextBlobHash::from_bytes(*blake3::hash(&bytes).as_bytes());
+    let content_id = ContentId::from_bytes([185; 32]);
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    store
+        .begin_download(hash, bytes.len() as u64)
+        .await
+        .unwrap();
+    store.restore_content_pin(content_id, hash).await.unwrap();
+    store.close_unclean_for_test().await.unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(
+        !reopened.pin_journal.is_bad(hash).await.unwrap(),
+        "a download with no bytes is not condemned"
+    );
+    assert!(
+        reopened.content_pin(content_id).await.unwrap().is_none(),
+        "its pin is dropped"
+    );
+    let imported = reopened
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    assert_eq!(imported.hash, hash, "the same hash downloads again");
+    reopened.shutdown().await.unwrap();
+}
+
+/// F7: the unclean-start drop reads content-pin tags from the blob store itself, so a tag
+/// the journal index lost is removed and its condemned hash is collected.
+#[tokio::test]
+async fn unclean_start_drops_a_content_pin_tag_missing_from_the_journal() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("stray-pin-unclean");
+    let source = directory.path().join("stray.bin");
+    std::fs::write(&source, vec![9_u8; 64 * 1024]).unwrap();
+    let content_id = ContentId::from_bytes([186; 32]);
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let stored = store
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    let data = store
+        .paths
+        .data_path(&Hash::from_bytes(stored.hash.into_bytes()));
+    // The crash left the tag but lost the journal's pin and hash index.
+    store.pin_journal.installed(content_id, None).await.unwrap();
+    store.close_unclean_for_test().await.unwrap();
+    let mut bytes = std::fs::read(&data).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(&data, bytes).unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(
+        reopened.content_pin(content_id).await.unwrap().is_none(),
+        "the tag missing from the journal is still dropped"
+    );
+    reopened.collect_condemned_blobs().await.unwrap();
+    assert!(matches!(
+        reopened
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(stored.hash.into_bytes()))
+            .await
+            .unwrap(),
+        BlobStatus::NotFound
+    ));
+    reopened.shutdown().await.unwrap();
+}
+
+/// F7: once a condemned blob is gone, good bytes for the same hash import and pin again.
+#[tokio::test]
+async fn a_condemned_blob_can_be_imported_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("reimport-condemned");
+    let source = directory.path().join("reimport.bin");
+    let good = vec![5_u8; 64 * 1024];
+    std::fs::write(&source, &good).unwrap();
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let content_id = ContentId::from_bytes([13; 32]);
+    let bad = store
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    let bad_data = store
+        .paths
+        .data_path(&Hash::from_bytes(bad.hash.into_bytes()));
+    store.close_unclean_for_test().await.unwrap();
+    std::fs::write(&bad_data, b"wrong").unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(reopened.content_pin(content_id).await.unwrap().is_none());
+    reopened.collect_condemned_blobs().await.unwrap();
+    let retried_id = ContentId::from_bytes([14; 32]);
+    let imported = reopened
+        .import_pinned_ciphertext(&source, retried_id)
+        .await
+        .unwrap();
+    assert_eq!(imported.hash, bad.hash);
+    assert_eq!(
+        reopened
+            .content_pin(retried_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .hash,
+        bad.hash
+    );
+    assert!(matches!(
+        reopened
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(bad.hash.into_bytes()))
+            .await
+            .unwrap(),
+        BlobStatus::Complete { .. }
+    ));
+    reopened.shutdown().await.unwrap();
+}
+
+/// F7: one unreadable or truncated import does not stop the rest of the check; both failing
+/// files are condemned.
+#[tokio::test]
+async fn one_unreadable_unclean_import_does_not_stop_the_check() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("two-bad-imports");
+    let truncated_source = directory.path().join("truncated.bin");
+    let corrupt_source = directory.path().join("corrupt.bin");
+    std::fs::write(&truncated_source, vec![6_u8; 64 * 1024]).unwrap();
+    std::fs::write(&corrupt_source, vec![7_u8; 64 * 1024]).unwrap();
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let first_id = ContentId::from_bytes([15; 32]);
+    let second_id = ContentId::from_bytes([16; 32]);
+    let first = store
+        .import_pinned_ciphertext(&truncated_source, first_id)
+        .await
+        .unwrap();
+    let second = store
+        .import_pinned_ciphertext(&corrupt_source, second_id)
+        .await
+        .unwrap();
+    let first_data = store
+        .paths
+        .data_path(&Hash::from_bytes(first.hash.into_bytes()));
+    let second_data = store
+        .paths
+        .data_path(&Hash::from_bytes(second.hash.into_bytes()));
+    store.close_unclean_for_test().await.unwrap();
+
+    std::fs::write(&first_data, []).unwrap();
+    let mut bytes = std::fs::read(&second_data).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(&second_data, bytes).unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(reopened.content_pin(first_id).await.unwrap().is_none());
+    assert!(reopened.content_pin(second_id).await.unwrap().is_none());
+    assert!(matches!(
+        reopened.restore_content_pin(first_id, first.hash).await,
+        Err(BlobStoreError::CorruptStoredBlob(hash)) if hash == first.hash
+    ));
+    assert!(matches!(
+        reopened.restore_content_pin(second_id, second.hash).await,
+        Err(BlobStoreError::CorruptStoredBlob(hash)) if hash == second.hash
+    ));
+    reopened.shutdown().await.unwrap();
+}

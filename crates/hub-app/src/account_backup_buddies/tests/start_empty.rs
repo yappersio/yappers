@@ -143,14 +143,15 @@ async fn start_empty_never_replaces_a_trusted_friends_richer_copy() {
         .hold(friend_account, owner_account, full.bytes(), now_ms())
         .unwrap();
 
-    // The empty device hands nothing out while its restore search looks for that copy.
+    // The empty device hands nothing out while its restore search looks for that copy (the
+    // refusal comes before the file is looked at). Its backup production does not seal then.
+    assert!(matches!(
+        restored.keep_own_backup_for_buddies(full.bytes(), now_ms()),
+        Err(super::BackupBuddyError::RestoreSearchOpen)
+    ));
     let empty = restored
         .export_account_state(Some(&root(restored)), preferences(), &mut OsEntropy)
         .unwrap();
-    assert!(matches!(
-        restored.keep_own_backup_for_buddies(empty.bytes(), now_ms()),
-        Err(super::BackupBuddyError::RestoreSearchOpen)
-    ));
     // Even handed over, its copy is no fresh start and does not build on the friend's: the
     // friend keeps the richer one.
     let verified =

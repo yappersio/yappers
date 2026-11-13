@@ -18,11 +18,13 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AuthenticatedTransportPeer, AuthorityExchangeDeadline,
     AuthorityExchangeFrameBudget, AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError,
-    HubConnectError, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
-    IrohEndpoint, IrohEndpointAddr, PEER_GOVERNANCE_EXCHANGE_HARD_MAX, ProtocolResourceError,
-    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
-    write_frame_until,
+    HubBiStream, HubConnectError, HubConnection, HubDialer, HubProtocol, HubProtocolHandler,
+    HubStreamError, IrohEndpoint, IrohEndpointAddr, PEER_GOVERNANCE_EXCHANGE_HARD_MAX,
+    ProtocolResourceError, read_frame_with_authority_exchange_admission,
+    read_frame_with_authority_exchange_budget, write_frame_until,
 };
+
+use super::connection_pool::CONNECTION_IDLE_TIMEOUT;
 
 use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const MAX_PEER_GOVERNANCE_PAGES: usize = MAX_PEER_GOVERNANCE_RECORDS;
@@ -84,7 +86,7 @@ impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
             .cumulative_deadline(0, MAX_PEER_GOVERNANCE_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = timeout_at(first_request_deadline, connection.accept_bi())
+        let stream = timeout_at(first_request_deadline, connection.accept_bi())
             .await
             .map_err(|_| {
                 AcceptError::from_err(std::io::Error::new(
@@ -93,6 +95,43 @@ impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
                 ))
             })?
             .map_err(AcceptError::from_err)?;
+        self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+            .await?;
+        loop {
+            match timeout(CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
+                Ok(Ok(stream)) => {
+                    let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
+                        .map_err(AcceptError::from_err)?;
+                    let first_request_deadline = deadline
+                        .cumulative_deadline(0, MAX_PEER_GOVERNANCE_EXCHANGE_BYTES)
+                        .map_err(AcceptError::from_err)?;
+                    self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
+                        .await?;
+                }
+                // A stream past the limit was refused; the connection stays.
+                Ok(Err(HubStreamError::Resource(_))) => continue,
+                // The client closed the connection: the normal end.
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => {
+                    connection.close(0u8.into(), b"peer governance idle");
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+impl<S: PeerGovernanceService> PeerGovernanceHandler<S> {
+    /// Serves one peer-governance exchange: the request frames, the authority pages, and the
+    /// response.
+    async fn serve_stream(
+        &self,
+        connection: &HubConnection,
+        peer: AuthenticatedTransportPeer,
+        mut stream: HubBiStream,
+        deadline: AuthorityExchangeDeadline,
+        first_request_deadline: Instant,
+    ) -> Result<(), AcceptError> {
         let request_body_deadline = deadline
             .cumulative_deadline(
                 FRAME_HEADER_LEN as u64 + MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES as u64,

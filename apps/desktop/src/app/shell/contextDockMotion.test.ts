@@ -1,4 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
+import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {portalStore} from "../../shared/ui/portal/portalStore";
 import {dockExitStyle, dockFlip, dockPanePublished, ContextDockController, type DockBox} from "./contextDockMotion";
 
@@ -75,7 +77,7 @@ function fixture(mode = "docked") {
   return {nodes,root,stage,header,context,controller,open};
 }
 beforeEach(() => {
-  frames.clear();observers.length=0;mutations.length=0;portalStore.setState({phase:"idle"});
+  frames.clear();observers.length=0;mutations.length=0;portalStore.setState({phase:"idle"});switchStatusStore.setState({phase:"idle"});
   vi.stubGlobal("Element",Node);vi.stubGlobal("HTMLElement",Node);vi.stubGlobal("KeyframeEffect",Effect);vi.stubGlobal("DOMMatrixReadOnly",Matrix);
   vi.stubGlobal("requestAnimationFrame",(callback:FrameRequestCallback)=>{frames.set(++frameId,callback);return frameId;});
   vi.stubGlobal("cancelAnimationFrame",(id:number)=>frames.delete(id));
@@ -96,6 +98,7 @@ afterEach(()=>{
   for (const controller of controllers) controller.dispose();
   controllers.clear();
   portalStore.setState({phase:"idle"});
+  switchStatusStore.setState({phase:"idle"});
   vi.unstubAllGlobals();
 });
 
@@ -151,6 +154,48 @@ describe("Context dock cohort",()=>{
     expect(f.stage.animations.at(-1)?.playState).toBe("running");
     expect(f.context.animations.at(-1)?.playState).toBe("running");
     expect(f.context.animations.at(-1)?.frames.at(-1)?.opacity).toBe(0);
+    f.controller.dispose();
+  });
+  it("defers an appearance change's measurement past the dock run it cancels", () => {
+    const f=fixture("none");f.open();tick();tick();
+    const reads=()=>f.stage.reads+f.header.reads+f.context.reads+f.root.reads;
+    const before=reads();
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    f.controller.appearanceChanged();
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(reads()).toBe(before);
+    tick();tick();
+    expect(reads()).toBeGreaterThan(before);
+    f.controller.dispose();
+  });
+  it("takes the switched look's identity without snapping the dock run it was playing", () => {
+    const f=fixture("none");f.open();tick();tick();
+    const appearance=appliedAppearanceStore.getState();
+    const snap=vi.spyOn(f.controller,"snap");
+    const html=document.documentElement as unknown as Node;
+    switchStatusStore.setState({phase:"animating"});
+    appliedAppearanceStore.setState({effective:{...appearance.effective,look:"night-dark"}});
+    mutations[0].callback([{target:html,type:"attributes"}]);
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    expect(snap).not.toHaveBeenCalled();
+    switchStatusStore.setState({phase:"idle"});
+    mutations[0].callback([{target:html,type:"attributes"}]);
+    expect(snap).not.toHaveBeenCalled();
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    appliedAppearanceStore.setState(appearance);
+    f.controller.dispose();
+  });
+  it("cancels the dock run when the browser zoom changes during a switch", () => {
+    const f=fixture("none");f.open();tick();tick();
+    const html=document.documentElement as unknown as Node;
+    switchStatusStore.setState({phase:"animating"});
+    html.zoom="1.25";
+    mutations[0].callback([{target:html,type:"attributes"}]);
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    switchStatusStore.setState({phase:"idle"});
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(f.stage.animations[0].cancel).toHaveBeenCalledTimes(1);
+    expect(f.context.animations[0].cancel).toHaveBeenCalledTimes(1);
     f.controller.dispose();
   });
   it("cancels on a real document zoom change while no-op appearance publication preserves native motion", () => {

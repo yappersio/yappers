@@ -214,7 +214,7 @@ impl MailboxRepository<'_> {
                 },
             )?;
             new_delivery = outcome.kind == crate::InboxReceiveKind::NewDelivery;
-            let newly_held = persist_held(&write, &prepared.held)?;
+            let newly_held = persist_received_held(&write, &prepared.held)?;
             receipt_queued = newly_held
                 && receipt_intent::queue_in_write(
                     &write,
@@ -280,9 +280,26 @@ fn persist_rejection(
     }
     super::acknowledgements::persist_ack(tx, row)
 }
+/// Holds an identity this device received from `row.peer`, within that peer's share (MC-2).
+pub(crate) fn persist_received_held(
+    tx: &redb::WriteTransaction,
+    row: &ClientHeldIdentity,
+) -> MailboxResult<bool> {
+    persist_held_charged(tx, row, true)
+}
+
+/// Holds an identity of this account's own history, charged to the device-wide pool alone.
 pub(crate) fn persist_held(
     tx: &redb::WriteTransaction,
     row: &ClientHeldIdentity,
+) -> MailboxResult<bool> {
+    persist_held_charged(tx, row, false)
+}
+
+fn persist_held_charged(
+    tx: &redb::WriteTransaction,
+    row: &ClientHeldIdentity,
+    peer_share: bool,
 ) -> MailboxResult<bool> {
     let commitment = identity(
         row.account,
@@ -308,8 +325,14 @@ pub(crate) fn persist_held(
         }
         return Ok(false);
     }
-    let bytes = encode_canonical_body(row)?;
-    storage::charge(tx, storage::RECEIVE, key.len(), None, Some(bytes.len()))?;
+    let mut row = row.clone();
+    row.ext.peer_share = peer_share.then_some(true);
+    let bytes = encode_canonical_body(&row)?;
+    let mut scopes = vec![(storage::RECEIVE, storage::RECEIVE.key.to_vec())];
+    if peer_share {
+        scopes.push(storage::peer_share(row.account, row.peer));
+    }
+    storage::charge_many(tx, &scopes, key.len(), None, Some(bytes.len()))?;
     table.insert(key.as_slice(), bytes.as_slice())?;
     Ok(true)
 }

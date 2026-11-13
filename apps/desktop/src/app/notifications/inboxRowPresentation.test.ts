@@ -24,7 +24,7 @@ it("keeps the complete long name and action in pure title parts", () => {
 it.each([
   ["friendRequest", "friend", "check", "Accept", "Decline"],
   ["joinRequest", "join", "check", "Approve", "Decline"],
-  ["buddyPicked", "buddy", "check", "Add back", "Not now"],
+  ["buddyPicked", "buddy", "check", "Accept", "Decline"],
   ["missedCall", "call", "phone", "Call back", undefined],
   ["backupStale", "recheck", "shield", "Re-check", undefined],
   ["spaceInvite", "invite", "arrow", "Open", undefined],
@@ -48,8 +48,8 @@ it("calls back a missed video call as a video call and says so", () => {
 });
 
 it("localizes actions and leaves informational rows without controls", () => {
-  expect(inboxRowActions("buddyPicked", null, "tr").primary?.label).toBe("Ekle");
-  expect(inboxRowActions("buddyPicked", null, "tr").secondary?.label).toBe("Şimdi değil");
+  expect(inboxRowActions("buddyPicked", null, "tr").primary?.label).toBe("Kabul et");
+  expect(inboxRowActions("buddyPicked", null, "tr").secondary?.label).toBe("Reddet");
   for (const kind of ["mention", "reply", "friendAccepted", "roleChanged"] as InboxKind[]) {
     const result = inboxRowActions(kind, null, "en");
     expect(result.primary).toBeUndefined();

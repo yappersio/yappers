@@ -66,8 +66,8 @@ pub struct ScopedSendWait {
 /// account is exempt from both, and the wait its next message has now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedSendPacing {
-    pub slow_mode_seconds: u16,
-    pub new_member_wait_minutes: u16,
+    pub slow_mode_seconds: u32,
+    pub new_member_wait_minutes: u32,
     pub exempt: bool,
     pub wait: Option<ScopedSendWait>,
     /// #56: when the local account's newcomer probation ends, while it is on
@@ -108,7 +108,7 @@ impl ScopedRoomUseCases {
     /// Sets `channel_id`'s slow mode to `seconds` between one member's
     /// messages, 0 for off (`CHANNEL_SLOW_MODE_SET`): refused past
     /// [`hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS`]
-    /// ([`ScopedRoomError::Canonical`])
+    /// ([`ScopedRoomError::Limit`])
     /// and as the channel's other settings are, needing `manage_channels`
     /// and access to it. Returns the setting's own operation id.
     pub fn set_channel_slow_mode(
@@ -116,9 +116,17 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        seconds: u16,
+        seconds: u32,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        if seconds > hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS {
+            return Err(ScopedRoomError::Limit(
+                hub_core::bounded::LimitError::Items {
+                    actual: seconds as usize,
+                    limit: hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS as usize,
+                },
+            ));
+        }
         let action = RoomChannelSlowModeSetAction {
             version: WireVersion::new(),
             seconds,
@@ -145,16 +153,24 @@ impl ScopedRoomUseCases {
     /// Sets the Space's new-member posting wait to `minutes`, 0 for off
     /// (`NEW_MEMBER_WAIT_SET`): refused past
     /// [`hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES`]
-    /// ([`ScopedRoomError::Canonical`]), and without `manage_space`
+    /// ([`ScopedRoomError::Limit`]), and without `manage_space`
     /// ([`ScopedRoomError::Rejected`] with `NewMemberWaitPermissionDenied`).
     /// Returns the setting's own operation id.
     pub fn set_new_member_wait(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        minutes: u16,
+        minutes: u32,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        if minutes > hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES {
+            return Err(ScopedRoomError::Limit(
+                hub_core::bounded::LimitError::Items {
+                    actual: minutes as usize,
+                    limit: hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES as usize,
+                },
+            ));
+        }
         let action = RoomNewMemberWaitSetAction {
             version: WireVersion::new(),
             minutes,

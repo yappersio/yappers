@@ -34,6 +34,17 @@ impl ScopedAttachmentReferenceCursor {
     pub fn topic(self) -> RoomScopeId {
         RoomScopeId::from_bytes(self.key[..32].try_into().expect("fixed cursor"))
     }
+    /// The reference at this position: its origin and referencing create.
+    pub fn candidate(self) -> ScopedAttachmentReferenceCandidate {
+        ScopedAttachmentReferenceCandidate {
+            origin_operation_id: RoomOperationId::from_bytes(
+                self.key[32..64].try_into().expect("fixed cursor"),
+            ),
+            create_operation_id: RoomOperationId::from_bytes(
+                self.key[64..96].try_into().expect("fixed cursor"),
+            ),
+        }
+    }
     /// Worker-only progress position for an already proven empty topic.
     pub fn empty_topic(topic: RoomScopeId) -> Self {
         let mut key = [0; KEY_BYTES];

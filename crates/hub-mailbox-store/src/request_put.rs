@@ -69,6 +69,20 @@ impl Store {
         })
     }
 
+    /// The fewest work bits a stranger request to the entry `entry_id` must
+    /// carry now, however quiet the server is (MS-4, `work_floor.rs`).
+    pub fn request_work_floor(&self, entry_id: [u8; 16], clock: ClockSample) -> Result<u8> {
+        let now = self.time(clock, false)?;
+        self.read(|tx| crate::work_floor::request_entry(tx, entry_id, now))
+    }
+
+    /// The fewest work bits a new signup must carry now (MS-4).
+    pub fn signup_work_floor(&self, clock: ClockSample) -> Result<u8> {
+        let now = self.time(clock, false)?;
+        use redb::ReadableDatabase;
+        crate::work_floor::signup(&self.ledger.begin_read()?, now)
+    }
+
     /// Commits using previously evaluated work; this operation never runs Argon2.
     /// Current policy, rate, request bytes, connection, expiry and nonce are
     /// rechecked under the writer lock. Refusals leave work unspent.
@@ -203,6 +217,13 @@ impl Store {
         };
         if !rate::available(tx, admission.scope(), admission.rate_limit(), now, 0)? {
             return Err(StoreError::RetryLater);
+        }
+        // MS-4: a target's stranger budget costs work as it runs out.
+        if admission.pool == PoolKind::PUBLIC {
+            crate::work_floor::check(
+                admission.proof.as_ref(),
+                crate::work_floor::request(tx, allocation, admission.limit, now)?,
+            )?;
         }
         Ok(Some(admission))
     }

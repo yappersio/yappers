@@ -617,6 +617,7 @@ fn known_foreign_room_writes_do_not_stale_but_same_and_unknown_writes_do() {
                     operations: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
                     objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
                     index: delta,
+                    deletion_work: false,
                 };
                 let before = store.room_scoped_revision(target().room_id).unwrap();
                 store.commit_room_scoped_admission(&batch, 64).unwrap();
@@ -1367,6 +1368,104 @@ fn a_resumed_epoch_keeps_progress_proven_under_the_still_current_custody_stamp()
     assert_eq!((again.cursor, again.complete), (None, false));
 }
 
+/// The `AttachmentRefs` key of a reference in the target topic, `at` filling its origin and
+/// create.
+fn reference_key(at: u8) -> [u8; 96] {
+    let mut key = [at; 96];
+    key[..32].copy_from_slice(topic().as_bytes());
+    key
+}
+
+fn add_references(store: &Store, keys: &[[u8; 96]]) {
+    let mut delta = RoomScopedIndexDelta::for_room(target().room_id);
+    for key in keys {
+        delta.put(RoomScopedIndexTable::AttachmentRefs, key, &[]);
+    }
+    store.commit_room_scoped_index(&delta).unwrap();
+}
+
+/// M10: references added or removed since a prefix was proven keep it: the next epoch resumes
+/// at its cursor and judges again only the added references at or before it, still present;
+/// those after it are walked. A key or seal change in between restarts from the start, and so
+/// does a run of adds the log cannot hold.
+#[test]
+fn reference_changes_keep_the_proven_prefix_and_judge_only_the_adds_before_it() {
+    let (_dir, store, epoch) = fixture();
+    let room = target().room_id;
+    let next = first_page_cursor(&store);
+    store
+        .advance_cached_mirror_progress_proven(room, epoch, None, next, &snapshot(&store))
+        .unwrap();
+    let (before, after, gone) = (
+        reference_key(0x01),
+        reference_key(0xfe),
+        reference_key(0x02),
+    );
+    assert!(before.as_slice() < &next.encode()[2..] && after.as_slice() > &next.encode()[2..]);
+    add_references(&store, &[before, after]);
+    add_references(&store, &[gone]);
+    let mut removal = RoomScopedIndexDelta::for_room(room);
+    removal.delete(RoomScopedIndexTable::AttachmentRefs, &gone);
+    store.commit_room_scoped_index(&removal).unwrap();
+    delete_in_room(&store, RoomScopedIndexTable::AttachmentRefs, 91);
+
+    let resumed = store
+        .resume_mirror_epoch(room, epoch, &snapshot(&store))
+        .unwrap();
+    assert_eq!(resumed.cursor, Some(next));
+    assert!(!resumed.complete);
+    let mut parts = [0; 98];
+    parts[..2].copy_from_slice(&1u16.to_be_bytes());
+    parts[2..].copy_from_slice(&before);
+    assert_eq!(
+        resumed.rejudge,
+        [ScopedAttachmentReferenceCursor::decode(&parts).unwrap()],
+        "only the add before the cursor that is still there"
+    );
+    // Finished under the new stamp, the walk resumes finished with nothing to judge again.
+    store
+        .finish_mirror_reconcile_proven(room, resumed.epoch, Some(next), &snapshot(&store))
+        .unwrap();
+    let finished = store
+        .resume_mirror_epoch(room, resumed.epoch, &snapshot(&store))
+        .unwrap();
+    assert!(finished.complete && finished.rejudge.is_empty());
+
+    // A finished walk with an add before its end goes on from its cursor.
+    add_references(&store, &[reference_key(0x03)]);
+    let reopened = store
+        .resume_mirror_epoch(room, finished.epoch, &snapshot(&store))
+        .unwrap();
+    assert_eq!((reopened.cursor, reopened.complete), (Some(next), false));
+    assert_eq!(reopened.rejudge.len(), 1);
+
+    // A seal written since: the prefix proves nothing any more.
+    delete_in_room(&store, RoomScopedIndexTable::SealHolders, 91);
+    let restarted = store
+        .resume_mirror_epoch(room, reopened.epoch, &snapshot(&store))
+        .unwrap();
+    assert_eq!((restarted.cursor, restarted.rejudge.len()), (None, 0));
+
+    // More adds than the log holds since the proof.
+    let (_dir, store, epoch) = fixture();
+    store
+        .advance_cached_mirror_progress_proven(room, epoch, None, next, &snapshot(&store))
+        .unwrap();
+    let many: Vec<[u8; 96]> = (0..=REF_LOG_CAP)
+        .map(|index| {
+            let mut key = reference_key(0x01);
+            key[32..34].copy_from_slice(&index.to_be_bytes());
+            key
+        })
+        .collect();
+    add_references(&store, &many[..32]);
+    add_references(&store, &many[32..]);
+    let overflowed = store
+        .resume_mirror_epoch(room, epoch, &snapshot(&store))
+        .unwrap();
+    assert_eq!((overflowed.cursor, overflowed.rejudge.len()), (None, 0));
+}
+
 #[test]
 fn custody_changes_and_off_epochs_restart_the_next_epoch_from_the_start() {
     for case in 0..3 {
@@ -1378,8 +1477,9 @@ fn custody_changes_and_off_epochs_restart_the_next_epoch_from_the_start() {
             .unwrap();
         let mut current = epoch;
         match case {
-            // A reference removed, and a key epoch's seal written.
-            0 => delete_in_room(&store, RoomScopedIndexTable::AttachmentRefs, 91),
+            // A key grant and a key epoch's seal written (a reference change keeps the prefix
+            // since M10: `reference_changes_keep_the_proven_prefix_...`).
+            0 => delete_in_room(&store, RoomScopedIndexTable::KeyGrants, 91),
             1 => delete_in_room(&store, RoomScopedIndexTable::SealHolders, 91),
             // Turned off between the epochs.
             _ => {

@@ -9,11 +9,12 @@ use std::sync::Arc;
 use hub_app::{
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
-    ScopedLeaveOutcome, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply,
-    ScopedMessageReview, ScopedMessageView, ScopedProjectionError, ScopedReactionSummary,
-    ScopedReadMarkerError, ScopedReplyState, ScopedRoomError, ScopedSpaceMember,
-    ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull, UnlockedLocalDevice,
+    ScopedLeaveOutcome, ScopedMessageAfterCursor, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest,
+    ScopedMessageReply, ScopedMessageReview, ScopedMessageView, ScopedProjectionError,
+    ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRoomError,
+    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull,
+    UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -248,6 +249,14 @@ pub struct ScopedCreateChannelResponse {
 pub struct ScopedMessagePageResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
+    /// B5/P2: where an after-read starts from the newest message shown, with the channel's change
+    /// counter. Sent when a newest-first page holds a message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_cursor: Option<String>,
+    /// B5: an after-read found more new messages than it may return, or a change below its
+    /// cursor; the reader loads the newest page instead. Sent only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gap: bool,
 }
 
 impl ScopedMessagePageResponse {
@@ -885,6 +894,24 @@ pub(super) fn parse_scoped_message_cursor(
         .ok_or_else(scoped_invalid_input)
 }
 
+/// B5/P2: an after-read's cursor is the message position plus the channel's change counter.
+pub(super) fn encode_scoped_message_after_cursor(cursor: ScopedMessageAfterCursor) -> String {
+    encode_id(&cursor.encode())
+}
+
+pub(super) fn parse_scoped_message_after_cursor(
+    value: &str,
+) -> Result<ScopedMessageAfterCursor, DesktopStateError> {
+    if value.len() != 2 * ScopedMessageAfterCursor::ENCODED_BYTES {
+        return Err(scoped_invalid_input());
+    }
+    data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .ok()
+        .and_then(|bytes| ScopedMessageAfterCursor::decode(&bytes))
+        .ok_or_else(scoped_invalid_input)
+}
+
 pub(super) fn scoped_invalid_input() -> DesktopStateError {
     DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
 }
@@ -1504,6 +1531,39 @@ impl DesktopState {
         before: Option<String>,
         limit: usize,
     ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
+        self.channel_page(space_id, channel_id, before, None, limit)
+            .await
+    }
+
+    /// B5/P2: only the messages newer than `after` (a page's `afterCursor`), with `gap` set when
+    /// more than `limit` are newer or the channel changed at or below the cursor (an edit,
+    /// delete, reaction, pin, unpin, approval, late arrival, or a message becoming readable when
+    /// its key arrives) and the reader should load the newest page instead. Unlocks the device,
+    /// as a page read does.
+    ///
+    /// S9: the channel's other view changes come through their own invalidations, not this
+    /// counter: a message a word filter holds (`blockedAuthor`), a delivery tick that changes a
+    /// pending attachment's state, and an attachment reference rename. The reader reloads those
+    /// from the invalidation they carry.
+    pub async fn scoped_channel_messages_after(
+        &self,
+        space_id: String,
+        channel_id: String,
+        after: String,
+        limit: usize,
+    ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
+        self.channel_page(space_id, channel_id, None, Some(after), limit)
+            .await
+    }
+
+    async fn channel_page(
+        &self,
+        space_id: String,
+        channel_id: String,
+        before: Option<String>,
+        after: Option<String>,
+        limit: usize,
+    ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("channel_messages");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
@@ -1511,6 +1571,11 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_message_cursor)
             .transpose()?;
+        let after = after
+            .as_deref()
+            .map(parse_scoped_message_after_cursor)
+            .transpose()?;
+
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -1522,22 +1587,42 @@ impl DesktopState {
             return Err(scoped_stale_binding());
         }
         // R-DESK-1: a page reads and decrypts channel history on the store.
-        let result = hub_app::run_store_work(|| {
-            self.app.scoped_rooms().messages(
+        let result = hub_app::run_store_work(|| match after {
+            Some(after) => self.app.scoped_rooms().messages_after(
                 device.signing_device(),
                 room_id,
                 channel_id,
-                ScopedMessagePageRequest { before, limit },
-            )
+                after,
+                limit,
+            ),
+            None => self
+                .app
+                .scoped_rooms()
+                .messages(
+                    device.signing_device(),
+                    room_id,
+                    channel_id,
+                    ScopedMessagePageRequest { before, limit },
+                )
+                .map(Some),
         });
         device.lock();
-        let page = result.map_err(map_scoped_projection_error)?;
+        let Some(page) = result.map_err(map_scoped_projection_error)? else {
+            return Ok(ScopedMessagePageResponse {
+                messages: Vec::new(),
+                next_cursor: None,
+                after_cursor: None,
+                gap: true,
+            });
+        };
         if let Some(newest) = page.messages.first() {
             trace.operation(newest.create_operation_id.as_bytes());
         }
         Ok(ScopedMessagePageResponse {
             messages: page.messages.into_iter().map(scoped_message_dto).collect(),
             next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
+            after_cursor: page.after_cursor.map(encode_scoped_message_after_cursor),
+            gap: false,
         })
     }
 
@@ -1919,6 +2004,9 @@ impl DesktopState {
             now,
         );
         let cancellation_operation_id = result.map_err(map_scoped_room_error)?;
+        // The bound device holds `self.operations`, which retiring the code takes again:
+        // held across it, the cancel never ended (and every later command waited for it).
+        drop(device);
         // Plan slice FF1: a code of the cancelled invite is no longer
         // republished, and is retired at once.
         if let Err(error) = self
@@ -2856,26 +2944,39 @@ mod tests {
             );
         }
 
+        /// Each step ends or fails the test by name, never hangs the run.
+        async fn step<T>(name: &str, future: impl std::future::Future<Output = T>) -> T {
+            tokio::time::timeout(std::time::Duration::from_secs(60), future)
+                .await
+                .unwrap_or_else(|_| panic!("{name} did not end within 60 s"))
+        }
+
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(directory.path()),
             Some(DesktopNetworkConfig::local()),
         )
         .unwrap();
-        state.create_account().await.unwrap();
-        state.start_network().await.unwrap();
-
-        let created = state
-            .scoped_create_space("Linked Space".to_owned())
+        step("create_account", state.create_account())
             .await
             .unwrap();
+        step("start_network", state.start_network()).await.unwrap();
+
+        let created = step(
+            "scoped_create_space",
+            state.scoped_create_space("Linked Space".to_owned()),
+        )
+        .await
+        .unwrap();
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
 
-        let invite = state
-            .scoped_create_invite_link(space_id.clone(), "2".repeat(64))
-            .await
-            .unwrap();
+        let invite = step(
+            "scoped_create_invite_link",
+            state.scoped_create_invite_link(space_id.clone(), "2".repeat(64)),
+        )
+        .await
+        .unwrap();
         let invite = serde_json::to_value(invite).unwrap();
         let link_text = invite["linkText"].as_str().unwrap();
         assert_eq!(invite["inviteOperationId"].as_str().unwrap().len(), 64);
@@ -2884,34 +2985,51 @@ mod tests {
         assert_eq!(encode_id(link.room_id().as_bytes()), space_id);
         assert_carries_loopback(link.issuer_endpoint_hint(), &state);
 
-        state
-            .scoped_set_join_policy(space_id.clone(), "approval".to_owned())
-            .await
-            .unwrap();
-        let join = state
-            .scoped_create_join_link(space_id.clone(), None, None, false)
-            .await
-            .unwrap();
+        step(
+            "scoped_set_join_policy",
+            state.scoped_set_join_policy(space_id.clone(), "approval".to_owned()),
+        )
+        .await
+        .unwrap();
+        let join = step(
+            "scoped_create_join_link",
+            state.scoped_create_join_link(space_id.clone(), None, None, false),
+        )
+        .await
+        .unwrap();
         let join = serde_json::to_value(join).unwrap();
         let join_link =
             ScopedJoinLink::parse(join["linkText"].as_str().unwrap()).expect("join link parses");
         assert_eq!(join_link.room_id(), link.room_id());
         assert_carries_loopback(join_link.issuer_endpoint_hint(), &state);
 
-        let cancel = state
-            .scoped_cancel_invite(
-                space_id,
+        // Both retire a short code after signing: neither may wait on the operation lock its
+        // own signing holds.
+        let cancel = step(
+            "scoped_cancel_invite",
+            state.scoped_cancel_invite(
+                space_id.clone(),
                 invite["inviteOperationId"].as_str().unwrap().to_owned(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .unwrap();
+        step(
+            "scoped_revoke_join_link",
+            state.scoped_revoke_join_link(
+                space_id,
+                join["linkOperationId"].as_str().unwrap().to_owned(),
+            ),
+        )
+        .await
+        .unwrap();
         let cancel = serde_json::to_value(cancel).unwrap();
         assert_eq!(
             cancel["cancellationOperationId"].as_str().unwrap().len(),
             64
         );
 
-        state.shutdown_network().await;
+        step("shutdown_network", state.shutdown_network()).await;
     }
 
     /// ADR 0055 plan slice S17b: a device with no shareable address -- here

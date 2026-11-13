@@ -1,7 +1,7 @@
 //! Observable scheduling, startup and cancellation bounds with no sockets or storage.
 #![allow(clippy::unwrap_used)]
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::Notify;
 mod startup;
 
@@ -10,6 +10,7 @@ struct Work {
     active: Arc<AtomicUsize>,
     gate: Option<Arc<Notify>>,
     full: AtomicBool,
+    items: AtomicU16,
     foreground: AtomicBool,
     retry_after_ms: AtomicU64,
     network_retry_after_ms: AtomicU64,
@@ -22,6 +23,7 @@ impl Work {
             active: Arc::new(AtomicUsize::new(0)),
             gate: blocked.then(|| Arc::new(Notify::new())),
             full: AtomicBool::new(false),
+            items: AtomicU16::new(64),
             foreground: AtomicBool::new(true),
             retry_after_ms: AtomicU64::new(0),
             network_retry_after_ms: AtomicU64::new(0),
@@ -61,9 +63,9 @@ impl ReceiveWork for Work {
         Ok(MailboxPollReport {
             stores_selected: 2,
             stores_connected: 2,
-            items: 64,
+            items: self.items.load(Ordering::SeqCst),
             bodies: 1,
-            acknowledged: 1,
+            acknowledged: 0,
             bounded_stop: self.full.load(Ordering::SeqCst),
             retry_after_ms: match self.retry_after_ms.swap(0, Ordering::SeqCst) {
                 0 => None,
@@ -84,9 +86,10 @@ async fn settle() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn desktop_drains_at_most_eight_turns_then_waits_for_its_five_minute_backstop() {
+async fn desktop_stops_a_page_that_made_no_progress_and_waits_for_its_rechecks() {
     let work = Work::new(false);
     work.full.store(true, Ordering::SeqCst);
+    work.items.store(0, Ordering::SeqCst);
     let mut runtime = MailboxPollRuntime::spawn_work(
         Arc::clone(&work),
         MailboxPollRuntimeConfig {
@@ -97,12 +100,30 @@ async fn desktop_drains_at_most_eight_turns_then_waits_for_its_five_minute_backs
     runtime.wait_startup().await.unwrap();
     settle().await;
     assert_eq!(work.calls.load(Ordering::SeqCst), 8);
-    tokio::time::advance(Duration::from_secs(284)).await;
+    tokio::time::advance(Duration::from_secs(30)).await;
     settle().await;
-    assert_eq!(work.calls.load(Ordering::SeqCst), 8);
+    assert_eq!(
+        work.calls.load(Ordering::SeqCst),
+        16,
+        "the 30 s recheck starts a fresh opportunity"
+    );
+    tokio::time::advance(Duration::from_secs(90)).await;
+    settle().await;
+    assert_eq!(
+        work.calls.load(Ordering::SeqCst),
+        24,
+        "the 90 s recheck starts a fresh opportunity"
+    );
+    tokio::time::advance(Duration::from_secs(164)).await;
+    settle().await;
+    assert_eq!(
+        work.calls.load(Ordering::SeqCst),
+        24,
+        "no further opportunity before the 300 s backstop"
+    );
     tokio::time::advance(Duration::from_secs(16)).await;
     settle().await;
-    assert_eq!(work.calls.load(Ordering::SeqCst), 16);
+    assert_eq!(work.calls.load(Ordering::SeqCst), 32);
     runtime.shutdown().await.unwrap();
 }
 
@@ -140,6 +161,7 @@ async fn phone_retries_a_held_ciphertext_deadline_once_without_periodic_polling(
 async fn phone_foreground_trigger_drains_finitely_and_background_full_batches_do_not_spin() {
     let work = Work::new(false);
     work.full.store(true, Ordering::SeqCst);
+    work.items.store(0, Ordering::SeqCst);
     work.foreground.store(false, Ordering::SeqCst);
     let mut runtime = MailboxPollRuntime::spawn_work(
         Arc::clone(&work),
@@ -274,4 +296,148 @@ async fn shutdown_and_drop_abort_active_network_work_without_waiting_for_it() {
         assert_eq!(work.active.load(Ordering::SeqCst), 0);
         assert!(began.elapsed() <= MAILBOX_FETCH_SHUTDOWN);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn desktop_rechecks_shortly_after_startup_without_an_external_trigger() {
+    let work = Work::new(false);
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Desktop,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    tokio::time::advance(Duration::from_secs(29)).await;
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 2);
+    tokio::time::advance(Duration::from_secs(89)).await;
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 2);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        runtime.subscribe().borrow().unwrap().trigger,
+        MailboxPollTrigger::Due
+    );
+    tokio::time::advance(Duration::from_secs(160)).await;
+    settle().await;
+    assert_eq!(
+        work.calls.load(Ordering::SeqCst),
+        3,
+        "no further re-check before the 300 s backstop"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+struct ScriptedWork {
+    calls: AtomicUsize,
+    full_pages: usize,
+    items_per_full: u16,
+    acknowledged_per_full: u16,
+}
+
+impl ReceiveWork for ScriptedWork {
+    fn foreground(&self) -> bool {
+        true
+    }
+    async fn receive(
+        &self,
+        _trigger: MailboxPollTrigger,
+    ) -> Result<MailboxPollReport, MailboxInboxError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let full = call < self.full_pages;
+        Ok(MailboxPollReport {
+            stores_selected: 2,
+            stores_connected: 2,
+            items: if full { self.items_per_full } else { 0 },
+            acknowledged: if full { self.acknowledged_per_full } else { 0 },
+            bounded_stop: full,
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_page_that_made_progress_drains_a_backlog_until_it_is_empty() {
+    let work = Arc::new(ScriptedWork {
+        calls: AtomicUsize::new(0),
+        full_pages: 20,
+        items_per_full: 64,
+        acknowledged_per_full: 64,
+    });
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Desktop,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    for _ in 0..30 {
+        tokio::time::advance(Duration::from_millis(50)).await;
+        settle().await;
+    }
+    assert_eq!(
+        work.calls.load(Ordering::SeqCst),
+        21,
+        "twenty full pages with progress and the short page after them"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_pages_that_made_no_progress_stop_after_eight_turns() {
+    let work = Arc::new(ScriptedWork {
+        calls: AtomicUsize::new(0),
+        full_pages: 100,
+        items_per_full: 0,
+        acknowledged_per_full: 0,
+    });
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Desktop,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 8);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_pages_that_acknowledge_nothing_stop_after_max_turns() {
+    let work = Arc::new(ScriptedWork {
+        calls: AtomicUsize::new(0),
+        full_pages: 20,
+        items_per_full: 64,
+        acknowledged_per_full: 0,
+    });
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Desktop,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_millis(50)).await;
+        settle().await;
+    }
+    assert_eq!(
+        work.calls.load(Ordering::SeqCst),
+        8,
+        "copies that are examined but not acknowledged are not progress"
+    );
+    runtime.shutdown().await.unwrap();
 }

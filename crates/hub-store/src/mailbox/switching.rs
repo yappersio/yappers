@@ -15,6 +15,16 @@ mod tests;
 /// At most four new friend controls per second, across process restarts as well as live wakes.
 pub const MAILBOX_UPDATE_SPACING_MS: u64 = 250;
 
+/// The key suffix of a closed store's first final-read attempt (MC-7).
+const CLOSED_READ_SINCE_SUFFIX: &[u8] = b"closed-read-since";
+
+/// MC-8: whether the next friend update paced for `next_at_ms` may go at `now_ms`. A pace
+/// further ahead than one spacing can only come from a clock that moved back since it was
+/// written; it is due rather than holding the queue until the clock catches up.
+fn pace_due(next_at_ms: u64, now_ms: u64) -> bool {
+    now_ms >= next_at_ms || next_at_ms > now_ms.saturating_add(MAILBOX_UPDATE_SPACING_MS)
+}
+
 fn key(account: AccountId, suffix: &[u8]) -> Vec<u8> {
     [account.as_bytes().as_slice(), suffix].concat()
 }
@@ -129,7 +139,18 @@ impl MailboxRepository<'_> {
                 >(value.value())
             })
             .transpose()?;
-        Ok(row.is_none_or(|row| row.generation != generation || now_ms >= row.next_at_ms))
+        Ok(row.is_none_or(|row| row.generation != generation || pace_due(row.next_at_ms, now_ms)))
+    }
+    /// Test fixtures: queues `jobs` as a provider switch does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn queue_mailbox_updates_for_test(
+        &self,
+        jobs: &[ClientMailboxUpdate],
+    ) -> MailboxResult<()> {
+        let tx = crate::durable_write(&self.store.database())?;
+        queue_updates(&tx, jobs)?;
+        tx.commit()?;
+        Ok(())
     }
     /// Drops superseded publication work without creating a send.
     pub fn discard_mailbox_update(&self, job: &ClientMailboxUpdate) -> MailboxResult<()> {
@@ -164,6 +185,58 @@ impl MailboxRepository<'_> {
             })
             .transpose()?;
         Ok(row.is_some_and(|row| row.account == account && row.revision == revision))
+    }
+    /// MC-7: whether the final read of `store`, closed at `revision`, is due no more: this device
+    /// first wanted it at least the longest retention ago
+    /// ([`hub_core::mailbox::provisioning::MAX_RETENTION_SECONDS`]), so every copy the store held
+    /// has expired there. The first call for a revision records `now_ms` as that start.
+    pub fn closed_mailbox_read_expired(
+        &self,
+        account: AccountId,
+        device: DeviceId,
+        store: StoreId,
+        revision: u64,
+        now_ms: u64,
+    ) -> MailboxResult<bool> {
+        let k = key(
+            account,
+            &[
+                store.as_bytes().as_slice(),
+                device.as_bytes(),
+                CLOSED_READ_SINCE_SUFFIX,
+            ]
+            .concat(),
+        );
+        let held = self
+            .store
+            .database()
+            .begin_read()?
+            .open_table(schema::MAILBOX_CHECKS)?
+            .get(k.as_slice())?
+            .and_then(|value| <[u8; 16]>::try_from(value.value()).ok())
+            .map(|value| {
+                let (held_revision, since) = value.split_at(8);
+                (
+                    u64::from_be_bytes(held_revision.try_into().unwrap_or([0; 8])),
+                    u64::from_be_bytes(since.try_into().unwrap_or([0; 8])),
+                )
+            })
+            .filter(|(held_revision, _)| *held_revision == revision);
+        let since = match held {
+            Some((_, since)) => since,
+            None => {
+                let mut value = [0_u8; 16];
+                value[..8].copy_from_slice(&revision.to_be_bytes());
+                value[8..].copy_from_slice(&now_ms.to_be_bytes());
+                let tx = crate::durable_write(&self.store.database())?;
+                tx.open_table(schema::MAILBOX_CHECKS)?
+                    .insert(k.as_slice(), value.as_slice())?;
+                tx.commit()?;
+                now_ms
+            }
+        };
+        Ok(now_ms.saturating_sub(since)
+            >= u64::from(hub_core::mailbox::provisioning::MAX_RETENTION_SECONDS) * 1_000)
     }
     /// Records only an authenticated empty final read after the root's closure was applied.
     pub fn finish_closed_mailbox_read(
@@ -332,10 +405,9 @@ impl MailboxRepository<'_> {
                 >(value.value())
             })
             .transpose()?;
-        if pace
-            .as_ref()
-            .is_some_and(|pace| pace.generation == job.generation && now_ms < pace.next_at_ms)
-        {
+        if pace.as_ref().is_some_and(|pace| {
+            pace.generation == job.generation && !pace_due(pace.next_at_ms, now_ms)
+        }) {
             return Ok(false);
         }
         super::send_intent::insert_compact_send_in_write(&tx, draft)?;

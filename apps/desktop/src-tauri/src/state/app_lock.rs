@@ -141,6 +141,11 @@ impl AppLockStatusResponse {
     pub(crate) const fn locked(&self) -> bool {
         self.locked
     }
+
+    /// An app password is set: the app lock is on (L10's privacy cover follows it).
+    pub(crate) const fn password_set(&self) -> bool {
+        self.password_set
+    }
 }
 
 /// What a password entry at an unlock did.
@@ -410,6 +415,12 @@ impl DesktopState {
         } else {
             Err(DesktopStateError::AppLock(AppLockErrorKind::NotSet))
         }
+    }
+
+    /// Whether the UI is locked now, without a store read: the command
+    /// boundary asks this for every guarded command (`app_lock_guard.rs`).
+    pub(crate) fn app_ui_locked(&self) -> bool {
+        self.app_lock.locked()
     }
 
     pub(crate) fn require_app_unlocked(&self) -> Result<(), DesktopStateError> {
