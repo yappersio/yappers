@@ -87,31 +87,36 @@ impl MailboxRepository<'_> {
                         identity,
                         not_after,
                     }) => {
-                        super::acknowledgements::persist_ack(
-                            &write,
-                            &ClientAckRow {
-                                account,
-                                store,
-                                copy_id: *id,
-                                identity,
-                                not_after,
-                                disposition,
-                                state: ReceiveAckState::PENDING,
-                                catchup_pending: false,
-                                ext: Default::default(),
-                            },
-                        )?;
-                        observed.insert(
-                            *id,
-                            CanonicalBytes::from_value(&AckEntry {
-                                copy_id: *id,
-                                disposition,
-                                ext: Default::default(),
-                            })?,
-                        );
-                        true
+                        let ack = ClientAckRow {
+                            account,
+                            store,
+                            copy_id: *id,
+                            identity,
+                            not_after,
+                            disposition,
+                            state: ReceiveAckState::PENDING,
+                            catchup_pending: false,
+                            ext: Default::default(),
+                        };
+                        match super::acknowledgements::persist_ack(&write, &ack) {
+                            Ok(()) => {
+                                observed.insert(
+                                    *id,
+                                    CanonicalBytes::from_value(&AckEntry {
+                                        copy_id: *id,
+                                        disposition,
+                                        ext: Default::default(),
+                                    })?,
+                                );
+                                true
+                            }
+                            // MB-3: a full metadata pool leaves the tombstone's copy to a plain
+                            // fetch instead of aborting this store's whole receive plan.
+                            Err(MailboxError::Capacity(_)) => false,
+                            Err(error) => return Err(error),
+                        }
                     }
-                    Some(super::skips::Skip::Deferred) => true,
+                    Some(super::skips::Skip::Deferred { .. }) => true,
                     None => false,
                 },
                 Err(error) => {

@@ -153,10 +153,10 @@ async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_do
     );
 }
 
-/// B1: a peer that filled its own share of the receive metadata has its copy refused with one
-/// REJECTED ACK, so the store drops it rather than listing it for every fetch.
+/// MB-2: an accepted contact whose own share of the receive metadata is full has its copy
+/// deferred, never rejected, and the store is not asked for it again until the share has room.
 #[tokio::test]
-async fn a_copy_of_a_peer_at_its_full_share_is_rejected_once() {
+async fn a_copy_of_a_contact_at_its_full_share_is_deferred_not_rejected() {
     let f = Fixture::new();
     install(&f);
     let account = f.local.account();
@@ -193,6 +193,48 @@ async fn a_copy_of_a_peer_at_its_full_share_is_rejected_once() {
         .plan_receive(account, source, &[id])
         .unwrap();
     assert!(plan.missing.is_empty(), "no other body download");
+    assert!(
+        plan.acknowledgements.is_empty(),
+        "an accepted contact is never rejected for a full share"
+    );
+    app.store()
+        .mailbox()
+        .set_peer_share_for_test(account, f.peer.account(), 0, 0);
+    let plan = app
+        .store()
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert_eq!(plan.missing, vec![id], "fetched once the share has room");
+}
+
+/// MB-2: a sender that is not an accepted contact is still rejected when its share is full.
+#[test]
+fn a_full_peer_share_still_rejects_a_non_contact() {
+    let f = Fixture::new();
+    install(&f);
+    f.remove_peer_acceptance();
+    let account = f.local.account();
+    f.store
+        .mailbox()
+        .fill_peer_share_for_test(account, f.peer.account());
+    let source = Fixture::stores()[0];
+    let copy = message_copies(
+        &f,
+        1,
+        104,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("not a contact", None).unwrap(),
+    )
+    .remove(0);
+    let id = copy.decode().unwrap().header.decode().unwrap().copy_id;
+    processing::peer_share_full(&f.store, account, source, &copy, f.peer.account(), None).unwrap();
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert!(plan.missing.is_empty());
     assert_eq!(plan.acknowledgements.len(), 1);
     assert_eq!(
         plan.acknowledgements[0].decode().unwrap().disposition,

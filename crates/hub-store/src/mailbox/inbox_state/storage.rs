@@ -111,6 +111,21 @@ pub(crate) const QUARANTINE: PoolLimit = PoolLimit {
     rows: 1024,
     bytes: 64 * 1024 * 1024,
 };
+/// One pool kind's rows and bytes; a deferral names the quarantine one exactly (MB-1).
+pub(crate) fn kind_scope(limit: PoolLimit, kind: u16) -> (PoolLimit, Vec<u8>) {
+    (
+        PoolLimit {
+            rows: 512,
+            bytes: 32 * 1024 * 1024,
+            ..limit
+        },
+        [limit.key, b"/kind/", &kind.to_be_bytes()].concat(),
+    )
+}
+
+pub(crate) fn quarantine_kind_scope(kind: u16) -> (PoolLimit, Vec<u8>) {
+    kind_scope(QUARANTINE, kind)
+}
 pub(crate) const CONTROLS: PoolLimit = PoolLimit {
     key: b"controls",
     ..QUARANTINE
@@ -250,11 +265,24 @@ impl super::super::MailboxRepository<'_> {
         account: hub_core::ids::AccountId,
         peer: hub_core::ids::AccountId,
     ) {
+        let (limit, _) = peer_share(account, peer);
+        self.set_peer_share_for_test(account, peer, limit.rows, limit.bytes);
+    }
+
+    #[allow(clippy::expect_used)]
+    /// Test fixtures: sets `peer`'s share of the receive metadata to exact counters.
+    pub fn set_peer_share_for_test(
+        &self,
+        account: hub_core::ids::AccountId,
+        peer: hub_core::ids::AccountId,
+        rows: u32,
+        bytes: u64,
+    ) {
         let (limit, key) = peer_share(account, peer);
         let tx = crate::durable_write(&self.store.database()).expect("write");
         let usage = ClientReceiveUsage {
-            rows: limit.rows,
-            bytes: limit.bytes,
+            rows,
+            bytes,
             ext: Default::default(),
         };
         tx.open_table(limit.usage)

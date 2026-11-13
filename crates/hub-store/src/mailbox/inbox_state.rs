@@ -19,6 +19,7 @@ mod rejection;
 pub(crate) mod skips;
 pub use placeholders::MailboxPlaceholder;
 pub(crate) use rejection::reject_copy_in_write;
+pub use skips::DeferredScope;
 mod prepare;
 pub(crate) mod storage;
 mod types;
