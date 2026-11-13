@@ -67,12 +67,11 @@ fn argon_preverification_finishes_while_writer_is_unavailable() {
 fn duplicate_and_rate_refusal_do_not_create_work_jobs() {
     let f = Fixture::new(1);
     install(&f, &policy(&f, 9, true), 1);
-    for id in 10..16 {
-        f.store
-            .request_put(f.clock, &f.context(0, id), &public(&f, id, 9, id))
-            .unwrap()
-            .into_outcome();
-    }
+    f.store
+        .request_put(f.clock, &f.context(0, 10), &public(&f, 10, 9, 10))
+        .unwrap()
+        .into_outcome();
+    fill_public_rate(&f, u32::from(crate::policy::PUBLIC_REQUESTS_PER_HOUR));
     let duplicate = bad_solution(public(&f, 10, 9, 40));
     assert!(
         f.store
