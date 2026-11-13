@@ -717,6 +717,7 @@ impl AccountSyncUseCases {
         let local_entries = self.local_catalog_entries(identity.account_id())?;
         let mut entries = self.union_entries(&local_entries, fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
+        let mut pass = self.client.open_pass(target.clone());
         let mut reports = Vec::with_capacity(entries.len());
         let remote_entries: BTreeMap<_, _> = fetched
             .entries()
@@ -746,7 +747,7 @@ impl AccountSyncUseCases {
                 continue;
             }
             let sync = self
-                .sync_entry(node, target.clone(), identity.account_id(), core)
+                .sync_entry(node, target.clone(), identity.account_id(), core, &mut pass)
                 .await?;
             if document_changed || sync.applied_changes > 0 || sync.mailbox_changed {
                 reports.push(AccountDocumentSyncReport {
@@ -809,6 +810,7 @@ impl AccountSyncUseCases {
                     target.clone(),
                     node.signing_device(),
                     descriptor,
+                    &mut pass,
                 )
                 .await
             {
@@ -889,6 +891,7 @@ impl AccountSyncUseCases {
                     target.clone(),
                     node.signing_device(),
                     descriptor,
+                    &mut pass,
                 )
                 .await
             {
@@ -950,7 +953,10 @@ impl AccountSyncUseCases {
             .map(|(_, entry)| entry.clone())
             .ok_or(AccountSyncError::AccountCoreMissing)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
-        let sync = self.sync_entry(node, target, account, &core).await?;
+        let mut pass = self.client.open_pass(target.clone());
+        let sync = self
+            .sync_entry(node, target, account, &core, &mut pass)
+            .await?;
         let documents = if sync.applied_changes > 0 || sync.mailbox_changed {
             vec![AccountDocumentSyncReport {
                 document_id: core.document_id,
@@ -1441,6 +1447,7 @@ impl AccountSyncUseCases {
         target: DeviceSyncTarget,
         account_id: AccountId,
         entry: &CatalogEntry,
+        pass: &mut crate::sync::DeviceSyncPass,
     ) -> Result<DeviceSyncReport, AccountSyncError> {
         if let Some(body) = entry.descriptor.account.clone() {
             let descriptor = AccountDocumentDescriptor::new(account_id, body)
@@ -1456,6 +1463,7 @@ impl AccountSyncUseCases {
                     target,
                     node.signing_device(),
                     descriptor,
+                    pass,
                 )
                 .await?);
         }
@@ -1474,6 +1482,7 @@ impl AccountSyncUseCases {
                     target,
                     node.signing_device(),
                     descriptor,
+                    pass,
                 )
                 .await?);
         }

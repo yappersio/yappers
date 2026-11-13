@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
@@ -336,12 +336,78 @@ impl DeviceSyncTarget {
     }
 }
 
+/// One sibling connection a sync pass reuses for all its document sessions (P-3).
+pub(crate) struct DeviceSyncPass {
+    connection: Option<HubConnection>,
+    target: DeviceSyncTarget,
+}
+
+impl DeviceSyncPass {
+    /// The pass's connection, dialing on first use or after the sibling closed it.
+    async fn connection(
+        &mut self,
+        client: &DeviceSyncClient,
+        endpoint: &IrohEndpoint,
+    ) -> Result<&HubConnection, DeviceSyncNetworkError> {
+        if self
+            .connection
+            .as_ref()
+            .is_some_and(HubConnection::is_closed)
+        {
+            self.connection = None;
+        }
+        if self.connection.is_none() {
+            let connection = client
+                .dialer
+                .connect(endpoint, self.target.destination.clone())
+                .await?;
+            if AuthenticatedTransportPeer::from_connection(&connection).endpoint_id()
+                != hub_core::ids::IrohEndpointId::from_bytes(*self.target.destination.id.as_bytes())
+            {
+                connection.close(0u8.into(), b"device sync endpoint mismatch");
+                return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
+            }
+            self.connection = Some(connection);
+        }
+        Ok(self.connection.as_ref().expect("a pass connection is open"))
+    }
+
+    /// Ends the connection after a transport-level failure, so the next document dials again.
+    fn close_after_transport_error(&mut self, error: &DeviceSyncNetworkError) {
+        if matches!(
+            error,
+            DeviceSyncNetworkError::Connect(_)
+                | DeviceSyncNetworkError::Stream(_)
+                | DeviceSyncNetworkError::ConnectionTimeout
+        ) && let Some(connection) = self.connection.take()
+        {
+            connection.close(0u8.into(), b"device sync connection lost");
+        }
+    }
+}
+
+impl Drop for DeviceSyncPass {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            connection.close(0u8.into(), b"device sync closed");
+        }
+    }
+}
+
 impl DeviceSyncClient {
     #[must_use]
     pub fn new(config: DeviceSyncRuntimeConfig) -> Self {
         Self {
             dialer: HubDialer::new(HubProtocol::DeviceSync),
             config,
+        }
+    }
+
+    /// A pass that dials when its first document session starts.
+    pub(crate) fn open_pass(&self, target: DeviceSyncTarget) -> DeviceSyncPass {
+        DeviceSyncPass {
+            connection: None,
+            target,
         }
     }
 
@@ -353,30 +419,7 @@ impl DeviceSyncClient {
         local_device: &DeviceKeyBundle,
         descriptor: AccountDocumentDescriptor,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-        self.sync_document_with_connection_hook(
-            app,
-            endpoint,
-            target,
-            local_device,
-            descriptor,
-            || async {},
-        )
-        .await
-    }
-
-    pub async fn sync_document_with_connection_hook<F, Fut>(
-        &self,
-        app: &HubApp,
-        endpoint: &IrohEndpoint,
-        target: DeviceSyncTarget,
-        local_device: &DeviceKeyBundle,
-        descriptor: AccountDocumentDescriptor,
-        on_connected: F,
-    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError>
-    where
-        F: FnOnce() -> Fut + Send,
-        Fut: Future<Output = ()> + Send,
-    {
+        let mut pass = self.open_pass(target.clone());
         let selected = SelectedDocument::Account(descriptor);
         self.sync_selected(
             app,
@@ -385,7 +428,7 @@ impl DeviceSyncClient {
             local_device,
             selected,
             false,
-            on_connected,
+            &mut pass,
         )
         .await
     }
@@ -397,18 +440,11 @@ impl DeviceSyncClient {
         target: DeviceSyncTarget,
         local_device: &DeviceKeyBundle,
         descriptor: AccountDocumentDescriptor,
+        pass: &mut DeviceSyncPass,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let selected = SelectedDocument::Account(descriptor);
-        self.sync_selected(
-            app,
-            endpoint,
-            target,
-            local_device,
-            selected,
-            true,
-            || async {},
-        )
-        .await
+        self.sync_selected(app, endpoint, target, local_device, selected, true, pass)
+            .await
     }
 
     pub async fn sync_relationship_document(
@@ -419,6 +455,7 @@ impl DeviceSyncClient {
         local_device: &DeviceKeyBundle,
         descriptor: RelationshipDocumentDescriptor,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        let mut pass = self.open_pass(target.clone());
         let selected = SelectedDocument::Relationship(descriptor);
         self.sync_selected(
             app,
@@ -427,7 +464,7 @@ impl DeviceSyncClient {
             local_device,
             selected,
             false,
-            || async {},
+            &mut pass,
         )
         .await
     }
@@ -439,24 +476,17 @@ impl DeviceSyncClient {
         target: DeviceSyncTarget,
         local_device: &DeviceKeyBundle,
         descriptor: RelationshipDocumentDescriptor,
+        pass: &mut DeviceSyncPass,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let selected = SelectedDocument::Relationship(descriptor);
-        self.sync_selected(
-            app,
-            endpoint,
-            target,
-            local_device,
-            selected,
-            true,
-            || async {},
-        )
-        .await
+        self.sync_selected(app, endpoint, target, local_device, selected, true, pass)
+            .await
     }
 
     /// One initiator session of `selected`; a `managed` caller (account sync) finalizes the
     /// pass's invalidations itself.
     #[allow(clippy::too_many_arguments)]
-    async fn sync_selected<F, Fut>(
+    async fn sync_selected(
         &self,
         app: &HubApp,
         endpoint: &IrohEndpoint,
@@ -464,16 +494,14 @@ impl DeviceSyncClient {
         local_device: &DeviceKeyBundle,
         selected: SelectedDocument,
         managed: bool,
-        on_connected: F,
-    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError>
-    where
-        F: FnOnce() -> Fut + Send,
-        Fut: Future<Output = ()> + Send,
-    {
+        pass: &mut DeviceSyncPass,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let account_id = selected.account_id();
-        let invalidation = SyncInvalidationBaseline::capture(app, &selected)?;
+        let invalidation = (!managed)
+            .then(|| SyncInvalidationBaseline::capture(app, &selected))
+            .transpose()?;
         let context = app.authorize_sync_peer(
             account_id,
             target.device_id,
@@ -490,27 +518,18 @@ impl DeviceSyncClient {
                 bytes,
             );
         };
-        let connection = match self.dialer.connect(endpoint, target.destination).await {
+        let connection = match pass.connection(self, endpoint).await {
             Ok(connection) => connection,
             Err(error) => {
-                let result = Err(DeviceSyncNetworkError::from(error));
+                let result = Err(error);
                 outbound(&result, 0);
                 return result.map(|()| report);
             }
         };
-        if AuthenticatedTransportPeer::from_connection(&connection).endpoint_id()
-            != context.authenticated_endpoint_id()
-        {
-            connection.close(0u8.into(), b"device sync endpoint mismatch");
-            let result = Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
-            outbound(&result, 0);
-            return result.map(|()| report);
-        }
         let result = match timeout(self.dialer.limits().connection_timeout, async {
-            on_connected().await;
             run_initiator(
                 app,
-                &connection,
+                connection,
                 local_device,
                 selected,
                 context,
@@ -524,10 +543,12 @@ impl DeviceSyncClient {
             Ok(result) => result,
             Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
         };
-        connection.close(0u8.into(), b"device sync closed");
+        if let Err(error) = &result {
+            pass.close_after_transport_error(error);
+        }
         outbound(&result, report.total_bytes());
-        let finalization =
-            (!managed).then(|| invalidation.finalize(app, account_id, None, &mut report));
+        let finalization = invalidation
+            .map(|invalidation| invalidation.finalize(app, account_id, None, &mut report));
         if result.is_ok()
             && let Some(finalization) = finalization
         {
@@ -2161,5 +2182,142 @@ mod tests {
             DeviceSyncErrorDetail::UnsupportedSyncFormat.wire_name(),
             "unsupported_sync_format"
         );
+    }
+
+    #[derive(Debug)]
+    struct CountingDeviceSyncHandler {
+        inner: DeviceSyncHandler,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl HubProtocolHandler for CountingDeviceSyncHandler {
+        async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+            self.connections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.accept(connection).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pass_syncs_three_documents_over_one_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pair = SyncPair::new(161).await;
+        let connections = Arc::new(AtomicUsize::new(0));
+        let router = HubRouterBuilder::new(pair.endpoint_b)
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                CountingDeviceSyncHandler {
+                    inner: DeviceSyncHandler::new(
+                        pair.app_b.clone(),
+                        pair.device_b.clone(),
+                        DeviceSyncRuntimeConfig::production(),
+                    ),
+                    connections: Arc::clone(&connections),
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production());
+        let target = DeviceSyncTarget::new(
+            pair.device_b.device_id(),
+            pair.device_b.generation(),
+            router.endpoint().addr(),
+        )
+        .unwrap();
+        let mut pass = client.open_pass(target.clone());
+        for descriptor in [
+            pair.core.clone(),
+            AccountDocumentDescriptor::note(pair.core.account_id, 0, 1).unwrap(),
+            AccountDocumentDescriptor::note(pair.core.account_id, 1, 1).unwrap(),
+        ] {
+            timeout(
+                std::time::Duration::from_secs(10),
+                client.sync_managed_document(
+                    &pair.app_a,
+                    &pair.endpoint_a,
+                    target.clone(),
+                    &pair.device_a,
+                    descriptor,
+                    &mut pass,
+                ),
+            )
+            .await
+            .expect("document sync timed out")
+            .expect("document sync succeeds");
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+        drop(pass);
+        pair.endpoint_a.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pass_redials_after_a_broken_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pair = SyncPair::new(171).await;
+        let connections = Arc::new(AtomicUsize::new(0));
+        let router = HubRouterBuilder::new(pair.endpoint_b)
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                CountingDeviceSyncHandler {
+                    inner: DeviceSyncHandler::new(
+                        pair.app_b.clone(),
+                        pair.device_b.clone(),
+                        DeviceSyncRuntimeConfig::production(),
+                    ),
+                    connections: Arc::clone(&connections),
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production());
+        let target = DeviceSyncTarget::new(
+            pair.device_b.device_id(),
+            pair.device_b.generation(),
+            router.endpoint().addr(),
+        )
+        .unwrap();
+        let mut pass = client.open_pass(target.clone());
+        let first = AccountDocumentDescriptor::note(pair.core.account_id, 0, 1).unwrap();
+        client
+            .sync_managed_document(
+                &pair.app_a,
+                &pair.endpoint_a,
+                target.clone(),
+                &pair.device_a,
+                first,
+                &mut pass,
+            )
+            .await
+            .unwrap();
+        pass.connection
+            .take()
+            .expect("the first session opened a connection")
+            .close(0u8.into(), b"responder closed");
+        let second = AccountDocumentDescriptor::note(pair.core.account_id, 1, 1).unwrap();
+        timeout(
+            std::time::Duration::from_secs(10),
+            client.sync_managed_document(
+                &pair.app_a,
+                &pair.endpoint_a,
+                target,
+                &pair.device_a,
+                second,
+                &mut pass,
+            ),
+        )
+        .await
+        .expect("second document sync timed out")
+        .expect("second document sync succeeds on a fresh connection");
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+
+        drop(pass);
+        pair.endpoint_a.close().await;
+        router.shutdown().await.unwrap();
     }
 }
