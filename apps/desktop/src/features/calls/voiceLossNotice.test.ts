@@ -18,13 +18,16 @@ const SPACE = "1".repeat(64);
 const LOUNGE = "2".repeat(64);
 const STAGE = "3".repeat(64);
 
-function voiceIn(channelId: string | null): ScopedVoiceState {
+function voiceIn(
+  channelId: string | null,
+  notice: ScopedVoiceState["call"]["notice"] = null,
+): ScopedVoiceState {
   return {
     channel:
       channelId === null ? null : { spaceId: SPACE, channelId, muted: false, deafened: false },
     mediaActive: channelId !== null,
     mediaError: null,
-    call: { forwarded: false, relayingFor: 0, notice: null },
+    call: { forwarded: false, relayingFor: 0, notice },
   } as ScopedVoiceState;
 }
 
@@ -186,6 +189,19 @@ describe("watchVoiceLoss", () => {
     expect(h.notices.map((notice) => notice.title)).toEqual([
       "The voice call in Lounge ended: you're no longer in Tokyo Crew.",
     ]);
+  });
+
+  it("names a call ended after its links stayed down, without reading the lists again", async () => {
+    const h = harness();
+    h.backend(voiceIn(LOUNGE));
+    h.backend(voiceIn(null, "connection_lost"));
+    h.backend(voiceIn(null, "connection_lost"));
+    await h.settle();
+
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.notices.map((notice) => notice.title)).toEqual(["Call ended: connection lost"]);
+    expect(h.notices[0]?.dedupeKey).toBe(`voice-connection-lost:${SPACE}:${LOUNGE}`);
+    expect(trCatalog.calls.noticeVoiceConnectionLost).toBe("Arama bitti: bağlantı koptu");
   });
 
   it("tells nothing of a leave the person made", async () => {

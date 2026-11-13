@@ -136,6 +136,10 @@ export const voiceMessages = {
         return "Your connection is struggling: you hear fewer people at once.";
       case "reconnecting":
         return "Reconnecting audio\u2026";
+      case "links_down":
+        return "Reconnecting\u2026";
+      case "connection_lost":
+        return "Call ended: connection lost";
     }
   },
   mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("en", code, "voice.mediaError"),

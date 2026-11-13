@@ -95,6 +95,7 @@ export const callsMessages: MessageCatalog["calls"] = {
     `${channel} kanalındaki ses bitti: kanal artık yok.`,
   noticeVoiceLost: (channel: string) => `${channel} kanalındaki ses bitti.`,
   noticeVoiceLostUnknown: "Ses bitti.",
+  noticeVoiceConnectionLost: "Arama bitti: bağlantı koptu",
   noticeAudioDeviceLost:
     "Mikrofonun ya da hoparlörün durdu. Geri gelince yeniden bağlanır.",
   noticeAudioDeviceFallback:

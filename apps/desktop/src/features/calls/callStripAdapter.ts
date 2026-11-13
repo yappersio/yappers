@@ -27,8 +27,9 @@ export function callStripAdapter(
       ready: voice.mediaActive, canShare: channel.canShare, busy: state.pending !== null,
       muted: channel.muted, deafened: channel.deafened, mediaError: voice.mediaError,
       status: voice.mediaError ? text.voice.connectedNoAudio :
-        voice.call.notice === "reconnecting" ? text.voice.linkReconnecting :
-          voice.mediaActive ? text.calls.inCall : text.calls.connecting,
+        voice.call.notice === "reconnecting" || voice.call.notice === "links_down"
+          ? text.voice.linkReconnecting
+          : voice.mediaActive ? text.calls.inCall : text.calls.connecting,
       leaveLabel: text.voice.leaveShort,
       toggle: (flag: "mute" | "deafen") =>
         void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, flag),

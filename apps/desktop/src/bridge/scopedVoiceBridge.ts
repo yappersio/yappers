@@ -110,6 +110,8 @@ export const SCOPED_VOICE_CALL_NOTICES = [
   "needs_update",
   "struggling",
   "reconnecting",
+  "links_down",
+  "connection_lost",
 ] as const;
 
 export type ScopedVoiceCallNotice = (typeof SCOPED_VOICE_CALL_NOTICES)[number];
