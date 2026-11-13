@@ -1,82 +1,411 @@
 //! One guard at the command boundary for the app lock (L15): while the UI is
-//! locked, the commands below are refused with `app_locked` before they run,
-//! whatever the renderer asks.
+//! locked, a command runs only when it is in [`ALLOWED_WHILE_LOCKED`]. Every
+//! other one is refused with `app_locked` before it runs, whatever the renderer
+//! asks, so a new command stays refused until someone classifies it.
 //!
-//! The list names every command that sends, changes, exports or opens a
-//! person's data: messages and their marks, packets, attachments and their
-//! exports, Spaces and their invites, friends, devices and backups. Reads are
-//! not on it on purpose: a locked app keeps its network, calls and content-free
-//! notifications running (`state/app_lock.rs`), and the notification engine
-//! reads what arrived. Calls and voice controls stay allowed too, so a ring can
-//! be declined or a call hung up from the lock screen.
-//!
-//! A new command that writes data belongs on this list; the test below keeps
-//! every entry a registered command.
+//! Allowed while locked: the lock, unlock and app-lifecycle commands the lock
+//! screen and startup need; the reads the notification engine and the hidden UI
+//! make (a locked app keeps its network and content-free notifications
+//! running, `state/app_lock.rs`); call, voice and share controls a person may
+//! use from the lock screen (decline, mute, hang up, leave, stop); OS and push
+//! callbacks; and cancellations and send-queue bookkeeping that only end work
+//! already started. Everything that sends, changes, exports or opens data is in
+//! [`REFUSED_WHILE_LOCKED`]. The test below keeps the two lists an exact,
+//! disjoint split of the commands `lib.rs` registers.
 
 use tauri::{Manager, Runtime, ipc::Invoke};
 
 use crate::commands::CommandError;
 use crate::state::{AppLockErrorKind, DesktopState, DesktopStateError};
 
-pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
-    // Direct messages and packets.
-    "send_packet",
-    "send_direct_message",
-    "pending_sends_put",
-    "pending_sends_mark",
+pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
+    "account_backup_status",
+    "acknowledge_startup_store_notice",
+    "app_lock",
+    "app_password_status",
+    "app_unlock",
+    "app_unlock_biometric",
+    "attachment_download_progress",
+    "cancel_link_image",
+    "clear_system_notifications",
+    "connection_privacy_get",
+    "contact_presence",
+    "content_cache_usage",
+    "count_device_messages",
+    "current_device_revocation",
+    "current_friend_short_code",
+    "deadhand_panic",
+    "deadhand_status",
+    "dm_call_decline",
+    "dm_call_hang_up",
+    "dm_call_log",
+    "dm_call_set_flags",
+    "dm_call_speakers",
+    "dm_call_state",
+    "dm_cancel_attachment_fetch",
+    "friend_request_sources",
+    "friend_short_code",
+    "get_account_sync_diagnostic",
+    "get_activity_page",
+    "get_app_health",
+    "get_app_snapshot",
+    "get_connected_peers",
+    "get_content_resource_settings",
+    "get_conversation_page",
+    "get_conversation_page_around",
+    "get_conversation_placeholders",
+    "get_desktop_build_provenance",
+    "get_dm_history_sync_status",
+    "get_dm_summary_pages",
+    "get_message_deliveries",
+    "get_network_diagnostic",
+    "get_presence_settings",
+    "get_recent_activity",
+    "get_start_with_windows",
+    "get_startup_phase",
+    "get_startup_store_notice",
+    "link_previews_get",
+    "lock_settings_status",
+    "log_notification_gate",
+    "mailbox_settings",
+    "message_clock_notice",
+    "mobile_audio_set_speaker",
+    "mobile_audio_state",
     "pending_sends_discard",
-    "edit_direct_message",
-    "react_to_direct_message",
-    "delete_direct_message",
-    "send_dm_typing",
-    "mark_conversation_read",
-    "clear_conversation_history",
-    "retry_delivery",
-    "cancel_delivery",
-    // DM attachments.
-    "pick_dm_attachments",
-    "add_dropped_dm_attachments",
-    "stage_pasted_attachment",
-    "dm_send_attachments",
-    "dm_export_attachment",
-    // Spaces.
-    "scoped_create_space",
-    "scoped_create_channel",
-    "scoped_send_message",
-    "scoped_edit_message",
-    "scoped_delete_message",
-    "scoped_mark_channel_read",
-    "scoped_set_typing",
-    "scoped_set_reaction",
-    "scoped_pin_message",
-    "scoped_unpin_message",
-    "scoped_create_invite_link",
-    "scoped_cancel_invite",
-    "scoped_redeem_invite_link",
-    // Space attachments.
-    "pick_space_attachments",
-    "add_dropped_space_attachments",
-    "scoped_send_attachments",
-    "scoped_export_attachment",
-    // Friends and profile.
-    "prepare_friend_invite",
-    "request_friend",
+    "pending_sends_list",
+    "pending_sends_mark",
+    "permanent_friend_code",
+    "profile_avatar",
+    "push_settings_get",
+    "push_token_updated",
+    "push_wake",
+    "recovery_words_available",
+    "relay_settings",
+    "restore_backup_available",
+    "retry_startup_open",
+    "reveal_main_window",
+    "scoped_cancel_attachment_fetch",
+    "scoped_cancel_attachment_wait",
+    "scoped_category_permissions",
+    "scoped_channel_access",
+    "scoped_channel_messages",
+    "scoped_channel_messages_around",
+    "scoped_channel_permissions",
+    "scoped_channel_read_marker",
+    "scoped_channel_typers",
+    "scoped_decline_group_call",
+    "scoped_group_approvals",
+    "scoped_group_call_attention",
+    "scoped_group_info",
+    "scoped_group_members",
+    "scoped_group_settings",
+    "scoped_groups_page",
+    "scoped_held_messages",
+    "scoped_history_policy",
+    "scoped_join_guard",
+    "scoped_join_links",
+    "scoped_join_policy",
+    "scoped_join_request_counts",
+    "scoped_list_groups",
+    "scoped_list_spaces",
+    "scoped_member_photo",
+    "scoped_message_reactors",
+    "scoped_mirror_spaces",
+    "scoped_moderation_log",
+    "scoped_pending_join_requests",
+    "scoped_pending_joins",
+    "scoped_pinned_messages",
+    "scoped_send_pacing",
+    "scoped_shared_spaces",
+    "scoped_space_avatar_image",
+    "scoped_space_bans",
+    "scoped_space_channels",
+    "scoped_space_members_by_id",
+    "scoped_space_members_page",
+    "scoped_space_moderation",
+    "scoped_space_presence",
+    "scoped_space_relays",
+    "scoped_space_roles",
+    "scoped_spaces_dashboard",
+    "scoped_targeted_invites",
+    "scoped_voice_devices",
+    "scoped_voice_leave",
+    "scoped_voice_participants",
+    "scoped_voice_peer_volumes",
+    "scoped_voice_set_flags",
+    "scoped_voice_set_transmit",
+    "scoped_voice_speakers",
+    "scoped_voice_state",
+    "scoped_word_filter",
+    "screen_share_ack_frames",
+    "screen_share_disarm_capture",
+    "screen_share_push_frame",
+    "screen_share_report_decoder",
+    "screen_share_settings",
+    "screen_share_state",
+    "screen_share_stop",
+    "screen_share_stop_watches",
+    "screen_share_streamers",
+    "screen_share_unwatch",
+    "set_background_notify_policy",
+    "set_main_window_background",
+    "set_tray_locale",
+    "show_system_notification",
+    "summon_main_window",
+    "update_configuration",
+    "voice_devices_changed",
+];
+
+/// Kept for the exhaustive split; the guard itself only reads the allow list.
+#[cfg(test)]
+pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
+    "abandon_account_restore",
     "accept_contact",
-    "ignore_contact",
+    "add_dropped_dm_attachments",
+    "add_dropped_space_attachments",
+    "app_password_remove",
+    "app_password_set",
+    "apply_server_link",
+    "approve_pairing",
+    "ask_friend_for_restore_backup",
+    "attachment_content_safety",
+    "attachment_reveal_saved",
+    "attachment_selection_image_preview",
+    "attachment_selection_thumbnail",
+    "attachment_selection_unstrippable_photos",
+    "attachment_stored_image_preview",
+    "attachment_stored_thumbnail",
+    "back_up_to_buddies",
+    "biometric_unlock_disable",
+    "biometric_unlock_enable",
     "block_contact",
-    "unblock_contact",
-    "remove_friend",
-    "update_profile",
-    // Stored content, devices and backups.
-    "remove_download",
+    "cancel_delivery",
+    "cancel_device_pairing",
+    "cancel_update",
+    "check_mailbox_change",
     "clear_content_cache",
+    "clear_conversation_history",
+    "confirm_account_backup",
+    "confirm_mailbox_change",
+    "confirm_restore_backup",
+    "connection_privacy_set",
+    "create_account",
+    "create_space_short_code",
+    "deadhand_set_duress",
+    "deadhand_set_inactivity",
+    "deadhand_set_panic",
+    "decline_friend_backup",
     "delete_device_messages",
-    "revoke_device",
-    "remove_devices",
+    "delete_direct_message",
+    "diagnostics_archive",
+    "discard_dm_attachment_selection",
+    "discard_space_attachment_selection",
+    "dm_call_accept",
+    "dm_call_start",
+    "dm_export_attachment",
+    "dm_fetch_attachment",
+    "dm_preview_attachment",
+    "dm_send_attachments",
+    "dm_shared_content",
+    "download_update",
+    "edit_direct_message",
+    "enable_device_admin",
     "export_account_backup",
+    "export_logs",
+    "fetch_link_image",
+    "fetch_link_media",
+    "fetch_link_metadata",
+    "finish_account_backup_import",
+    "ignore_contact",
+    "import_account",
     "import_account_backup",
-    "save_recovery_words",
+    "install_update",
+    "join_space_by_code",
+    "keep_unused_device",
+    "link_previews_set",
+    "link_video_browser_required",
+    "mark_conversation_read",
+    "merge_friend_backup",
+    "move_data_aside_and_restart",
+    "pending_sends_put",
+    "persist_backup_preferences",
+    "pick_dm_attachments",
+    "pick_space_attachments",
+    "prepare_friend_invite",
+    "preview_content_resource_settings",
+    "private_report_facts",
+    "private_reports",
+    "push_settings_set",
+    "react_to_direct_message",
+    "read_server_link",
+    "remove_devices",
+    "remove_dm_attachment_selection_file",
+    "remove_download",
+    "remove_friend",
+    "remove_ignored_request",
+    "remove_space_attachment_selection_file",
+    "report_delivery_status",
+    "request_friend",
+    "request_friend_by_code",
+    "request_friend_from_space",
+    "resolve_private_report",
+    "resolve_restore_account_backup_selection",
+    "resolve_short_code",
+    "restore_backup_search",
+    "restore_device_review",
+    "resume_account_backup",
+    "resume_account_backup_import",
+    "resume_device_pairing",
+    "retry_delivery",
     "reveal_recovery_words",
+    "revoke_device",
+    "revoke_space_short_code",
+    "rotate_friend_short_code",
+    "rotate_permanent_friend_code",
+    "runtime_e2e_drop_files",
+    "save_logs",
+    "save_recovery_words",
+    "scoped_appoint_admin",
+    "scoped_approve_group_request",
+    "scoped_approve_join_request",
+    "scoped_approve_message",
+    "scoped_archive_category",
+    "scoped_assign_role",
+    "scoped_ban_member",
+    "scoped_cancel_invite",
+    "scoped_cancel_pending_join",
+    "scoped_check_outgoing_text",
+    "scoped_choose_join_history",
+    "scoped_clear_space_avatar",
+    "scoped_create_category",
+    "scoped_create_channel",
+    "scoped_create_group",
+    "scoped_create_group_link",
+    "scoped_create_invite_link",
+    "scoped_create_join_link",
+    "scoped_create_space",
+    "scoped_cut_member_use",
+    "scoped_define_role",
+    "scoped_delete_channel",
+    "scoped_delete_message",
+    "scoped_delete_role",
+    "scoped_delete_space",
+    "scoped_deny_group_request",
+    "scoped_deny_join_request",
+    "scoped_edit_message",
+    "scoped_export_attachment",
+    "scoped_fetch_attachment",
+    "scoped_fetch_space_avatar",
+    "scoped_grant_channel_access",
+    "scoped_group_action",
+    "scoped_group_approved_link_text",
+    "scoped_group_call",
+    "scoped_group_invite",
+    "scoped_join_group_call",
+    "scoped_join_link_text",
+    "scoped_keep_own_channel_permissions",
+    "scoped_kick_member",
+    "scoped_leave_space",
+    "scoped_mark_channel_read",
+    "scoped_mark_space_read",
+    "scoped_move_channel",
+    "scoped_move_channel_and_sync",
+    "scoped_pin_message",
+    "scoped_preview_attachment",
+    "scoped_preview_join",
+    "scoped_prune_content",
+    "scoped_prune_preview",
+    "scoped_purge_member",
+    "scoped_purge_preview",
+    "scoped_redeem_invite_link",
+    "scoped_redeem_join_link",
+    "scoped_remove_admin",
+    "scoped_remove_syncing_space",
+    "scoped_rename_category",
+    "scoped_rename_space",
+    "scoped_replace_channel_access",
+    "scoped_request_member_cards",
+    "scoped_retry_attachment_wait",
+    "scoped_retry_syncing_space",
+    "scoped_revoke_channel_access",
+    "scoped_revoke_join_link",
+    "scoped_search_messages",
+    "scoped_search_space_members",
+    "scoped_send_attachments",
+    "scoped_send_message",
+    "scoped_set_category_permission_override",
+    "scoped_set_channel_permission_override",
+    "scoped_set_history_policy",
+    "scoped_set_join_policy",
+    "scoped_set_mirror_limit",
+    "scoped_set_mirror_space",
+    "scoped_set_new_member_wait",
+    "scoped_set_on_screen",
+    "scoped_set_reaction",
+    "scoped_set_slow_mode",
+    "scoped_set_space_avatar",
+    "scoped_set_space_relay_trust",
+    "scoped_set_space_relays",
+    "scoped_set_typing",
+    "scoped_set_word_filter",
+    "scoped_shared_content",
+    "scoped_sync_channel_permissions",
+    "scoped_transfer_ownership",
+    "scoped_unassign_role",
+    "scoped_unban_member",
+    "scoped_unpin_message",
+    "scoped_update_channel",
+    "scoped_update_group_info",
+    "scoped_update_role",
+    "scoped_update_session_priorities",
+    "scoped_voice_join",
+    "scoped_voice_mic_test",
+    "scoped_voice_select_devices",
+    "scoped_voice_set_input_sensitivity",
+    "scoped_voice_set_noise_suppression",
+    "scoped_voice_set_peer_volume",
+    "scoped_voice_set_push_to_talk",
+    "scoped_voice_set_video",
+    "scoped_voice_try_another_route",
+    "screen_share_arm_capture",
+    "screen_share_cancel_pick_native",
+    "screen_share_change_source_native",
+    "screen_share_open_capture_settings",
+    "screen_share_prepare_cameras",
+    "screen_share_request_keyframe",
+    "screen_share_set_help_relay",
+    "screen_share_set_stream_volume",
+    "screen_share_start",
+    "screen_share_start_native",
+    "screen_share_update",
+    "screen_share_update_native",
+    "screen_share_watch",
+    "screen_share_watch_video",
+    "send_direct_message",
+    "send_dm_typing",
+    "send_packet",
+    "set_backup_buddies",
+    "set_backup_friends_enabled",
+    "set_friend_request_sources",
+    "set_lock_calls_require_unlock",
+    "set_mailbox_settings",
+    "set_presence_settings",
+    "set_relay_settings",
+    "set_start_with_windows",
+    "skip_restore_backup_search",
+    "space_join_link_code",
+    "space_short_codes",
+    "stage_pasted_attachment",
+    "stage_restore_account_backup",
+    "start_account_restore_empty",
+    "start_device_pairing",
+    "submit_private_report",
+    "test_mailbox",
+    "test_relay",
+    "unblock_contact",
+    "update_content_resource_settings",
+    "update_profile",
+    "use_default_server",
 ];
 
 /// `handler` behind the lock guard.
@@ -84,7 +413,7 @@ pub(crate) fn guarded<R: Runtime>(
     handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if REFUSED_WHILE_LOCKED.contains(&invoke.message.command())
+        if !ALLOWED_WHILE_LOCKED.contains(&invoke.message.command())
             && invoke
                 .message
                 .webview()
@@ -105,18 +434,81 @@ pub(crate) fn guarded<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    /// The command names inside `tauri::generate_handler![...]` in `lib.rs`.
+    fn registered() -> BTreeSet<String> {
+        let source = include_str!("lib.rs");
+        let start = source
+            .find("generate_handler![")
+            .expect("lib.rs registers its commands");
+        let body = &source[start + "generate_handler![".len()..];
+        let body = &body[..body.find("]))").expect("the list ends")];
+        body.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))
+            .map(|line| {
+                let path = line.trim_end_matches(',');
+                path.rsplit("::").next().unwrap_or(path).to_owned()
+            })
+            .collect()
+    }
 
     #[test]
-    fn every_refused_command_is_registered_once() {
-        let source = include_str!("lib.rs");
-        let mut seen = std::collections::BTreeSet::new();
-        for command in REFUSED_WHILE_LOCKED {
-            assert!(seen.insert(*command), "listed twice: {command}");
-            assert!(
-                source.contains(&format!("::{command},"))
-                    || source.contains(&format!("::{command}\n")),
-                "not a registered command: {command}"
-            );
+    fn every_registered_command_is_classified_exactly_once() {
+        let registered = registered();
+        assert!(registered.len() > 300, "the parse found the list");
+        let allowed: BTreeSet<_> = ALLOWED_WHILE_LOCKED
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect();
+        let refused: BTreeSet<_> = REFUSED_WHILE_LOCKED
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect();
+        assert_eq!(
+            allowed.len(),
+            ALLOWED_WHILE_LOCKED.len(),
+            "an allowed name repeats"
+        );
+        assert_eq!(
+            refused.len(),
+            REFUSED_WHILE_LOCKED.len(),
+            "a refused name repeats"
+        );
+        let both: Vec<_> = allowed.intersection(&refused).collect();
+        assert!(both.is_empty(), "in both lists: {both:?}");
+        let unclassified: Vec<_> = registered
+            .iter()
+            .filter(|c| !allowed.contains(*c) && !refused.contains(*c))
+            .collect();
+        assert!(unclassified.is_empty(), "classify these: {unclassified:?}");
+        let unknown: Vec<_> = allowed
+            .union(&refused)
+            .filter(|c| !registered.contains(*c))
+            .collect();
+        assert!(unknown.is_empty(), "not registered: {unknown:?}");
+    }
+
+    #[test]
+    fn the_lock_screen_can_always_unlock() {
+        for command in [
+            "app_unlock",
+            "app_unlock_biometric",
+            "app_password_status",
+            "get_app_snapshot",
+            "dm_call_decline",
+            "dm_call_hang_up",
+            "scoped_voice_leave",
+        ] {
+            assert!(ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
+        }
+        for command in [
+            "send_direct_message",
+            "scoped_kick_member",
+            "scoped_ban_member",
+        ] {
+            assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
         }
     }
 }
