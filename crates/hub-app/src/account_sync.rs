@@ -484,26 +484,30 @@ impl AccountSyncUseCases {
         // refreshing those peers draws on the relationship budget, never the room one, and their
         // documents commit into the reservation. A relationship past a local limit stays
         // unreserved and is skipped like any other peer.
-        let growth_view = crate::account_view_publication::prepare_growth_account_view(
-            self.app.store(),
-            identity.account_id(),
-            None,
-        )
+        let growth_view = crate::run_store_work(|| {
+            crate::account_view_publication::prepare_growth_account_view(
+                self.app.store(),
+                identity.account_id(),
+                None,
+            )
+        })
         .map_err(RebuildAccountViewError::from)?;
         let reservations = self.app.store().relationships();
-        let reserved = reservations
-            .prepare_catalog_growth_admission(
-                &growth_view.evidence,
-                &growth_view.checkpoint,
-                fetched.entries(),
-            )
-            .and_then(|proof| {
-                reservations.reserve_sibling_catalog_with_growth_admission(
-                    identity.account_id(),
+        let reserved = crate::run_store_work(|| {
+            reservations
+                .prepare_catalog_growth_admission(
+                    &growth_view.evidence,
+                    &growth_view.checkpoint,
                     fetched.entries(),
-                    &proof,
                 )
-            });
+                .and_then(|proof| {
+                    reservations.reserve_sibling_catalog_with_growth_admission(
+                        identity.account_id(),
+                        fetched.entries(),
+                        &proof,
+                    )
+                })
+        });
         match reserved {
             Ok(()) => {}
             Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
@@ -559,7 +563,7 @@ impl AccountSyncUseCases {
         };
         let final_checkpoint = match current {
             Some(checkpoint) => checkpoint,
-            None => {
+            None => crate::run_store_work(|| -> Result<_, AccountSyncError> {
                 let rebuilt = self.app.rebuild_account_view(identity.account_id())?;
                 if self
                     .app
@@ -570,8 +574,8 @@ impl AccountSyncUseCases {
                 {
                     return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
                 }
-                rebuilt
-            }
+                Ok(rebuilt)
+            })?,
         };
         let adoption = self.adopt_catalog_once(
             identity.account_id(),
