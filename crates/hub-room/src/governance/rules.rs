@@ -5079,6 +5079,9 @@ impl<'a> Ctx<'a> {
         if !standing.is_effective() {
             return Ok(standing);
         }
+        if checkpoint.rules != hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION {
+            return Ok(no_effect(Reason::CheckpointRulesVersion));
+        }
         if previous.is_some_and(|previous| !self.verdict(previous).is_effective()) {
             return Ok(reject(Reason::CheckpointNotDue));
         }
