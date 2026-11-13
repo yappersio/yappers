@@ -276,7 +276,7 @@ async fn an_edit_never_releases_its_messages_file() {
     owner
         .app
         .scoped_rooms()
-        .edit_text(owner.device(), room, channel, create, "edited", 1_200)
+        .edit_text(owner.device(), room, channel, create, "edited", &[], 1_200)
         .unwrap();
     // Before and after the worker derives the edit.
     release_deleted_attachments(&owner.app, RELEASE_MS)
