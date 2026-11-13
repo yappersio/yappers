@@ -27,8 +27,13 @@ pub mod peer_protocol;
 pub mod protocols;
 pub mod push;
 mod recovery_paged_io;
+mod relay_budget;
 mod relay_date;
 pub mod relays;
+pub use relay_budget::{
+    RELAY_BLOB_IDLE_BYTES_PER_SECOND, RELAY_BLOB_SHARE_PERCENT, RELAY_CLIENT_BYTES_PER_SECOND,
+    RelayBudget, RelayBudgetClaim, RelayPriority,
+};
 mod request_work;
 pub mod resources;
 mod room_branding;
