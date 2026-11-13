@@ -1254,9 +1254,10 @@ const _: () = assert!(
 );
 /// Exact maximum canonical `MemberCardsRequest` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + 64 entries of a 32-byte account
-/// id and a ten-byte held revision = 1 + 1 + 32 + 1 + 64 * 42 = 2,723.
+/// id, a five-byte manifest generation and a ten-byte held revision =
+/// 1 + 1 + 32 + 1 + 64 * 47 = 3,043.
 pub const ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES: usize =
-    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED * (32 + 10);
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED * (32 + 5 + 10);
 const _: () = assert!(
     ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,

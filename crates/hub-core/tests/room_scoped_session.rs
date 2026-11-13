@@ -1058,6 +1058,7 @@ fn viewers_kind(viewers: Vec<AccountId>) -> RoomScopedFrameKind {
 fn wanted_card(account_byte: u8, held_revision: u64) -> RoomScopedWantedCard {
     RoomScopedWantedCard {
         account_id: account(account_byte),
+        held_manifest_generation: 0,
         held_revision,
     }
 }
@@ -1067,6 +1068,39 @@ fn member_cards_request_kind(wanted: Vec<RoomScopedWantedCard>) -> RoomScopedFra
         topic: space_topic(),
         wanted: RoomScopedWantedCards::new(wanted).unwrap(),
     }
+}
+
+#[test]
+fn a_wanted_card_names_generation_and_revision() {
+    let wanted = RoomScopedWantedCard {
+        account_id: account(7),
+        held_manifest_generation: 9,
+        held_revision: 11,
+    };
+    let kind = member_cards_request_kind(vec![wanted]);
+    let bytes = encode_canonical_body(&frame(kind.clone())).unwrap();
+    let decoded = decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap();
+    assert_eq!(decoded.kind, kind);
+    let RoomScopedFrameKind::MemberCardsRequest { wanted, .. } = decoded.kind else {
+        unreachable!("member_cards_request_kind builds a MemberCardsRequest")
+    };
+    assert_eq!(wanted.as_slice().len(), 1);
+    assert_eq!(wanted.as_slice()[0].held_manifest_generation, 9);
+    assert_eq!(wanted.as_slice()[0].held_revision, 11);
+
+    let full = (1..=ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED)
+        .map(|byte| RoomScopedWantedCard {
+            account_id: account(u8::try_from(byte).unwrap()),
+            held_manifest_generation: u32::MAX,
+            held_revision: u64::MAX,
+        })
+        .collect();
+    assert_eq!(
+        encode_canonical_body(&frame(member_cards_request_kind(full)))
+            .unwrap()
+            .len(),
+        ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES
+    );
 }
 
 fn mention_notice_kind() -> RoomScopedFrameKind {
@@ -3366,7 +3400,11 @@ fn presence_gossip_frames_meet_their_exact_bounds() {
         (
             member_cards_request_kind(
                 (1..=ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED)
-                    .map(|byte| wanted_card(u8::try_from(byte).unwrap(), u64::MAX))
+                    .map(|byte| RoomScopedWantedCard {
+                        account_id: account(u8::try_from(byte).unwrap()),
+                        held_manifest_generation: u32::MAX,
+                        held_revision: u64::MAX,
+                    })
                     .collect(),
             ),
             ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES,
@@ -4090,7 +4128,7 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (43, 66, "7edd7f1e4f0d0013f82b0ab31f03e9ac2c9cc6f170a3638a86dedc68825b8b35"),
     (44, 33, "4b21836b1ffccf3b55fd26c9fce2e2c155f44db6b8ae038ef14fe007e79d333a"),
     (45, 98, "d7574f3fdb04da649aaa0b61e365c98566abe9fe56f21ca1f194e63f7fd66f78"),
-    (46, 100, "6e478b9f0d1520b3baa9f13a1a4d9d1a92b029c1dbf60ac6df21d84b2d347465"),
+    (46, 102, "edffc6e04ff797257e3d25a9ceb45d2214bc8c41188639d75b3a09ac76a5c633"),
     (47, 65, "2379483b0ea8f3ebae2109fd38908fd2638e54d061c317fd44755a596379d57a"),
     (48, 98, "a650a190bf3cfb81076bccdc673649307f5f6f414d925502e1d59904fc2b5192"),
     (49, 36, "e75449f3ea18030ac344cbdcbf9dc7ccdc5f6c6981f41f0dc7dfade405ef60cb"),
