@@ -551,6 +551,14 @@ impl ScopedVoicePresence {
         self.changes.subscribe()
     }
 
+    /// V1: whether this device holds a live session in `room_id`.
+    pub(super) fn has_session(&self, room_id: RoomId) -> bool {
+        self.state()
+            .rooms
+            .get(&room_id)
+            .is_some_and(|room| !room.sessions.is_empty())
+    }
+
     /// Plan slices S44e and S45b: the writer queue of every live session in
     /// `room_id` of every peer but `except` that may read `topic`, excluding
     /// `except_session` when forwarding a device's state, with its
