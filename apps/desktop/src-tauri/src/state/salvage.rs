@@ -248,14 +248,16 @@ fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageC
         .as_ref()
         .and_then(|report| report.categories.get(&category));
     let done = journal.completed.get(category.as_str());
-    let another_version = report.is_some_and(|report| report.another_version)
-        || matches!(
-            category,
-            SalvageCategory::Keys | SalvageCategory::Identity | SalvageCategory::Settings
-        ) && journal
-            .report
-            .as_ref()
-            .is_some_and(|report| report.database.another_version);
+    let independent = matches!(
+        category,
+        SalvageCategory::Keys | SalvageCategory::Identity | SalvageCategory::Settings
+    );
+    let another_version = !independent
+        && (report.is_some_and(|report| report.another_version)
+            || journal
+                .report
+                .as_ref()
+                .is_some_and(|report| report.database.another_version));
     SalvageCategoryDto {
         key: category.as_str().to_owned(),
         label: category_label(category).to_owned(),

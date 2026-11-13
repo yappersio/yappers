@@ -154,7 +154,26 @@ fn another_schema_stamp_is_another_version_and_no_table_is_opened() {
     assert!(scan.report.database.another_version);
     assert_eq!(scan.report.database.schema_version, Some(136));
     assert!(scan.report.tables.is_empty());
-    assert!(scan.report.categories.values().all(|c| c.another_version));
+    assert!(
+        scan.report
+            .categories
+            .iter()
+            .filter(|(category, _)| {
+                !matches!(
+                    category,
+                    super::report::SalvageCategory::Keys
+                        | super::report::SalvageCategory::Identity
+                        | super::report::SalvageCategory::Settings
+                )
+            })
+            .all(|(_, report)| report.another_version)
+    );
+    assert!(
+        scan.report
+            .categories
+            .values()
+            .any(|report| !report.another_version)
+    );
 }
 
 #[test]

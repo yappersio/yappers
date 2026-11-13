@@ -66,10 +66,17 @@ pub fn build_account_body(
 /// and the vault files. The old folder is not written.
 fn prepare_account_copy(source: &Path, copy_root: &Path) -> std::io::Result<()> {
     fs::create_dir_all(copy_root)?;
-    let source_database = source.join("hub.redb");
     let copy_database = copy_root.join("hub.redb");
     if !copy_database.is_file() {
-        fs::copy(source_database, &copy_database)?;
+        // Prefer the reader's repaired copy when redb refused the original unmodified.
+        let repaired = copy_root
+            .parent()
+            .map(|work| work.join("hub.redb"))
+            .filter(|path| path.is_file());
+        fs::copy(
+            repaired.unwrap_or_else(|| source.join("hub.redb")),
+            &copy_database,
+        )?;
         fs::OpenOptions::new()
             .write(true)
             .open(&copy_database)?

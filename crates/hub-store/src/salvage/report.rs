@@ -149,12 +149,18 @@ impl SalvageReport {
         categories: &[SalvageCategory],
     ) {
         for category in categories {
+            // The vault and the settings files have their own formats and are read even when the
+            // database is another version or does not open.
+            let independent = matches!(
+                category,
+                SalvageCategory::Keys | SalvageCategory::Identity | SalvageCategory::Settings
+            );
             let mut report = CategoryReport {
-                another_version: self.database.another_version,
-                unreadable: self.database.unreadable,
+                another_version: !independent && self.database.another_version,
+                unreadable: !independent && self.database.unreadable,
                 ..Default::default()
             };
-            if !self.database.another_version && !self.database.unreadable {
+            if independent || (!self.database.another_version && !self.database.unreadable) {
                 for seed in seeds
                     .iter()
                     .filter(|seed| seed.categories.contains(category))
