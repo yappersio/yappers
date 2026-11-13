@@ -159,7 +159,6 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_gov_checkpoints",
     "room_scoped_gov_dependents",
     "room_scoped_gov_frontiers",
-    "room_scoped_gov_member_counts",
     "room_scoped_gov_positions",
     "room_scoped_gov_records",
     "room_scoped_gov_stubs",
@@ -319,7 +318,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            211 + crate::mailbox::schema::TABLES.len()
+            210 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

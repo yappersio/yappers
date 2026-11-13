@@ -50,7 +50,7 @@ use hub_core::ids::{
     AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
     RoomOperationId, RoomScopeId,
 };
-use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
+use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
 use crate::{
     Store, StoreError,
@@ -693,46 +693,6 @@ pub fn gov_checkpoints_key(
     concat_key(&[room_id.as_bytes(), checkpoint.as_bytes()])
 }
 
-/// Schema 100: optional local member-count summaries. Values are the room evaluator's
-/// bounded, checksummed cache encoding; they never replace checkpoint digest rows.
-pub(crate) const GOV_MEMBER_COUNTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_gov_member_counts");
-pub const GOV_MEMBER_COUNTS_KEY_BYTES: usize = 64;
-/// Codec v1 is fixed-width; unsupported/corrupt cache rows are simply ignored.
-pub const GOV_MEMBER_COUNT_CACHE_BYTES: usize = 73;
-/// Global optional-cache budget. Exhaustion skips cache writes, never signed admission.
-pub const GOV_MEMBER_COUNT_CACHE_MAX_ROWS: usize = 65_536;
-pub const GOV_MEMBER_COUNT_CACHE_PAGE_ROWS: usize = 512;
-pub fn gov_member_counts_key(
-    room: RoomId,
-    op: RoomOperationId,
-) -> [u8; GOV_MEMBER_COUNTS_KEY_BYTES] {
-    gov_records_key(room, op)
-}
-
-/// A stub's stored form (`hub_room::GovernanceStub`) starts with its canonical
-/// scope body. Reading that bounded prefix lets removal find the count key
-/// without walking other stubs.
-fn stub_member_count_key(key: &[u8], value: &[u8]) -> Option<[u8; GOV_MEMBER_COUNTS_KEY_BYTES]> {
-    if key.len() != GOV_STUBS_KEY_BYTES {
-        return None;
-    }
-    let length = usize::from(u16::from_be_bytes(value.get(..2)?.try_into().ok()?));
-    let scope: hub_core::room_scope::RoomScopeIdBody =
-        hub_core::codec::decode_canonical_body(value.get(2..2 + length)?).ok()?;
-    if hub_core::room_scope::derive_room_scope_id(&scope)
-        .ok()?
-        .as_bytes()
-        != &key[..32]
-    {
-        return None;
-    }
-    Some(gov_member_counts_key(
-        scope.room_id,
-        RoomOperationId::from_bytes(key[32..].try_into().ok()?),
-    ))
-}
-
 /// P-SPACE-CHECKPOINTS (schema 91): the signed attestations of governance
 /// checkpoints this device keeps -- its own and up to eight in all per
 /// checkpoint -- to send its session peers and serve joiners.
@@ -829,8 +789,6 @@ pub enum RoomScopedIndexTable {
     GovChains,
     /// P-SPACE-CHECKPOINTS (schema 90): [`GOV_CHECKPOINTS`].
     GovCheckpoints,
-    /// Optional derived count summaries, schema 100.
-    GovMemberCounts,
     /// P-SPACE-CHECKPOINTS (schema 91): [`GOV_ATTESTATIONS`].
     GovAttestations,
     /// P-SPACE-CHECKPOINTS SC4b (schema 94): [`GOV_STUBS`].
@@ -886,7 +844,6 @@ impl RoomScopedIndexTable {
             Self::GovFrontiers => PhysicalTable::alone(GOV_FRONTIERS),
             Self::GovChains => PhysicalTable::alone(GOV_CHAINS),
             Self::GovCheckpoints => PhysicalTable::alone(GOV_CHECKPOINTS),
-            Self::GovMemberCounts => PhysicalTable::alone(GOV_MEMBER_COUNTS),
             Self::GovAttestations => PhysicalTable::alone(GOV_ATTESTATIONS),
             Self::GovStubs => PhysicalTable::alone(GOV_STUBS),
         }
@@ -1008,16 +965,6 @@ fn apply_index_delta<'w>(
             write, delta,
         )?;
     }
-    // A bounded batch may replace a retained record with its stub. Only that
-    // same-write replacement keeps the derived summary when the record goes.
-    let stubbed: std::collections::BTreeSet<&[u8]> = delta
-        .tables
-        .get(&RoomScopedIndexTable::GovStubs)
-        .into_iter()
-        .flat_map(|rows| rows.iter())
-        .filter(|&(key, value)| value.is_some() && key.len() == 64)
-        .map(|(key, _)| &key[32..])
-        .collect();
     // Each physical table is opened once, for every logical table it holds.
     let mut physical_tables: Vec<TableDefinition<'static, &'static [u8], &'static [u8]>> =
         Vec::new();
@@ -1048,47 +995,10 @@ fn apply_index_delta<'w>(
             for (key, value) in rows {
                 match value {
                     Some(value) => {
-                        if *table == RoomScopedIndexTable::GovMemberCounts {
-                            if key.len() != GOV_MEMBER_COUNTS_KEY_BYTES
-                                || value.len() != GOV_MEMBER_COUNT_CACHE_BYTES
-                            {
-                                continue;
-                            }
-                            let existing = physical.get(&*open, key)?.is_some();
-                            let records_at = RoomScopedIndexTable::GovRecords.physical();
-                            let records = write.open_table(records_at.definition())?;
-                            let retained_record = records_at.get(&records, key)?.is_some();
-                            if !retained_record && !stubbed.contains(&key[32..]) && !existing {
-                                continue;
-                            }
-                            // The count cache is stored alone: its physical
-                            // table's length is its own row count.
-                            if !existing && open.len()? >= GOV_MEMBER_COUNT_CACHE_MAX_ROWS as u64 {
-                                continue;
-                            }
-                        }
                         physical.insert(open, key, value)?;
                     }
                     None => {
-                        let stub_count_key = if *table == RoomScopedIndexTable::GovStubs {
-                            physical
-                                .get(&*open, key)?
-                                .and_then(|old| stub_member_count_key(key, old.value()))
-                        } else {
-                            None
-                        };
                         physical.remove(open, key)?;
-                        let counts = RoomScopedIndexTable::GovMemberCounts.physical();
-                        if *table == RoomScopedIndexTable::GovRecords
-                            && key.len() == 64
-                            && !stubbed.contains(&key[32..])
-                        {
-                            counts.remove(&mut write.open_table(counts.definition())?, key)?;
-                        }
-                        if let Some(count_key) = stub_count_key {
-                            counts
-                                .remove(&mut write.open_table(counts.definition())?, &count_key)?;
-                        }
                     }
                 }
             }
@@ -1098,71 +1008,6 @@ fn apply_index_delta<'w>(
 }
 
 impl Store {
-    /// Optional count-cache candidates for one room. Scan and response are bounded;
-    /// malformed keys and oversized values are skipped before allocating their bytes.
-    /// The room evaluator still verifies each candidate's checksum, cap and dependencies.
-    #[expect(
-        clippy::type_complexity,
-        reason = "A bounded cache page returns candidate bytes, its continuation and the actual scanned count."
-    )]
-    pub fn room_scoped_member_count_cache_page(
-        &self,
-        room_id: RoomId,
-        after: Option<RoomOperationId>,
-        scan_budget: usize,
-    ) -> Result<
-        (
-            Vec<(RoomOperationId, Vec<u8>)>,
-            Option<RoomOperationId>,
-            usize,
-        ),
-        RoomScopedAdmissionError,
-    > {
-        let limit = scan_budget.min(GOV_MEMBER_COUNT_CACHE_PAGE_ROWS);
-        if limit == 0 {
-            return Ok((Vec::new(), None, 0));
-        }
-        let read = self.database().begin_read()?;
-        let rows = read.open_table(GOV_MEMBER_COUNTS)?;
-        let start = gov_member_counts_key(room_id, RoomOperationId::from_bytes([0; 32]));
-        let end = gov_member_counts_key(room_id, RoomOperationId::from_bytes([u8::MAX; 32]));
-        let mut candidates = Vec::new();
-        let after_key = after.map(|op| gov_member_counts_key(room_id, op));
-        let lower = after_key
-            .as_ref()
-            .map_or(std::ops::Bound::Included(start.as_slice()), |key| {
-                std::ops::Bound::Excluded(key.as_slice())
-            });
-        let mut scanned = 0;
-        let mut cursor = None;
-        for entry in rows
-            .range::<&[u8]>((lower, std::ops::Bound::Included(end.as_slice())))?
-            .take(limit)
-        {
-            let (key, value) = entry?;
-            scanned += 1;
-            // A malformed key cannot force an allocation of its untrusted length.
-            if let Some(bytes) = key.value().get(32..64)
-                && let Ok(op) = bytes.try_into()
-            {
-                cursor = Some(RoomOperationId::from_bytes(op));
-            }
-            if key.value().len() != GOV_MEMBER_COUNTS_KEY_BYTES
-                || value.value().len() != GOV_MEMBER_COUNT_CACHE_BYTES
-            {
-                continue;
-            }
-            let Ok(op) = key.value()[32..].try_into() else {
-                continue;
-            };
-            candidates.push((RoomOperationId::from_bytes(op), value.value().to_vec()));
-        }
-        Ok((
-            candidates,
-            (scanned == limit).then_some(cursor).flatten(),
-            scanned,
-        ))
-    }
     /// One index row.
     pub fn room_scoped_index_get(
         &self,
@@ -1524,264 +1369,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn optional_count_cache_skips_orphans_bad_shapes_and_reads_bounded_pages() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let mut delta = RoomScopedIndexDelta::default();
-        delta.put(
-            RoomScopedIndexTable::GovMemberCounts,
-            &gov_member_counts_key(ROOM, OP),
-            &[0; 73],
-        );
-        delta.put(
-            RoomScopedIndexTable::GovStubs,
-            b"short",
-            b"malformed optional stub",
-        );
-        store.commit_room_scoped_index(&delta).unwrap();
-        assert!(
-            store
-                .room_scoped_member_count_cache_page(ROOM, None, 512)
-                .unwrap()
-                .0
-                .is_empty()
-        );
-        let mut delta = RoomScopedIndexDelta::default();
-        for index in 0..600_u32 {
-            let mut bytes = [0; 32];
-            bytes[..4].copy_from_slice(&index.to_be_bytes());
-            let op = RoomOperationId::from_bytes(bytes);
-            let key = gov_records_key(ROOM, op);
-            delta.put(RoomScopedIndexTable::GovRecords, &key, b"retained");
-            delta.put(RoomScopedIndexTable::GovMemberCounts, &key, &[0; 73]);
-        }
-        delta.put(
-            RoomScopedIndexTable::GovRecords,
-            &gov_records_key(ROOM, OP),
-            b"retained",
-        );
-        delta.put(
-            RoomScopedIndexTable::GovMemberCounts,
-            &gov_member_counts_key(ROOM, OP),
-            &[0; 74],
-        );
-        store.commit_room_scoped_index(&delta).unwrap();
-        let (first, cursor, scanned) = store
-            .room_scoped_member_count_cache_page(ROOM, None, usize::MAX)
-            .unwrap();
-        assert_eq!((first.len(), scanned), (512, 512));
-        let (last, next, scanned) = store
-            .room_scoped_member_count_cache_page(ROOM, cursor, 512)
-            .unwrap();
-        assert_eq!((last.len(), scanned), (88, 88));
-        assert!(next.is_none());
-    }
-
-    #[test]
-    fn removing_a_governance_record_atomically_removes_only_its_count_cache() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let key = gov_records_key(ROOM, OP);
-        let mut delta = RoomScopedIndexDelta::default();
-        delta.put(RoomScopedIndexTable::GovRecords, &key, b"retained");
-        delta.put(RoomScopedIndexTable::GovMemberCounts, &key, &[0; 73]);
-        delta.put(
-            RoomScopedIndexTable::Content,
-            &content_key(OP),
-            b"message retained",
-        );
-        store.commit_room_scoped_index(&delta).unwrap();
-        let scope_body = hub_core::room_scope::RoomScopeIdBody {
-            version: hub_core::wire::WireVersion::new(),
-            kind: hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE,
-            room_id: ROOM,
-            channel_id: None,
-            subject_account_id: None,
-            authority_grant_id: None,
-        };
-        let scope = hub_core::room_scope::derive_room_scope_id(&scope_body).unwrap();
-        let scope_bytes = hub_core::codec::encode_canonical_body(&scope_body).unwrap();
-        let mut stub = (scope_bytes.len() as u16).to_be_bytes().to_vec();
-        stub.extend_from_slice(&scope_bytes);
-        stub.extend_from_slice(ACCOUNT.as_bytes());
-        stub.extend_from_slice(DEVICE.as_bytes());
-        stub.extend_from_slice(&GENERATION.to_be_bytes());
-        stub.extend_from_slice(&1_u64.to_be_bytes());
-        stub.extend_from_slice(&1_u32.to_be_bytes());
-        stub.extend_from_slice(&64_u32.to_be_bytes());
-        let mut prune = RoomScopedIndexDelta::default();
-        prune.delete(RoomScopedIndexTable::GovRecords, &key);
-        prune.put(
-            RoomScopedIndexTable::GovStubs,
-            &gov_stubs_key(scope, OP),
-            &stub,
-        );
-        store.commit_room_scoped_index(&prune).unwrap();
-        assert_eq!(
-            store
-                .room_scoped_index_get(RoomScopedIndexTable::GovMemberCounts, &key)
-                .unwrap(),
-            Some(vec![0; 73])
-        );
-        let mut remove = RoomScopedIndexDelta::default();
-        remove.delete(RoomScopedIndexTable::GovStubs, &gov_stubs_key(scope, OP));
-        store.commit_room_scoped_index(&remove).unwrap();
-        assert!(
-            store
-                .room_scoped_index_get(RoomScopedIndexTable::GovMemberCounts, &key)
-                .unwrap()
-                .is_none()
-        );
-        let mut record_again = RoomScopedIndexDelta::default();
-        record_again.put(RoomScopedIndexTable::GovRecords, &key, b"retained");
-        record_again.put(RoomScopedIndexTable::GovMemberCounts, &key, &[0; 73]);
-        store.commit_room_scoped_index(&record_again).unwrap();
-        let mut remove_record = RoomScopedIndexDelta::default();
-        remove_record.delete(RoomScopedIndexTable::GovRecords, &key);
-        store.commit_room_scoped_index(&remove_record).unwrap();
-        assert!(
-            store
-                .room_scoped_index_get(RoomScopedIndexTable::GovMemberCounts, &key)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store
-                .room_scoped_index_get(RoomScopedIndexTable::Content, &content_key(OP))
-                .unwrap(),
-            Some(b"message retained".to_vec())
-        );
-    }
-
-    #[test]
-    fn malformed_optional_count_rows_do_not_prevent_reopening() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(path).unwrap();
-        let write = database.begin_write().unwrap();
-        {
-            let mut cache = write.open_table(GOV_MEMBER_COUNTS).unwrap();
-            cache
-                .insert(
-                    gov_member_counts_key(ROOM, OP).as_slice(),
-                    &[0_u8; 1_024][..],
-                )
-                .unwrap();
-            cache
-                .insert(gov_member_counts_key(ROOM, OP2).as_slice(), &[0_u8; 72][..])
-                .unwrap();
-        }
-        write.commit().unwrap();
-        drop(database);
-        let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        assert!(
-            store
-                .room_scoped_member_count_cache_page(ROOM, None, 512)
-                .unwrap()
-                .0
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn malformed_count_cache_cursor_is_bounded_and_reopens_as_a_miss() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(path).unwrap();
-        let write = database.begin_write().unwrap();
-        {
-            let mut table = write.open_table(GOV_MEMBER_COUNTS).unwrap();
-            let mut malformed_key = gov_member_counts_key(ROOM, OP).to_vec();
-            malformed_key.extend_from_slice(&[1; 1_024]);
-            table
-                .insert(malformed_key.as_slice(), &[0_u8; 73][..])
-                .unwrap();
-            table
-                .insert(gov_member_counts_key(ROOM, OP2).as_slice(), &[0_u8; 73][..])
-                .unwrap();
-        }
-        write.commit().unwrap();
-        drop(database);
-        let store = Store::open(Some(dir.path())).unwrap();
-        let (rows, cursor, scanned) = store
-            .room_scoped_member_count_cache_page(ROOM, None, 1)
-            .unwrap();
-        assert!(rows.is_empty());
-        assert_eq!((cursor, scanned), (Some(OP), 1));
-        let (rows, next, scanned) = store
-            .room_scoped_member_count_cache_page(ROOM, cursor, 1)
-            .unwrap();
-        assert!(rows.is_empty());
-        assert_eq!(
-            (next, scanned),
-            (cursor, 1),
-            "the loader's unchanged-cursor guard terminates this malformed page"
-        );
-        let (rows, _, scanned) = store
-            .room_scoped_member_count_cache_page(ROOM, None, 512)
-            .unwrap();
-        assert_eq!(scanned, 2);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, OP2);
-    }
-
-    #[test]
-    fn an_exhausted_count_cache_budget_does_not_refuse_governance_storage() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let write = store.database().begin_write().unwrap();
-        {
-            let mut cache = write.open_table(GOV_MEMBER_COUNTS).unwrap();
-            for index in 0..GOV_MEMBER_COUNT_CACHE_MAX_ROWS as u32 {
-                let mut key = [0_u8; 64];
-                key[60..].copy_from_slice(&index.to_be_bytes());
-                cache.insert(key.as_slice(), &[0_u8; 73][..]).unwrap();
-            }
-        }
-        write.commit().unwrap();
-        let key = gov_records_key(ROOM, OP);
-        let mut delta = RoomScopedIndexDelta::default();
-        delta.put(
-            RoomScopedIndexTable::GovRecords,
-            &key,
-            b"new governance still stored",
-        );
-        delta.put(RoomScopedIndexTable::GovMemberCounts, &key, &[0; 73]);
-        store.commit_room_scoped_index(&delta).unwrap();
-        assert_eq!(
-            store
-                .room_scoped_index_get(RoomScopedIndexTable::GovRecords, &key)
-                .unwrap(),
-            Some(b"new governance still stored".to_vec())
-        );
-        assert!(
-            store
-                .room_scoped_index_get(RoomScopedIndexTable::GovMemberCounts, &key)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store
-                .database()
-                .begin_read()
-                .unwrap()
-                .open_table(GOV_MEMBER_COUNTS)
-                .unwrap()
-                .len()
-                .unwrap(),
-            GOV_MEMBER_COUNT_CACHE_MAX_ROWS as u64
-        );
-    }
-
     /// Every fixed-width key builder produces exactly the byte length its
     /// design-doc table row states (design doc section 3.3).
     #[test]
@@ -2089,7 +1676,6 @@ mod tests {
             GOV_FRONTIERS.name().to_owned(),
             GOV_CHAINS.name().to_owned(),
             GOV_CHECKPOINTS.name().to_owned(),
-            GOV_MEMBER_COUNTS.name().to_owned(),
             GOV_ATTESTATIONS.name().to_owned(),
             GOV_STUBS.name().to_owned(),
             physical::OP_ROWS.name().to_owned(),

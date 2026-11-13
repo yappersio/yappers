@@ -235,7 +235,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_POSTINGS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
-    write.open_table(schema::ROOM_SCOPED_GOV_MEMBER_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
     write.open_table(schema::PARKED_UNKNOWN)?;
     write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
