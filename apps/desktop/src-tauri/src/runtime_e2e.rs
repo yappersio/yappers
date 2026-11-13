@@ -342,6 +342,42 @@ mod ole_drop {
     }
 }
 
+/// A link fetch that is about to leave the host, as one JSON line in the file
+/// `HUB_E2E_OUTBOUND_LOG` names. Nothing is recorded before the preview gates or URL checks, so
+/// a Private-mode run that dials nothing leaves the log empty.
+pub(crate) fn capture_outbound(kind: &str, url: &str) {
+    static LOG: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    let Some(path) = LOG.get_or_init(|| std::env::var_os(OUTBOUND_LOG_ENV).map(Into::into)) else {
+        return;
+    };
+    let Ok(at_ms) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return;
+    };
+    if let Err(error) = append_outbound(path, kind, url, at_ms.as_millis()) {
+        tracing::warn!(%error, "runtime-e2e outbound request capture failed");
+    }
+}
+
+const OUTBOUND_LOG_ENV: &str = "HUB_E2E_OUTBOUND_LOG";
+const OUTBOUND_MARKER: &str = "YAPPERS_RUNTIME_E2E_OUTBOUND_V1";
+
+fn append_outbound(path: &Path, kind: &str, url: &str, at_ms: u128) -> std::io::Result<()> {
+    static WRITE: Mutex<()> = Mutex::new(());
+    let _guard = WRITE
+        .lock()
+        .map_err(|_| std::io::Error::other("outbound capture lock poisoned"))?;
+    let mut line = serde_json::to_vec(&serde_json::json!({
+        "runtimeE2e": OUTBOUND_MARKER,
+        "atMs": at_ms, "kind": kind, "url": url,
+    }))?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(&line)
+}
+
 pub(crate) fn capture_notice(
     path: &Path,
     title: &str,
@@ -383,6 +419,24 @@ mod tests {
         runtime_e2e_set_backup_path(Some("second.yabk".into()));
         runtime_e2e_set_backup_path(None);
         assert_eq!(take_backup_path(), None);
+    }
+
+    #[test]
+    fn captures_outbound_link_fetches_as_json_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbound.jsonl");
+        append_outbound(&file, "image", "https://catalogue.example/a.png", 7).unwrap();
+        append_outbound(&file, "document", "https://catalogue.example/page", 8).unwrap();
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["runtimeE2e"], OUTBOUND_MARKER);
+        assert_eq!(lines[0]["kind"], "image");
+        assert_eq!(lines[0]["url"], "https://catalogue.example/a.png");
+        assert_eq!(lines[1]["atMs"], 8);
     }
 
     #[test]
