@@ -1826,6 +1826,7 @@ mod tests {
             let mut names = HeldNames::default();
             names.insert(RoomScopedMemberName {
                 account_id: account(1),
+                manifest_generation: 1,
                 profile_revision: 1,
                 display_name: "Caner".to_owned(),
                 photo: None,

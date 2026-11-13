@@ -63,7 +63,7 @@ fn manifest(id_body: ManifestIdBody) -> DeviceManifest {
 }
 
 #[test]
-fn authorization_has_no_inbox_and_reserves_exact_e256() {
+fn authorization_has_no_inbox_and_reserves_exact_e2048() {
     let mut value = authorization();
     let core = encode_canonical_body(&value).unwrap();
     assert_eq!(core.len(), 134);
@@ -71,9 +71,9 @@ fn authorization_has_no_inbox_and_reserves_exact_e256() {
         decode_canonical_body::<DeviceAuthorizedPayload>(&core).unwrap(),
         value
     );
-    value.ext.unknown.push(2, vec![7; 251]);
+    value.ext.unknown.push(2, vec![7; 2_043]);
     let bytes = encode_canonical_body(&value).unwrap();
-    assert_eq!(bytes.len(), 390);
+    assert_eq!(bytes.len(), 2_182);
     assert_eq!(
         decode_canonical_body::<DeviceAuthorizedPayload>(&bytes).unwrap(),
         value
