@@ -14,7 +14,12 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupBackendTitle: "Yappers yanıt vermiyor",
   startupIoTitle: "Veri klasörüne ulaşılamıyor",
   startupIoDetail:
-    "Diskte yer olduğunu ve antivirüs gibi bir programın klasörü engellemediğini kontrol et.",
+    "Antivirüs gibi bir programın klasörü engellemediğini kontrol et.",
+  startupBusyTitle: "Başka bir program verilerini kullanıyor",
+  startupBusyDetail:
+    "Yappers’ın veri klasörünü açık tutan programı kapatıp tekrar dene. Hiçbir şey değişmedi.",
+  startupDiskFullTitle: "Disk dolu",
+  startupDiskFullDetail: "Biraz yer açıp tekrar dene. Hiçbir şey değişmedi.",
   startupCorruptTitle: "Verilerin bozuk",
   startupCorruptDetail:
     "Tekrar dene. Sürerse sıfırdan başla ve kurtarma kelimelerini kullan.",

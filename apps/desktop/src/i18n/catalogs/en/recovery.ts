@@ -14,7 +14,12 @@ export const recoveryMessages = {
   // A start whose local data did not open (R-DESK-3): a title and a line per failure code.
   startupIoTitle: "Can\u2019t reach the data folder",
   startupIoDetail:
-    "Check disk space and that no program, like antivirus, blocks the folder.",
+    "Check that no program, like antivirus, blocks the folder.",
+  startupBusyTitle: "Another program is using your data",
+  startupBusyDetail:
+    "Close the program that has Yappers’ data folder open, then try again. Nothing was changed.",
+  startupDiskFullTitle: "The disk is full",
+  startupDiskFullDetail: "Free some space, then try again. Nothing was changed.",
   startupCorruptTitle: "Your local data is damaged",
   startupCorruptDetail:
     "Try again. If it keeps failing, start fresh and use your recovery words.",

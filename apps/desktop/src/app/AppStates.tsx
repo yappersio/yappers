@@ -111,6 +111,10 @@ function startupCopy(code: string, messages: MessageCatalog): { title: string; d
       return { title: text.startupStoreTitle, detail: messages.app.localDataUnavailable };
     case "store_io_failed":
       return { title: text.startupIoTitle, detail: text.startupIoDetail };
+    case "store_busy":
+      return { title: text.startupBusyTitle, detail: text.startupBusyDetail };
+    case "store_disk_full":
+      return { title: text.startupDiskFullTitle, detail: text.startupDiskFullDetail };
     case "store_corrupt":
       return { title: text.startupCorruptTitle, detail: text.startupCorruptDetail };
     case "pairing_journal_failed":
@@ -176,6 +180,8 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
     "store_schema_reset_required",
     "store_unavailable",
     "store_io_failed",
+    "store_busy",
+    "store_disk_full",
     "store_corrupt",
     "pairing_journal_failed",
     "store_open_failed",

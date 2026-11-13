@@ -76,6 +76,17 @@ describe("startup schema rejection", () => {
     expect(markup).not.toContain('data-variant="danger"');
   });
 
+  it("keeps a held data folder and a full disk retry-only", () => {
+    const busy = startupError("store_busy");
+    expect(busy).toContain("Another program is using your data");
+    expect(busy).toContain("Retry");
+    expect(busy).not.toContain('data-variant="danger"');
+    const full = startupError("store_disk_full");
+    expect(full).toContain("The disk is full");
+    expect(full).toContain("Retry");
+    expect(full).not.toContain('data-variant="danger"');
+  });
+
   it("keeps an unfinished wipe retry-only", () => {
     const markup = startupError("deadhand_wipe_unfinished");
     expect(markup).toContain("Finish cleanup first");
