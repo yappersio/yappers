@@ -154,7 +154,7 @@ async fn explicit_catalog_persists_and_reopens_with_identical_pins_and_signed_by
     );
     assert!(settings.unavailable_stores.is_empty());
     drop(state);
-    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let state = reopen(directory.path(), CatalogSources::default()).await;
     let catalog = state.app.mailbox_catalog().unwrap();
     let held = catalog.get(item.store_id).unwrap();
     assert_eq!(held.pin().service_key(), item.service_key);
@@ -333,4 +333,111 @@ async fn a_locked_app_cannot_replace_pins_apply_a_server_link_or_start_a_probe()
     );
     assert!(!state.mailbox_settings.path.exists());
     assert_eq!(state.app.mailbox_catalog().unwrap().stores().count(), 0);
+}
+
+/// Opens the way a real start does: the installed operator catalog, then the saved choice.
+async fn reopen(directory: &std::path::Path, operator: CatalogSources) -> DesktopState {
+    DesktopState::open_runtime_with_options(
+        Some(directory),
+        true,
+        EndpointMode::LocalOnly,
+        operator,
+    )
+    .await
+    .expect("a saved mailbox choice never blocks the start")
+}
+
+fn ids(sources: &[MailboxCatalogSource]) -> Vec<String> {
+    let mut ids = sources
+        .iter()
+        .map(|source| encode_id(source.store_id.as_bytes()))
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids
+}
+
+/// H7: each choice saves and the next start opens with the same providers.
+#[tokio::test]
+async fn every_mailbox_choice_survives_a_restart() {
+    let operator = CatalogSources::new(vec![source(47)]).unwrap();
+    let custom = CatalogSources::new(vec![source(44)]).unwrap();
+    let cases = [
+        ("operator", MailboxSetting::Operator, ids(&[source(47)])),
+        (
+            "custom",
+            MailboxSetting::Custom {
+                sources: custom.clone(),
+            },
+            ids(&[source(44)]),
+        ),
+        (
+            "mixed",
+            MailboxSetting::Mixed {
+                sources: custom.clone(),
+            },
+            ids(&[source(44), source(47)]),
+        ),
+    ];
+    for (code, setting, expected) in cases {
+        let directory = tempfile::tempdir().unwrap();
+        let state = reopen(directory.path(), operator.clone()).await;
+        let saved = state.set_mailbox_settings(setting).await.unwrap();
+        assert_eq!(saved.configured_stores, expected, "{code}");
+        drop(state);
+        for _ in 0..2 {
+            let state = reopen(directory.path(), operator.clone()).await;
+            let settings = state.mailbox_settings().await.unwrap();
+            assert_eq!(settings.choice, code);
+            assert_eq!(settings.configured_stores, expected, "{code}");
+            assert_ne!(settings.status, MailboxConfigurationStatus::Unavailable);
+        }
+    }
+}
+
+/// H7 "off": no operator catalog and the default choice start with no mailbox, not a failure.
+#[tokio::test]
+async fn no_mailbox_survives_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = reopen(directory.path(), CatalogSources::default()).await;
+    state
+        .set_mailbox_settings(MailboxSetting::Operator)
+        .await
+        .unwrap();
+    drop(state);
+    let state = reopen(directory.path(), CatalogSources::default()).await;
+    let settings = state.mailbox_settings().await.unwrap();
+    assert_eq!(settings.choice, "operator");
+    assert_eq!(settings.status, MailboxConfigurationStatus::MissingCatalog);
+    assert!(settings.configured_stores.is_empty());
+}
+
+/// H7: a saved Mixed choice whose operator half is gone opens with the mailbox unavailable, and
+/// saving a working choice clears it.
+#[tokio::test]
+async fn mixed_without_an_operator_catalog_starts_with_the_mailbox_unavailable() {
+    let directory = tempfile::tempdir().unwrap();
+    let operator = CatalogSources::new(vec![source(47)]).unwrap();
+    let custom = CatalogSources::new(vec![source(44)]).unwrap();
+    let state = reopen(directory.path(), operator).await;
+    state
+        .set_mailbox_settings(MailboxSetting::Mixed {
+            sources: custom.clone(),
+        })
+        .await
+        .unwrap();
+    drop(state);
+    let state = reopen(directory.path(), CatalogSources::default()).await;
+    let settings = state.mailbox_settings().await.unwrap();
+    assert_eq!(settings.choice, "mixed");
+    assert_eq!(settings.status, MailboxConfigurationStatus::Unavailable);
+    assert_eq!(
+        settings.delivery_health,
+        hub_app::DeliveryHealth::Unavailable
+    );
+    let settings = state
+        .set_mailbox_settings(MailboxSetting::Custom { sources: custom })
+        .await
+        .unwrap();
+    assert_ne!(settings.status, MailboxConfigurationStatus::Unavailable);
+    assert_eq!(settings.configured_stores, ids(&[source(44)]));
 }

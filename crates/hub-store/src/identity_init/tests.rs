@@ -207,10 +207,10 @@ fn corrupted_local_identity_marker_blocks_restart() {
     ));
 }
 
-/// A newer app's identity marker (a higher leading version) is good data: the open asks for an
-/// update and leaves the marker as it was.
+/// A higher leading marker version is a newer app's data or a damaged field: the open reports it
+/// as unreadable (Start fresh behind a second confirmation, D9a) and leaves it as it was.
 #[test]
-fn newer_local_identity_marker_asks_for_an_update_and_stays() {
+fn newer_local_identity_marker_reads_as_unreadable_and_stays() {
     let directory = tempfile::tempdir().unwrap();
     let (identity, _) = identity(85);
     {
@@ -226,7 +226,10 @@ fn newer_local_identity_marker_asks_for_an_update_and_stays() {
     std::fs::write(&path, &encoded).unwrap();
     for _ in 0..2 {
         let error = Store::open(Some(directory.path())).err().unwrap();
-        assert!(matches!(error, StoreError::NeedsNewerApp(_)), "{error:?}");
+        assert!(
+            matches!(error, StoreError::VersionUnreadable(_)),
+            "{error:?}"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), encoded);
     }
 }

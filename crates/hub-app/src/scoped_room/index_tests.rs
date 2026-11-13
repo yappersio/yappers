@@ -4582,3 +4582,100 @@ fn a_refused_sync_leaves_the_move_to_stand_alone() {
         Some(category)
     );
 }
+
+/// S9: a pin changes what a reader's page shows above its after-cursor, so the next after-read
+/// asks for the newest page instead of returning nothing.
+#[test]
+fn a_pin_gives_an_after_read_a_gap() {
+    let owner = TestAccount::create("s9-pin-owner");
+    let member = TestAccount::create("s9-pin-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let target = send(&owner, room_id, channel_id, "pin target", 1_100);
+    let after = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read the newest page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
+    owner
+        .app
+        .scoped_rooms()
+        .pin_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            target.message_id,
+            1_120,
+        )
+        .expect("pin the message");
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .messages_after(owner.device(), room_id, channel_id, after, 10)
+            .expect("read after the pin")
+            .is_none(),
+        "the pin changes a message below the cursor and asks for the newest page"
+    );
+}
+
+/// S9: a pin admitted from a peer bumps the channel counter too, so an after-read over the
+/// reader's page gaps as well.
+#[test]
+fn a_received_pin_gives_an_after_read_a_gap() {
+    let owner = TestAccount::create("s9-peer-pin-owner");
+    let member = TestAccount::create("s9-peer-pin-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let target = send(&owner, room_id, channel_id, "pin target", 1_100);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    let after = member
+        .app
+        .scoped_rooms()
+        .messages(
+            member.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read the newest page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
+    owner
+        .app
+        .scoped_rooms()
+        .pin_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            target.message_id,
+            1_120,
+        )
+        .expect("pin the message");
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .messages_after(member.device(), room_id, channel_id, after, 10)
+            .expect("read after the received pin")
+            .is_none(),
+        "the received pin changes a message below the cursor and asks for the newest page"
+    );
+}

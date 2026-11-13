@@ -277,14 +277,19 @@ fn accepted_contact(store: &hub_store::Store, account: AccountId, peer: AccountI
 }
 
 fn retryable(result: &MailboxResult<Action>) -> bool {
+    result.as_ref().err().is_some_and(lost_race)
+}
+
+/// A compare-and-swap the receive lost to a concurrent write: the copy itself is sound.
+fn lost_race(error: &MailboxError) -> bool {
     matches!(
-        result,
-        Err(MailboxError::StateChanged
+        error,
+        MailboxError::StateChanged
             | MailboxError::Inbox(hub_store::InboxStoreError::PreparedReceiptStateChanged)
             | MailboxError::Inbox(hub_store::InboxStoreError::MessageArchive(
                 hub_store::MessageArchiveStoreError::PreparedStateChanged
             ))
-            | MailboxError::Archive(hub_store::MessageArchiveStoreError::PreparedStateChanged))
+            | MailboxError::Archive(hub_store::MessageArchiveStoreError::PreparedStateChanged)
     )
 }
 
@@ -368,6 +373,11 @@ pub(super) fn quarantine(
                 .hold_copy_until_due(account, source, copy, *due_at_ms, now)?;
             return Ok(Action::Done);
         }
+        // L7: a lost compare-and-swap race is no fault of the copy. It stays held and is tried
+        // again on the retry backoff, like a copy still waiting for its keys.
+        error if lost_race(error) || matches!(error, MailboxError::Conflict) => {
+            QuarantineState::PENDING_KEYS
+        }
         MailboxError::PendingAuthority
         | MailboxError::Crypto(hub_crypto::CryptoError::RecipientSlotNotFound) => {
             QuarantineState::PENDING_KEYS
@@ -387,9 +397,7 @@ pub(super) fn quarantine(
         | MailboxError::Outbox(_)
         | MailboxError::Relationship(_)
         | MailboxError::Inbox(_)
-        | MailboxError::StateChanged
         | MailboxError::NotFound
-        | MailboxError::Conflict
         | MailboxError::Stale
         | MailboxError::Integrity(_)
         | MailboxError::InvalidInput(_) => QuarantineState::INTEGRITY_BLOCKED,

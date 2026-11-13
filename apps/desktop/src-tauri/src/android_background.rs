@@ -158,6 +158,18 @@ pub(crate) fn cancel_ring(call_id: String) {
     send("cancelRing", json!({ "callId": call_id }));
 }
 
+/// H4: relaunches the app's activity in a new process, then ends this one: a wipe or a Start
+/// fresh restarts for real on Android, as the desktop's restart does. Answers whether the native
+/// side took it; on `false` the caller exits as before.
+pub(crate) fn relaunch() -> bool {
+    call("relaunch", json!({})).is_ok()
+}
+
+/// L10: with the app lock on, the window is secure: no screenshots, no content in recents.
+pub(crate) fn secure_window(secure: bool) {
+    send("secureWindow", json!({ "secure": secure }));
+}
+
 /// The DM call `call_id` is over: an answered lock-screen call screen closes.
 pub(crate) fn call_ended(call_id: String) {
     send("callEnded", json!({ "callId": call_id }));

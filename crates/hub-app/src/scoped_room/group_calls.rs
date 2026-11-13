@@ -209,6 +209,15 @@ impl GroupCalls {
                 .dirty,
         )
     }
+    /// P3: whether any known group call rings here now, for the tray window's dormancy.
+    pub(super) fn any_ringing(&self) -> bool {
+        self.book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last
+            .values()
+            .any(|call| call.ringing)
+    }
     pub(super) fn refresh(&self, app: &HubApp, room: RoomId) -> Option<ScopedGroupCall> {
         // Ordinary Space presence never loads governance or audits the vault.
         if !self.is_group(room) {
@@ -335,6 +344,17 @@ impl GroupCalls {
 }
 
 impl ScopedRoomUseCases {
+    /// P3: follows every change of a known group call's attention state.
+    pub fn subscribe_group_calls(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.app.scoped_room_runtime.group_calls().subscribe()
+    }
+
+    /// P3: whether any group call rings on this device now, so a tray-hidden window keeps its
+    /// webview awake.
+    pub fn group_call_ringing(&self) -> bool {
+        self.app.scoped_room_runtime.group_calls().any_ringing()
+    }
+
     pub fn group_call(&self, room: RoomId) -> Result<ScopedGroupCall, ScopedRoomError> {
         self.app
             .scoped_room_runtime
@@ -428,6 +448,7 @@ mod tests {
         let calls = GroupCalls::default();
         let (room, voice, local, peer) = ids();
         assert!(calls.sample(room, voice, local, vec![peer], 1_000).ringing);
+        assert!(calls.any_ringing());
         assert_eq!(
             calls
                 .sample(room, voice, local, vec![peer], 2_000)
@@ -435,10 +456,13 @@ mod tests {
             Some(46_000)
         );
         assert!(!calls.sample(room, voice, local, vec![peer], 46_000).ringing);
+        assert!(!calls.any_ringing());
         calls.sample(room, voice, local, vec![], 47_000);
         assert!(!calls.sample(room, voice, local, vec![peer], 48_000).ringing);
+        assert!(!calls.any_ringing());
         calls.sample(room, voice, local, vec![], 49_000);
         assert!(calls.sample(room, voice, local, vec![peer], 95_000).ringing);
+        assert!(calls.any_ringing());
     }
     #[test]
     fn group_call_decline_and_sibling_answer_stop_only_this_device_episode() {

@@ -617,6 +617,7 @@ fn known_foreign_room_writes_do_not_stale_but_same_and_unknown_writes_do() {
                     operations: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
                     objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
                     index: delta,
+                    deletion_work: false,
                 };
                 let before = store.room_scoped_revision(target().room_id).unwrap();
                 store.commit_room_scoped_admission(&batch, 64).unwrap();

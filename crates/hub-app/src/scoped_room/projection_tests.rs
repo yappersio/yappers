@@ -41,8 +41,8 @@ use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocal
 use super::{
     ScopedChannelNeighbors, ScopedRoomError, authoring, governance, index,
     projection::{
-        MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageContent, ScopedMessageCursor,
-        ScopedMessagePageRequest, ScopedProjectionError,
+        MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageAfterCursor, ScopedMessageContent,
+        ScopedMessageCursor, ScopedMessagePageRequest, ScopedProjectionError,
     },
     read_marker::ScopedReadMarkerError,
 };
@@ -2809,6 +2809,29 @@ fn message_cursor_bytes_round_trip_and_reject_other_lengths() {
     let mut longer = encoded.to_vec();
     longer.push(0);
     assert_eq!(ScopedMessageCursor::decode(&longer), None);
+}
+
+/// B5/P2: the after cursor carries the message position and the channel's change counter.
+#[test]
+fn message_after_cursor_bytes_round_trip_and_reject_other_lengths() {
+    let cursor = ScopedMessageAfterCursor::new(
+        ScopedMessageCursor::new(
+            0x0102_0304_0506_0708,
+            RoomOperationId::from_bytes([0xab; 32]),
+        ),
+        0x0d0e_0f10_1112_1314,
+    );
+    let encoded = cursor.encode();
+    assert_eq!(encoded.len(), ScopedMessageAfterCursor::ENCODED_BYTES);
+    assert_eq!(
+        &encoded[40..],
+        &[0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14]
+    );
+    assert_eq!(ScopedMessageAfterCursor::decode(&encoded), Some(cursor));
+    assert_eq!(ScopedMessageAfterCursor::decode(&encoded[1..]), None);
+    let mut longer = encoded.to_vec();
+    longer.push(0);
+    assert_eq!(ScopedMessageAfterCursor::decode(&longer), None);
 }
 
 /// ADR 0055 plan slice S7b1a: a private channel (plan slice S34d) created

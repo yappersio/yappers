@@ -79,6 +79,7 @@ mod tests {
             operations: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
             objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
             index: wrong,
+            deletion_work: false,
         };
         assert!(store.commit_room_scoped_admission(&rejected, 1).is_err());
         assert_eq!(

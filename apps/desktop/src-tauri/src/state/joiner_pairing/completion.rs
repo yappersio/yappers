@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use hub_app::DevicePairingReport;
 
+use super::super::lock_unpoisoned;
 use super::{
     ActivePairingStage, DesktopState, DesktopStateError, JoinerPairingAction,
     JoinerPairingAttemptError, JoinerPairingCompletion, JoinerPairingState, PairingFailureSnapshot,
@@ -99,8 +100,8 @@ impl DesktopState {
             }
         }
         let _operation = self.operations.lock().await;
-        let mut account = self.account.lock().ok()?;
-        let mut pairing = self.joiner_pairing.lock().ok()?;
+        let mut account = lock_unpoisoned(&self.account);
+        let mut pairing = lock_unpoisoned(&self.joiner_pairing);
         let JoinerPairingState::Active(active) = &*pairing else {
             return None;
         };

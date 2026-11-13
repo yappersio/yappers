@@ -190,10 +190,12 @@ async fn a_duress_entry_waits_out_the_backoff_like_any_other() {
             .unwrap(),
         AppPasswordEntry::Duress
     );
-    assert_eq!(
-        app.app_password_status().unwrap().retry_not_before_ms(),
-        T0 + 750
-    );
+    // Read at the entries' own clock: the status reads the real one, which stands before T0.
+    assert!(matches!(
+        app.unlock_app_password(password("app password"), T0 + 260)
+            .await,
+        Err(AppPasswordError::Throttled { retry_at_ms }) if retry_at_ms == T0 + 750
+    ));
 }
 
 #[tokio::test]
@@ -1446,4 +1448,172 @@ async fn corrupt_settings_reset_requires_the_password_and_enabling_still_require
         assert_eq!(reset, DeadhandSettings::default());
         assert!(!settings.exists());
     }
+}
+
+/// T3: the mobile build's old root loses only the literal, app-created store entries; a
+/// look-alike, an unrelated file and a link (with the file it names) stay.
+#[test]
+fn the_old_mobile_root_loses_only_known_store_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("app");
+    let store = old.join("files").join("yappers");
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(old.join("vault")).unwrap();
+    fs::write(old.join("vault").join("aa01.root.vault"), b"vault").unwrap();
+    fs::write(old.join("vault").join("aa01.root.vault.tmp"), b"stage").unwrap();
+    fs::write(old.join("vault").join("notes.txt"), b"keep").unwrap();
+    fs::write(old.join("hub.redb"), b"db").unwrap();
+    fs::write(old.join("identity.current"), b"id").unwrap();
+    fs::write(old.join("deadhand.bin"), b"settings").unwrap();
+    fs::write(old.join("deadhand.activity"), b"activity").unwrap();
+    fs::create_dir_all(old.join("content-blobs")).unwrap();
+    fs::write(old.join("content-blobs").join("blobs.db"), b"blobs").unwrap();
+    fs::create_dir_all(old.join("logs")).unwrap();
+    fs::write(old.join("logs").join("app.log"), b"log").unwrap();
+    fs::write(old.join("logs").join("app.1.log"), b"older").unwrap();
+    fs::write(old.join("keep.txt"), b"not ours").unwrap();
+    fs::create_dir_all(old.join("unrelated")).unwrap();
+    fs::write(old.join("unrelated").join("file"), b"keep").unwrap();
+
+    remove_old_mobile_store(&store).unwrap();
+
+    for gone in [
+        "vault/aa01.root.vault",
+        "vault/aa01.root.vault.tmp",
+        "hub.redb",
+        "identity.current",
+        "deadhand.bin",
+        "deadhand.activity",
+        "content-blobs/blobs.db",
+        "logs/app.log",
+        "logs/app.1.log",
+    ] {
+        assert!(!old.join(gone).exists(), "{gone} should be gone");
+    }
+    assert!(old.join("vault/notes.txt").exists());
+    assert!(old.join("keep.txt").exists());
+    assert!(old.join("unrelated/file").exists());
+    assert!(store.exists(), "the live store is never a target");
+}
+
+/// T3: a link at an old-root name is left as a link; its target is never followed or deleted.
+#[cfg(unix)]
+#[test]
+fn the_old_mobile_root_never_follows_links() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("app");
+    let store = old.join("yappers");
+    fs::create_dir_all(&store).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("hub.redb");
+    fs::write(&target, b"outside").unwrap();
+    std::os::unix::fs::symlink(&target, old.join("hub.redb")).unwrap();
+
+    remove_old_mobile_store(&store).unwrap();
+
+    assert_eq!(fs::read(&target).unwrap(), b"outside");
+    assert!(
+        fs::symlink_metadata(old.join("hub.redb"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+/// D9b/S7: once the keys are gone, an entry the wipe cannot delete never dead-ends every later
+/// start as unfinished: the wipe finishes, keeps an incomplete marker, and the next start retries.
+/// A handle that refuses share-delete keeps the file undeletable while the wipe runs.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wipe_finishes_past_an_entry_it_cannot_delete_once_the_keys_are_gone() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("yappers");
+    fs::create_dir_all(&data_dir).unwrap();
+    write_wipe_marker(&data_dir).unwrap();
+    let stuck = data_dir.join("stuck.txt");
+    fs::write(&stuck, b"cannot delete me").unwrap();
+    // No FILE_SHARE_DELETE: DeleteFile fails while this handle is open.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&stuck)
+        .unwrap();
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!data_dir.join(WIPE_MARKER_FILE).exists());
+    assert!(data_dir.join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(stuck.exists(), "the entry that could not be deleted stays");
+    drop(held);
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!data_dir.join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(entries(&data_dir).is_empty());
+}
+
+/// S7: a `hub.redb` the first wipe pass could not delete is moved among the leftovers and deleted
+/// at the next start, so the app starts empty instead of opening data whose keys are gone.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_incomplete_wipe_retries_a_locked_store_at_the_next_start_and_starts_empty() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("yappers");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(data_dir.join("hub.redb"), b"old store").unwrap();
+    // No FILE_SHARE_DELETE: neither DeleteFile nor a rename may move it.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(data_dir.join("hub.redb"))
+        .unwrap();
+    write_wipe_marker(&data_dir).unwrap();
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(data_dir.join("hub.redb").exists());
+    assert!(data_dir.join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(!data_dir.join(WIPE_MARKER_FILE).exists());
+    drop(held);
+
+    assert_eq!(
+        deadhand_start(&data_dir, T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!data_dir.join("hub.redb").exists());
+    assert!(!data_dir.join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(entries(&data_dir).is_empty());
+    let app = HubApp::open(Some(&data_dir)).unwrap();
+    assert!(app.store().local_identity().unwrap().is_none());
+}
+
+/// S7: the incomplete marker clears once the leftovers delete.
+#[tokio::test]
+async fn an_incomplete_wipe_marker_clears_once_the_leftover_is_gone() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory
+            .path()
+            .join(format!("{WIPE_LEFTOVER_PREFIX}hub.redb")),
+        b"old store",
+    )
+    .unwrap();
+    write_wipe_incomplete(directory.path()).unwrap();
+
+    assert_eq!(
+        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(!directory.path().join(WIPE_INCOMPLETE_FILE).exists());
+    assert!(entries(directory.path()).is_empty());
 }

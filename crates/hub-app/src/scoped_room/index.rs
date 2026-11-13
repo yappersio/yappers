@@ -2554,7 +2554,7 @@ impl<'a> IndexBatch<'a> {
             .get(&chain)
             .is_some_and(|old| old.tip.is_some() && old.profile != chain_state.profile)
         {
-            self.counter_stale(chain.lane.channel_id);
+            self.counter_stale(chain.lane.channel_id)?;
         }
         self.rows
             .put(Table::Chains, &chain.key(), chain_state.encode(&chain));
@@ -3462,7 +3462,7 @@ impl<'a> IndexBatch<'a> {
         // from its row is compared here, against the state it had. A chain
         // that stored nothing yet lists nothing to count.
         if old.tip.is_some() && old.profile != recomputed.profile {
-            self.counter_stale(chain.lane.channel_id);
+            self.counter_stale(chain.lane.channel_id)?;
         }
         if recomputed.store_floor != old.store_floor {
             let marker = refusals_key(
@@ -3503,6 +3503,20 @@ impl<'a> IndexBatch<'a> {
             message.encode(),
         );
         let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        // P2: a listed create at or below the newest the channel already shows is a late
+        // arrival, not an append: an after-read cannot return it.
+        let mut late = false;
+        if row.listed() && self.judging != Judging::Rebuild {
+            let floor = timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID));
+            let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+            late = self
+                .rows
+                .last(Table::Timeline, &floor, &ceiling)?
+                .is_some_and(|(key, _)| {
+                    timeline_position(&key)
+                        .is_ok_and(|newest| newest >= (row.created_at_ms, operation_id))
+                });
+        }
         if row.listed() {
             self.rows.put(
                 Table::Timeline,
@@ -3511,6 +3525,9 @@ impl<'a> IndexBatch<'a> {
             );
             self.write_author_row(topic, operation_id, row, true);
             self.counter_appended(row.chain.lane.channel_id, operation_id);
+            if late {
+                self.note_channel_changed(row.chain.lane.channel_id)?;
+            }
         }
         if let Some(message_id) = row.message_id {
             self.rows.put(
@@ -3727,6 +3744,8 @@ impl<'a> IndexBatch<'a> {
         if effect != had_effect {
             self.aggregate_touch(target, row.kind, (row.created_at_ms, operation_id), effect)?;
         }
+        // P2: an edit or delete below an after-cursor changes a row the reader already shows.
+        self.note_channel_changed(row.chain.lane.channel_id)?;
         Ok(())
     }
 
@@ -3993,6 +4012,8 @@ impl<'a> IndexBatch<'a> {
         }
         self.rows
             .put(Table::Messages, &messages_key(target), message.encode());
+        // P2: the message's view changed in place, below any cursor above it.
+        self.note_channel_changed(create.chain.lane.channel_id)?;
         let derived_before = derives(create.standing, before.tombstones);
         if tombstone {
             return self.derive_message(target, derived_before);
@@ -4225,7 +4246,7 @@ impl<'a> IndexBatch<'a> {
         }
         match row.kind {
             ContentKind::Create => {
-                self.counter_stale(row.chain.lane.channel_id);
+                self.counter_stale(row.chain.lane.channel_id)?;
                 let mut message = self.message(operation_id, &row)?;
                 let derived_before = derives(message.standing, message.tombstones);
                 message.standing = standing;
@@ -4344,7 +4365,23 @@ impl<'a> IndexBatch<'a> {
     }
 
     fn release_epoch(&mut self, epoch: ChannelKeyEpochId) -> Result<(), ScopedRoomError> {
-        derived::release(&mut self.rows, self.room_id, epoch)?;
+        // S9: a key that arrives makes the content waiting for it readable, which changes what a
+        // reader's page shows below its after-cursor. Only a release that found something waiting
+        // changes a channel.
+        let mut changed = BTreeSet::new();
+        if derived::release(&mut self.rows, self.room_id, epoch)? {
+            let state = self.state()?;
+            changed.extend(
+                state
+                    .channels()
+                    .filter(|(channel, _)| {
+                        state
+                            .channel_key_epochs(*channel)
+                            .any(|candidate| candidate.epoch_id == epoch)
+                    })
+                    .map(|(channel, _)| channel),
+            );
+        }
         let state = self.state()?;
         if state.is_space_line_epoch(epoch) {
             for (channel, _) in state.channels() {
@@ -4352,9 +4389,14 @@ impl<'a> IndexBatch<'a> {
                     .channel_key_epochs(channel)
                     .filter(|e| e.audience.is_some_and(|b| b.epoch == epoch))
                 {
-                    derived::release(&mut self.rows, self.room_id, bound.epoch_id)?;
+                    if derived::release(&mut self.rows, self.room_id, bound.epoch_id)? {
+                        changed.insert(channel);
+                    }
                 }
             }
+        }
+        for channel in changed {
+            self.note_channel_changed(channel)?;
         }
         Ok(())
     }
@@ -4541,6 +4583,20 @@ impl<'a> IndexBatch<'a> {
             }
         }
         self.release_named_seals(operations)?;
+        // S9: a pin, unpin or approval changes what a page a reader already holds shows, which
+        // an append-only after-read can never return. Both this device's own operations and a
+        // peer's admitted ones pass through here.
+        for operation in operations {
+            if matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::MessagePinned(_)
+                    | DecodedRoomScopedControlAction::MessageUnpinned(_)
+                    | DecodedRoomScopedControlAction::MessageApproved(_))
+            ) && let Some(channel_id) = operation.unsigned.id_body.scope.channel_id
+            {
+                self.note_channel_changed(channel_id)?;
+            }
+        }
         // Retained states can count again without a new reaction arriving.
         for operation in operations {
             let reactor = match decode_room_scoped_control_action(operation) {
@@ -4672,7 +4728,7 @@ impl<'a> IndexBatch<'a> {
         // P-MODERATION-SCALE: a moderation record changes no content row, only
         // what its channels show, which their unread counters count again.
         for channel_id in moderated_channels(&*self.state()?, operations) {
-            self.counter_stale(channel_id);
+            self.counter_stale(channel_id)?;
         }
         self.snapshot_losses(operations)?;
         if affected
@@ -5261,7 +5317,7 @@ impl<'a> IndexBatch<'a> {
                         self.recompute_chain(chain, &old, old.clone(), &state)?;
                         if revision == REPAIR_REVISION {
                             self.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
-                            self.counter_stale(actual_channel);
+                            self.counter_stale(actual_channel)?;
                             super::reaction_states::recount(
                                 &mut self.rows,
                                 self.room_id,
@@ -5821,7 +5877,7 @@ impl<'a> IndexBatch<'a> {
         self.rows.put(Table::Content, &key, row.encode());
         match row.kind {
             ContentKind::Create => {
-                self.counter_stale(row.chain.lane.channel_id);
+                self.counter_stale(row.chain.lane.channel_id)?;
                 let mut message = self.message(operation_id, &row)?;
                 message.standing = row.standing;
                 self.rows.put(
@@ -5999,6 +6055,7 @@ impl<'a> IndexBatch<'a> {
     pub(super) fn derive_folded<'o>(
         &mut self,
         objects: impl Fn(ChannelObjectCommitmentDigest) -> Option<&'o [u8]>,
+        mentioned: &mut BTreeSet<RoomChannelId>,
     ) -> Result<BTreeSet<RoomChannelId>, ScopedRoomError> {
         let mut channels = BTreeSet::new();
         let Some(folds) = self.folds.take() else {
@@ -6008,6 +6065,9 @@ impl<'a> IndexBatch<'a> {
         for (operation_id, epoch) in folds {
             match self.fold(operation_id, &objects, &mut keys) {
                 Ok(Some((channel_id, planned))) => {
+                    if planned.mentions_reader() {
+                        mentioned.insert(channel_id);
+                    }
                     planned.apply(&mut self.rows);
                     channels.insert(channel_id);
                 }
@@ -6223,9 +6283,34 @@ impl<'a> IndexBatch<'a> {
     }
 
     /// Notes that this batch changed what `channel_id` shows otherwise.
-    fn counter_stale(&mut self, channel_id: RoomChannelId) {
+    fn counter_stale(&mut self, channel_id: RoomChannelId) -> Result<(), ScopedRoomError> {
         activity::invalidate(&mut self.rows, self.room_id, channel_id);
         self.counters.insert(channel_id, CounterChange::Stale);
+        self.note_channel_changed(channel_id)
+    }
+
+    /// P2: raises `channel_id`'s durable change counter in this batch's own write. A normal
+    /// append does not call it; an edit, delete, reaction or late create does.
+    pub(super) fn note_channel_changed(
+        &mut self,
+        channel_id: RoomChannelId,
+    ) -> Result<(), ScopedRoomError> {
+        // A rebuild reproduces history, not new changes; bumping per row would overwrite the
+        // committed counter with the rebuild's blind copy of it.
+        if self.judging == Judging::Rebuild {
+            return Ok(());
+        }
+        let key = channel_change_key(self.room_id, channel_id);
+        let next = self
+            .rows
+            .get(Table::IndexMeta, &key)?
+            .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
+            .map(u64::from_be_bytes)
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.rows
+            .put(Table::IndexMeta, &key, next.to_be_bytes().to_vec());
+        Ok(())
     }
 
     /// Whether the listed create `operation_id` counts as unread for
@@ -7412,7 +7497,7 @@ pub(super) fn release_due_held(app: &HubApp, room_id: RoomId) -> Result<(), Scop
         .set_content_due(room_id, next_due(app.store(), room_id)?);
     if !channels.is_empty() {
         drain(app, room_id)?;
-        derived::publish_channels(app, room_id, &channels);
+        derived::publish_channels(app, room_id, &channels, &BTreeSet::new());
     }
     Ok(())
 }
@@ -7542,7 +7627,7 @@ pub(super) fn settle_permissions_held(
             continue;
         }
         let chunk = reconcile_permission_chunk(app, room_id)?;
-        derived::publish_channels(app, room_id, &chunk.channels);
+        derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
         settled |= chunk.settled;
     }
     Ok(settled)
@@ -9095,7 +9180,7 @@ pub(super) fn ensure_index_ready_held(
         .history_backfill()
         .index_room_ready(app, room_id);
     let chunk = reconcile_permission_chunk(app, room_id)?;
-    derived::publish_channels(app, room_id, &chunk.channels);
+    derived::publish_channels(app, room_id, &chunk.channels, &BTreeSet::new());
     // R6-I-02: whoever clears the room's last marker -- this read, the
     // worker or a write -- has the pending buffer swept at once, since
     // nothing else comes back for it. One task a room; the room lock before
@@ -9562,7 +9647,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         ..snapshot_header
                     },
                 )?;
-                batch.counter_stale(chain.lane.channel_id);
+                batch.counter_stale(chain.lane.channel_id)?;
                 batch.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
                 batch.rows.put(
                     Table::Fingerprints,
@@ -9929,6 +10014,35 @@ const UNREAD_BADGE_SCAN_ROWS: usize = 1_024;
 
 /// The position a `RoomScopedIndexTable::Timeline` key names: its `created_at_ms` and operation
 /// id, after the leading topic.
+/// T4/P2: the change counter's key, one row per channel in `IndexMeta`. 0x77 is the moderation
+/// deletion cursor and 0x78/0x79 the activity rows, so the counter takes 0x7a.
+const CHANNEL_CHANGE_TAG: u8 = 0x7a;
+
+fn channel_change_key(room_id: RoomId, channel_id: RoomChannelId) -> Vec<u8> {
+    let mut key = room_id.as_bytes().to_vec();
+    key.push(CHANNEL_CHANGE_TAG);
+    key.extend(channel_id.as_bytes());
+    key
+}
+
+/// P2: the channel's change counter: one for every edit, delete, reaction or late create since
+/// this index began, never for a normal append. An after-read cursor carries it.
+pub(super) fn channel_change_counter(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<u64, ScopedRoomError> {
+    Ok(store
+        .room_scoped_index_get(
+            RoomScopedIndexTable::IndexMeta,
+            &channel_change_key(room_id, channel_id),
+        )?
+        .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
+        .map(u64::from_be_bytes)
+        .unwrap_or(0))
+}
+
+/// The created time and operation a timeline key names.
 fn timeline_position(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
     let mut input = RowReader(key);
     input.take(32)?;

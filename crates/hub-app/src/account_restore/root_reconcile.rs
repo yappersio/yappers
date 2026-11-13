@@ -54,6 +54,7 @@ async fn start_inner(
             app.password_unlock_error(
                 VaultKey::new(identity.account_id(), VaultRecordKind::Root),
                 error,
+                now_ms,
             )
         })?
     } else {

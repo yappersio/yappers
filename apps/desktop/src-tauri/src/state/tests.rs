@@ -346,6 +346,10 @@ fn every_open_error_maps_to_a_startup_failure() {
             DesktopStartupFailure::NewerAppRequired,
         ),
         (
+            DesktopOpenError::Store(StoreError::VersionUnreadable("fixture")),
+            DesktopStartupFailure::StoreVersionUnreadable,
+        ),
+        (
             DesktopOpenError::Store(StoreError::DataDir(io())),
             DesktopStartupFailure::StoreIo,
         ),
@@ -412,6 +416,16 @@ fn every_open_error_maps_to_a_startup_failure() {
             DesktopOpenError::ContentStorage(DesktopContentInitializationError::ShuttingDown),
             DesktopStartupFailure::StoreOpen,
         ),
+        (
+            DesktopOpenError::AccountActivation(LocalAccountActivationError::IdentityMismatch),
+            DesktopStartupFailure::StoreCorrupt,
+        ),
+        (
+            DesktopOpenError::AccountActivation(LocalAccountActivationError::Store(
+                StoreError::DataDir(io()),
+            )),
+            DesktopStartupFailure::StoreIo,
+        ),
     ];
     for (error, failure) in cases {
         assert_eq!(
@@ -420,6 +434,100 @@ fn every_open_error_maps_to_a_startup_failure() {
             "{error}"
         );
     }
+}
+
+/// M5/T1: an account whose device vault the OS keystore no longer opens is a failed start that
+/// offers Start fresh, never a running app whose network can never start. T2: the check runs
+/// after the state exists, with its own deadline.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_unreadable_device_vault_fails_the_start_with_a_fresh_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    drop(state);
+    let reopen = || {
+        DesktopState::open_runtime_with_options(
+            Some(directory.path()),
+            true,
+            EndpointMode::LocalOnly,
+            Default::default(),
+        )
+    };
+    let open = reopen().await.expect("a readable vault opens");
+    assert_eq!(open.device_vault_check().await, None);
+    drop(open);
+    let mut damaged = 0;
+    for entry in std::fs::read_dir(directory.path().join("vault")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".device.vault") {
+            // The record's last byte, the end of its sealed payload, past the 24-byte header.
+            let mut bytes = std::fs::read(&path).unwrap();
+            let record_len = u32::from_be_bytes(bytes[18..22].try_into().unwrap()) as usize;
+            bytes[24 + record_len - 1] ^= 0x5a;
+            std::fs::write(&path, bytes).unwrap();
+            damaged += 1;
+        }
+    }
+    assert_eq!(damaged, 1);
+    for _ in 0..2 {
+        let state = reopen().await.expect("the state still opens");
+        let failure = state
+            .device_vault_check()
+            .await
+            .expect("an unreadable vault fails the start");
+        assert!(failure.allows_fresh_start());
+    }
+}
+
+/// T1: only a proven-permanent vault failure offers Start fresh; a keystore that refused or is
+/// missing right now is its own code and Retry comes first.
+#[test]
+fn a_keystore_refusal_is_retried_first_and_damage_offers_a_fresh_start() {
+    use hub_app::LocalDeviceUnlockError as Unlock;
+    use hub_crypto::VaultError;
+    use hub_store::VaultAccessError as Access;
+    let keystore = Unlock::Vault(Access::Vault(VaultError::ProtectorUnavailable));
+    assert_eq!(
+        device_vault_failure(&keystore),
+        Some(DesktopStartupFailure::KeystoreUnavailable)
+    );
+    let damage = Unlock::Vault(Access::Vault(VaultError::InvalidPayload));
+    assert_eq!(
+        device_vault_failure(&damage),
+        Some(DesktopStartupFailure::StoreCorrupt)
+    );
+    assert_eq!(
+        device_vault_failure(&Unlock::DeviceIdentityMismatch),
+        Some(DesktopStartupFailure::StoreCorrupt)
+    );
+    assert_eq!(device_vault_failure(&Unlock::AppPasswordLocked), None);
+    let dismissed = Unlock::Vault(Access::Vault(VaultError::UnlockFailed));
+    #[cfg(windows)]
+    assert_eq!(
+        device_vault_failure(&dismissed),
+        Some(DesktopStartupFailure::StoreCorrupt),
+        "a DPAPI refusal is permanent on Windows"
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        device_vault_failure(&dismissed),
+        Some(DesktopStartupFailure::KeystoreUnavailable),
+        "a dismissed keyring is retried first"
+    );
+}
+
+/// T2: the deadline passing is "not known yet", never a failure.
+#[tokio::test]
+async fn a_vault_check_past_its_deadline_is_not_known_yet() {
+    assert_eq!(
+        within_deadline(Duration::from_millis(1), std::future::pending::<bool>()).await,
+        None
+    );
+    assert_eq!(
+        within_deadline(Duration::from_secs(5), async { 7 }).await,
+        Some(7)
+    );
 }
 
 #[test]
@@ -440,6 +548,16 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_
             DesktopStartupFailure::WipeUnfinished,
             "deadhand_wipe_unfinished",
             false,
+        ),
+        (
+            DesktopStartupFailure::KeystoreUnavailable,
+            "keystore_unavailable",
+            false,
+        ),
+        (
+            DesktopStartupFailure::StoreVersionUnreadable,
+            "store_version_unreadable",
+            true,
         ),
         (DesktopStartupFailure::StoreIo, "store_io_failed", true),
         (DesktopStartupFailure::StoreCorrupt, "store_corrupt", true),
@@ -4675,4 +4793,147 @@ async fn swarm_start_owner_retries_a_settings_failure_without_another_action() {
     })
     .await
     .expect("the settings restart is bounded");
+}
+
+/// S1: a keystore that refused three starts comes back as a persistent refusal on the fourth,
+/// which offers Start fresh.
+#[test]
+fn the_fourth_keystore_refusal_offers_a_fresh_start() {
+    let root = tempfile::tempdir().unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            classify_keystore_refusal(root.path()),
+            DesktopStartupFailure::KeystoreUnavailable
+        );
+    }
+    let persistent = classify_keystore_refusal(root.path());
+    assert_eq!(
+        persistent,
+        DesktopStartupFailure::KeystoreUnavailablePersistent
+    );
+    assert_eq!(persistent.code(), "keystore_unavailable_persistent");
+    assert!(persistent.allows_fresh_start());
+}
+
+/// S1: a keystore that opens the vault again clears the earlier refusals.
+#[test]
+fn a_successful_unlock_clears_the_keystore_refusals() {
+    let root = tempfile::tempdir().unwrap();
+    for _ in 0..4 {
+        classify_keystore_refusal(root.path());
+    }
+    clear_keystore_refusals(root.path());
+    assert_eq!(
+        classify_keystore_refusal(root.path()),
+        DesktopStartupFailure::KeystoreUnavailable
+    );
+}
+
+/// S1: a protector mismatch cannot be retried away, so it is unreadable data.
+#[test]
+fn a_protector_mismatch_is_unreadable_data() {
+    let error = hub_app::LocalDeviceUnlockError::Vault(hub_store::VaultAccessError::Vault(
+        hub_crypto::VaultError::ProtectorMismatch,
+    ));
+    assert_eq!(
+        device_vault_failure(&error),
+        Some(DesktopStartupFailure::StoreCorrupt)
+    );
+}
+
+/// S3: a vault bundle whose version field this build does not read offers a fresh start, and the
+/// managed restart path accepts it.
+#[test]
+fn an_unreadable_vault_version_offers_a_managed_fresh_start() {
+    let error = hub_app::LocalDeviceUnlockError::Vault(hub_store::VaultAccessError::Store(
+        StoreError::VersionUnreadable("a vault file"),
+    ));
+    let failure = device_vault_failure(&error).expect("a failure");
+    assert_eq!(failure, DesktopStartupFailure::StoreVersionUnreadable);
+    assert!(failure.allows_fresh_start());
+    assert!(failure.allows_managed_restart());
+    assert!(crate::startup_recovery::fresh_start_allowed(
+        true,
+        Some(failure)
+    ));
+    assert!(crate::startup_recovery::fresh_start_allowed(
+        false,
+        Some(failure)
+    ));
+}
+
+/// S3/S1: a managed state accepts the marker-and-restart path only for a failure that holds
+/// store handles; a keystore refusal still being retried does not offer it.
+#[test]
+fn a_managed_state_offers_a_fresh_start_only_for_vault_failures() {
+    use crate::state::DesktopStartupFailure as Failure;
+    for failure in [
+        Failure::StoreCorrupt,
+        Failure::StoreVersionUnreadable,
+        Failure::KeystoreUnavailablePersistent,
+    ] {
+        assert!(crate::startup_recovery::fresh_start_allowed(
+            true,
+            Some(failure)
+        ));
+    }
+    assert!(!crate::startup_recovery::fresh_start_allowed(
+        true,
+        Some(Failure::KeystoreUnavailable)
+    ));
+    assert!(!crate::startup_recovery::fresh_start_allowed(
+        true,
+        Some(Failure::StoreIo)
+    ));
+    assert!(!crate::startup_recovery::fresh_start_allowed(true, None));
+    assert!(crate::startup_recovery::fresh_start_allowed(
+        false,
+        Some(Failure::StoreIo)
+    ));
+}
+
+/// D4: one app run's content-store corruption waits; a different app run's failure moves it.
+#[test]
+fn content_store_corruption_waits_until_another_run_or_an_hour() {
+    let root = tempfile::tempdir().unwrap();
+    let start = 1_800_000_000_000;
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start),
+        ContentStoreCorruption::Wait
+    );
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start + 1),
+        ContentStoreCorruption::Wait,
+        "the same run's retries never move the store"
+    );
+    assert_eq!(
+        record_content_store_corruption(root.path(), 2, start + 2),
+        ContentStoreCorruption::MoveAside,
+        "a second app run's failure moves it"
+    );
+}
+
+/// D4: a content store that stays corrupt for an hour moves even within one app run.
+#[test]
+fn content_store_corruption_moves_after_an_hour_in_one_run() {
+    let root = tempfile::tempdir().unwrap();
+    let start = 1_800_000_000_000;
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start),
+        ContentStoreCorruption::Wait
+    );
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start + CONTENT_STORE_CORRUPTION_AGE_MS),
+        ContentStoreCorruption::MoveAside
+    );
+}
+
+/// D4: a store that opens clears the durable corruption record.
+#[test]
+fn a_good_content_store_clears_the_corruption_record() {
+    let root = tempfile::tempdir().unwrap();
+    record_content_store_corruption(root.path(), 1, 1_000);
+    assert!(read_content_store_retry(root.path()).is_some());
+    clear_content_store_retry(root.path());
+    assert!(read_content_store_retry(root.path()).is_none());
 }

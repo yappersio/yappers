@@ -43,6 +43,11 @@ export type { ScopedOperationResponse, ScopedOperationsResponse };
 export interface ScopedMessagePageResponse {
   messages: ScopedMessage[];
   nextCursor: string | null;
+  /**
+   * B5/P2: the cursor a following `scopedChannelMessagesAfter` starts from: the newest message
+   * shown plus the channel's change counter at this read. Absent on an older page.
+   */
+  afterCursor?: string | null;
 }
 
 /**
@@ -93,12 +98,18 @@ export interface ScopedPinnedMessagesResponse {
 
 function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageResponse {
   const response = record(value, "Scoped message page response");
-  exactKeys(response, ["messages", "nextCursor"], "Scoped message page response");
+  exactKeys(response, ["messages", "nextCursor", "afterCursor"], "Scoped message page response");
   const messages = parseScopedMessageArray(response.messages, "Scoped message page messages");
   if (response.nextCursor !== null) {
     assertScopedCursor(response.nextCursor, "nextCursor");
   }
-  return { messages, nextCursor: response.nextCursor as string | null };
+  const afterCursor = response.afterCursor ?? null;
+  if (afterCursor !== null) assertScopedCursor(afterCursor, "afterCursor");
+  return {
+    messages,
+    nextCursor: response.nextCursor as string | null,
+    ...(afterCursor === null ? {} : { afterCursor }),
+  };
 }
 
 function parseScopedMessagesAroundResponse(value: unknown): ScopedMessagesAroundResponse {
@@ -184,6 +195,44 @@ export async function scopedChannelMessages(
   return invoke<unknown>("scoped_channel_messages", { spaceId, channelId, before, limit }).then(
     parseScopedMessagePageResponse,
   );
+}
+
+/**
+ * B5: only the messages of a channel newer than `after`, newest first. `after` is a page's
+ * `afterCursor`, handed back unchanged.
+ *
+ * `gap` is true when the reader must reload the newest page instead: more than `limit` are newer,
+ * or the channel changed at or below `after` since that cursor was issued -- an edit, delete,
+ * reaction or a late message with an earlier author time, none of which an append-only read can
+ * return. The returned `afterCursor` is the reader's next starting point.
+ */
+export async function scopedChannelMessagesAfter(
+  spaceId: string,
+  channelId: string,
+  after: string,
+  limit: number,
+): Promise<{ messages: ScopedMessage[]; gap: boolean; afterCursor?: string | null }> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedCursor(after, "after");
+  const value = await invoke<unknown>("scoped_channel_messages", { spaceId, channelId, after, limit });
+  const response = record(value, "Scoped messages after response");
+  const gap = Object.hasOwn(response, "gap");
+  exactKeys(
+    response,
+    gap ? ["messages", "nextCursor", "afterCursor", "gap"] : ["messages", "nextCursor", "afterCursor"],
+    "Scoped messages after response",
+  );
+  if ((gap && response.gap !== true) || response.nextCursor !== null) {
+    throw new BridgeValidationError("Scoped messages after response is invalid");
+  }
+  const afterCursor = response.afterCursor ?? null;
+  if (afterCursor !== null) assertScopedCursor(afterCursor, "afterCursor");
+  return {
+    messages: parseScopedMessageArray(response.messages, "Scoped messages after"),
+    gap,
+    ...(afterCursor === null ? {} : { afterCursor }),
+  };
 }
 
 /**

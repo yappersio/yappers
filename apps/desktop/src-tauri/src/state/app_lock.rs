@@ -141,6 +141,11 @@ impl AppLockStatusResponse {
     pub(crate) const fn locked(&self) -> bool {
         self.locked
     }
+
+    /// An app password is set: the app lock is on (L10's privacy cover follows it).
+    pub(crate) const fn password_set(&self) -> bool {
+        self.password_set
+    }
 }
 
 /// What a password entry at an unlock did.

@@ -2,10 +2,17 @@
 //!
 //! Code review app-sync-dm #11 / app-runtimes #17: no timer. A DM removal's request wakes it; a
 //! pass that found a source not settled yet retries with a capped backoff, and after
-//! [`MAX_RETRIES`] waits for the next request.
+//! [`MAX_RETRIES`] waits for the next request. The file-index repair runs to its end at start and
+//! on each wake, then costs nothing until the next one (B1: it no longer ticks every 250 ms).
 use crate::{ContentResourceSignals, HubApp, dm_pin_reconciliation::Reconciled};
 use hub_crypto::DeviceKeyBundle;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::Instant,
@@ -31,6 +38,8 @@ pub(crate) struct DmAttachmentMaintenanceRuntime {
         oneshot::Sender<()>,
         Result<usize, DmAttachmentMaintenanceRuntimeError>,
     >,
+    /// P5: the startup repair reads it between pages, so a shutdown never waits for a whole index.
+    shutdown: Arc<AtomicBool>,
 }
 impl DmAttachmentMaintenanceRuntime {
     pub(crate) fn spawn(
@@ -44,9 +53,19 @@ impl DmAttachmentMaintenanceRuntime {
         }
         let (commands, rx) = mpsc::channel(1);
         let (startup_tx, startup) = oneshot::channel();
-        let join = tokio::spawn(run(app, device, signals, config, rx, startup_tx));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let join = tokio::spawn(run(
+            app,
+            device,
+            signals,
+            config,
+            rx,
+            startup_tx,
+            Arc::clone(&shutdown),
+        ));
         Ok(Self {
             actor: crate::runtime_actor::ActorHandle::new(commands, Some(startup), join),
+            shutdown,
         })
     }
     pub(crate) async fn wait_startup(
@@ -55,6 +74,7 @@ impl DmAttachmentMaintenanceRuntime {
         self.actor.wait_startup().await?
     }
     pub(crate) async fn shutdown(mut self) -> Result<(), DmAttachmentMaintenanceRuntimeError> {
+        self.shutdown.store(true, Ordering::Release);
         Ok(self.actor.shutdown(|reply| reply).await?)
     }
 }
@@ -75,8 +95,9 @@ async fn run(
     config: DmAttachmentMaintenanceRuntimeConfig,
     mut commands: mpsc::Receiver<oneshot::Sender<()>>,
     startup: oneshot::Sender<Result<usize, DmAttachmentMaintenanceRuntimeError>>,
+    shutdown: Arc<AtomicBool>,
 ) {
-    let _ = repair_page(Arc::clone(&app), Arc::clone(&device)).await;
+    let _ = repair(Arc::clone(&app), Arc::clone(&device), &shutdown).await;
     let first = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
     let mut attempts = 0;
     let mut retry_at = next_retry(first.as_ref().ok(), &mut attempts, config.retry_base);
@@ -85,8 +106,6 @@ async fn run(
     ));
     // Resource signals (network, battery) change nothing about which DM names a file.
     drop(signals);
-    let mut repair_tick = tokio::time::interval(Duration::from_millis(250));
-    repair_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             shutdown = commands.recv() => {
@@ -95,10 +114,9 @@ async fn run(
                 }
                 break;
             },
-            () = app.dm_pin_cleanup_requested() => attempts = 0,
-            _ = repair_tick.tick() => {
-                let progress = repair_page(Arc::clone(&app), Arc::clone(&device)).await.unwrap_or(false);
-                if !progress && (attempts != 0 || !app.store().content_pins().dm_cleanup_pending().unwrap_or(false)) { continue; }
+            () = app.dm_pin_cleanup_requested() => {
+                attempts = 0;
+                let _ = repair(Arc::clone(&app), Arc::clone(&device), &shutdown).await;
             },
             () = sleep_until(retry_at) => {}
         }
@@ -197,17 +215,37 @@ fn require_current_device(
     Ok(identity.account_id())
 }
 
-async fn repair_page(
+/// Runs the file-index repair to its end: the device is checked once, then page after page until
+/// the store reports nothing left (a page that is not needed is a read, not a write), or until
+/// shutdown is set between pages (P5).
+async fn repair(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
-) -> Result<bool, DmAttachmentMaintenanceRuntimeError> {
+    shutdown: &Arc<AtomicBool>,
+) -> Result<(), DmAttachmentMaintenanceRuntimeError> {
+    let shutdown = Arc::clone(shutdown);
     tokio::task::spawn_blocking(move || {
         let account = require_current_device(&app, &device)?;
-        crate::dm_pin_reconciliation::repair_page(&app, account)
-            .map_err(|_| DmAttachmentMaintenanceRuntimeError::Cleanup)
+        repair_pages(&shutdown, || {
+            crate::dm_pin_reconciliation::repair_page(&app, account)
+                .map_err(|_| DmAttachmentMaintenanceRuntimeError::Cleanup)
+        })
     })
     .await
     .map_err(|_| DmAttachmentMaintenanceRuntimeError::Worker)?
+}
+
+/// Runs `page` until it answers false or `shutdown` is set; checked between pages.
+fn repair_pages(
+    shutdown: &AtomicBool,
+    mut page: impl FnMut() -> Result<bool, DmAttachmentMaintenanceRuntimeError>,
+) -> Result<(), DmAttachmentMaintenanceRuntimeError> {
+    while !shutdown.load(Ordering::Acquire) {
+        if !page()? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 async fn reconcile(
@@ -255,6 +293,21 @@ pub enum DmAttachmentMaintenanceRuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P5: the start-time repair stops between pages once shutdown begins.
+    #[test]
+    fn the_repair_stops_between_pages_after_shutdown() {
+        let shutdown = AtomicBool::new(false);
+        let mut pages = 0;
+        repair_pages(&shutdown, || {
+            pages += 1;
+            shutdown.store(pages == 2, Ordering::Release);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(pages, 2, "the second page sets shutdown and no third runs");
+    }
+
     #[test]
     fn startup_defers_only_cleanup_and_preserves_every_fatal_error_class() {
         assert_eq!(settle_startup_result(Ok(7)).unwrap(), 7);

@@ -22,7 +22,8 @@ export type InvalidationScope =
   | { kind: "spaceDashboard"; spaceId: string }
   | { kind: "space"; spaceId: string }
   | { kind: "spaceReports"; spaceId: string }
-  | { kind: "spaceChannel"; spaceId: string; channelId: string }
+  /** B5: `mentionsReader` (present only when true): the change includes a new mention of the reader. */
+  | { kind: "spaceChannel"; spaceId: string; channelId: string; mentionsReader?: true }
   | { kind: "spacePresence"; spaceId: string }
   /** G7-01: these members' cards changed, nothing else of the Space; `accountIds` null for many. */
   | { kind: "spaceMemberProfiles"; spaceId: string; accountIds: string[] | null }
@@ -137,7 +138,7 @@ export function parseInvalidation(value: unknown): AppInvalidatedEvent {
 const SCOPE_FIELDS = {
   account: [], profilePhoto: ["accountId"], dmHistory: [], conversation: ["peerAccountId"],
   activity: [], delivery: ["peerAccountId", "deliveryId"], spaceList: [], spacesDashboard: [], spaceDashboard: ["spaceId"], space: ["spaceId"],
-  spaceReports: ["spaceId"], spaceChannel: ["spaceId", "channelId"], spacePresence: ["spaceId"],
+  spaceReports: ["spaceId"], spaceChannel: ["spaceId", "channelId", "mentionsReader"], spacePresence: ["spaceId"],
   spaceMemberProfiles: ["spaceId", "accountIds"], messageClock: [], mirror: [],
 } satisfies {
   [K in InvalidationScope["kind"]]:
@@ -150,9 +151,14 @@ function parseScope(value: unknown): InvalidationScope {
     const kind = typeof scope.kind === "string" ? scope.kind : "invalid kind";
     throw new BridgeValidationError(`Unknown invalidation scope: ${kind}`);
   }
-  const fields = SCOPE_FIELDS[scope.kind as InvalidationScope["kind"]];
-  exactKeys(scope, ["kind", ...fields], "Invalidation scope");
-  for (const field of fields) {
+  const fields: readonly string[] = SCOPE_FIELDS[scope.kind as InvalidationScope["kind"]];
+  const present = fields.filter((field) => field !== "mentionsReader" || Object.hasOwn(scope, field));
+  exactKeys(scope, ["kind", ...present], "Invalidation scope");
+  for (const field of present) {
+    if (field === "mentionsReader") {
+      if (scope.mentionsReader !== true) throw new BridgeValidationError("mentionsReader is invalid");
+      continue;
+    }
     if (field === "accountIds") {
       if (scope.accountIds === null) continue;
       const ids = array(scope.accountIds, "Profile accounts");

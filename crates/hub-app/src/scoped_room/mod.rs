@@ -138,6 +138,9 @@ pub use device_cleanup::ScopedDeviceMessage;
 mod due_content;
 #[cfg(test)]
 mod end_to_end_tests;
+// M17 and L4: pays owed join seals and deletes purged content at start and on a timer, beside
+// each scoped session runtime.
+mod maintenance;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
 // invite ticket and a scoped join link carry.
 mod endpoint_hint;
@@ -449,13 +452,13 @@ pub use pins::{MAX_SCOPED_PINNED_PAGE_MESSAGES, ScopedPinnedPage};
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedAttachmentWait, ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence,
-    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageReply, ScopedMessageView, ScopedPeerLink, ScopedProjectionError,
-    ScopedReactionSummary, ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary,
-    ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceSummary,
-    ScopedSyncingSpace, ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceParticipant,
+    ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
+    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView, ScopedPeerLink,
+    ScopedProjectionError, ScopedReactionSummary, ScopedReplyState, ScopedRoleSummary,
+    ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
 pub use purge::{ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow};
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
@@ -587,6 +590,20 @@ use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 const GOVERNANCE_PAGE_SIZE: usize = 512;
+/// M17: the owed join seals one drain pays at most.
+const OWED_JOIN_SEALS_PAGE: usize = 16;
+
+/// S5: what one pass made of an owed join-seal row.
+enum OwedSealOutcome {
+    Paid,
+    /// The room is gone, so nothing is owed.
+    Cleared,
+    /// The failure may pass by itself; the row waits for its next backoff.
+    Transient(ScopedRoomError),
+    /// The local account can no longer seal, or the joiner is not a member; counted toward the
+    /// drop.
+    Definitive(&'static str),
+}
 
 /// P-RANGED-HISTORY: how old a writer lane's last anchor may grow while it
 /// writes before [`ScopedRoomUseCases::anchor_lane`] anchors it again: one
@@ -2161,6 +2178,124 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         Ok(operation_id)
+    }
+
+    /// The issuer's seals for a join it accepted ([`Self::seal_open_channels`]), then the debt
+    /// the acceptance's commit recorded is cleared (M17). A failure to clear it only leaves a
+    /// row the next drain finds paid: sealing again gives a key the joiner holds nothing.
+    pub(super) fn seal_join(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        joiner: AccountId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        self.seal_open_channels(device, room_id, joiner, now_ms)?;
+        if let Err(error) = self
+            .app
+            .store()
+            .clear_room_scoped_owed_join_seals(room_id, joiner)
+        {
+            tracing::warn!(room = ?room_id, ?error, "scoped join: the paid seal debt stays");
+        }
+        Ok(())
+    }
+
+    /// L4: one page of `room_id`'s background deletion of purged and pruned content, under the
+    /// room's lock, without waiting for the room's next commit.
+    pub(super) fn continue_moderation_deletion(&self, room_id: RoomId) {
+        let owner = match self.room_owner(room_id) {
+            Ok(owner) => owner,
+            Err(error) => {
+                tracing::warn!(room = ?room_id, ?error, "scoped moderation: the room lock is unavailable");
+                return;
+            }
+        };
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        purge::continue_moderation_deletion(&self.app, room_id);
+    }
+
+    /// M17/T5/S5: pays the join seals this device owes as an issuer whose acceptance committed
+    /// and whose seals did not -- a crash between the two commits. A room this device no longer
+    /// holds owes nothing any more. A debt the local account can no longer pay (it left the
+    /// Space) or whose joiner is no longer a member is a definitive failure; a governance read or
+    /// store error may pass by itself and is not. Only definitive failures count toward
+    /// [`hub_store::MAX_OWED_JOIN_SEAL_FAILURES`], and every failure spaces the next try by its
+    /// backoff, so a page does not retry a debt every pass. Bounded: at most
+    /// [`OWED_JOIN_SEALS_PAGE`] due rows per call.
+    pub(super) fn pay_owed_join_seals(&self, device: &DeviceKeyBundle, now_ms: u64) {
+        let store = self.app.store();
+        let owed = match store.room_scoped_owed_join_seals(now_ms, OWED_JOIN_SEALS_PAGE) {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(?error, "scoped join: reading owed join seals failed");
+                return;
+            }
+        };
+        if owed.is_empty() {
+            return;
+        }
+        let known = match store.room_scoped_known_rooms() {
+            Ok(known) => known,
+            Err(error) => {
+                tracing::warn!(?error, "scoped join: reading the known rooms failed");
+                return;
+            }
+        };
+        let local = match self.local_account_id() {
+            Ok(local) => local,
+            Err(error) => {
+                tracing::warn!(?error, "scoped join: reading the local account failed");
+                return;
+            }
+        };
+        for (room_id, joiner, _) in owed {
+            let outcome = if !known.contains(&room_id) {
+                match store.clear_room_scoped_owed_join_seals(room_id, joiner) {
+                    Ok(()) => OwedSealOutcome::Cleared,
+                    Err(error) => OwedSealOutcome::Transient(error.into()),
+                }
+            } else {
+                match governance::state(&self.app, room_id) {
+                    Ok(state) if !state.is_member(local) => OwedSealOutcome::Definitive(
+                        "the local account is no longer a member of the Space",
+                    ),
+                    Ok(state) if !state.is_member(joiner) => {
+                        OwedSealOutcome::Definitive("the joiner is no longer a member")
+                    }
+                    Ok(_) => match self.seal_join(device, room_id, joiner, now_ms) {
+                        Ok(()) => OwedSealOutcome::Paid,
+                        Err(error) => OwedSealOutcome::Transient(error),
+                    },
+                    Err(error) => OwedSealOutcome::Transient(error),
+                }
+            };
+            let (definitive, error) = match outcome {
+                OwedSealOutcome::Paid | OwedSealOutcome::Cleared => continue,
+                OwedSealOutcome::Transient(error) => (false, Some(error.to_string())),
+                OwedSealOutcome::Definitive(reason) => (true, Some(reason.to_owned())),
+            };
+            tracing::warn!(
+                room = ?room_id,
+                joiner = ?joiner,
+                definitive,
+                error = ?error,
+                "scoped join: paying owed join seals failed"
+            );
+            match store
+                .record_room_scoped_owed_join_seal_failure(room_id, joiner, definitive, now_ms)
+            {
+                Ok(true) => tracing::warn!(
+                    room = ?room_id,
+                    "scoped join: an unpayable seal debt was dropped after its last try"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    ?error,
+                    "scoped join: the failed seal debt could not be counted"
+                ),
+            }
+        }
     }
 
     /// The join issuer's part of a join (ADR 0055 plan slices S34d and S35;
@@ -5142,6 +5277,7 @@ impl ScopedRoomUseCases {
             operations: BoundedVec::new(verified)?,
             objects: BoundedVec::new(objects)?,
             index: index_rows,
+            deletion_work: false,
         };
         // A commit that does not land leaves its governance uncommitted,
         // which the room's lock drops (`governance::RoomLock`).

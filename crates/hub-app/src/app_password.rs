@@ -155,6 +155,7 @@ pub(crate) enum ResealStage {
 
 impl HubApp {
     pub fn app_password_status(&self) -> Result<AppPasswordStatus, AppPasswordError> {
+        let now_ms = hub_core::time::unix_now_ms_saturating();
         if let Some(pending) = self
             .store()
             .pending_restore_material()
@@ -183,8 +184,8 @@ impl HubApp {
                 keys_sealed: password_set && !self.restore_password_is_open(pending.nonce()),
                 retry_not_before_ms: device
                     .throttle()
-                    .retry_not_before_ms()
-                    .max(root.throttle().retry_not_before_ms()),
+                    .retry_not_before_ms(now_ms)
+                    .max(root.throttle().retry_not_before_ms(now_ms)),
             });
         }
         let identity = self.app_password_identity()?;
@@ -198,7 +199,7 @@ impl HubApp {
             password_set,
             keys_sealed: password_set && !self.app_password_is_open(),
             retry_not_before_ms: if password_set {
-                sealed.throttle().retry_not_before_ms()
+                sealed.throttle().retry_not_before_ms(now_ms)
             } else {
                 0
             },
@@ -582,28 +583,29 @@ impl HubApp {
                 .map_err(Into::into),
             (Err(VaultAccessError::Vault(VaultError::UnlockFailed)), true) => {
                 Ok(PasswordCheck::Duress {
-                    retry_at_ms: self.password_retry_at_ms(key),
+                    retry_at_ms: self.password_retry_at_ms(key, now_ms),
                 })
             }
-            (Err(error), _) => Err(self.password_unlock_error(key, error)),
+            (Err(error), _) => Err(self.password_unlock_error(key, error, now_ms)),
         }
     }
 
-    fn password_retry_at_ms(&self, key: VaultKey) -> u64 {
+    fn password_retry_at_ms(&self, key: VaultKey, now_ms: u64) -> u64 {
         self.store()
             .vault()
             .load(key)
-            .map_or(0, |sealed| sealed.throttle().retry_not_before_ms())
+            .map_or(0, |sealed| sealed.throttle().retry_not_before_ms(now_ms))
     }
 
     pub(crate) fn password_unlock_error(
         &self,
         key: VaultKey,
         error: VaultAccessError,
+        now_ms: u64,
     ) -> AppPasswordError {
         match error {
             VaultAccessError::Vault(VaultError::UnlockFailed) => AppPasswordError::Wrong {
-                retry_at_ms: self.password_retry_at_ms(key),
+                retry_at_ms: self.password_retry_at_ms(key, now_ms),
             },
             VaultAccessError::Vault(VaultError::UnlockThrottled { retry_at_ms }) => {
                 AppPasswordError::Throttled { retry_at_ms }

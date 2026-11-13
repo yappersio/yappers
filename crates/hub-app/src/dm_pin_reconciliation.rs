@@ -44,7 +44,6 @@ pub(crate) fn reconcile(
         });
     };
     let report = result.map_err(|_| ())?;
-    app.await_dm_deliveries(report.waiting.clone());
     // Close the registration race: a source that settled before it was registered wakes this
     // queue now. Only sources of this batch's affected hashes are checked.
     for delivery in report.waiting {
