@@ -1249,20 +1249,32 @@ impl FilesystemBlobStore {
             };
             match verdict {
                 UncleanImportVerdict::Verified | UncleanImportVerdict::Partial => continue,
-                UncleanImportVerdict::Failed => {}
+                UncleanImportVerdict::Failed => {
+                    if let Err(error) = self.drop_unclean_import(hash, true).await {
+                        tracing::warn!(
+                            ?hash,
+                            ?error,
+                            "content store: a failed unacknowledged import could not be dropped"
+                        );
+                        continue;
+                    }
+                    tracing::warn!(
+                        hash = ?hash,
+                        "content store: an unacknowledged import failed its hash check and is condemned"
+                    );
+                }
+                // F7: a download that never stored a byte has nothing to condemn. Drop its
+                // pins and rows so the hash can be downloaded cleanly later.
+                UncleanImportVerdict::Absent => {
+                    if let Err(error) = self.drop_unclean_import(hash, false).await {
+                        tracing::warn!(
+                            ?hash,
+                            ?error,
+                            "content store: an absent unacknowledged import could not be dropped"
+                        );
+                    }
+                }
             }
-            if let Err(error) = self.drop_unclean_import(hash).await {
-                tracing::warn!(
-                    ?hash,
-                    ?error,
-                    "content store: a failed unacknowledged import could not be dropped"
-                );
-                continue;
-            }
-            tracing::warn!(
-                hash = ?hash,
-                "content store: an unacknowledged import failed its hash check and is condemned"
-            );
         }
         Ok(())
     }
@@ -1288,11 +1300,16 @@ impl FilesystemBlobStore {
             }
             // A partial download is a resume, not an import that failed.
             BlobStatus::Partial { .. } => Ok(UncleanImportVerdict::Partial),
-            BlobStatus::NotFound => Ok(UncleanImportVerdict::Failed),
+            // A download that never stored a byte is absent, not corrupt.
+            BlobStatus::NotFound => Ok(UncleanImportVerdict::Absent),
         }
     }
 
-    async fn drop_unclean_import(&self, hash: CiphertextBlobHash) -> Result<(), BlobStoreError> {
+    async fn drop_unclean_import(
+        &self,
+        hash: CiphertextBlobHash,
+        condemn: bool,
+    ) -> Result<(), BlobStoreError> {
         let content_ids = self.pin_journal.content_ids_for_hash(hash).await?;
         for content_id in content_ids {
             match self
@@ -1311,7 +1328,9 @@ impl FilesystemBlobStore {
                 }
             }
         }
-        self.pin_journal.condemn_unacknowledged_blob(hash).await
+        self.pin_journal
+            .forget_unacknowledged_blob(hash, condemn)
+            .await
     }
 
     /// F7: collects every condemned hash, a page at a time. A hash is cleared only when its
@@ -1565,6 +1584,8 @@ enum UncleanImportVerdict {
     Verified,
     Partial,
     Failed,
+    /// The journal names a hash whose download never stored a byte.
+    Absent,
 }
 
 /// The blake3 hash of a file's bytes, streamed so a large attachment is not held in memory.

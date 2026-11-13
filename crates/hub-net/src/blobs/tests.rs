@@ -954,6 +954,42 @@ async fn unclean_start_drops_only_an_import_whose_bytes_do_not_hash() {
     reopened.shutdown().await.unwrap();
 }
 
+/// F7: an unclean start whose unacknowledged download never stored a byte does not condemn
+/// the hash. It drops the pin and rows, and the same hash downloads again later.
+#[tokio::test]
+async fn unclean_start_forgets_a_download_that_stored_no_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("absent-unclean");
+    let source = directory.path().join("absent.bin");
+    let bytes = vec![8_u8; 32 * 1024];
+    std::fs::write(&source, &bytes).unwrap();
+    let hash = CiphertextBlobHash::from_bytes(*blake3::hash(&bytes).as_bytes());
+    let content_id = ContentId::from_bytes([185; 32]);
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    store
+        .begin_download(hash, bytes.len() as u64)
+        .await
+        .unwrap();
+    store.restore_content_pin(content_id, hash).await.unwrap();
+    store.close_unclean_for_test().await.unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(
+        !reopened.pin_journal.is_bad(hash).await.unwrap(),
+        "a download with no bytes is not condemned"
+    );
+    assert!(
+        reopened.content_pin(content_id).await.unwrap().is_none(),
+        "its pin is dropped"
+    );
+    let imported = reopened
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    assert_eq!(imported.hash, hash, "the same hash downloads again");
+    reopened.shutdown().await.unwrap();
+}
+
 /// F7: once a condemned blob is gone, good bytes for the same hash import and pin again.
 #[tokio::test]
 async fn a_condemned_blob_can_be_imported_again() {

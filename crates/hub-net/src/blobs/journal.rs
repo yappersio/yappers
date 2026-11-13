@@ -228,14 +228,16 @@ impl PinJournal {
         .await
     }
 
-    /// E1/F7: forgets every journal row naming `hash` after its bytes failed the
-    /// unclean-start check and records the hash in `bad_blobs` in the same write, so no later
-    /// pin or reconciliation names the corrupt blob again while it is being collected.
-    pub(super) async fn condemn_unacknowledged_blob(
+    /// E1/F7: forgets every journal row naming `hash` after the unclean-start check is done
+    /// with it. When `condemn` is set its bytes failed the check, and the hash is recorded in
+    /// `bad_blobs` in the same write so no later pin or reconciliation names the corrupt blob
+    /// again while it is being collected. An absent download has no bytes to condemn.
+    pub(super) async fn forget_unacknowledged_blob(
         &self,
         hash: CiphertextBlobHash,
+        condemn: bool,
     ) -> std::result::Result<(), BlobStoreError> {
-        self.work("condemn a bad unacknowledged blob", move |db| {
+        self.work("forget an unacknowledged blob", move |db| {
             let write = db.begin_write()?;
             let (start, end) = hash_content_range(hash);
             let keys = {
@@ -280,9 +282,11 @@ impl PinJournal {
             write
                 .open_table(DOWNLOADS)?
                 .remove(hash.as_bytes().as_slice())?;
-            write
-                .open_table(BAD_BLOBS)?
-                .insert(hash.as_bytes().as_slice(), [].as_slice())?;
+            if condemn {
+                write
+                    .open_table(BAD_BLOBS)?
+                    .insert(hash.as_bytes().as_slice(), [].as_slice())?;
+            }
             write.commit()?;
             Ok(())
         })
