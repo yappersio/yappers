@@ -6,6 +6,7 @@
 
 # Checkout-local preview, build and test caches.
 .ui-local/
+/target/
 
 # The preview mode's env file is committed; the root ignores every .env.*.
 !/.env.preview
