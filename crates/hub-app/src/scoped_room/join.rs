@@ -1581,6 +1581,7 @@ async fn run_link_issuer_join(
                     now_ms,
                 );
             } else {
+                guard.note_failed(room_id, peer_account_id, now_ms);
                 let fresh = guard
                     .check(
                         room_id,

@@ -20,11 +20,20 @@
 //! stockpiled past the next hour; the work binds it to the room, the link
 //! and the requester's account. Work for the seed of this hour or the last
 //! is checked; a stale seed is answered with a fresh one. Before it runs
-//! Argon2 the device spends a cheap rate check: each requester account gets
-//! [`VERIFICATIONS_PER_REQUESTER`] verifications a minute and all of them
-//! together [`VERIFICATIONS_PER_WINDOW`]; past either the session closes
-//! `BUSY`. The level a requester was asked a moment before is still
-//! accepted after its own retry raised it by one.
+//! Argon2 the device spends a cheap rate check, per Space so a flood at one
+//! Space never refuses joins at another: in each Space a requester account
+//! gets [`VERIFICATIONS_PER_REQUESTER`] verifications a minute and all of
+//! them together [`VERIFICATIONS_PER_WINDOW`]; past either the session
+//! closes `BUSY`. A proof that fails verification spends its requester's
+//! whole minute in that Space, and counts against
+//! [`FAILED_VERIFICATIONS_PER_WINDOW`], the failures all Spaces together may
+//! cost a minute: once that is spent, a Space whose requesters failed this
+//! minute verifies nothing more until the next, while a Space with no failed
+//! proof keeps verifying. Garbage therefore bounds this device's work and
+//! starves at most the Space it is sent to; a valid proof costs its sender
+//! the work, so valid ones are bounded by that. The level a requester was
+//! asked a moment before is still accepted after its own retry raised it by
+//! one.
 //!
 //! ## Surge mode
 //!
@@ -36,8 +45,8 @@
 //! removes nobody.
 //!
 //! Everything is in memory and bounded: per Space at most [`ASKS_KEPT`] ask
-//! times and [`JOINS_KEPT`] join times, at most [`ROOMS_KEPT`] Spaces, and a
-//! verification book of one minute.
+//! times, [`JOINS_KEPT`] join times and a verification book of one minute, at
+//! most [`ROOMS_KEPT`] Spaces.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -68,10 +77,13 @@ pub const SURGE_SHORT_JOINS: usize = 10;
 pub const SURGE_LONG_JOINS: usize = 50;
 /// How long surge mode lasts after the last join that turned it on.
 pub const SURGE_MS: u64 = 60 * 60 * 1_000;
-/// Verifications one requester account gets per minute.
+/// Verifications one requester account gets per minute in one Space.
 pub const VERIFICATIONS_PER_REQUESTER: u8 = 4;
-/// Verifications all requesters together get per minute.
+/// Verifications all requesters together get per minute in one Space.
 pub const VERIFICATIONS_PER_WINDOW: usize = 120;
+/// Failed verifications all Spaces together may cost per minute before a
+/// Space with failures verifies nothing more that minute.
+pub const FAILED_VERIFICATIONS_PER_WINDOW: usize = 60;
 const SHORT_WINDOW_MS: u64 = 10 * 60 * 1_000;
 const LONG_WINDOW_MS: u64 = 60 * 60 * 1_000;
 const SEED_PERIOD_MS: u64 = 60 * 60 * 1_000;
@@ -83,8 +95,6 @@ const ASKS_KEPT: usize = 256;
 const JOINS_KEPT: usize = SURGE_LONG_JOINS + 1;
 /// Spaces kept; the one touched longest ago, out of surge, makes room.
 const ROOMS_KEPT: usize = 256;
-/// Requester accounts the verification book holds in one window.
-const REQUESTERS_KEPT: usize = VERIFICATIONS_PER_WINDOW;
 
 /// This app's join guard (see the module doc).
 #[derive(Default)]
@@ -96,7 +106,8 @@ pub(crate) struct JoinGuard {
 #[derive(Default)]
 struct GuardState {
     rooms: BTreeMap<RoomId, RoomGuard>,
-    verifications: Verifications,
+    /// Failed verifications this minute, all Spaces together.
+    failures: Window,
     verified: BTreeMap<(RoomId, RoomOperationId, AccountId, RoomJoinLinkWorkSeed), VerifiedWork>,
 }
 
@@ -106,12 +117,37 @@ struct RoomGuard {
     joins: VecDeque<u64>,
     surge_until_ms: u64,
     touched_ms: u64,
+    verifications: Verifications,
 }
 
+/// A count over one verification window.
+#[derive(Default)]
+struct Window {
+    start_ms: u64,
+    count: usize,
+}
+
+impl Window {
+    /// Starts a new window at `now_ms` once the last one ended; true when it
+    /// did.
+    fn roll(&mut self, now_ms: u64) -> bool {
+        let ended = now_ms.saturating_sub(self.start_ms) >= VERIFICATION_WINDOW_MS
+            || now_ms < self.start_ms;
+        if ended {
+            *self = Self {
+                start_ms: now_ms,
+                count: 0,
+            };
+        }
+        ended
+    }
+}
+
+/// One Space's verifications in the current window.
 #[derive(Default)]
 struct Verifications {
-    window_start_ms: u64,
-    total: usize,
+    window: Window,
+    failed: usize,
     by_requester: BTreeMap<AccountId, u8>,
 }
 
@@ -209,7 +245,13 @@ impl JoinGuard {
         {
             return Ok(WorkCheck::Verified);
         }
-        if !state.verifications.take(requester, now_ms) {
+        state.failures.roll(now_ms);
+        let failures_spent = state.failures.count >= FAILED_VERIFICATIONS_PER_WINDOW;
+        if !state
+            .room(room_id, now_ms)
+            .verifications
+            .take(requester, failures_spent, now_ms)
+        {
             return Ok(WorkCheck::Busy);
         }
         Ok(WorkCheck::Verify {
@@ -254,6 +296,19 @@ impl JoinGuard {
         );
     }
 
+    /// Called after Argon2 verification of `requester`'s proof in `room_id`
+    /// failed: the requester's minute there is spent, and the failure counts
+    /// against the Space and against [`FAILED_VERIFICATIONS_PER_WINDOW`].
+    pub(super) fn note_failed(&self, room_id: RoomId, requester: AccountId, now_ms: u64) {
+        let mut state = self.lock();
+        state.failures.roll(now_ms);
+        state.failures.count = state.failures.count.saturating_add(1);
+        state
+            .room(room_id, now_ms)
+            .verifications
+            .fail(requester, now_ms);
+    }
+
     /// Notes one join admitted through a link of this device in `room_id`;
     /// true when it turned surge mode on.
     pub(super) fn note_link_join(&self, room_id: RoomId, now_ms: u64) -> bool {
@@ -278,10 +333,15 @@ impl JoinGuard {
             .is_some_and(|room| room.surge_until_ms > now_ms)
     }
 
-    /// Test-only: the verifications spent in the current minute.
+    /// Test-only: the verifications spent in the current minute, all Spaces
+    /// together.
     #[cfg(test)]
     pub(super) fn verifications(&self) -> usize {
-        self.lock().verifications.total
+        self.lock()
+            .rooms
+            .values()
+            .map(|room| room.verifications.window.count)
+            .sum()
     }
 
     pub(super) fn status(&self, room_id: RoomId, now_ms: u64) -> ScopedJoinGuardStatus {
@@ -369,21 +429,21 @@ impl RoomGuard {
 }
 
 impl Verifications {
-    /// Spends one verification of `requester`, false past either rate.
-    fn take(&mut self, requester: AccountId, now_ms: u64) -> bool {
-        if now_ms.saturating_sub(self.window_start_ms) >= VERIFICATION_WINDOW_MS
-            || now_ms < self.window_start_ms
-        {
-            *self = Self {
-                window_start_ms: now_ms,
-                ..Self::default()
-            };
+    /// Starts a new window at `now_ms` once the last one ended.
+    fn roll(&mut self, now_ms: u64) {
+        if self.window.roll(now_ms) {
+            self.failed = 0;
+            self.by_requester.clear();
         }
-        if self.total >= VERIFICATIONS_PER_WINDOW {
-            return false;
-        }
-        let known = self.by_requester.contains_key(&requester);
-        if !known && self.by_requester.len() >= REQUESTERS_KEPT {
+    }
+
+    /// Spends one verification of `requester`, false past either rate, or
+    /// when `failures_spent` and this Space had a failed proof this window.
+    /// A requester enters the book only with a verification, so it holds at
+    /// most [`VERIFICATIONS_PER_WINDOW`] requesters.
+    fn take(&mut self, requester: AccountId, failures_spent: bool, now_ms: u64) -> bool {
+        self.roll(now_ms);
+        if self.window.count >= VERIFICATIONS_PER_WINDOW || (failures_spent && self.failed > 0) {
             return false;
         }
         let spent = self.by_requester.entry(requester).or_default();
@@ -391,8 +451,16 @@ impl Verifications {
             return false;
         }
         *spent += 1;
-        self.total += 1;
+        self.window.count += 1;
         true
+    }
+
+    /// `requester`'s proof failed: its window here is spent.
+    fn fail(&mut self, requester: AccountId, now_ms: u64) {
+        self.roll(now_ms);
+        self.failed = self.failed.saturating_add(1);
+        self.by_requester
+            .insert(requester, VERIFICATIONS_PER_REQUESTER);
     }
 }
 
@@ -694,6 +762,71 @@ mod tests {
             }
         }
         assert_eq!(spent, VERIFICATIONS_PER_WINDOW);
+    }
+
+    /// M12: garbage proofs flood one Space from many accounts. Each failing
+    /// account loses its minute there; once the failures all Spaces may cost
+    /// are spent, the flooded Space verifies nothing more, while another
+    /// Space, with no failed proof, still verifies its joiner. The next
+    /// minute the flooded Space verifies again.
+    #[test]
+    fn garbage_proofs_starve_only_the_space_they_are_sent_to() {
+        let guard = JoinGuard::default();
+        let start = 10 * SEED_PERIOD_MS;
+        let flooded = room();
+        let clean = RoomId::from_bytes([4; 32]);
+        let work = |room_id| {
+            let seed = match guard
+                .check(room_id, link(), requester(1), None, start)
+                .unwrap()
+            {
+                WorkCheck::Ask(ask) => ask.seed,
+                other => panic!("expected an ask, got {other:?}"),
+            };
+            Some(RoomJoinLinkWork {
+                seed,
+                work: RequestWork { nonce: [7; 16] },
+            })
+        };
+        let flooded_work = work(flooded);
+        let clean_work = work(clean);
+        let check = |room_id, byte, work| {
+            guard
+                .check(room_id, link(), requester(byte), work, start)
+                .unwrap()
+        };
+        let mut attackers = 0_u8;
+        loop {
+            attackers += 1;
+            match check(flooded, attackers, flooded_work) {
+                WorkCheck::Verify { .. } => guard.note_failed(flooded, requester(attackers), start),
+                WorkCheck::Busy => break,
+                other => panic!("unexpected {other:?}"),
+            }
+            // A failing account gets no second try this minute.
+            assert_eq!(check(flooded, attackers, flooded_work), WorkCheck::Busy);
+            assert!(usize::from(attackers) <= FAILED_VERIFICATIONS_PER_WINDOW + 1);
+        }
+        assert_eq!(usize::from(attackers) - 1, FAILED_VERIFICATIONS_PER_WINDOW);
+        // An honest joiner of the flooded Space waits for the next minute.
+        assert_eq!(check(flooded, 250, flooded_work), WorkCheck::Busy);
+        // The clean Space still verifies.
+        assert!(matches!(
+            check(clean, 251, clean_work),
+            WorkCheck::Verify { .. }
+        ));
+        assert!(matches!(
+            guard
+                .check(
+                    flooded,
+                    link(),
+                    requester(250),
+                    flooded_work,
+                    start + MINUTE_MS
+                )
+                .unwrap(),
+            WorkCheck::Verify { .. }
+        ));
     }
 
     #[tokio::test]
