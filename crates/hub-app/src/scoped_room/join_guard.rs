@@ -34,9 +34,10 @@
 //! requester or source is refused, the device's remaining starts stay for
 //! requesters with no recent failure. A proof that fails only because the
 //! work level rose since it was asked keeps one retry at the calm level: it
-//! is answered with the fresh level, not counted as garbage, and the same
-//! proof gets no second such retry. The level a requester was asked a moment
-//! before is still accepted after its own retry raised it by one.
+//! is answered with the fresh level, not counted as garbage, the same proof
+//! gets no second such retry, and the retry costs no second device-window
+//! verification. The level a requester was asked a moment before is still
+//! accepted after its own retry raised it by one.
 //!
 //! ## Surge mode
 //!
@@ -359,9 +360,9 @@ impl JoinGuard {
         state.failed_sources.insert(source, until);
     }
 
-    /// R4: reserves the one level-rise retry for `work`, false when this
-    /// proof used it already or the device's minute is spent. A reservation
-    /// counts as one verification started.
+    /// R4/F6: reserves the one level-rise retry for `work`, false when this
+    /// proof used it already. The retry is part of the one verification this
+    /// request already spent, so it costs no second device-window start.
     pub(super) fn reserve_level_retry(
         &self,
         room_id: RoomId,
@@ -382,10 +383,6 @@ impl JoinGuard {
         if state.level_retries.contains_key(&key) {
             return false;
         }
-        state.verifications.roll(now_ms);
-        if state.verifications.count >= VERIFICATIONS_PER_WINDOW {
-            return false;
-        }
         let until = now_ms.saturating_add(VERIFICATION_WINDOW_MS);
         while state.level_retries.len() >= VERIFICATIONS_PER_WINDOW
             && let Some(oldest) = state
@@ -397,7 +394,6 @@ impl JoinGuard {
             state.level_retries.remove(&oldest);
         }
         state.level_retries.insert(key, until);
-        state.verifications.count += 1;
         true
     }
 
@@ -1089,6 +1085,11 @@ mod tests {
             "the proof made the level it was asked"
         );
         assert!(guard.reserve_level_retry(room(), link(), requester(3), &work, start + 2));
+        assert_eq!(
+            guard.verifications(),
+            1,
+            "the retry costs no second device-window verification"
+        );
         assert!(
             !guard.reserve_level_retry(room(), link(), requester(3), &work, start + 2),
             "one retry only"
