@@ -37,7 +37,10 @@ const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 /// of 100 Mbit/s at a 100 ms round trip, pinned so the connection window
 /// below stays sized against it.
 const TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES: u32 = 1_250_000;
-const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+/// iroh keeps a relay path for 30 s so a relay reconnect after a network change is
+/// survived (`RELAY_PATH_MAX_IDLE_TIMEOUT` in iroh 1.3); a shorter connection timeout
+/// would cancel that. QUIC uses the lower of both peers' values.
+const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
 pub(crate) const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 
@@ -683,6 +686,13 @@ mod tests {
 
     use super::*;
     use crate::relays::CustomRelays;
+
+    /// The relay path survives a network change for 30 s; the connection must not time
+    /// out underneath it.
+    #[test]
+    fn the_idle_timeout_matches_irohs_relay_path_timeout() {
+        assert_eq!(TRANSPORT_IDLE_TIMEOUT, Duration::from_secs(30));
+    }
 
     fn custom_choice(url: &str) -> RelayChoice {
         RelayChoice::Custom(CustomRelays::parse(&[url]).unwrap())
