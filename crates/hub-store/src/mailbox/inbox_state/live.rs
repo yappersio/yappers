@@ -193,8 +193,10 @@ pub(crate) fn note_live_held_in_write(
         held = old.clone();
     }
     let mut rows = u32::from(existing.is_none());
+    let mut charged = held.clone();
+    charged.ext.peer_share = Some(true);
     let mut bytes = if existing.is_none() {
-        key.len() + encode_canonical_body(&held)?.len()
+        key.len() + encode_canonical_body(&charged)?.len()
     } else {
         0
     };

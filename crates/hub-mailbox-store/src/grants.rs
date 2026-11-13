@@ -1,7 +1,9 @@
 //! Atomic exact-byte grant decisions, bounded counts and current digest snapshots.
 //!
 //! Preflight the whole request before writes. Equal revisions never reinterpret
-//! different bytes, and revoked entries are never pruned with message expiry.
+//! different bytes, and revoked entries are never pruned with message expiry. A decision the
+//! hub-core GC rule drops (`grants::retained_in_ledger`, a revoked provider-check grant)
+//! removes its row instead of retiring it, so client and store digests stay equal.
 
 use crate::transaction::WriteTransaction;
 use crate::{
@@ -85,6 +87,7 @@ impl Store {
         });
         let old_charge = charge_usage(previous.as_ref(), &usage_key)?;
         let mut changes = Vec::with_capacity(request.grants.len());
+        let mut removals = Vec::new();
         let mut restrictive = true;
         let mut results = Vec::with_capacity(request.grants.len());
         for bytes in request.grants.as_slice() {
@@ -180,6 +183,21 @@ impl Store {
                         .checked_sub(grant_charge(old)?)
                         .ok_or(StoreError::Integrity)?;
                 }
+                if !hub_core::mailbox::grants::retained_in_ledger(bytes)? {
+                    if old.is_some() {
+                        removals.push((
+                            key,
+                            schema::grant_order_key(access.allocation, update.kind, update.id),
+                        ));
+                    }
+                    results.push(CanonicalBytes::from_value(&GrantResult {
+                        id: update.id,
+                        revision: accepted_revision,
+                        state,
+                        ext: Default::default(),
+                    })?);
+                    continue;
+                }
                 add_count(&mut usage, active)?;
                 usage.digest_bytes = usage
                     .digest_bytes
@@ -217,7 +235,7 @@ impl Store {
         {
             return Err(StoreError::Quota);
         }
-        if !changes.is_empty() {
+        if !changes.is_empty() || !removals.is_empty() {
             let (rate_key, rate) = control_rate(tx, access.allocation, access.slot, now)?;
             usage.digest_generation = usage
                 .digest_generation
@@ -230,6 +248,10 @@ impl Store {
             for change in changes {
                 tables::put(tx, schema::GRANTS, &change.key, &change.row)?;
                 tables::raw_put(tx, schema::GRANT_ORDER, &change.order, &[])?;
+            }
+            for (key, order) in removals {
+                tables::delete(tx, schema::GRANTS, &key)?;
+                tables::delete(tx, schema::GRANT_ORDER, &order)?;
             }
             usage.digest =
                 digest::bounded_digest(tx, self.config.store_id, access.allocation, &usage)?;
@@ -355,3 +377,5 @@ mod pressure_tests;
 mod binding_tests;
 #[cfg(test)]
 mod digest_tests;
+#[cfg(test)]
+mod gc_tests;
