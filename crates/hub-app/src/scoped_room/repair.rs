@@ -1637,7 +1637,12 @@ impl RepairState {
             .filter(|session| session.reads(Some(topic)))
             .map(|session| session.peer)
             .collect();
-        let required = if readers.len() >= 2 && !(distinct.len() >= 2 && live_announcers.len() < 2)
+        // G5: every session of the only announcer ended, so one announcer is
+        // enough even with two or more reader accounts.
+        let announcer_gone = !announcers.is_empty() && live_announcers.is_empty();
+        let required = if readers.len() >= 2
+            && !announcer_gone
+            && !(distinct.len() >= 2 && live_announcers.len() < 2)
         {
             2
         } else {
@@ -4278,6 +4283,26 @@ mod not_held_tests {
             &[first, second],
         );
         assert_eq!(state.repairs.len(), 1, "one reader account is enough");
+    }
+
+    /// G5: when every session of the only announcer has ended, one announcer
+    /// is enough even with two reader accounts.
+    #[test]
+    fn one_announcer_whose_sessions_ended_is_enough() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let _first = session(&mut state, 1, &first_queue);
+        let _second = session(&mut state, 2, &second_queue);
+        let announcer = AccountId::from_bytes([3; 32]);
+        let topic = RoomScopeId::from_bytes([5; 32]);
+        let operation = RoomOperationId::from_bytes([0xae; 32]);
+        state.want_announced(Instant::now(), operation, topic, false, &[announcer], &[]);
+        assert_eq!(
+            state.repairs.len(),
+            1,
+            "one announcer with no session left is enough"
+        );
     }
 
     /// M1: a floor answer counts only from the session the range's flight is
