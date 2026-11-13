@@ -21,6 +21,7 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
+    room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction, RoomChannelAccessGrantee,
@@ -1965,8 +1966,8 @@ fn w5_authorized_channel_reload_needs_no_foreign_private_scope() {
             .scoped_rooms()
             .open_audience_roots(late.device(), &late_state, &old_a, &[])
             .unwrap()
-            .is_none(),
-        "entitled history never gives the retired cross-channel root"
+            .is_some(),
+        "the whole-history root opens the retired root through its history link"
     );
     let late = late.restart(1_400);
     assert_eq!(
@@ -2266,5 +2267,225 @@ fn w5_space_root_cannot_be_used_directly_as_a_channel_content_epoch() {
         Some(index::ContentStanding::NoEffect(
             hub_room::ScopedRejectReason::ChannelKeyEpochMismatch
         ))
+    );
+}
+
+/// Admits `member` into `room` after it was created, with the join's own
+/// seals, and imports the owner's whole Space, `channel` and writer lane into
+/// it.
+fn join_new_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    others: &[&TestAccount],
+    room: RoomId,
+    channel: RoomChannelId,
+    base_ms: u64,
+) {
+    for from in std::iter::once(owner).chain(others.iter().copied()) {
+        for (from, to) in [(from, member), (member, from)] {
+            to.app.scoped_rooms().register_account_authority(
+                from.app
+                    .scoped_rooms()
+                    .local_account_authority(room)
+                    .unwrap(),
+            );
+        }
+    }
+    let rooms = owner.app.scoped_rooms();
+    let ticket = rooms
+        .invite(owner.device(), room, member.account_id(), base_ms)
+        .unwrap();
+    import_scope(owner, member, room, authoring::space_scope(room));
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base_ms + 10)
+        .unwrap();
+    let acceptance = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base_ms + 20)
+        .unwrap();
+    rooms
+        .import_operations(room, vec![acceptance], Vec::new())
+        .unwrap();
+    rooms
+        .seal_open_channels(owner.device(), room, member.account_id(), base_ms + 30)
+        .unwrap();
+    import_scope(owner, member, room, authoring::space_scope(room));
+    import_scope(owner, member, room, authoring::channel_scope(room, channel));
+    import_scope(
+        owner,
+        member,
+        room,
+        writer_lane(owner, room, channel, owner),
+    );
+}
+
+#[test]
+fn a_rotated_root_carries_a_link_to_the_one_before() {
+    let owner = TestAccount::create("s4-link-owner");
+    let bob = TestAccount::create("s4-link-bob");
+    let carol = TestAccount::create("s4-link-carol");
+    let (room, channel) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), 2_000)
+        .unwrap();
+    send(&owner, room, channel, "first rotation", 2_010);
+    let second = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    assert!(
+        second
+            .audience_root
+            .as_ref()
+            .unwrap()
+            .history_link
+            .is_some(),
+        "the new root links to the one before"
+    );
+    assert!(
+        first.audience_root.as_ref().unwrap().history_link.is_none(),
+        "the first root has nothing before it"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, carol.account_id(), 2_100)
+        .unwrap();
+    send(&owner, room, channel, "second rotation", 2_110);
+    let third = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        third.audience_root.as_ref().unwrap().previous_root_id,
+        Some(second.audience_root.as_ref().unwrap().root_id)
+    );
+    assert!(third.audience_root.as_ref().unwrap().history_link.is_some());
+}
+
+#[test]
+fn a_retired_root_opens_through_the_history_link() {
+    let owner = TestAccount::create("s4-open-owner");
+    let bob = TestAccount::create("s4-open-bob");
+    let (room, channel) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), 2_000)
+        .unwrap();
+    send(&owner, room, channel, "rotate", 2_010);
+    let second = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    assert_ne!(
+        first.audience_root.as_ref().unwrap().root_id,
+        second.audience_root.as_ref().unwrap().root_id
+    );
+
+    let late = TestAccount::create("s4-open-late");
+    join_new_member(&owner, &late, &[&bob], room, channel, 2_100);
+    let late_state = space_state(&late, room);
+    let current = late_state
+        .channel_key_epoch(line)
+        .expect("the joiner sees the Space key line")
+        .clone();
+    assert_eq!(
+        current.audience_root.as_ref().unwrap().root_id,
+        second.audience_root.as_ref().unwrap().root_id
+    );
+    assert!(
+        late.app
+            .scoped_rooms()
+            .open_audience_roots(late.device(), &late_state, &current, &[])
+            .unwrap()
+            .is_some(),
+        "the joiner holds the current root's grant"
+    );
+    let opened = late
+        .app
+        .scoped_rooms()
+        .open_audience_roots(late.device(), &late_state, &first, &[])
+        .unwrap()
+        .expect("the retired root opens through the link");
+    let first_root = first.audience_root.as_ref().unwrap();
+    let key = opened
+        .0
+        .channel_key(first_root, &first.epoch_id_body)
+        .expect("the opened root derives the carrier's channel key");
+    assert_eq!(
+        hub_crypto::derive_channel_epoch_key_commitment(first.epoch_id, &key),
+        first.key_commitment
+    );
+}
+
+#[test]
+fn a_reader_without_the_history_root_does_not_follow_the_link() {
+    let owner = TestAccount::create("s4-nohist-owner");
+    let bob = TestAccount::create("s4-nohist-bob");
+    let (room, channel) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), 2_000)
+        .unwrap();
+    send(&owner, room, channel, "rotate", 2_010);
+    owner
+        .app
+        .scoped_rooms()
+        .set_history_policy(
+            owner.device(),
+            room,
+            RoomHistoryEntitlement::FROM_GRANT,
+            2_020,
+        )
+        .unwrap();
+
+    let late = TestAccount::create("s4-nohist-late");
+    join_new_member(&owner, &late, &[&bob], room, channel, 2_100);
+    let late_state = space_state(&late, room);
+    let current = late_state
+        .channel_key_epoch(line)
+        .expect("the joiner sees the Space key line")
+        .clone();
+    let current_keys = late
+        .app
+        .scoped_rooms()
+        .open_audience_roots(late.device(), &late_state, &current, &[])
+        .unwrap()
+        .expect("the joiner holds the current root's grant");
+    assert!(
+        current_keys.1.is_none(),
+        "a from-grant reader gets no history root"
+    );
+    assert!(
+        late.app
+            .scoped_rooms()
+            .open_audience_roots(late.device(), &late_state, &first, &[])
+            .unwrap()
+            .is_none(),
+        "without the history root the link does not open"
     );
 }

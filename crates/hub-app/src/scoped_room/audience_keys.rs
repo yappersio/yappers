@@ -52,7 +52,84 @@ impl AudienceEpoch {
     }
 }
 impl ScopedRoomUseCases {
+    /// Opens a retired root through the history links of the root chain that
+    /// succeeded it: the direct grant first, then the newest descendants'
+    /// links back to `epoch`.
     pub(super) fn open_audience_roots(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &GovernanceState,
+        epoch: &ScopedChannelKeyEpoch,
+        pending: &[SignedRoomScopedOperation],
+    ) -> Result<Option<AudienceRoots>, ScopedRoomError> {
+        if let Some(keys) = self.open_audience_roots_direct(device, state, epoch, pending)? {
+            return Ok(Some(keys));
+        }
+        if epoch.audience_root.is_none() {
+            return Ok(None);
+        }
+        let line = state.space_line();
+        let bound = state.channel_key_epochs(line).count();
+        let mut path: Vec<&ScopedChannelKeyEpoch> = vec![epoch];
+        let (successor, mut held) = loop {
+            if path.len() > bound {
+                return Ok(None);
+            }
+            let Some(current) = path.last() else {
+                return Ok(None);
+            };
+            let Some(binding) = current.audience else {
+                return Ok(None);
+            };
+            let Some(successor) = state
+                .channel_key_epochs(line)
+                .filter(|candidate| {
+                    candidate.audience_root.as_ref().is_some_and(|root| {
+                        root.previous_root_id == Some(binding.root_id)
+                            && root.history_link.is_some()
+                    })
+                })
+                .min_by_key(|candidate| candidate.operation_id)
+            else {
+                return Ok(None);
+            };
+            if let Some(keys) =
+                self.open_audience_roots_direct(device, state, successor, pending)?
+            {
+                break (successor, keys);
+            }
+            path.push(successor);
+        };
+        let mut roots = (successor.audience_root.as_ref().unwrap()).clone();
+        let mut opened = None;
+        for current in path.into_iter().rev() {
+            let root = current.audience_root.as_ref().unwrap();
+            let Some(history) = held.1.as_deref() else {
+                return Ok(None);
+            };
+            let Ok((key, history)) =
+                hub_crypto::audience_key::open_audience_history_link(&roots, history)
+            else {
+                return Ok(None);
+            };
+            if key.commitment(&root.root_id) != root.key_commitment
+                || history.as_ref().is_some_and(|history| {
+                    history.commitment(&root.root_id) != root.history_commitment
+                })
+            {
+                return Ok(None);
+            }
+            held = self
+                .app
+                .scoped_room_runtime
+                .cache_audience_roots(root.root_id, (key, history));
+            roots = root.clone();
+            opened = Some(held.clone());
+        }
+        Ok(opened)
+    }
+
+    fn open_audience_roots_direct(
         &self,
         device: &DeviceKeyBundle,
         state: &GovernanceState,
@@ -317,7 +394,7 @@ impl ScopedRoomUseCases {
             nonce,
         };
         let root_id = derive_audience_root_epoch_id(&root_epoch)?;
-        let root = AudienceRootContext {
+        let mut root = AudienceRootContext {
             epoch: root_epoch,
             root_id,
             key_commitment: key.commitment(&root_id),
@@ -332,6 +409,19 @@ impl ScopedRoomUseCases {
             previous_root_id: previous_root,
             history_link: None,
         };
+        if let Some(previous) = previous
+            && previous.audience_root.is_some()
+            && let Some((previous_key, previous_history)) =
+                self.open_audience_roots(device, state, previous, pending)?
+        {
+            root.history_link = Some(hub_crypto::audience_key::seal_audience_history_link(
+                &root,
+                &history,
+                &previous_key,
+                previous_history.as_deref(),
+                &mut entropy,
+            )?);
+        }
         let binding = AudienceChannelBinding {
             root_id,
             audience_id,
