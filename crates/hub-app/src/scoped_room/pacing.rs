@@ -66,8 +66,8 @@ pub struct ScopedSendWait {
 /// account is exempt from both, and the wait its next message has now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedSendPacing {
-    pub slow_mode_seconds: u16,
-    pub new_member_wait_minutes: u16,
+    pub slow_mode_seconds: u32,
+    pub new_member_wait_minutes: u32,
     pub exempt: bool,
     pub wait: Option<ScopedSendWait>,
     /// #56: when the local account's newcomer probation ends, while it is on
@@ -116,14 +116,14 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        seconds: u16,
+        seconds: u32,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         if seconds > hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS {
             return Err(ScopedRoomError::Limit(
                 hub_core::bounded::LimitError::Items {
-                    actual: usize::from(seconds),
-                    limit: usize::from(hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS),
+                    actual: seconds as usize,
+                    limit: hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS as usize,
                 },
             ));
         }
@@ -160,14 +160,14 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        minutes: u16,
+        minutes: u32,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         if minutes > hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES {
             return Err(ScopedRoomError::Limit(
                 hub_core::bounded::LimitError::Items {
-                    actual: usize::from(minutes),
-                    limit: usize::from(hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES),
+                    actual: minutes as usize,
+                    limit: hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES as usize,
                 },
             ));
         }

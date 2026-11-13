@@ -26,10 +26,10 @@ pub const MEMBER_PURGED_ACTION_BYTES: usize = 1 + 32 + 10 + SMALL_EXTENSION_BYTE
 /// and the extension region.
 pub const CONTENT_PRUNED_ACTION_BYTES: usize =
     1 + 10 + 1 + ROOM_CONTENT_PRUNE_KEPT * 32 + SMALL_EXTENSION_BYTES;
-/// Version byte, a `u16` varint and the extension region.
-pub const CHANNEL_SLOW_MODE_SET_ACTION_BYTES: usize = 1 + 3 + SMALL_EXTENSION_BYTES;
-/// Version byte, a `u16` varint and the extension region.
-pub const NEW_MEMBER_WAIT_SET_ACTION_BYTES: usize = 1 + 3 + SMALL_EXTENSION_BYTES;
+/// Version byte, a `u32` varint and the extension region.
+pub const CHANNEL_SLOW_MODE_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BYTES;
+/// Version byte, a `u32` varint and the extension region.
+pub const NEW_MEMBER_WAIT_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BYTES;
 const _: () = assert!(ROOM_CONTENT_PRUNE_KEPT < 128);
 
 /// `MEMBER_PURGED`, in the Space scope: every message of `subject_account_id`,
@@ -61,7 +61,7 @@ pub struct RoomContentPrunedAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelSlowModeSetAction {
     pub version: WireVersion,
-    pub seconds: u16,
+    pub seconds: u32,
     pub ext: OpaqueExtensions,
 }
 
@@ -70,7 +70,7 @@ pub struct RoomChannelSlowModeSetAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomNewMemberWaitSetAction {
     pub version: WireVersion,
-    pub minutes: u16,
+    pub minutes: u32,
     pub ext: OpaqueExtensions,
 }
 

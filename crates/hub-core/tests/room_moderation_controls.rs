@@ -32,7 +32,7 @@ fn prune(before_ms: u64, kept: Vec<RoomOperationId>) -> RoomContentPrunedAction 
     }
 }
 
-fn slow_mode(seconds: u16) -> RoomChannelSlowModeSetAction {
+fn slow_mode(seconds: u32) -> RoomChannelSlowModeSetAction {
     RoomChannelSlowModeSetAction {
         version: WireVersion::new(),
         seconds,
@@ -40,7 +40,7 @@ fn slow_mode(seconds: u16) -> RoomChannelSlowModeSetAction {
     }
 }
 
-fn wait(minutes: u16) -> RoomNewMemberWaitSetAction {
+fn wait(minutes: u32) -> RoomNewMemberWaitSetAction {
     RoomNewMemberWaitSetAction {
         version: WireVersion::new(),
         minutes,
@@ -133,6 +133,22 @@ fn moderation_bodies_refuse_malformed_shapes() {
     assert_eq!(
         decode_canonical_body::<RoomNewMemberWaitSetAction>(&[1, 0xa1, 0x0b]).unwrap(),
         wait(NEW_MEMBER_WAIT_MAX_MINUTES + 1)
+    );
+}
+
+#[test]
+fn a_small_slow_mode_encodes_to_the_same_bytes_as_before() {
+    assert_eq!(encode_canonical_body(&slow_mode(30)).unwrap(), [1, 0x1e]);
+}
+
+#[test]
+fn a_slow_mode_above_u16_round_trips() {
+    let value = slow_mode(70_000);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(encoded, [1, 0xf0, 0xa2, 0x04]);
+    assert_eq!(
+        decode_canonical_body::<RoomChannelSlowModeSetAction>(&encoded).unwrap(),
+        value
     );
 }
 

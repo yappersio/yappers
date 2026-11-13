@@ -872,7 +872,7 @@ fn the_author_is_refused_a_slow_mode_above_the_limit() {
     assert!(matches!(
         error,
         ScopedRoomError::Limit(hub_core::bounded::LimitError::Items { actual, limit: bound })
-            if actual == usize::from(limit) + 1 && bound == usize::from(limit)
+            if actual == limit as usize + 1 && bound == limit as usize
     ));
 }
 
@@ -889,7 +889,7 @@ fn the_author_is_refused_a_new_member_wait_above_the_limit() {
     assert!(matches!(
         error,
         ScopedRoomError::Limit(hub_core::bounded::LimitError::Items { actual, limit: bound })
-            if actual == usize::from(limit) + 1 && bound == usize::from(limit)
+            if actual == limit as usize + 1 && bound == limit as usize
     ));
 }
 

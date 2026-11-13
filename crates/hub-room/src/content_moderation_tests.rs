@@ -26,7 +26,7 @@ fn purge(byte: u8, created_at_ms: u64, since_ms: u64) -> ModerationRecord {
     }
 }
 
-fn setting(byte: u8, created_at_ms: u64, value: u16) -> ModerationSetting {
+fn setting(byte: u8, created_at_ms: u64, value: u32) -> ModerationSetting {
     ModerationSetting {
         operation_id: id(byte),
         created_at_ms,

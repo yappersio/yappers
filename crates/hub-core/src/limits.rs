@@ -1629,11 +1629,11 @@ pub const SPACE_MESSAGE_RATE_LIMIT_CREATES: usize = 5;
 pub const SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS: u64 = 5_000;
 /// P-MODERATION-SCALE section 5: the longest slow-mode interval, 6 hours.
 /// A product limit, checked where the setting is written; readers accept any value.
-pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u16 = 21_600;
+pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u32 = 21_600;
 /// P-MODERATION-SCALE section 6: the longest new-member posting wait, a day;
 /// the client offers 5, 10 and 30 minutes.
 /// A product limit, checked where the setting is written; readers accept any value.
-pub const NEW_MEMBER_WAIT_MAX_MINUTES: u16 = 1_440;
+pub const NEW_MEMBER_WAIT_MAX_MINUTES: u32 = 1_440;
 /// P-MODERATION-SCALE section 3: the most pinned messages one prune keeps.
 pub const ROOM_CONTENT_PRUNE_KEPT: usize = 64;
 /// 6e E1: the most uses a join link may allow; a link without a limit names none.
