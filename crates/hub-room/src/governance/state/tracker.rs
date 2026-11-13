@@ -532,11 +532,27 @@ impl Book {
             }
         }
 
+        // Every open, effective acceptance of the heir's logical link is a
+        // loss of the old owner's ownership, not only the link's least-id
+        // name: the old owner must record each in every channel it holds a
+        // lane in (ADR 0063 F6).
         let takes: Vec<Take> = chain
             .windows(2)
-            .filter_map(|pair| {
-                let (account, membership) = ownership_of(graph, pair[0])?;
-                Some((graph.nodes[pair[1]].id(), account, membership, None))
+            .flat_map(|pair| {
+                let Some((account, membership)) = ownership_of(graph, pair[0]) else {
+                    return Vec::new();
+                };
+                let group = ctx.link_group(pair[1]);
+                let heir = graph.nodes[pair[1]].author();
+                ctx.open_acceptance_list(pair[0])
+                    .into_iter()
+                    .filter(|acceptance| {
+                        graph.nodes[*acceptance].author() == heir
+                            && group.contains(acceptance)
+                            && graph.nodes[*acceptance].verdict.is_effective()
+                    })
+                    .map(|acceptance| (graph.nodes[acceptance].id(), account, membership, None))
+                    .collect()
             })
             .collect();
         if takes != self.chain_takes {

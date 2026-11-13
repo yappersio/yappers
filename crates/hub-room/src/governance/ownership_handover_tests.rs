@@ -288,6 +288,25 @@ fn own2_a_former_heirs_fork_cannot_dispute() {
     }
 }
 
+/// F6: every open, effective acceptance of the heir's link takes the old
+/// owner's ownership, so the old owner's client records each in every channel.
+#[test]
+fn f6_every_open_sibling_takes_the_old_owners_ownership() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6360, member_bits());
+    let (member, third) = join_both(&mut story);
+    let offer = story.offer(0, MEMBER, member, vec![member, third]);
+    let first = story.accept_offer(2, offer, vec![offer]);
+    let sibling = story.accept_offer(3, offer, vec![offer]);
+    let evaluator = assert_order_independent(&story, 6360);
+    effective(&evaluator, first);
+    effective(&evaluator, sibling);
+    for acceptance in [first, sibling] {
+        let subjects = evaluator.state().loss_subjects(acceptance);
+        assert!(subjects.contains(&OWNER), "{acceptance:?}: {subjects:?}");
+    }
+}
+
 /// F3: an offer naming a sibling acceptance without effect still binds while
 /// another member of the same logical link has effect, so the chain goes on.
 #[test]

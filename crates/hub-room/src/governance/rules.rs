@@ -1533,7 +1533,7 @@ impl<'a> Ctx<'a> {
     /// One account's acceptances of one logical link (ADR 0063 R1), built
     /// upward in a loop so a long handover chain never recurses, then
     /// resolved top down and memoized for this judgment.
-    fn link_group(&self, node: NodeId) -> Rc<[NodeId]> {
+    pub(super) fn link_group(&self, node: NodeId) -> Rc<[NodeId]> {
         if let Some(group) = self.link_groups.borrow().get(&node) {
             return Rc::clone(group);
         }
@@ -1722,7 +1722,7 @@ impl<'a> Ctx<'a> {
     /// The standing acceptances of `link` that had seen no other standing
     /// one (ADR 0063 F3): one that had, a late one, came from an heir that
     /// knew the Space was handed over.
-    fn open_acceptance_list(&self, link: NodeId) -> Vec<NodeId> {
+    pub(super) fn open_acceptance_list(&self, link: NodeId) -> Vec<NodeId> {
         let standing: Vec<NodeId> = self
             .acceptances_of(link)
             .into_iter()

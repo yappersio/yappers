@@ -3600,6 +3600,121 @@ async fn a_fork_below_a_title_record_of_a_removed_device_is_refused() {
     assert!(space_state(&later, room_id).is_effective(offer));
 }
 
+/// F6: an honest double accept from two heir devices, then the old owner's
+/// cut records every sibling in every channel, so none of the old owner's
+/// channel standing is left awaiting a record.
+#[tokio::test(start_paused = true)]
+async fn f6_the_old_owner_cuts_every_sibling_acceptance_in_every_channel() {
+    let owner = Device::create("f6-owner").await;
+    let heir_seed = fresh_seed();
+    let heir_a = Device::import("f6-heir-a", &heir_seed).await;
+    let heir_b = Device::import("f6-heir-b", &heir_seed).await;
+    pair(&heir_a, &heir_b);
+    let base = test_now_ms() - 60_000;
+    let (room_id, general, _) = room_with_members(&owner, &[&heir_a], base);
+    let quiet = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "quiet", base + 100)
+        .expect("create the second channel");
+    register(&heir_b, &owner, room_id);
+    import_room(&owner, &heir_b, room_id, general);
+
+    let general_before = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, general, "before", base + 200)
+        .expect("the old owner writes general")
+        .operation_id;
+    let quiet_before = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, quiet, "before", base + 210)
+        .expect("the old owner writes quiet")
+        .operation_id;
+
+    let offer = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            heir_a.account_id(),
+            base + 300,
+        )
+        .expect("the owner offers the Space");
+    let space = authoring::space_scope(room_id);
+    import_scope(&owner, &heir_a, room_id, space);
+    import_scope(&owner, &heir_b, room_id, space);
+
+    // Neither device saw the other's acceptance: two siblings of one link.
+    let a = heir_a
+        .app
+        .scoped_rooms()
+        .accept_ownership(
+            &heir_a.device,
+            heir_a.root().root(),
+            room_id,
+            offer,
+            base + 400,
+        )
+        .expect("the first heir device accepts");
+    let b = heir_b
+        .app
+        .scoped_rooms()
+        .accept_ownership(
+            &heir_b.device,
+            heir_b.root().root(),
+            room_id,
+            offer,
+            base + 410,
+        )
+        .expect("the second heir device accepts");
+
+    import_scope(&heir_a, &owner, room_id, space);
+    assert!(space_state(&owner, room_id).is_effective(a));
+    let first_cuts = owner
+        .app
+        .scoped_rooms()
+        .cut_member_use(&owner.device, room_id, owner.account_id(), base + 500)
+        .expect("the old owner cuts the first sibling");
+    assert!(!first_cuts.is_empty());
+
+    import_scope(&heir_b, &owner, room_id, space);
+    let state = space_state(&owner, room_id);
+    assert!(state.is_effective(a) && state.is_effective(b));
+    assert_eq!(state.owner_account_id(), Some(heir_a.account_id()));
+    let losses = state.statement_free_losses_of(owner.account_id());
+    assert!(losses.contains(&a), "{losses:?}");
+    assert!(losses.contains(&b), "{losses:?}");
+    let second_cuts = owner
+        .app
+        .scoped_rooms()
+        .cut_member_use(&owner.device, room_id, owner.account_id(), base + 510)
+        .expect("the old owner cuts the second sibling");
+    assert!(!second_cuts.is_empty());
+
+    let state = space_state(&owner, room_id);
+    for channel in [general, quiet] {
+        for sibling in [a, b] {
+            assert!(
+                state
+                    .revocation_record(sibling, channel, owner.account_id())
+                    .is_some(),
+                "the old owner has no cutoff of {sibling:?} in {channel:?}"
+            );
+        }
+    }
+    for before in [general_before, quiet_before] {
+        assert_eq!(
+            index::stored_standing(owner.app.store(), before).expect("read the content index"),
+            Some(index::ContentStanding::Effective),
+            "the old owner's channel standing still awaits a record: {before:?}"
+        );
+    }
+}
+
 /// R1/OWN-5: storing a title record forgets what the room refused below it,
 /// so the records on its real chain admitted then are offered again cleanly.
 #[tokio::test(start_paused = true)]
