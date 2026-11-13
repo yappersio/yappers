@@ -9,11 +9,12 @@ use std::sync::Arc;
 use hub_app::{
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
-    ScopedLeaveOutcome, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply,
-    ScopedMessageReview, ScopedMessageView, ScopedProjectionError, ScopedReactionSummary,
-    ScopedReadMarkerError, ScopedReplyState, ScopedRoomError, ScopedSpaceMember,
-    ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull, UnlockedLocalDevice,
+    ScopedLeaveOutcome, ScopedMessageAfterCursor, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePageRequest,
+    ScopedMessageReply, ScopedMessageReview, ScopedMessageView, ScopedProjectionError,
+    ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRoomError,
+    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedVoiceCallFull,
+    UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -248,8 +249,12 @@ pub struct ScopedCreateChannelResponse {
 pub struct ScopedMessagePageResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
-    /// B5: an after-read found more new messages than it may return; the reader loads the
-    /// newest page instead. Sent only when true.
+    /// B5/P2: where an after-read starts from the newest message shown, with the channel's change
+    /// counter. Sent when a newest-first page holds a message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_cursor: Option<String>,
+    /// B5: an after-read found more new messages than it may return, or a change below its
+    /// cursor; the reader loads the newest page instead. Sent only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     gap: bool,
 }
@@ -889,6 +894,24 @@ pub(super) fn parse_scoped_message_cursor(
         .ok_or_else(scoped_invalid_input)
 }
 
+/// B5/P2: an after-read's cursor is the message position plus the channel's change counter.
+pub(super) fn encode_scoped_message_after_cursor(cursor: ScopedMessageAfterCursor) -> String {
+    encode_id(&cursor.encode())
+}
+
+pub(super) fn parse_scoped_message_after_cursor(
+    value: &str,
+) -> Result<ScopedMessageAfterCursor, DesktopStateError> {
+    if value.len() != 2 * ScopedMessageAfterCursor::ENCODED_BYTES {
+        return Err(scoped_invalid_input());
+    }
+    data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .ok()
+        .and_then(|bytes| ScopedMessageAfterCursor::decode(&bytes))
+        .ok_or_else(scoped_invalid_input)
+}
+
 pub(super) fn scoped_invalid_input() -> DesktopStateError {
     DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
 }
@@ -1512,10 +1535,10 @@ impl DesktopState {
             .await
     }
 
-    /// B5: only the messages newer than `after` (the newest one the reader
-    /// shows), with `gap` set when more than `limit` are newer and the reader
-    /// should load the newest page instead. Unlocks the device, as a page read
-    /// does.
+    /// B5/P2: only the messages newer than `after` (a page's `afterCursor`), with `gap` set when
+    /// more than `limit` are newer or the channel changed at or below the cursor (an edit,
+    /// delete, reaction or late arrival) and the reader should load the newest page instead.
+    /// Unlocks the device, as a page read does.
     pub async fn scoped_channel_messages_after(
         &self,
         space_id: String,
@@ -1544,7 +1567,7 @@ impl DesktopState {
             .transpose()?;
         let after = after
             .as_deref()
-            .map(parse_scoped_message_cursor)
+            .map(parse_scoped_message_after_cursor)
             .transpose()?;
 
         let (device, binding) = self
@@ -1582,6 +1605,7 @@ impl DesktopState {
             return Ok(ScopedMessagePageResponse {
                 messages: Vec::new(),
                 next_cursor: None,
+                after_cursor: None,
                 gap: true,
             });
         };
@@ -1591,6 +1615,7 @@ impl DesktopState {
         Ok(ScopedMessagePageResponse {
             messages: page.messages.into_iter().map(scoped_message_dto).collect(),
             next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
+            after_cursor: page.after_cursor.map(encode_scoped_message_after_cursor),
             gap: false,
         })
     }

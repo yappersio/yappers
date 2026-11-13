@@ -850,6 +850,8 @@ impl Worker<'_> {
             &new,
         )?;
         reaction_states::put(self.batch.rows(), topic, &stored)?;
+        // P2: a reaction below an after-cursor changes what that reader already shows.
+        self.batch.note_channel_changed(found.channel_id)?;
         self.channels.insert(found.channel_id);
         Ok(())
     }

@@ -657,13 +657,17 @@ fn messages_after_reads_only_what_is_newer() {
             )
             .expect("read the newest page")
     };
-    // The newest three show; the cursor stands at the oldest of them, message 5.
-    let shown = page(3).next_cursor.expect("older messages remain");
+    // The newest page carries the after cursor at message 7, the newest shown.
+    let shown = page(3)
+        .after_cursor
+        .expect("the newest page starts an after-read");
+    send(&owner, room_id, channel_id, "message 8", None, 4_200);
+    send(&owner, room_id, channel_id, "message 9", None, 4_210);
     let newer = scoped
         .messages_after(owner.device(), room_id, channel_id, shown, 10)
         .expect("read after")
         .expect("within the limit");
-    assert_eq!(texts(&newer.messages), ["message 7", "message 6"]);
+    assert_eq!(texts(&newer.messages), ["message 9", "message 8"]);
     assert!(newer.next_cursor.is_none());
     assert!(
         scoped
@@ -672,10 +676,148 @@ fn messages_after_reads_only_what_is_newer() {
             .is_none(),
         "more newer messages than the limit: the reader loads the newest page"
     );
-    let newest = page(1).next_cursor.expect("older messages remain");
+    let up_to_date = newer
+        .after_cursor
+        .expect("the after-read advances the cursor");
     let none = scoped
-        .messages_after(owner.device(), room_id, channel_id, newest, 10)
+        .messages_after(owner.device(), room_id, channel_id, up_to_date, 10)
         .expect("read after")
         .expect("within the limit");
     assert!(none.messages.is_empty());
+}
+
+/// P1: a message admitted between the forward scan and opening its rows must not shift the page
+/// and drop the oldest scanned message.
+#[test]
+fn an_admission_between_the_after_scan_and_the_open_does_not_drop_a_message() {
+    let owner = TestAccount::create("p1-race-owner");
+    let member = TestAccount::create("p1-race-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 4_000);
+    let scoped = owner.app.scoped_rooms();
+    for index in 1..=3_u64 {
+        send(
+            &owner,
+            room_id,
+            channel_id,
+            &format!("message {index}"),
+            None,
+            4_100 + index * 10,
+        );
+    }
+    let after = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 3,
+            },
+        )
+        .expect("read the newest page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
+    send(&owner, room_id, channel_id, "message 4", None, 4_140);
+    send(&owner, room_id, channel_id, "message 5", None, 4_150);
+    let page = scoped
+        .messages_after_with_gate(owner.device(), room_id, channel_id, after, 10, || {
+            // Admitted after the one forward read: older code's second page read would see it
+            // and drop message 4.
+            send(&owner, room_id, channel_id, "message 6", None, 4_160);
+        })
+        .expect("read after")
+        .expect("within the limit");
+    let texts = page
+        .messages
+        .iter()
+        .map(|view| match &view.content {
+            ScopedMessageContent::Available { text, .. } => text.clone().unwrap_or_default(),
+            other => panic!("unexpected content {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["message 5", "message 4"]);
+}
+
+/// P2: a late message with an earlier author time sorts below the cursor and gives a gap.
+#[test]
+fn a_late_earlier_timed_message_gives_a_gap() {
+    let owner = TestAccount::create("p2-late-owner");
+    let member = TestAccount::create("p2-late-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 4_000);
+    for index in 1..=3_u64 {
+        send(
+            &owner,
+            room_id,
+            channel_id,
+            &format!("message {index}"),
+            None,
+            4_100 + index * 10,
+        );
+    }
+    let scoped = owner.app.scoped_rooms();
+    let after = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 3,
+            },
+        )
+        .expect("read the newest page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
+    send(&member, room_id, channel_id, "late", None, 4_050);
+    catch_up(&member, &owner, room_id, channel_id);
+    assert!(
+        scoped
+            .messages_after(owner.device(), room_id, channel_id, after, 10)
+            .expect("read after")
+            .is_none(),
+        "a late arrival below the cursor asks for the newest page"
+    );
+}
+
+/// P2: an edit below the cursor changes a message the reader already shows and gives a gap.
+#[test]
+fn an_edit_below_the_after_cursor_gives_a_gap() {
+    let owner = TestAccount::create("p2-edit-owner");
+    let member = TestAccount::create("p2-edit-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 4_000);
+    let first = send(&owner, room_id, channel_id, "message 1", None, 4_110);
+    send(&owner, room_id, channel_id, "message 2", None, 4_120);
+    send(&owner, room_id, channel_id, "message 3", None, 4_130);
+    let scoped = owner.app.scoped_rooms();
+    let after = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 3,
+            },
+        )
+        .expect("read the newest page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
+    scoped
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            first,
+            "edited",
+            &[],
+            4_200,
+        )
+        .expect("edit the first message");
+    assert!(
+        scoped
+            .messages_after(owner.device(), room_id, channel_id, after, 10)
+            .expect("read after")
+            .is_none(),
+        "an edit below the cursor asks for the newest page"
+    );
 }

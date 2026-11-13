@@ -452,13 +452,13 @@ pub use pins::{MAX_SCOPED_PINNED_PAGE_MESSAGES, ScopedPinnedPage};
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedAttachmentWait, ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence,
-    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageReply, ScopedMessageView, ScopedPeerLink, ScopedProjectionError,
-    ScopedReactionSummary, ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary,
-    ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceSummary,
-    ScopedSyncingSpace, ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceParticipant,
+    ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
+    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView, ScopedPeerLink,
+    ScopedProjectionError, ScopedReactionSummary, ScopedReplyState, ScopedRoleSummary,
+    ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
 pub use purge::{ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow};
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};

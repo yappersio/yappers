@@ -1018,15 +1018,64 @@ pub(super) enum MessageBodyRead {
     Malformed,
 }
 
+/// B5/P2: where an after-read starts, and the channel's change counter when the reader's page was
+/// taken. `messages_after` answers a gap when the counter moved, since the change may be at or
+/// below the position and an after-read cannot return it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedMessageAfterCursor {
+    position: ScopedMessageCursor,
+    changes: u64,
+}
+
+impl ScopedMessageAfterCursor {
+    /// The cursor's encoded length: the 40-byte message position, then the change counter.
+    pub const ENCODED_BYTES: usize = ScopedMessageCursor::ENCODED_BYTES + 8;
+
+    #[must_use]
+    pub fn encode(self) -> [u8; Self::ENCODED_BYTES] {
+        let mut encoded = [0; Self::ENCODED_BYTES];
+        encoded[..ScopedMessageCursor::ENCODED_BYTES].copy_from_slice(&self.position.encode());
+        encoded[ScopedMessageCursor::ENCODED_BYTES..].copy_from_slice(&self.changes.to_be_bytes());
+        encoded
+    }
+
+    #[must_use]
+    pub fn decode(encoded: &[u8]) -> Option<Self> {
+        let encoded: &[u8; Self::ENCODED_BYTES] = encoded.try_into().ok()?;
+        let position = ScopedMessageCursor::decode(&encoded[..ScopedMessageCursor::ENCODED_BYTES])?;
+        let changes = u64::from_be_bytes(
+            encoded[ScopedMessageCursor::ENCODED_BYTES..]
+                .try_into()
+                .ok()?,
+        );
+        Some(Self { position, changes })
+    }
+
+    pub(super) const fn new(position: ScopedMessageCursor, changes: u64) -> Self {
+        Self { position, changes }
+    }
+
+    pub(super) const fn position(self) -> ScopedMessageCursor {
+        self.position
+    }
+
+    pub(super) const fn changes(self) -> u64 {
+        self.changes
+    }
+}
+
 /// One [`ScopedRoomUseCases::messages`] page: newest-first, bounded by
 /// [`MAX_SCOPED_MESSAGE_PAGE_MESSAGES`]. `next_cursor` is `Some` iff strictly
-/// older messages remain locally.
+/// older messages remain locally. `after_cursor` starts an after-read from the
+/// newest message shown (only a newest-first page carries one), with the
+/// channel's change counter at that read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedMessagePage {
     pub room_id: RoomId,
     pub channel_id: RoomChannelId,
     pub messages: Vec<ScopedMessageView>,
     pub next_cursor: Option<ScopedMessageCursor>,
+    pub after_cursor: Option<ScopedMessageAfterCursor>,
 }
 
 /// [`ScopedRoomUseCases::messages_around`]'s page (test round 1, T20): the
@@ -1927,7 +1976,10 @@ impl ScopedRoomUseCases {
         let before_position = page
             .before
             .map(|cursor| (cursor.created_at_ms, cursor.operation_id));
-        self.message_page(
+        // P2: the counter is sampled before the page read, so a change racing this read leaves the
+        // cursor behind the counter and the next after-read gaps, never misses it.
+        let changes = index::channel_change_counter(self.app.store(), room_id, channel_id)?;
+        let mut page = self.message_page(
             device,
             room_id,
             channel_id,
@@ -1936,54 +1988,104 @@ impl ScopedRoomUseCases {
             history,
             before_position,
             limit,
-        )
+        )?;
+        if before_position.is_none() {
+            page.after_cursor = page.messages.first().map(|message| {
+                ScopedMessageAfterCursor::new(
+                    ScopedMessageCursor::new(message.created_at_ms, message.create_operation_id),
+                    changes,
+                )
+            });
+        }
+        Ok(page)
     }
 
-    /// B5: only the messages of `channel_id` newer than `after` -- the newest
-    /// one a reader already shows -- newest first, opened and marked as a
-    /// page's are, so a channel invalidation reads and decrypts what is new
-    /// instead of the whole newest page again. `Ok(None)` when more than
-    /// `limit` are newer: the reader loads the newest page instead. Refused
-    /// exactly as [`Self::messages`] is. Cost: one short forward range read,
-    /// then a page read of only what it found.
+    /// B5/P1/P2: only the messages of `channel_id` newer than `after.position`, from ONE forward
+    /// range read bounded by `limit`, so a message admitted between that read and opening them is
+    /// never dropped. `after.changes` is the channel's change counter when the reader's page was
+    /// taken; a different counter means an edit, delete, reaction or late arrival may sit at or
+    /// below the position, which this read cannot return, so `Ok(None)` asks for a reload.
+    /// `Ok(None)` also answers when more than `limit` are newer. Refused exactly as [`Self::messages`]
+    /// is.
     pub fn messages_after(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        after: ScopedMessageCursor,
+        after: ScopedMessageAfterCursor,
         limit: usize,
     ) -> Result<Option<ScopedMessagePage>, ScopedProjectionError> {
-        let (local_account_id, state, history) = self.message_reading(room_id, channel_id)?;
+        self.messages_after_impl(device, room_id, channel_id, after, limit, || {})
+    }
+
+    /// [`Self::messages_after`] with a hook between its one forward read and opening the rows --
+    /// what the P1 admission-race test runs a send in.
+    #[cfg(test)]
+    pub(super) fn messages_after_with_gate(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        after: ScopedMessageAfterCursor,
+        limit: usize,
+        between_scan_and_open: impl FnOnce(),
+    ) -> Result<Option<ScopedMessagePage>, ScopedProjectionError> {
+        self.messages_after_impl(
+            device,
+            room_id,
+            channel_id,
+            after,
+            limit,
+            between_scan_and_open,
+        )
+    }
+
+    fn messages_after_impl(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        after: ScopedMessageAfterCursor,
+        limit: usize,
+        between_scan_and_open: impl FnOnce(),
+    ) -> Result<Option<ScopedMessagePage>, ScopedProjectionError> {
+        let (local_account_id, state, _history) = self.message_reading(room_id, channel_id)?;
         let limit = limit.clamp(1, MAX_SCOPED_MESSAGE_PAGE_MESSAGES);
-        let after_position = (after.created_at_ms, after.operation_id);
+        let changes = index::channel_change_counter(self.app.store(), room_id, channel_id)?;
+        if changes != after.changes() {
+            return Ok(None);
+        }
+        let position = after.position();
+        let after_position = (position.created_at_ms, position.operation_id);
         let newer = self.timeline_scan_newer(room_id, channel_id, after_position, limit + 1)?;
         if newer.len() > limit {
             return Ok(None);
         }
-        if newer.is_empty() {
-            return Ok(Some(ScopedMessagePage {
-                room_id,
-                channel_id,
-                messages: Vec::new(),
-                next_cursor: None,
-            }));
-        }
-        let mut page = self.message_page(
+        between_scan_and_open();
+        let messages = self.open_page_messages(
             device,
             room_id,
             channel_id,
             local_account_id,
             &state,
-            history,
-            None,
-            newer.len(),
+            &newer,
         )?;
-        page.messages.retain(|message| {
-            (message.created_at_ms, message.create_operation_id) > after_position
-        });
-        page.next_cursor = None;
-        Ok(Some(page))
+        let after_cursor = messages
+            .first()
+            .map(|message| {
+                ScopedMessageAfterCursor::new(
+                    ScopedMessageCursor::new(message.created_at_ms, message.create_operation_id),
+                    changes,
+                )
+            })
+            .or(Some(after));
+        Ok(Some(ScopedMessagePage {
+            room_id,
+            channel_id,
+            messages,
+            next_cursor: None,
+            after_cursor,
+        }))
     }
 
     /// The newest-first page of `channel_id` that holds the message
@@ -2101,9 +2203,38 @@ impl ScopedRoomUseCases {
             created_at_ms,
             operation_id,
         });
+        let messages = self.open_page_messages(
+            device,
+            room_id,
+            channel_id,
+            local_account_id,
+            state,
+            &window,
+        )?;
 
+        Ok(ScopedMessagePage {
+            room_id,
+            channel_id,
+            messages,
+            next_cursor,
+            after_cursor: None,
+        })
+    }
+
+    /// Opens `window`'s creates (oldest first) as a newest-first page: each resolved and marked,
+    /// and only those the reader may see. One list of exact positions, never a second timeline
+    /// read, so a message admitted meanwhile can neither shift nor drop one.
+    fn open_page_messages(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local_account_id: AccountId,
+        state: &GovernanceState,
+        window: &[(u64, RoomOperationId)],
+    ) -> Result<Vec<ScopedMessageView>, ScopedProjectionError> {
         let mut resolved = Vec::with_capacity(window.len());
-        for (_, operation_id) in &window {
+        for (_, operation_id) in window {
             if let Some(message) = self.resolve_message(room_id, channel_id, *operation_id)? {
                 resolved.push(message);
             }
@@ -2125,13 +2256,7 @@ impl ScopedRoomUseCases {
         // author and to a reviewer.
         let reader = self.held_reader(state)?;
         messages.retain(|view| reader.shows(view));
-
-        Ok(ScopedMessagePage {
-            room_id,
-            channel_id,
-            messages,
-            next_cursor,
-        })
+        Ok(messages)
     }
 
     /// ADR 0055 plan slice S23c2b, owner decision 21: resolves exactly one
