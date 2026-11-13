@@ -131,7 +131,6 @@ export const deviceMessages = {
       : count === 1
         ? "1 message will be deleted"
         : `${count} messages will be deleted`,
-  cleanupCountFailed: "Couldn't count right now",
   cleanupDone: (count: number) => (count === 1 ? "1 message deleted" : `${count} messages deleted`),
   revoked: "Device revoked",
   neverConnectedNote: "This device never finished pairing.",

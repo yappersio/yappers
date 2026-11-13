@@ -126,7 +126,6 @@ export const deviceMessages: MessageCatalog["devices"] = {
   cleanupCounting: "Sayılıyor...",
   cleanupCount: (count: number) =>
     count === 0 ? "Silinecek bir şey yok" : `${count} mesaj silinecek`,
-  cleanupCountFailed: "Şu an sayılamadı",
   cleanupDone: (count: number) => `${count} mesaj silindi`,
   revoked: "Cihaz kaldırıldı",
   neverConnectedNote: "Bu cihaz eşleşmeyi hiç tamamlamadı.",

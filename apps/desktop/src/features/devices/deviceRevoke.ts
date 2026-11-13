@@ -29,6 +29,8 @@ import { revokeProjectionDegraded, revokeResponseMatchesTarget } from "./governa
 export interface DeviceCleanupChoice {
   windowMs: DeviceCleanupWindowMs | null;
   deleted: number | null;
+  /** The backend code when the deletion did not run, so the flow can say why. */
+  error: string | null;
 }
 
 /** What one revocation needs from the app around it. */
@@ -148,12 +150,17 @@ export async function revokeDeviceAction({
       );
     }
     if (cleanup?.windowMs != null) {
-      // The revocation is committed; a cleanup that fails leaves the toast without a count.
-      cleanup.deleted = await deleteDeviceMessages(
-        target.deviceId,
-        target.deviceGeneration,
-        cleanup.windowMs,
-      ).catch(() => null);
+      // The revocation is committed; a cleanup that fails reports its own code and no count.
+      try {
+        cleanup.deleted = await deleteDeviceMessages(
+          target.deviceId,
+          target.deviceGeneration,
+          cleanup.windowMs,
+        );
+      } catch (error) {
+        cleanup.deleted = null;
+        cleanup.error = commandErrorCode(error);
+      }
     }
     uiSound("deleted");
     return { ok: true, value: response };
