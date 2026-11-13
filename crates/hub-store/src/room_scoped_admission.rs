@@ -1482,20 +1482,28 @@ impl Store {
     /// that root, so this commit persists them all. Returns whether anything
     /// waited ([`Self::relayed_flush_pending`]); otherwise it writes nothing.
     pub fn flush_relayed_admissions(&self) -> Result<bool, RoomScopedAdmissionError> {
-        let mut delivery = self.room_scoped_delivery_buffer.lock();
         let deferred = {
             let state = self.relayed_durability.state();
             state.dirty_since.is_some() || state.local_dirty_since.is_some()
         };
-        if !deferred && delivery.since().is_none() {
+        let queued = self.room_scoped_delivery_buffer.lock().since().is_some();
+        if !deferred && !queued {
             return Ok(false);
         }
+        self.flush_all_to_disk()?;
+        Ok(true)
+    }
+
+    /// Puts everything committed so far on disk now, whether or not a commit is counted as
+    /// waiting: for an app about to be suspended, which may be killed without notice.
+    pub fn flush_all_to_disk(&self) -> Result<(), RoomScopedAdmissionError> {
+        let mut delivery = self.room_scoped_delivery_buffer.lock();
         let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         delivery.write_in(&write)?;
         commit_durable_write(self, write)?;
         delivery.clear();
-        Ok(true)
+        Ok(())
     }
 
     /// Where `chain` ends: the greatest operation, by `author_seq` and then

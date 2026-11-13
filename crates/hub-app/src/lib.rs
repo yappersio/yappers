@@ -1764,6 +1764,19 @@ impl HubApp {
         &self.store
     }
 
+    /// What a suspended app must not lose and need not keep: writes the diagnostics held,
+    /// puts every commit on disk, and drops the closure cache. Blocking; call it off the
+    /// async workers.
+    pub fn prepare_for_background(&self) {
+        if let Err(error) = self.store.flush_local_diagnostics() {
+            tracing::warn!(%error, "background: held diagnostics could not be written");
+        }
+        if let Err(error) = self.store.flush_all_to_disk() {
+            tracing::warn!(%error, "background: committed writes could not be put on disk");
+        }
+        self.store.release_room_scoped_closure_cache();
+    }
+
     /// #37: this device's clock against our servers' (`message_clock`).
     #[must_use]
     pub fn message_clock(&self) -> &MessageClock {

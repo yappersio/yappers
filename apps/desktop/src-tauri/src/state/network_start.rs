@@ -51,6 +51,14 @@ impl DesktopState {
         }
         self.app.set_mailbox_foreground(foreground && !stopping);
     }
+
+    /// H-3: flush what a suspension may lose and drop what it need not keep. Blocking, and it
+    /// takes no host lock; the lifecycle event calls it on the blocking pool.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) fn prepare_for_background(&self) {
+        self.app.prepare_for_background();
+    }
+
     pub async fn start_network(&self) -> Option<u64> {
         self.start_network_if_current(None).await
     }
