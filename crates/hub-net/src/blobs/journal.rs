@@ -609,8 +609,9 @@ impl PinJournal {
                 if value.len() != 16 {
                     return Err(std::io::Error::other("invalid download lease").into());
                 }
-                let until = u64::from_be_bytes(value[8..].try_into()?);
-                if until > hub_core::time::unix_now_ms_saturating() {
+                let now = hub_core::time::unix_now_ms_saturating();
+                let until = resume_deadline(u64::from_be_bytes(value[8..].try_into()?), now);
+                if until > now {
                     return Ok(());
                 }
             }
@@ -728,6 +729,13 @@ impl FilesystemBlobStore {
 /// An interrupted download may resume for one hour; live transfers also hold the
 /// operation barrier, so expiry never collects a GET still writing.
 const DOWNLOAD_RESUME_MS: u64 = 60 * 60 * 1_000;
+
+/// E2: a stored resume deadline as it stands at `now_ms`: never past one resume window from
+/// now. A deadline written while the wall clock ran ahead would otherwise hold the partial
+/// download from collection, and keep it unacknowledged, for as long as the clock was ahead.
+fn resume_deadline(stored_ms: u64, now_ms: u64) -> u64 {
+    stored_ms.min(now_ms.saturating_add(DOWNLOAD_RESUME_MS))
+}
 /// How long a recorded download lease serves the ranges after it without a durable write of
 /// their own (test 0.0.1 #213): each would cost a disk sync, and the lease runs on for most of
 /// its hour.
@@ -761,7 +769,10 @@ impl FilesystemBlobStore {
                         return Err(std::io::Error::other("invalid download lease").into());
                     }
                     expected_bytes = expected_bytes.max(u64::from_be_bytes(value[..8].try_into()?));
-                    until = until.max(u64::from_be_bytes(value[8..].try_into()?));
+                    until = until.max(resume_deadline(
+                        u64::from_be_bytes(value[8..].try_into()?),
+                        hub_core::time::unix_now_ms_saturating(),
+                    ));
                 }
                 let value = [expected_bytes.to_be_bytes(), until.to_be_bytes()].concat();
                 write
@@ -796,7 +807,10 @@ impl FilesystemBlobStore {
                         }
                         Ok((
                             u64::from_be_bytes(bytes[..8].try_into()?),
-                            u64::from_be_bytes(bytes[8..].try_into()?),
+                            resume_deadline(
+                                u64::from_be_bytes(bytes[8..].try_into()?),
+                                hub_core::time::unix_now_ms_saturating(),
+                            ),
                         ))
                     })
                     .transpose()
@@ -870,5 +884,56 @@ impl FilesystemBlobStore {
             .await
             .map_err(|e| BlobStoreError::upstream("import partial test blob", e))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod resume_deadline_tests {
+    use super::{BLOBS, DOWNLOAD_RESUME_MS, DOWNLOADS, resume_deadline};
+    use crate::blobs::FilesystemBlobStore;
+    use hub_core::ids::CiphertextBlobHash;
+
+    /// E2: a deadline stored while the clock ran a day ahead counts one resume window from
+    /// now at most; one within the window stands.
+    #[test]
+    fn a_deadline_from_a_clock_ahead_is_held_to_one_window() {
+        let now = 1_000_000_000;
+        let ahead = now + 24 * 60 * 60 * 1_000;
+        assert_eq!(resume_deadline(ahead, now), now + DOWNLOAD_RESUME_MS);
+        assert_eq!(resume_deadline(now + 5, now), now + 5);
+        assert_eq!(resume_deadline(0, now), 0);
+    }
+
+    /// E2: the stored deadline is clamped on the read other code makes, not only in the helper:
+    /// a partial held by a clock that once ran ahead becomes collectable within one window.
+    #[tokio::test]
+    async fn a_stored_deadline_from_a_clock_ahead_is_read_within_one_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let hash = CiphertextBlobHash::from_bytes([232; 32]);
+        let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+        let ahead = hub_core::time::unix_now_ms_saturating() + 24 * 60 * 60 * 1_000;
+        let value = [1_024_u64.to_be_bytes(), ahead.to_be_bytes()].concat();
+        store
+            .pin_journal
+            .work("write a lease from a clock ahead", move |db| {
+                let write = db.begin_write()?;
+                write
+                    .open_table(DOWNLOADS)?
+                    .insert(hash.as_bytes().as_slice(), value.as_slice())?;
+                write
+                    .open_table(BLOBS)?
+                    .insert(hash.as_bytes().as_slice(), [].as_slice())?;
+                write.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let (expected_bytes, until) = store.download_lease(hash).await.unwrap().unwrap();
+        assert_eq!(expected_bytes, 1_024);
+        let read_at = hub_core::time::unix_now_ms_saturating();
+        assert!(until > read_at);
+        assert!(until <= read_at + DOWNLOAD_RESUME_MS);
+        store.shutdown().await.unwrap();
     }
 }
