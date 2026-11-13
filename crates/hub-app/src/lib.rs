@@ -1298,6 +1298,33 @@ impl HubApp {
             .unwrap_or_default()
     }
 
+    /// F9: a governance refresh for `peer_account` completed and was applied. Bumps the durable
+    /// completed-attempt count of every waiting marker for that peer and wakes the publication
+    /// runtime, so a marker that can now proceed completes normally.
+    pub(crate) fn note_peer_governance_refresh_completed(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+    ) {
+        match self
+            .store()
+            .relationships()
+            .record_peer_refresh_completed(account_id, peer_account)
+        {
+            Ok(bumped) if bumped != 0 => {
+                let _ = self.relationship_publication_wakes.signal_wake(account_id);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    ?peer_account,
+                    ?error,
+                    "relationship publication: a completed refresh could not bump a waiting marker"
+                );
+            }
+        }
+    }
+
     pub fn signal_relationship_publication_failure(
         &self,
         account_id: hub_core::ids::AccountId,

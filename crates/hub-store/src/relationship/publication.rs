@@ -402,6 +402,150 @@ impl RelationshipRepository<'_> {
         })
     }
 
+    /// F9: records the first time this marker waited for its peer's governance. The first wait
+    /// never moves; a marker already waiting keeps its time and attempts.
+    pub fn mark_publication_waiting(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+        now_ms: u64,
+    ) -> Result<bool, RelationshipStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let key = keys::publication_key(local_account, packet_id);
+        let mut table = write.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+        let Some((marker_bytes, mut marker)) = table
+            .get(key.as_slice())?
+            .map(|value| {
+                let bytes = value.value();
+                super::codec::decode_row::<RelationshipPublication>(bytes)
+                    .map(|marker| (bytes.len(), marker))
+            })
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?
+        else {
+            return Ok(false);
+        };
+        marker
+            .validate_shape()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        if marker.local_account != local_account || marker.packet_id != packet_id {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+        if marker.first_waited_at_ms != 0 {
+            return Ok(false);
+        }
+        marker.first_waited_at_ms = now_ms.max(1);
+        let bytes = super::codec::encode_row(&marker)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        if bytes.len() > marker_bytes {
+            let mut account_usage = read_account_usage(&write, local_account)?;
+            let mut directory_usage = read_directory_usage(&write)?;
+            apply_marker_bytes_delta(
+                &mut account_usage,
+                &mut directory_usage,
+                bytes.len(),
+                marker_bytes,
+            )?;
+            persist_usage(&write, &account_usage, &directory_usage)?;
+        }
+        table.insert(key.as_slice(), bytes.as_slice())?;
+        drop(table);
+        write.commit()?;
+        Ok(true)
+    }
+
+    /// F9: the marker's first-wait time and completed refresh attempts, if it waits.
+    pub fn publication_waiting(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<Option<(u64, u32)>, RelationshipStoreError> {
+        let read = self.store.database().begin_read()?;
+        let key = keys::publication_key(local_account, packet_id);
+        let marker = read
+            .open_table(schema::RELATIONSHIP_PUBLICATION)?
+            .get(key.as_slice())?
+            .map(|value| super::codec::decode_row::<RelationshipPublication>(value.value()))
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        let Some(marker) = marker else {
+            return Ok(None);
+        };
+        marker
+            .validate_shape()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        if marker.first_waited_at_ms == 0 {
+            return Ok(None);
+        }
+        Ok(Some((
+            marker.first_waited_at_ms,
+            marker.completed_refresh_attempts,
+        )))
+    }
+
+    /// F9: one governance refresh for `peer_account` completed and was applied. Bumps the
+    /// completed-attempt count of every marker for that peer that has begun waiting.
+    pub fn record_peer_refresh_completed(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<usize, RelationshipStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let (start, end) = publication_account_range(local_account);
+        let mut updates = Vec::new();
+        {
+            let publications = write.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+            let reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+            for row in publications.range(start.as_slice()..=end.as_slice())? {
+                let (key, value) = row?;
+                let marker = super::codec::decode_row::<RelationshipPublication>(value.value())
+                    .map_err(|_| {
+                        RelationshipStoreError::Corrupt("relationship publication is invalid")
+                    })?;
+                if marker.local_account != local_account || marker.first_waited_at_ms == 0 {
+                    continue;
+                }
+                let reservation_key = keys::reservation_key(local_account, marker.document_id);
+                let Some(reservation) = reservations
+                    .get(reservation_key.as_slice())?
+                    .map(|value| reservation::decode(value.value()))
+                    .transpose()?
+                else {
+                    continue;
+                };
+                if reservation.descriptor.peer_account != peer_account {
+                    continue;
+                }
+                let mut marker = marker;
+                marker.completed_refresh_attempts =
+                    marker.completed_refresh_attempts.saturating_add(1);
+                let bytes = super::codec::encode_row(&marker)
+                    .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+                updates.push((key.value().to_vec(), bytes, value.value().len()));
+            }
+        }
+        let bumped = updates.len();
+        if bumped != 0 {
+            let mut account_usage = read_account_usage(&write, local_account)?;
+            let mut directory_usage = read_directory_usage(&write)?;
+            for (_, bytes, old_len) in &updates {
+                apply_marker_bytes_delta(
+                    &mut account_usage,
+                    &mut directory_usage,
+                    bytes.len(),
+                    *old_len,
+                )?;
+            }
+            persist_usage(&write, &account_usage, &directory_usage)?;
+            let mut publications = write.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+            for (key, bytes, _) in updates {
+                publications.insert(key.as_slice(), bytes.as_slice())?;
+            }
+        }
+        write.commit()?;
+        Ok(bumped)
+    }
+
     pub fn load_staged_publication(
         &self,
         local_account: AccountId,
@@ -1901,6 +2045,8 @@ fn stage_in_write(
         proof_hash,
         state: RelationshipPublicationState::STAGED,
         published_document_revision: 0,
+        first_waited_at_ms: 0,
+        completed_refresh_attempts: 0,
     };
     let marker_bytes = super::codec::encode_row(&marker)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
@@ -2130,6 +2276,44 @@ fn decode_event_publication(
         ));
     }
     Ok(value)
+}
+
+/// F9: keeps the active-publication byte total in step when a marker's encoded row grows or
+/// shrinks as its waiting fields change.
+fn apply_marker_bytes_delta(
+    account: &mut crate::repository_usage::RelationshipUsage,
+    directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
+    new_len: usize,
+    old_len: usize,
+) -> Result<(), RelationshipStoreError> {
+    let new_len =
+        u64::try_from(new_len).map_err(|_| RelationshipStoreError::PublicationQuotaExceeded)?;
+    let old_len =
+        u64::try_from(old_len).map_err(|_| RelationshipStoreError::PublicationQuotaExceeded)?;
+    if new_len >= old_len {
+        let add = new_len - old_len;
+        account.active_publication_bytes = account
+            .active_publication_bytes
+            .checked_add(add)
+            .filter(|bytes| *bytes <= MAX_ACTIVE_PUBLICATION_BYTES_PER_ACCOUNT)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+        directory.active_publication_bytes = directory
+            .active_publication_bytes
+            .checked_add(add)
+            .filter(|bytes| *bytes <= MAX_ACTIVE_PUBLICATION_BYTES_PER_DIRECTORY)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+    } else {
+        let sub = old_len - new_len;
+        account.active_publication_bytes = account
+            .active_publication_bytes
+            .checked_sub(sub)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+        directory.active_publication_bytes = directory
+            .active_publication_bytes
+            .checked_sub(sub)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+    }
+    Ok(())
 }
 
 fn add_publication_usage(

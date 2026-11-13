@@ -369,6 +369,9 @@ impl<'app> PeerGovernanceUseCases<'app> {
             )
             .map_err(map_refresh_completion_error)?;
         begun.completed = true;
+        // F9: a completed refresh counts toward the waiting marker's hold rule.
+        self.app
+            .note_peer_governance_refresh_completed(request.unsigned.local_account, peer_account);
         let frontier = self
             .app
             .store()

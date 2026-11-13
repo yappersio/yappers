@@ -137,6 +137,11 @@ pub struct RelationshipPublication {
     pub proof_hash: RelationshipProofHash,
     pub state: RelationshipPublicationState,
     pub published_document_revision: u64,
+    /// F9: when this marker first waited for its peer's governance; 0 when it never has.
+    /// A local stored record, not signed; plain fields keep the row length fixed.
+    pub first_waited_at_ms: u64,
+    /// F9: governance refreshes for the marker's peer that completed after it first waited.
+    pub completed_refresh_attempts: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,9 +213,13 @@ impl RelationshipPublication {
     pub fn validate_shape(&self) -> Result<(), RelationshipPublicationError> {
         match (self.state, self.published_document_revision) {
             (RelationshipPublicationState::STAGED, 0)
-            | (RelationshipPublicationState::PUBLISHED, 1..) => Ok(()),
-            _ => Err(RelationshipPublicationError::PublicationStateMismatch),
+            | (RelationshipPublicationState::PUBLISHED, 1..) => {}
+            _ => return Err(RelationshipPublicationError::PublicationStateMismatch),
         }
+        if self.first_waited_at_ms == 0 && self.completed_refresh_attempts != 0 {
+            return Err(RelationshipPublicationError::WaitingStateMismatch);
+        }
+        Ok(())
     }
 }
 
@@ -522,6 +531,8 @@ pub enum RelationshipPublicationBuildError {
 pub enum RelationshipPublicationError {
     #[error("relationship publication state and document revision disagree")]
     PublicationStateMismatch,
+    #[error("relationship publication records refresh attempts without a first wait")]
+    WaitingStateMismatch,
     #[error("relationship document descriptor is invalid")]
     InvalidDescriptor,
     #[error("relationship staging descriptor owner differs from local account")]

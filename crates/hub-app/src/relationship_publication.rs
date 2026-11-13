@@ -23,6 +23,11 @@ use crate::account_view_publication::{
 };
 
 const MAX_RECONCILE_RACE_RETRIES: usize = 3;
+/// F9: a marker waiting on peer governance ends with a hold only after this many completed
+/// online refresh attempts for its peer ...
+const WAITING_HOLD_COMPLETED_REFRESHES: u32 = 3;
+/// ... and this long since it first waited.
+const WAITING_HOLD_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 pub const ACTIVATION_RECOVERY_PAGE_LIMIT: usize = 32;
 pub const MAX_ACTIVATION_RECOVERY_PAGES: usize = 4;
 pub const MAX_ACTIVATION_RECOVERY_MARKERS: usize =
@@ -122,6 +127,17 @@ pub(crate) fn recover_pending_for_activation(
                 RelationshipPublicationRecoveryDisposition::Waiting => {
                     report.deferred += 1;
                     waiting.insert(record.packet_id);
+                    if let Err(error) = store.relationships().mark_publication_waiting(
+                        local_account,
+                        record.packet_id,
+                        hub_core::time::unix_now_ms_saturating(),
+                    ) {
+                        tracing::warn!(
+                            packet_id = ?record.packet_id,
+                            %error,
+                            "relationship publication: the first wait could not be recorded"
+                        );
+                    }
                 }
                 // Startup goes on: the marker stays with the publication runtime, and the
                 // check below reports it as unresolved, which a start recovers from.
@@ -246,12 +262,43 @@ impl<'app> RelationshipPublicationRecovery<'app> {
         local_account: AccountId,
         packet_id: PacketId,
     ) -> RelationshipPublicationRecoveryDisposition {
+        self.reconcile_one_disposition_with_hold(local_account, packet_id, true)
+    }
+
+    /// The online disposition, or without F9's waiting bound when only recovery runs.
+    fn reconcile_one_disposition_with_hold(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+        allow_waiting_hold: bool,
+    ) -> RelationshipPublicationRecoveryDisposition {
         match self.reconcile_one(local_account, packet_id) {
             Ok(outcome @ RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled) => {
                 RelationshipPublicationRecoveryDisposition::Terminal(outcome)
             }
             Ok(outcome) => RelationshipPublicationRecoveryDisposition::Completed(outcome),
             Err(error) if error.is_retryable() => {
+                // F9: a marker that has waited seven days while at least three online refreshes
+                // for its peer completed still lacks governance. End it with the existing hold.
+                if allow_waiting_hold
+                    && matches!(
+                        error,
+                        RelationshipPublicationError::PeerGovernanceUnavailable
+                    )
+                    && self.waiting_hold_rule_met(local_account, packet_id)
+                    && let Ok(Some(outcome)) = self.end_with_hold(local_account, packet_id)
+                {
+                    tracing::warn!(
+                        ?packet_id,
+                        "relationship publication: a waiting marker reached its refresh and time bound; the marker ended with a hold"
+                    );
+                    return match outcome {
+                        RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled => {
+                            RelationshipPublicationRecoveryDisposition::Terminal(outcome)
+                        }
+                        _ => RelationshipPublicationRecoveryDisposition::Completed(outcome),
+                    };
+                }
                 RelationshipPublicationRecoveryDisposition::Retryable(error)
             }
             // A marker that can never complete would hold its gate, and so every friend
@@ -276,6 +323,22 @@ impl<'app> RelationshipPublicationRecovery<'app> {
         }
     }
 
+    /// F9: both bounds hold: at least [`WAITING_HOLD_COMPLETED_REFRESHES`] completed online
+    /// refreshes for the peer since the marker first waited, and [`WAITING_HOLD_MS`] since then.
+    fn waiting_hold_rule_met(&self, local_account: AccountId, packet_id: PacketId) -> bool {
+        let Ok(Some((first_waited_at_ms, completed_refresh_attempts))) = self
+            .app
+            .store()
+            .relationships()
+            .publication_waiting(local_account, packet_id)
+        else {
+            return false;
+        };
+        completed_refresh_attempts >= WAITING_HOLD_COMPLETED_REFRESHES
+            && hub_core::time::unix_now_ms_saturating().saturating_sub(first_waited_at_ms)
+                >= WAITING_HOLD_MS
+    }
+
     /// [`Self::reconcile_one_disposition`] where no network runs: the desktop's recovery
     /// before the account activates (AP-4, T8). A marker waiting on its peer's governance waits
     /// for a refresh only the network brings, so it is left in place and activation goes on; it
@@ -295,13 +358,14 @@ impl<'app> RelationshipPublicationRecovery<'app> {
                 )
             )
         };
-        let disposition = self.reconcile_one_disposition(local_account, packet_id);
+        let disposition = self.reconcile_one_disposition_with_hold(local_account, packet_id, false);
         if !waits_on_peer(&disposition) {
             return disposition;
         }
         match self.abort_peer_refresh(local_account, packet_id) {
             Ok(true) => {
-                let disposition = self.reconcile_one_disposition(local_account, packet_id);
+                let disposition =
+                    self.reconcile_one_disposition_with_hold(local_account, packet_id, false);
                 if !waits_on_peer(&disposition) {
                     return disposition;
                 }

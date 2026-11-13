@@ -888,6 +888,19 @@ impl RecoveryWorker for StoreRecoveryWorker {
     fn note_waiting(&self, local_account: AccountId, packet_id: PacketId, waiting: bool) {
         self.app
             .note_network_waiting_publication(local_account, packet_id, waiting);
+        if waiting
+            && let Err(error) = self.app.store().relationships().mark_publication_waiting(
+                local_account,
+                packet_id,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+        {
+            tracing::warn!(
+                ?packet_id,
+                %error,
+                "relationship publication: the first wait could not be recorded"
+            );
+        }
     }
 }
 

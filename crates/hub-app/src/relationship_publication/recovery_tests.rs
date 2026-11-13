@@ -2026,6 +2026,14 @@ fn a_recorded_waiting_marker_is_the_only_one_activation_leaves() {
         app.network_waiting_publications(pair.local.account_id())
             .contains(&staged.packet_id)
     );
+    assert!(
+        app.store()
+            .relationships()
+            .publication_waiting(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .is_some(),
+        "the first wait is durable"
+    );
     app.ensure_no_pending_relationship_publications_for_activation(pair.local.account_id())
         .expect("a recorded waiting marker does not block activation");
 
@@ -2065,4 +2073,211 @@ fn a_marker_outside_the_waiting_set_blocks_activation() {
         super::first_blocking_for_activation(&app, pair.local.account_id()).unwrap(),
         None
     );
+}
+
+/// F9: seven days and three completed online refreshes for the missing peer end a waiting
+/// marker with the existing hold.
+#[test]
+fn a_waiting_marker_ends_after_seven_days_and_three_completed_refreshes() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 170);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 171);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let store = app.store().relationships();
+    store
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+        store
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .unwrap();
+    }
+    let disposition = RelationshipPublicationRecovery::new(&app)
+        .reconcile_one_disposition(pair.local.account_id(), staged.packet_id);
+    assert!(
+        matches!(
+            disposition,
+            RelationshipPublicationRecoveryDisposition::Terminal(
+                RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(
+        app.store()
+            .relationships()
+            .page_publications(pair.local.account_id(), None, 128)
+            .unwrap()
+            .records
+            .is_empty()
+    );
+    let evidence = app
+        .store()
+        .account_views()
+        .load_checkpoint_candidate(pair.local.account_id())
+        .unwrap();
+    assert_eq!(
+        evidence
+            .reservations()
+            .first()
+            .unwrap()
+            .hold
+            .as_ref()
+            .unwrap()
+            .reason,
+        RelationshipPeerHoldReason::AUTHORITY_CHANGED
+    );
+}
+
+/// F9: a peer that returns before the deadline completes the marker normally.
+#[test]
+fn a_waiting_marker_completes_when_governance_returns_before_the_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 172);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 173);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let store = app.store().relationships();
+    store
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    pair.import_sender_governance(app.store());
+    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+        app.note_peer_governance_refresh_completed(
+            pair.local.account_id(),
+            pair.sender.account_id(),
+        );
+    }
+
+    assert_eq!(
+        RelationshipPublicationRecovery::new(&app)
+            .reconcile_one(pair.local.account_id(), staged.packet_id)
+            .unwrap(),
+        RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
+    assert!(
+        app.store()
+            .relationships()
+            .page_publications(pair.local.account_id(), None, 128)
+            .unwrap()
+            .records
+            .is_empty()
+    );
+}
+
+/// F9: seven days with only two completed refreshes keeps waiting.
+#[test]
+fn a_waiting_marker_keeps_waiting_with_two_completed_refreshes() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 174);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 175);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let store = app.store().relationships();
+    store
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    for _ in 0..2 {
+        store
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .unwrap();
+    }
+    assert!(matches!(
+        RelationshipPublicationRecovery::new(&app)
+            .reconcile_one_disposition(pair.local.account_id(), staged.packet_id),
+        RelationshipPublicationRecoveryDisposition::Retryable(
+            RelationshipPublicationError::PeerGovernanceUnavailable
+        )
+    ));
+    assert!(
+        app.store()
+            .relationships()
+            .page_publications(pair.local.account_id(), None, 128)
+            .unwrap()
+            .records
+            .len()
+            == 1
+    );
+}
+
+/// F9: three completed refreshes in one day keep waiting.
+#[test]
+fn a_waiting_marker_keeps_waiting_with_three_refreshes_in_one_day() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 176);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 177);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let store = app.store().relationships();
+    store
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - 24 * 60 * 60 * 1_000,
+        )
+        .unwrap();
+    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+        store
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .unwrap();
+    }
+    assert!(matches!(
+        RelationshipPublicationRecovery::new(&app)
+            .reconcile_one_disposition(pair.local.account_id(), staged.packet_id),
+        RelationshipPublicationRecoveryDisposition::Retryable(
+            RelationshipPublicationError::PeerGovernanceUnavailable
+        )
+    ));
+}
+
+/// F9: after the hold, the friend view a new friend request reads still builds; the hold does
+/// not keep the peer's gate or block the request path's view step.
+#[test]
+fn a_friend_request_view_works_after_the_waiting_hold() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 178);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 179);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let store = app.store().relationships();
+    store
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+        store
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .unwrap();
+    }
+    assert!(matches!(
+        RelationshipPublicationRecovery::new(&app)
+            .reconcile_one_disposition(pair.local.account_id(), staged.packet_id),
+        RelationshipPublicationRecoveryDisposition::Terminal(_)
+    ));
+
+    let (view, _) = app
+        .friend_view(pair.local.account_id(), crate::SettleWait::Wait)
+        .expect("the held peer no longer blocks the request path's view");
+    assert!(view.checkpoint().account_id == pair.local.account_id());
 }
