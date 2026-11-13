@@ -163,7 +163,7 @@ pub use room_scoped_outgoing_join::{
     MAX_OUTGOING_JOINS, OUTGOING_JOIN_LIFETIME_MS, RoomScopedOutgoingJoin,
     RoomScopedOutgoingJoinError,
 };
-pub use room_scoped_owed_join_seals::MAX_OWED_JOIN_SEAL_ATTEMPTS;
+pub use room_scoped_owed_join_seals::MAX_OWED_JOIN_SEAL_FAILURES;
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedChannelRead, RoomScopedReadHintEvidence,

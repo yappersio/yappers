@@ -1011,12 +1011,11 @@ async fn a_crash_between_the_join_commits_leaves_the_seals_owed_until_the_next_s
     assert_eq!(seals_for(&owner, room_id, channel_id, joiner_account), paid);
 }
 
-/// T5: an owed seal row that cannot be paid leaves after its tenth failed try, so it never holds
-/// the page (16 rows blocked the rest before).
-#[tokio::test(start_paused = true)]
-async fn an_unpayable_owed_seal_row_is_dropped_after_ten_failed_tries() {
-    let owner = TestAccount::create("t5-owner").await;
-    let joiner = TestAccount::create("t5-joiner").await;
+/// The issuer side of a join whose acceptance committed and whose seals did not (M17): a crash
+/// between the two commits. Answers the owner, the room and the admitted joiner.
+async fn crashed_join_fixture(label: &str) -> (TestAccount, RoomId, AccountId) {
+    let owner = TestAccount::create(&format!("{label}-owner")).await;
+    let joiner = TestAccount::create(&format!("{label}-joiner")).await;
     let joiner_account = joiner.account_id();
     let (room_id, _channel_id, ticket) =
         owner_creates_space_with_history_and_invites(&owner, joiner_account, 1_000);
@@ -1049,16 +1048,25 @@ async fn an_unpayable_owed_seal_row_is_dropped_after_ten_failed_tries() {
             },
         )
         .expect("the issuer admits the acceptance");
+    (owner, room_id, joiner_account)
+}
+
+/// T5/S5: an owed seal row that cannot be paid leaves after its tenth definitive failed try, so
+/// it never holds the page (16 rows blocked the rest before).
+#[tokio::test(start_paused = true)]
+async fn an_unpayable_owed_seal_row_is_dropped_after_ten_definitive_failures() {
+    let (owner, room_id, joiner_account) = crashed_join_fixture("t5").await;
     let store = owner.app.store();
     assert!(
         store
             .room_scoped_owes_join_seals(room_id, joiner_account)
             .unwrap()
     );
-    for _ in 1..hub_store::MAX_OWED_JOIN_SEAL_ATTEMPTS {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    for _ in 1..hub_store::MAX_OWED_JOIN_SEAL_FAILURES {
         assert!(
             !store
-                .record_room_scoped_owed_join_seal_failure(room_id, joiner_account)
+                .record_room_scoped_owed_join_seal_failure(room_id, joiner_account, true, now_ms)
                 .unwrap()
         );
     }
@@ -1066,17 +1074,50 @@ async fn an_unpayable_owed_seal_row_is_dropped_after_ten_failed_tries() {
         store
             .room_scoped_owes_join_seals(room_id, joiner_account)
             .unwrap(),
-        "nine failures leave the debt"
+        "nine definitive failures leave the debt"
     );
     assert!(
         store
-            .record_room_scoped_owed_join_seal_failure(room_id, joiner_account)
+            .record_room_scoped_owed_join_seal_failure(room_id, joiner_account, true, now_ms)
             .unwrap(),
-        "the tenth failure drops it"
+        "the tenth definitive failure drops it"
     );
     assert!(
         !store
             .room_scoped_owes_join_seals(room_id, joiner_account)
             .unwrap()
+    );
+}
+
+/// S5: only a definitive failure counts toward the drop, so a debt survives twenty transient
+/// governance or store errors.
+#[tokio::test(start_paused = true)]
+async fn an_owed_seal_debt_survives_twenty_transient_failures() {
+    let (owner, room_id, joiner_account) = crashed_join_fixture("s5").await;
+    let store = owner.app.store();
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    for attempt in 0..20 {
+        assert!(
+            !store
+                .record_room_scoped_owed_join_seal_failure(
+                    room_id,
+                    joiner_account,
+                    false,
+                    now_ms + attempt,
+                )
+                .unwrap()
+        );
+    }
+    assert!(
+        store
+            .room_scoped_owes_join_seals(room_id, joiner_account)
+            .unwrap(),
+        "transient failures never drop the debt"
+    );
+    assert!(
+        !store
+            .room_scoped_owed_join_seal_due(room_id, joiner_account, now_ms + 20)
+            .unwrap(),
+        "the next try waits out the backoff"
     );
 }

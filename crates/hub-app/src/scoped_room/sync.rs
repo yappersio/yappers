@@ -3343,16 +3343,19 @@ async fn answer_join_from_member(
             "a peer that is no member asked to join inside the sync loop",
         ));
     }
+    let now_ms = system_now_ms()?;
     if app
         .store()
-        .room_scoped_owes_join_seals(room_id, peer_account_id)
+        .room_scoped_owed_join_seal_due(room_id, peer_account_id, now_ms)
         .map_err(ScopedRoomError::from)?
     {
         // T5: a seal failure is ours, not the joiner's: log it, count it, and still answer. The
-        // joiner's session must never fail because this device owes it a key.
-        if let Err(error) =
-            app.scoped_rooms()
-                .seal_join(device, room_id, peer_account_id, system_now_ms()?)
+        // joiner's session must never fail because this device owes it a key. S5: a live joiner
+        // with a governance state that still admits it is a transient failure, not a definitive
+        // one.
+        if let Err(error) = app
+            .scoped_rooms()
+            .seal_join(device, room_id, peer_account_id, now_ms)
         {
             tracing::warn!(
                 room = ?room_id,
@@ -3360,10 +3363,12 @@ async fn answer_join_from_member(
                 ?error,
                 "scoped join: an owed seal could not be paid; still answering the joiner"
             );
-            if let Err(error) = app
-                .store()
-                .record_room_scoped_owed_join_seal_failure(room_id, peer_account_id)
-            {
+            if let Err(error) = app.store().record_room_scoped_owed_join_seal_failure(
+                room_id,
+                peer_account_id,
+                false,
+                now_ms,
+            ) {
                 tracing::warn!(
                     ?error,
                     "scoped join: the failed seal debt could not be counted"
