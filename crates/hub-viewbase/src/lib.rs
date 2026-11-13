@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod account_document;
+pub mod change_ops;
 pub mod checkpoint;
 pub mod domain;
 pub mod error;

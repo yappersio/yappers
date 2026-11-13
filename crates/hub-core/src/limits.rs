@@ -1540,6 +1540,9 @@ pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;
 pub const DOCUMENT_SYNC_HEADS: usize = 1_024;
 pub const RELATIONSHIP_CAUSAL_PARENTS: usize = 32;
+/// Events in one relationship lane (one device generation toward one peer). Fixed: a lane
+/// proof carries the whole lane, so this is also the proof's size bound. A lane that fills
+/// continues in a new lane epoch (ADR 0065), never by raising this number.
 pub const RELATIONSHIP_LANE_EVENTS: usize = 64;
 pub const RELATIONSHIP_LANE_MAP_HEADS: usize = 10_000;
 pub const SPARSE_MERKLE_SIBLINGS: usize = 256;

@@ -1,9 +1,6 @@
 use std::collections::BTreeMap;
 
-use automerge::{
-    AutoCommit, Change, ReadDoc, ScalarValue,
-    legacy::{Key, ObjectId, OpType},
-};
+use automerge::{AutoCommit, Change, ReadDoc};
 use data_encoding::HEXLOWER;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -454,10 +451,10 @@ pub fn validate_account_document_delta(
 
     for (change_index, change) in changes.iter().enumerate() {
         work.decoded_changes = work.decoded_changes.saturating_add(1);
-        let expanded = change.decode();
-        for (operation_index, operation) in expanded.operations.into_iter().enumerate() {
+        let operations = crate::change_ops::operations(change);
+        for (operation_index, operation) in operations.into_iter().enumerate() {
             work.decoded_operations = work.decoded_operations.saturating_add(1);
-            if let OpType::Put(ScalarValue::Bytes(bytes)) = &operation.action {
+            if let crate::change_ops::RootAction::PutBytes(bytes) = &operation.action {
                 canonical_bytes = canonical_bytes.checked_add(bytes.len()).ok_or(
                     DocumentError::CanonicalBytesLimit {
                         actual: usize::MAX,
@@ -605,10 +602,10 @@ fn extract_account_document_history_with_work(
 
     for (change_index, change) in changes.iter().enumerate() {
         work.decoded_changes = work.decoded_changes.saturating_add(1);
-        let expanded = change.decode();
-        for (operation_index, operation) in expanded.operations.into_iter().enumerate() {
+        let operations = crate::change_ops::operations(change);
+        for (operation_index, operation) in operations.into_iter().enumerate() {
             work.decoded_operations = work.decoded_operations.saturating_add(1);
-            if let OpType::Put(ScalarValue::Bytes(bytes)) = &operation.action {
+            if let crate::change_ops::RootAction::PutBytes(bytes) = &operation.action {
                 canonical_bytes = canonical_bytes.checked_add(bytes.len()).ok_or(
                     DocumentError::CanonicalBytesLimit {
                         actual: usize::MAX,
@@ -756,9 +753,12 @@ pub fn validate_account_document_changes(
     let mut canonical_bytes = 0_usize;
     for (change_index, change) in changes.iter().enumerate() {
         check_work()?;
-        for (operation_index, operation) in change.decode().operations.into_iter().enumerate() {
+        for (operation_index, operation) in crate::change_ops::operations(change)
+            .into_iter()
+            .enumerate()
+        {
             check_work()?;
-            if let OpType::Put(ScalarValue::Bytes(bytes)) = &operation.action {
+            if let crate::change_ops::RootAction::PutBytes(bytes) = &operation.action {
                 canonical_bytes = canonical_bytes.saturating_add(bytes.len());
                 if canonical_bytes > limits.max_canonical_bytes {
                     return Err(DocumentError::CanonicalBytesLimit {
@@ -787,15 +787,12 @@ pub fn validate_account_document_changes(
 }
 
 fn classify_operation(
-    operation: automerge::legacy::Op,
+    operation: crate::change_ops::RootOperation,
     descriptor: &AccountDocumentDescriptor,
     location: OperationLocation,
     _catalog: Option<&crate::domain::DocumentCatalog>,
 ) -> ClassifiedOperation {
-    let key = match &operation.key {
-        Key::Map(key) => Some(key.to_string()),
-        Key::Seq(_) => None,
-    };
+    let key = operation.key;
     let reject = |reason| {
         ClassifiedOperation::Rejected(RejectedDocumentOperation {
             change_index: location.change_index,
@@ -805,7 +802,7 @@ fn classify_operation(
         })
     };
 
-    if operation.obj != ObjectId::Root {
+    if !operation.at_root {
         return reject(RejectedDocumentOperationReason::NonRootObject);
     }
     let Some(map_key) = key.as_deref() else {
@@ -828,12 +825,18 @@ fn classify_operation(
         return reject(RejectedDocumentOperationReason::InsertOperation);
     }
     let bytes = match operation.action {
-        OpType::Delete => return reject(RejectedDocumentOperationReason::Delete),
-        OpType::Put(ScalarValue::Bytes(bytes)) => bytes,
-        OpType::Put(_) => return reject(RejectedDocumentOperationReason::NonBytesValue),
-        _ => return reject(RejectedDocumentOperationReason::UnsupportedAction),
+        crate::change_ops::RootAction::Delete => {
+            return reject(RejectedDocumentOperationReason::Delete);
+        }
+        crate::change_ops::RootAction::PutBytes(bytes) => bytes,
+        crate::change_ops::RootAction::PutOther => {
+            return reject(RejectedDocumentOperationReason::NonBytesValue);
+        }
+        crate::change_ops::RootAction::Other => {
+            return reject(RejectedDocumentOperationReason::UnsupportedAction);
+        }
     };
-    if !operation.pred.is_empty() {
+    if operation.overwrites {
         return reject(RejectedDocumentOperationReason::CausalOverwrite);
     }
     let signed = match decode_canonical_body::<SignedOp>(&bytes) {

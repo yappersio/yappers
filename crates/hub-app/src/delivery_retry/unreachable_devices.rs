@@ -16,6 +16,9 @@ use tokio::time::Instant;
 const UNREACHABLE_FIRST: Duration = Duration::from_secs(10);
 /// The longest wait: a device that comes back is dialed again within it at the latest.
 const UNREACHABLE_CAP: Duration = Duration::from_secs(2 * 60);
+/// How many failed dials in a row keep the first wait, so a device that just came online is
+/// reached within about a minute.
+pub(crate) const DIRECT_RETRY_FLAT_ATTEMPTS: u32 = 6;
 
 #[derive(Clone, Copy, Debug)]
 struct Unreachable {
@@ -43,7 +46,13 @@ impl UnreachableDevices {
         let failures = devices
             .get(&endpoint)
             .map_or(1, |entry| entry.failures.saturating_add(1));
-        let wait = crate::backoff::jittered(UNREACHABLE_FIRST, UNREACHABLE_CAP, failures);
+        let wait = crate::backoff::jittered(
+            UNREACHABLE_FIRST,
+            UNREACHABLE_CAP,
+            failures
+                .saturating_sub(DIRECT_RETRY_FLAT_ATTEMPTS - 1)
+                .max(1),
+        );
         devices.insert(
             endpoint,
             Unreachable {
@@ -116,15 +125,41 @@ mod tests {
             "the first wait is at most the first bound"
         );
         book.note_unreachable(device);
-        tokio::time::advance(UNREACHABLE_FIRST - Duration::from_millis(1)).await;
+        tokio::time::advance(UNREACHABLE_FIRST / 2 - Duration::from_millis(1)).await;
         assert!(
             book.is_waiting(&device),
-            "the second wait is at least the first bound"
+            "the first six waits keep the first bound"
         );
+        tokio::time::advance(UNREACHABLE_FIRST).await;
+        assert!(!book.is_waiting(&device));
         book.note_reachable(&device);
         assert!(!book.is_waiting(&device));
         book.note_unreachable(device);
         book.clear();
         assert!(!book.is_waiting(&device));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_six_failed_dials_keep_the_first_device_wait() {
+        let book = UnreachableDevices::default();
+        let device = [9; 32];
+        for _ in 1..=DIRECT_RETRY_FLAT_ATTEMPTS {
+            book.note_unreachable(device);
+            let until = book
+                .devices()
+                .get(&device)
+                .map(|entry| entry.until)
+                .unwrap();
+            let wait = until - tokio::time::Instant::now();
+            assert!(wait >= UNREACHABLE_FIRST / 2 && wait <= UNREACHABLE_FIRST);
+        }
+        book.note_unreachable(device);
+        let wait = book
+            .devices()
+            .get(&device)
+            .map(|entry| entry.until)
+            .unwrap()
+            - tokio::time::Instant::now();
+        assert!(wait >= UNREACHABLE_FIRST && wait <= UNREACHABLE_FIRST * 2);
     }
 }

@@ -131,7 +131,7 @@ impl AccountFixture {
         IrohEndpointId::from_bytes(*self.endpoint_secrets[index].public().as_bytes())
     }
 
-    fn card(&self) -> hub_core::hub_card::HubCard {
+    pub(crate) fn card(&self) -> hub_core::hub_card::HubCard {
         let device = &self.devices[0];
         let entry = self
             .proof

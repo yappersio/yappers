@@ -1,6 +1,5 @@
 use automerge::{
     ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc, ScalarValue,
-    legacy::{Key, ObjectId, OpType},
     sync::{Message, State, SyncDoc},
     transaction::Transactable,
 };
@@ -677,14 +676,20 @@ fn initial_key_dependencies(
     expected_key: &str,
 ) -> Result<Option<Vec<ChangeHash>>, DocumentError> {
     for change in document.get_changes(&[]) {
-        let expanded = change.decode();
-        if expanded.operations.iter().any(|operation| {
-            operation.obj == ObjectId::Root
-                && !operation.insert
-                && operation.pred.is_empty()
-                && matches!(&operation.key, Key::Map(key) if key.as_str() == expected_key)
-                && matches!(operation.action, OpType::Put(_))
-        }) {
+        if hub_viewbase::change_ops::operations(&change)
+            .iter()
+            .any(|op| {
+                op.at_root
+                    && !op.insert
+                    && !op.overwrites
+                    && op.key.as_deref() == Some(expected_key)
+                    && matches!(
+                        &op.action,
+                        hub_viewbase::change_ops::RootAction::PutBytes(_)
+                            | hub_viewbase::change_ops::RootAction::PutOther
+                    )
+            })
+        {
             return Ok(Some(change.deps().to_vec()));
         }
     }
@@ -755,7 +760,7 @@ mod tests {
         governance::{
             OperationIdBody, ScopeIdBody, SignedOpUnsigned, derive_operation_id, derive_scope_id,
         },
-        ids::{AccountId, ManifestId},
+        ids::{AccountId, ManifestId, OperationId},
         wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
     };
 
@@ -1793,5 +1798,75 @@ mod tests {
         ));
         assert_eq!(receiver.cache_actor_metadata().unwrap(), grown);
         assert_eq!(original.actor_metadata(), original_metadata);
+    }
+
+    const SIGNED_OP_DOCUMENT_SAVE: &str =
+        "0dc7bc23b12f57aa291bc274e81ee4d9158ce16743ae53b10fadc5976d4f8abe";
+
+    struct FixedEntropy(u8);
+
+    impl hub_crypto::EntropySource for FixedEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    fn signed_operation(
+        descriptor: &AccountDocumentDescriptor,
+        device: &hub_crypto::DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        marker: u8,
+    ) -> SignedOp {
+        let id_body = OperationIdBody {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: descriptor.account_id,
+            scope_id: descriptor.body.scope_id,
+            document_id: descriptor.document_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: ManifestId::from_bytes([2; 32]),
+            source_seq,
+            previous_operation_id,
+            created_at_ms: u64::from(marker),
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: hub_core::governance::DomainOperationPayload::new(vec![marker]).unwrap(),
+        };
+        device
+            .sign_operation(SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn signed_op_document_save_is_pinned() {
+        let device = hub_crypto::DeviceKeyBundle::generate(1, &mut FixedEntropy(40)).unwrap();
+        let actor = DocumentActor::new(device.device_id(), device.generation()).unwrap();
+        let descriptor = descriptor();
+        let mut document =
+            SignedOpDocument::create(descriptor.clone(), actor, DocumentLimits::production())
+                .unwrap();
+        let first = signed_operation(&descriptor, &device, 1, None, 41);
+        let second = signed_operation(
+            &descriptor,
+            &device,
+            2,
+            Some(first.unsigned.operation_id),
+            42,
+        );
+        for operation in [&first, &second] {
+            document.append(operation).unwrap();
+        }
+        let bytes = document.save().unwrap();
+        let actual = blake3::hash(&bytes).to_hex().to_string();
+        println!("SIGNED_OP_DOCUMENT_SAVE={actual}");
+        assert_eq!(actual, SIGNED_OP_DOCUMENT_SAVE);
     }
 }

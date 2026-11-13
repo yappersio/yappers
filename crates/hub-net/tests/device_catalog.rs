@@ -410,7 +410,7 @@ fn request(client_key: &SecretKey, server_key: &SecretKey, marker: u8) -> Catalo
         initiator_endpoint_id: IrohEndpointId::from_bytes(*client_key.public().as_bytes()),
         responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
         request_nonce: CatalogRequestNonce::from_bytes([marker.wrapping_add(3); 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 16,
     };
     CatalogRequest {
@@ -807,7 +807,7 @@ async fn catalog_client_reads_terminal_page_over_alpn() {
         initiator_endpoint_id: IrohEndpointId::from_bytes(*client_key.public().as_bytes()),
         responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
         request_nonce: CatalogRequestNonce::from_bytes([4; 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 16,
     };
     let request = CatalogRequest {
@@ -1356,7 +1356,7 @@ async fn catalog_handler_rejects_initiator_endpoint_mismatch() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([99; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
         request_nonce: CatalogRequestNonce::from_bytes([14; 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 16,
     };
     let request = CatalogRequest {
@@ -1493,6 +1493,202 @@ async fn catalog_trailing_request_rejects_before_service() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     connection.close(0u8.into(), b"trailing request rejected");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[derive(Debug)]
+struct ObservedDeviceCatalogHandler<S> {
+    inner: DeviceCatalogHandler<S>,
+    finished: Arc<Notify>,
+}
+
+impl<S: DeviceCatalogService> HubProtocolHandler for ObservedDeviceCatalogHandler<S> {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        let result = self.inner.accept(connection).await;
+        self.finished.notify_one();
+        result
+    }
+}
+
+async fn exchange_catalog_on(
+    connection: &HubConnection,
+    request: &CatalogRequest,
+) -> Vec<CatalogPage> {
+    let (authority, authority_page) = authority(request);
+    let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceCatalog);
+    let mut stream = connection.open_bi().await.unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &DeviceCatalogBody::from_request(request, authority).unwrap(),
+        limits.frame_write_timeout,
+    )
+    .await
+    .unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &DeviceCatalogBody::from_manifest_authority_page(&authority_page).unwrap(),
+        limits.frame_write_timeout,
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+    let profile_frame = read_frame(
+        stream.recv_mut(),
+        &[hub_core::message::MessageType::DeviceCatalog],
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let profile_page = profile_frame
+        .decode::<DeviceCatalogBody>()
+        .unwrap()
+        .decode_profile_card_page()
+        .unwrap();
+    assert!(profile_page.complete);
+    let mut pages = Vec::new();
+    loop {
+        let frame = read_frame(
+            stream.recv_mut(),
+            &[hub_core::message::MessageType::DeviceCatalog],
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let page = frame
+            .decode::<DeviceCatalogBody>()
+            .unwrap()
+            .decode_page()
+            .unwrap();
+        let complete = page.unsigned.complete;
+        pages.push(page);
+        if complete {
+            break;
+        }
+    }
+    stream
+        .require_response_end(Duration::from_secs(5))
+        .await
+        .unwrap();
+    pages
+}
+
+#[tokio::test]
+async fn two_exchanges_on_one_connection_both_complete() {
+    let server_key = SecretKey::from_bytes(&[81; 32]);
+    let client_key = SecretKey::from_bytes(&[82; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            ObservedDeviceCatalogHandler {
+                inner: DeviceCatalogHandler::new(OnePageService),
+                finished: Arc::new(Notify::new()),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::DeviceCatalog)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let request = request(&client_key, &server_key, 83);
+    let first = exchange_catalog_on(&connection, &request).await;
+    assert!(first.last().unwrap().unsigned.complete);
+    let second = exchange_catalog_on(&connection, &request).await;
+    assert_eq!(first, second);
+
+    connection.close(0u8.into(), b"two exchanges complete");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_handler_ends_when_the_client_closes() {
+    let server_key = SecretKey::from_bytes(&[91; 32]);
+    let client_key = SecretKey::from_bytes(&[92; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let finished = Arc::new(Notify::new());
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            ObservedDeviceCatalogHandler {
+                inner: DeviceCatalogHandler::new(OnePageService),
+                finished: Arc::clone(&finished),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::DeviceCatalog)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let request = request(&client_key, &server_key, 93);
+    exchange_catalog_on(&connection, &request).await;
+    connection.close(0u8.into(), b"client closed");
+    tokio::time::timeout(Duration::from_secs(5), finished.notified())
+        .await
+        .unwrap();
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn client_accepts_a_one_page_data_empty_reply() {
+    let server_key = SecretKey::from_bytes(&[201; 32]);
+    let client_key = SecretKey::from_bytes(&[202; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(OnePageService),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let request = request(&client_key, &server_key, 203);
+    let (authority, authority_page) = authority(&request);
+    let pages = DeviceCatalogClient::new()
+        .fetch(
+            &client,
+            router.endpoint().addr(),
+            &request,
+            &authority,
+            &[authority_page],
+        )
+        .await
+        .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].unsigned.complete);
+    assert!(pages[0].unsigned.entries.is_empty());
+    assert!(pages[0].unsigned.manifests.is_empty());
+    assert!(pages[0].unsigned.hub_cards.is_empty());
+    assert!(pages[0].unsigned.peer_governance_summaries.is_empty());
+
     client.close().await;
     router.shutdown().await.unwrap();
 }

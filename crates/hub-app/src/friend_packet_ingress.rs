@@ -640,7 +640,7 @@ impl FriendPacketIngress {
             .cache_peer_profile_card(local_account, card, now_ms)
         {
             Ok(ProfileCachePutOutcome::Inserted | ProfileCachePutOutcome::Updated) => {
-                self.app.notify_account_projection_changed(local_account);
+                self.app.notify_contact_profiles_changed(local_account);
             }
             Ok(ProfileCachePutOutcome::AlreadyPresent) => {}
             Err(crate::ProfileSearchError::ProfileCache(

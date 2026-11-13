@@ -39,6 +39,7 @@ use hub_net::{
     read_frame, write_wire_body,
 };
 use iroh::{EndpointAddr, SecretKey};
+use tokio::sync::Notify;
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -744,4 +745,144 @@ async fn client_rejects_wrong_destination_before_dial() {
     ));
 
     client.close().await;
+}
+
+#[derive(Debug)]
+struct ObservedManifestRefreshHandler {
+    inner: ManifestRefreshHandler<FixedService>,
+    finished: Arc<Notify>,
+}
+
+impl HubProtocolHandler for ObservedManifestRefreshHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        let result = self.inner.accept(connection).await;
+        self.finished.notify_one();
+        result
+    }
+}
+
+async fn exchange_refresh_on(
+    connection: &HubConnection,
+    request: &ManifestRefreshRequest,
+) -> Vec<ManifestRefreshPage> {
+    let limits = ProtocolLimits::for_protocol(HubProtocol::ManifestRefresh);
+    let mut stream = connection.open_bi().await.unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &ManifestRefreshBody::from_request(request).unwrap(),
+        limits.frame_write_timeout,
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+    let mut pages = Vec::new();
+    loop {
+        let frame = read_frame(
+            stream.recv_mut(),
+            &[MessageType::ManifestRefresh],
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let page = frame
+            .decode::<ManifestRefreshBody>()
+            .unwrap()
+            .decode_page()
+            .unwrap();
+        let complete = page.unsigned.complete;
+        pages.push(page);
+        if complete {
+            break;
+        }
+    }
+    stream
+        .require_response_end(Duration::from_secs(5))
+        .await
+        .unwrap();
+    pages
+}
+
+#[tokio::test]
+async fn two_exchanges_on_one_connection_both_complete() {
+    let server_key = SecretKey::from_bytes(&[101; 32]);
+    let client_key = SecretKey::from_bytes(&[102; 32]);
+    let (request, pages) = fixture(endpoint_id(&client_key), endpoint_id(&server_key));
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ObservedManifestRefreshHandler {
+                inner: ManifestRefreshHandler::new(FixedService {
+                    expected_peer: endpoint_id(&client_key),
+                    request: request.clone(),
+                    pages: pages.clone(),
+                }),
+                finished: Arc::new(Notify::new()),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::ManifestRefresh)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let first = exchange_refresh_on(&connection, &request).await;
+    assert_eq!(first, pages);
+    let second = exchange_refresh_on(&connection, &request).await;
+    assert_eq!(second, pages);
+
+    connection.close(0u8.into(), b"two exchanges complete");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_handler_ends_when_the_client_closes() {
+    let server_key = SecretKey::from_bytes(&[103; 32]);
+    let client_key = SecretKey::from_bytes(&[104; 32]);
+    let (request, pages) = fixture(endpoint_id(&client_key), endpoint_id(&server_key));
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let finished = Arc::new(Notify::new());
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ObservedManifestRefreshHandler {
+                inner: ManifestRefreshHandler::new(FixedService {
+                    expected_peer: endpoint_id(&client_key),
+                    request: request.clone(),
+                    pages,
+                }),
+                finished: Arc::clone(&finished),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::ManifestRefresh)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    exchange_refresh_on(&connection, &request).await;
+    connection.close(0u8.into(), b"client closed");
+    tokio::time::timeout(Duration::from_secs(5), finished.notified())
+        .await
+        .unwrap();
+
+    client.close().await;
+    router.shutdown().await.unwrap();
 }

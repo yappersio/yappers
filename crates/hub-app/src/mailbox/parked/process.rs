@@ -70,7 +70,7 @@ fn prepare_known(
                         | hub_store::ProfileCachePutOutcome::Updated)
                 )
             {
-                app.notify_account_projection_changed(row.account());
+                app.notify_contact_profiles_changed(row.account());
             }
             notify(app, row.account(), Some(row.peer()), None);
             Ok(Action::Done)

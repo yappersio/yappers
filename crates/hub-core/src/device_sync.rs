@@ -204,3 +204,75 @@ pub enum DeviceSyncError {
     #[error("device-sync carrier shape is invalid: {0}")]
     InvalidShape(DeviceSyncShapeError),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        codec::{CanonicalWireError, OpaqueExtensions, UnknownPart, encode_canonical_body},
+        governance::DocumentIdBody,
+        wire::DocumentKind,
+    };
+
+    fn open(ext: OpaqueExtensions) -> SyncOpen {
+        let account_id = AccountId::from_bytes([1; 32]);
+        let body = DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        };
+        let document = SyncDocumentDescriptor::account(body);
+        SyncOpen {
+            version: WireVersion::new(),
+            account_id,
+            document_id: document.derive_document_id().unwrap(),
+            document,
+            manifest_id: ManifestId::from_bytes([2; 32]),
+            device_id: DeviceId::from_bytes([3; 32]),
+            device_generation: 1,
+            advertised_heads: BoundedVec::new(Vec::new()).unwrap(),
+            budget: SyncBudget::profile_maximum(),
+            ext,
+        }
+    }
+
+    #[test]
+    fn an_open_with_an_unknown_critical_field_is_unknown() {
+        let mut ext = OpaqueExtensions::empty();
+        ext.unknown.push(4, vec![7; 5]);
+        let record = DeviceSyncRecord::from_sync_open(&open(ext)).unwrap();
+        let mut payload = record.payload.as_slice().to_vec();
+        let entry = [4, 5, 7, 7, 7, 7, 7];
+        let offset = payload
+            .windows(entry.len())
+            .position(|window| window == entry)
+            .expect("the even extension entry is in the open payload");
+        payload[offset] = 3;
+        let record = DeviceSyncRecord {
+            payload: BoundedBytes::new(payload).unwrap(),
+            ..record
+        };
+        assert!(matches!(
+            record.decode_sync_open(),
+            Err(DeviceSyncError::Canonical(CanonicalWireError::Unknown(
+                UnknownPart::CriticalField(3)
+            )))
+        ));
+    }
+
+    #[test]
+    fn an_open_with_an_unknown_ignorable_field_decodes_and_reencodes() {
+        let mut ext = OpaqueExtensions::empty();
+        ext.unknown.push(4, vec![7; 5]);
+        let expected = open(ext);
+        let record = DeviceSyncRecord::from_sync_open(&expected).unwrap();
+        let decoded = record.decode_sync_open().unwrap();
+        assert_eq!(decoded, expected);
+        assert_eq!(
+            encode_canonical_body(&decoded).unwrap(),
+            record.payload.as_slice()
+        );
+    }
+}

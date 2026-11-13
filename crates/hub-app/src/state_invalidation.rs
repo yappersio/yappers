@@ -95,6 +95,9 @@ pub enum StateInvalidationScope {
     /// #53: a backup buddy's possession check or a held copy changed. The desktop shows it as
     /// an account change, but backup production does not run again on it.
     BackupBuddies,
+    /// A contact's profile card (name, about, photo reference) changed in the local cache. The
+    /// desktop shows it as an account change; sibling account sync does not wake on it (ACC-3).
+    ContactProfiles,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

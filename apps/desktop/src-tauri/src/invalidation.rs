@@ -645,6 +645,7 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         StateInvalidationScope::MessageClock => InvalidationScope::MessageClock,
         StateInvalidationScope::Mirror => InvalidationScope::Mirror,
         StateInvalidationScope::BackupBuddies => InvalidationScope::Account,
+        StateInvalidationScope::ContactProfiles => InvalidationScope::Account,
         // Folded per Space, and per channel, by `InvalidationBatch::prepare_for`.
         StateInvalidationScope::SpaceMemberProfile { .. }
         | StateInvalidationScope::SpaceMember { .. }
