@@ -248,7 +248,7 @@ impl HubApp {
                 .device_dek_with_password(key, &password, now_ms)
         })
         .await?
-        .map_err(|error| self.password_unlock_error(key, error))?;
+        .map_err(|error| self.password_unlock_error(key, error, now_ms))?;
         Ok((
             dek,
             wrap_aad(&account_bytes(identity.account_id()), &binding),

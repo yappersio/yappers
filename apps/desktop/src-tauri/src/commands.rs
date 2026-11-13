@@ -246,6 +246,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DeviceAdminImport => "device_admin_import_failed",
             DesktopStateError::DeviceRevoke => "device_revoke_failed",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
+            DesktopStateError::DeviceCleanupNotRemoved => "device_cleanup_not_removed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
             DesktopStateError::ContactNotFriend => "contact_not_friend",
@@ -357,6 +358,14 @@ const fn profile_avatar_code(error: hub_core::profile_avatar::SmallAvatarError) 
 /// the UI thread.
 #[tauri::command]
 pub async fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
+    // T2: a device-vault failure found after the state was managed is reported here, while the
+    // state itself stays managed so Retry can check the vault again.
+    if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
+        startup.wait_for_open().await;
+        if let Some(failure) = startup.vault_failure() {
+            return Err(CommandError::from_code(failure.code()));
+        }
+    }
     opened_state(&app).await?.snapshot().map_err(Into::into)
 }
 

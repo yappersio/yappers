@@ -19,6 +19,18 @@ pub fn unix_now_ms() -> Result<u64, ClockError> {
     u64::try_from(elapsed.as_millis()).map_err(|_| ClockError::Overflow)
 }
 
+/// Milliseconds in one UTC day.
+pub const UTC_DAY_MS: u64 = 86_400_000;
+
+/// The one-based UTC day number containing `unix_ms`: day 1 is 1970-01-01 and 0 is never a
+/// real day, so a stored zero can mean "none".
+#[must_use]
+pub fn utc_day_number(unix_ms: u64) -> u32 {
+    u32::try_from(unix_ms / UTC_DAY_MS)
+        .unwrap_or(u32::MAX)
+        .saturating_add(1)
+}
+
 /// [`unix_now_ms`] for a caller with no failure to report: `0` before the epoch and
 /// `u64::MAX` when the milliseconds do not fit in `u64`.
 #[must_use]

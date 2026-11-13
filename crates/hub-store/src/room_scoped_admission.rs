@@ -245,6 +245,9 @@ pub struct RoomScopedAdmissionBatch {
     pub objects: BoundedVec<RoomScopedAdmissionObject, MAX_ROOM_SCOPED_ADMISSION_OBJECTS>,
     /// Content index rows written in the same transaction (ADR 0055 plan slice S46d).
     pub index: RoomScopedIndexDelta,
+    /// S6: this batch carries a purge or prune, so the room's durable deletion work is recorded
+    /// in the same write as its operations.
+    pub deletion_work: bool,
 }
 
 /// Per-item admission result: whether this exact item was newly written by
@@ -1186,6 +1189,33 @@ impl Store {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// [`Self::commit_room_scoped_admission`] for a join acceptance this device admits as the
+    /// join's issuer (M17): the same write records that it owes `joiner` the join's key seals,
+    /// so a crash before they commit leaves the debt for the next start to pay
+    /// ([`Self::room_scoped_owed_join_seals`]).
+    pub fn commit_room_scoped_join_acceptance(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        work_limit: u64,
+        joiner: AccountId,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        let prepared = prepare_admission_batch(batch)?;
+        let mut write = self.database().begin_write()?;
+        configure_durable_write(&mut write)?;
+        let outcome = commit_batch_in_transaction(&write, &prepared, AdmissionFault::None)?;
+        crate::room_scoped_owed_join_seals::owe_in_write(&write, batch.room_id, joiner)?;
+        commit_durable_write(self, write)?;
+        if outcome
+            .operations
+            .contains(&RoomScopedAdmissionItem::Inserted)
+            || !batch.index.is_empty()
+        {
+            self.note_mirror_source_change(Some(batch.room_id));
+        }
+        Ok(outcome)
     }
 
     /// Local attachment-origin admission and its exact own custody commit in
@@ -2138,6 +2168,14 @@ fn commit_batch_in_transaction(
 
     apply_index_delta_with_chain_rows(write, &batch.index, &mut chain_rows)?;
 
+    if batch.deletion_work && any_operation_committed {
+        // S6: the room's deletion work joins the admission's own write, so a commit that does not
+        // land never leaves the room marked, and a marked room never lacks the operations that
+        // made it so.
+        let mut deletion_rooms = write.open_table(schema::ROOM_SCOPED_DELETION_ROOMS)?;
+        deletion_rooms.insert(batch.room_id.as_bytes().as_slice(), [].as_slice())?;
+    }
+
     let current_revision = room_revision(&chain_rows, batch.room_id)?;
     let revision = if changed {
         let next = current_revision.checked_add(1).ok_or_else(corrupt)?;
@@ -2308,10 +2346,10 @@ mod tests {
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,
         room_operation::RoomOperationKind,
-        room_scope::{RoomScopeGenerationIdBody, RoomScopeKind},
+        room_scope::RoomScopeKind,
         room_scoped_operation::{
-            RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
-            RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
+            RoomScopedGrantKind, RoomScopedGrantReference, RoomScopedOperationAuthority,
+            RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
             derive_room_scoped_operation_id,
         },
         room_scoped_support::RoomScopedSupportOperation,
@@ -2346,17 +2384,9 @@ mod tests {
     }
 
     fn scoped_operation_authority(room_id: RoomId) -> RoomScopedOperationAuthority {
-        let scope = scope_log_scope(room_id);
         RoomScopedOperationAuthority {
-            space_proof: RoomScopeProofReference {
-                scope,
-                generation: RoomScopeGenerationIdBody {
-                    version: WireVersion::new(),
-                    scope_id: derive_room_scope_id(&scope).unwrap(),
-                    frontier_commitment: [7; 32],
-                },
-            },
-            channel_proof: None,
+            space_scope: scope_log_scope(room_id),
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -2482,6 +2512,7 @@ mod tests {
             operations: BoundedVec::new(tokens).unwrap(),
             objects: BoundedVec::new(Vec::new()).unwrap(),
             index: RoomScopedIndexDelta::default(),
+            deletion_work: false,
         }
     }
 
@@ -4169,14 +4200,7 @@ mod tests {
                 ..scope_log_scope(ROOM)
             };
             let mut operation_authority = scoped_operation_authority(ROOM);
-            operation_authority.channel_proof = Some(RoomScopeProofReference {
-                scope: channel_scope,
-                generation: RoomScopeGenerationIdBody {
-                    version: WireVersion::new(),
-                    scope_id: derive_room_scope_id(&channel_scope).unwrap(),
-                    frontier_commitment: [7; 32],
-                },
-            });
+            operation_authority.channel_scope = Some(channel_scope);
             operation_authority.authorizing_grant = RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: Some(membership),

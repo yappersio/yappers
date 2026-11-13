@@ -101,10 +101,8 @@ fn governance_chain(
     for index in 0..count {
         let marker = u8::try_from(index % 251 + 1).unwrap();
         let payload = DeviceRevokedWithLanesPayload {
-            ext: hub_core::governance::DeviceRevokedExt {
-                revoked_at_ms: Some(1),
-                ..Default::default()
-            },
+            revoked_at_ms: 1,
+            ext: Default::default(),
             version: WireVersion::new(),
             device_id: DeviceId::from_bytes([marker; 32]),
             device_generation: u32::try_from(index + 1).unwrap(),

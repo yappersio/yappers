@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 pub(super) const SETTINGS_FILE: &str = "mailbox-settings.json";
 pub(super) const TRUSTED_FILE: &str = "mailbox-trusted-catalog.json";
@@ -41,6 +44,8 @@ pub(in crate::state) struct DesktopMailboxSettings {
     pub(super) trusted: Mutex<CatalogSources>,
     pub(super) choice: Mutex<MailboxSetting>,
     pub(super) probe: tokio::sync::Mutex<()>,
+    /// The saved choice could not be installed at start; the mailbox reports unavailable.
+    pub(super) unavailable: AtomicBool,
 }
 impl DesktopMailboxSettings {
     pub(in crate::state) fn open(data_dir: &Path, operator: CatalogSources) -> Self {
@@ -61,6 +66,7 @@ impl DesktopMailboxSettings {
             operator,
             choice: Mutex::new(choice),
             probe: tokio::sync::Mutex::new(()),
+            unavailable: AtomicBool::new(false),
         }
     }
     pub(super) fn choice(&self) -> MailboxSetting {
@@ -154,7 +160,19 @@ impl DesktopMailboxSettings {
         }
         Ok(providers)
     }
-    pub(in crate::state) fn install(&self, app: &hub_app::HubApp) -> Result<(), DesktopStateError> {
+    /// Never fails the start: a choice this start cannot install leaves the mailbox unavailable
+    /// until the owner saves a working one.
+    pub(in crate::state) fn install_at_start(&self, app: &hub_app::HubApp) {
+        if let Err(error) = self.install(app) {
+            tracing::warn!(
+                ?error,
+                choice = self.choice().code(),
+                "saved mailbox choice is unavailable"
+            );
+            self.unavailable.store(true, Ordering::Release);
+        }
+    }
+    fn install(&self, app: &hub_app::HubApp) -> Result<(), DesktopStateError> {
         let choice = self.choice();
         let load = catalog::compile(&self.trusted_sources(app, &choice)?)
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;

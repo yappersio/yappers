@@ -49,3 +49,61 @@ fn publication_signature_matches_independent_openssl_vector() {
         Err(CryptoError::InvalidSignature)
     ));
 }
+
+#[test]
+#[ignore = "manual channel-publication signature fixture regeneration"]
+fn print_channel_publication_signature_vectors() {
+    use ed25519_dalek::Signer;
+    use hub_core::{
+        codec::decode_canonical_body,
+        room_scoped_operation::RoomScopedOperationUnsigned,
+        wire::{Ed25519Signature, WireVersion},
+    };
+
+    let unsigned: RoomScopedOperationUnsigned = decode_canonical_body(&vector_from(
+        include_str!("../../../testdata/wire-v1/channel-publication-vectors.txt"),
+        "create.unsigned",
+    ))
+    .unwrap();
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    let preimage = signature_preimage(
+        SignatureDomain::RoomScopedOperation,
+        &encode_canonical_body(&unsigned).unwrap(),
+    )
+    .unwrap();
+    let signed = SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes(signing.sign(&preimage).to_bytes()),
+    };
+    let mut output =
+        String::from("# Ed25519 signature over the scoped publication create.unsigned fixture.\n");
+    output.push_str("public_key=");
+    output.push_str(&data_encoding::HEXLOWER.encode(signing.verifying_key().as_bytes()));
+    output.push('\n');
+    output.push_str("preimage=");
+    output.push_str(&data_encoding::HEXLOWER.encode(&preimage));
+    output.push('\n');
+    output.push_str("signed=");
+    output.push_str(&data_encoding::HEXLOWER.encode(&encode_canonical_body(&signed).unwrap()));
+    output.push('\n');
+    if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
+}
+
+fn vector_from(source: &str, name: &str) -> Vec<u8> {
+    let hex = source
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap();
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}

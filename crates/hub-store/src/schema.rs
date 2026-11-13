@@ -547,10 +547,19 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
+// M17: the joins this device accepted as issuer whose key seals it still owes, room || joiner
+// account -> empty (`room_scoped_owed_join_seals`).
+pub(crate) const ROOM_SCOPED_OWED_JOIN_SEALS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_owed_join_seals");
+
 // #185: the Spaces this device waits to leave until it holds enough of them
 // to sign the leave, by room (`room_scoped_pending_leave`).
 pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_pending_leaves");
+// T4: the rooms whose purge or prune still has deletion work, so the maintenance pass visits
+// only those (`room_scoped_deletion_rooms`).
+pub(crate) const ROOM_SCOPED_DELETION_ROOMS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_deletion_rooms");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

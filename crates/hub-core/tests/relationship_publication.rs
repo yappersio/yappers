@@ -257,6 +257,9 @@ fn publication_states_are_closed_and_revision_bound() {
         proof_hash,
         state: RelationshipPublicationState::STAGED,
         published_document_revision: 0,
+        first_waited_at_ms: 0,
+        completed_refresh_attempts: 0,
+        last_counted_refresh_day: 0,
     };
     assert!(encode_canonical_body(&marker).is_ok());
     marker.state = RelationshipPublicationState::PUBLISHED;
@@ -370,6 +373,9 @@ fn persisted_vectors() -> Vec<(&'static str, Vec<u8>)> {
         proof_hash: derive_relationship_proof_hash(&staged.proof).unwrap(),
         state: RelationshipPublicationState::STAGED,
         published_document_revision: 0,
+        first_waited_at_ms: 0,
+        completed_refresh_attempts: 0,
+        last_counted_refresh_day: 0,
     };
     let provenance = RelationshipEventPublication {
         version: WireVersion::new(),

@@ -5,6 +5,8 @@ use hub_store::PhysicalBlobKey;
 use std::sync::{Arc, Weak};
 use tokio_util::sync::CancellationToken;
 mod worker;
+/// F7: how often the worker retries condemned-hash collection while rows remain.
+const CONDEMNED_COLLECTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContentPinReconciliationReport {
@@ -110,6 +112,46 @@ impl hub_net::ContentPinMutationObserver for PinObserver {
 pub(crate) fn observe_pin_changes(app: &Arc<HubApp>, blobs: &FilesystemBlobStore) {
     blobs.observe_content_pin_mutations(Arc::new(PinObserver(Arc::downgrade(app))));
 }
+/// D8: requests the durable DM pin repair marker once, at start. Returns the local account
+/// whose pages remain, or `None` when there is no identity.
+async fn request_dm_pin_repair_at_start(
+    app: &Arc<HubApp>,
+) -> Result<Option<hub_core::ids::AccountId>, ContentPinReconciliationError> {
+    let Some(identity) = app
+        .store()
+        .local_identity()
+        .map_err(|_| ContentPinReconciliationError::Worker)?
+    else {
+        return Ok(None);
+    };
+    let account = identity.account_id();
+    let app = Arc::clone(app);
+    tokio::task::spawn_blocking(move || {
+        app.store()
+            .content_pins()
+            .request_dm_pin_repair(account)
+            .map_err(|_| ContentPinReconciliationError::Worker)
+    })
+    .await
+    .map_err(|_| ContentPinReconciliationError::Worker)??;
+    Ok(Some(account))
+}
+
+/// One bounded DM pin repair page. It never requests the repair marker again; that would make
+/// every page claim another one and the scan could never report done.
+async fn repair_dm_pins_page(
+    app: &Arc<HubApp>,
+    account: hub_core::ids::AccountId,
+) -> Result<bool, ContentPinReconciliationError> {
+    let app = Arc::clone(app);
+    tokio::task::spawn_blocking(move || {
+        crate::dm_pin_reconciliation::repair_page(&app, account)
+            .map_err(|_| ContentPinReconciliationError::Worker)
+    })
+    .await
+    .map_err(|_| ContentPinReconciliationError::Worker)?
+}
+
 /// Owns background consistency work independently of whether the account network is enabled.
 /// Dropping or shutting it down cancels the current bounded page and preserves its dirty rows.
 pub struct ContentPinReconciliationRuntime {
@@ -133,13 +175,67 @@ impl ContentPinReconciliationRuntime {
         let degraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_degraded = Arc::clone(&degraded);
         let join = tokio::spawn(async move {
+            // F7: condemned ciphertext is collected before the ordinary pages, then retried
+            // every ten minutes while a condemned row remains.
+            if let Err(error) = blobs.collect_condemned_blobs().await {
+                tracing::warn!(
+                    ?error,
+                    "content store: condemned blobs stay for the next collection retry"
+                );
+            }
+            let mut next_condemned_collection =
+                tokio::time::Instant::now() + CONDEMNED_COLLECTION_INTERVAL;
             let mut state = worker::PageState::default();
+            let mut dm_repair_account = match request_dm_pin_repair_at_start(&app).await {
+                Ok(account) => account,
+                Err(error) => {
+                    tracing::warn!(?error, "DM pin repair scan deferred");
+                    None
+                }
+            };
             let mut last_publish = tokio::time::Instant::now();
             let mut changed = false;
             loop {
                 if cancelled.is_cancelled() {
                     return;
                 }
+                if tokio::time::Instant::now() >= next_condemned_collection {
+                    next_condemned_collection =
+                        tokio::time::Instant::now() + CONDEMNED_COLLECTION_INTERVAL;
+                    match blobs.has_condemned_blobs().await {
+                        Ok(true) => {
+                            if let Err(error) = blobs.collect_condemned_blobs().await {
+                                tracing::warn!(
+                                    ?error,
+                                    "content store: condemned blobs stay for the next collection retry"
+                                );
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                ?error,
+                                "content store: condemned blob rows could not be read"
+                            );
+                        }
+                    }
+                }
+                // D8: one bounded repair page per turn, so content reconciliation always runs
+                // too. The request above already named the durable repair marker once.
+                if let Some(account) = dm_repair_account {
+                    match repair_dm_pins_page(&app, account).await {
+                        Ok(more) => {
+                            if !more {
+                                dm_repair_account = None;
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(?error, "DM pin repair scan deferred");
+                            dm_repair_account = None;
+                        }
+                    }
+                }
+                let dm_repair_more = dm_repair_account.is_some();
                 let result = async {
                     let _owner = app.content_reconciliation_owner.lock().await;
                     let now = hub_core::time::unix_now_ms()
@@ -187,7 +283,7 @@ impl ContentPinReconciliationRuntime {
                     changed = false;
                     last_publish = tokio::time::Instant::now();
                 }
-                let delay = if more && !pause {
+                let delay = if (more || dm_repair_more) && !pause {
                     std::time::Duration::from_millis(1)
                 } else {
                     std::time::Duration::from_secs(1)
@@ -611,6 +707,90 @@ mod tests {
         blobs.shutdown().await.unwrap();
     }
 
+    /// F7: a pin whose hash stays condemned has no blob behind it. Reconciliation skips it
+    /// and goes on to keep what is healthy, without failing the page.
+    #[tokio::test]
+    async fn reconciliation_progresses_past_a_hash_that_stays_condemned() {
+        fn data_file(directory: &std::path::Path) -> Option<std::path::PathBuf> {
+            for entry in std::fs::read_dir(directory).ok()? {
+                let path = entry.ok()?.path();
+                if path.is_dir() {
+                    if let Some(found) = data_file(&path) {
+                        return Some(found);
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "data")
+                {
+                    return Some(path);
+                }
+            }
+            None
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("condemned-blobs");
+        let source = directory.path().join("condemned.bin");
+        std::fs::write(&source, vec![4_u8; 64 * 1024]).unwrap();
+        let bad_id = ContentId::from_bytes([201; 32]);
+        let app = HubApp::open(Some(&directory.path().join("condemned-app"))).unwrap();
+        let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+        let bad = blobs
+            .import_pinned_ciphertext(&source, bad_id)
+            .await
+            .unwrap();
+        let data = data_file(&root).expect("the imported blob has a data file");
+        blobs.close_unclean_for_test().await.unwrap();
+        let mut bytes = std::fs::read(&data).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&data, bytes).unwrap();
+
+        let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+        app.store()
+            .content_pins()
+            .add_reference(bad_id, bad.hash, bad.ciphertext_size, reference(202), 1)
+            .unwrap();
+        let healthy_source = directory.path().join("healthy.bin");
+        std::fs::write(&healthy_source, vec![5_u8; 64 * 1024]).unwrap();
+        let healthy_id = ContentId::from_bytes([203; 32]);
+        let healthy = blobs
+            .import_pinned_ciphertext(&healthy_source, healthy_id)
+            .await
+            .unwrap();
+        app.store()
+            .content_pins()
+            .add_reference(
+                healthy_id,
+                healthy.hash,
+                healthy.ciphertext_size,
+                reference(204),
+                1,
+            )
+            .unwrap();
+
+        let report = reconcile_content_pins(&app, &blobs, 100)
+            .await
+            .unwrap_or_else(|error| panic!("reconciliation stopped: {error:?}"));
+
+        assert_eq!(report.unrepaired, 0);
+        assert_eq!(
+            blobs.content_pin(healthy_id).await.unwrap(),
+            Some(ContentPin {
+                content_id: healthy_id,
+                hash: healthy.hash
+            })
+        );
+        assert!(
+            app.store()
+                .content_pins()
+                .get(healthy_id)
+                .unwrap()
+                .unwrap()
+                .has_live_reference(100)
+        );
+        blobs.shutdown().await.unwrap();
+    }
+
     /// SW-22: a durable pin whose blob is gone (never imported, or a pin on a
     /// blob that is missing) cannot be repaired from this device: its
     /// references go, so the content shows as not held, and the pass goes on
@@ -717,6 +897,34 @@ mod tests {
                 Err(ContentPinReconciliationError::PinnedBlobIncomplete(id)) if id == content_id
             ));
         }
+    }
+
+    /// F1: the repair marker is requested once, every page makes progress, and the scan ends
+    /// instead of re-requesting the marker and keeping the worker in `continue` forever.
+    #[tokio::test]
+    async fn the_dm_pin_repair_ends_and_reconciliation_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("f1-dm-repair-ends");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let account = request_dm_pin_repair_at_start(&app)
+            .await
+            .unwrap()
+            .expect("a created account has an identity");
+
+        let mut pages = 0_u32;
+        loop {
+            pages += 1;
+            assert!(pages < 1_000, "the repair scan must end");
+            if !repair_dm_pins_page(&app, account).await.unwrap() {
+                break;
+            }
+        }
+        assert!(
+            !repair_dm_pins_page(&app, account).await.unwrap(),
+            "no page requests the repair marker again"
+        );
     }
 }
 

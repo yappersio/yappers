@@ -38,7 +38,7 @@ impl FriendRecoveryFrame {
     pub fn decode_wire_with_payload_status(
         bytes: &[u8],
     ) -> Result<DecodedFriendRecoveryFrame, CanonicalWireError> {
-        let wire = crate::frame::decode_frame(bytes).map_err(CanonicalWireError::Frame)?;
+        let wire = crate::frame::decode_frame(bytes).map_err(crate::codec::frame_error)?;
         if wire.header.message_type() != Self::MESSAGE_TYPE {
             return Err(CanonicalWireError::UnexpectedMessageType {
                 expected: Self::MESSAGE_TYPE,

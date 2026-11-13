@@ -240,6 +240,7 @@ pub struct DeviceCatalogBody {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CatalogProfileRevision {
     pub account_id: AccountId,
+    pub manifest_generation: u32,
     pub profile_revision: u64,
 }
 

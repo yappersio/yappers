@@ -332,6 +332,7 @@ pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
     DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start, is_moved_aside_name,
+    remove_old_mobile_store,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
@@ -540,16 +541,16 @@ pub use scoped_room::{
     ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
     ScopedJoinLinkSummary, ScopedJoinRequestError, ScopedJoinRequestRecorded,
     ScopedJoinRequestSummary, ScopedLeaveOutcome, ScopedMemberPhoto, ScopedMemberPresence,
-    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
-    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor,
-    ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction,
-    ScopedOutgoingAttachment, ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage,
-    ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow,
-    ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent,
-    ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSendPace,
-    ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
+    ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
+    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
+    ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
+    ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
+    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedPeerLink, ScopedPendingJoin,
+    ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
+    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
+    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
+    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
     ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
     ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
     ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
@@ -682,6 +683,10 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     relationship_publication_settlement:
         relationship_publication_settlement::RelationshipPublicationSettlement,
+    /// F8: markers the publication runtime left waiting for peer governance, per account. In
+    /// memory only; the runtime clears a marker's entry when it completes or ends.
+    network_waiting_publications:
+        Mutex<BTreeMap<hub_core::ids::AccountId, BTreeSet<hub_core::ids::PacketId>>>,
     /// Test round #32/#43: the relationship documents account sync skips, and when it retries.
     relationship_sync_failures: account_sync::RelationshipSyncFailures,
     /// Each sibling route's last clean catalog adoption: its catalog and the local evidence
@@ -741,9 +746,6 @@ pub struct HubApp {
     dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
     /// Wakes DM attachment maintenance for a [`Self::request_dm_pin_cleanup`].
     dm_pin_cleanup_wake: tokio::sync::Notify,
-    /// The pending file DMs the last DM pin reconciliation found: one settling may release the
-    /// pin kept only for it, so it requests cleanup ([`Self::dm_delivery_settled`]).
-    dm_pin_awaited_deliveries: Mutex<BTreeSet<hub_core::ids::DeliveryId>>,
     /// Where each DM file's next fetch resumes among the devices that may hold it.
     dm_fetch_rotations: dm_attachments::FetchRotations,
     /// Test 0.0.1 #10: the attachment downloads running now, for their progress.
@@ -930,6 +932,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             relationship_publication_settlement: Default::default(),
+            network_waiting_publications: Mutex::new(BTreeMap::new()),
             relationship_sync_failures: Default::default(),
             catalog_adoptions: Mutex::new(BTreeMap::new()),
             unverified_copy_wake: Mutex::new(None),
@@ -960,7 +963,6 @@ impl HubApp {
             dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
             dm_pin_cleanup_wake: tokio::sync::Notify::new(),
-            dm_pin_awaited_deliveries: Mutex::new(BTreeSet::new()),
             dm_fetch_rotations: dm_attachments::FetchRotations::default(),
             attachment_downloads: attachment_downloads::AttachmentDownloads::default(),
             manual_attachment_fetches: Arc::new(
@@ -1043,8 +1045,17 @@ impl HubApp {
             .content_pins()
             .request_dm_pin_repair(account_id);
         let _ = crate::dm_pin_reconciliation::repair_page(self, account_id);
+        // The maintenance runtime runs what this one page leaves to its end.
+        self.dm_pin_cleanup_wake.notify_one();
         crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
             .map_or(0, |reconciled| reconciled.removed)
+    }
+
+    /// B3/B10: the window went to the tray with nothing live: the clean images and the parsed
+    /// account documents go, to be rebuilt on the next view or read.
+    pub fn release_idle_caches(&self) {
+        clean_image::clean_image_cache().clear();
+        self.document_cache.clear();
     }
 
     /// A DM went away: its files may have lost their last reference. DM attachment maintenance
@@ -1068,26 +1079,13 @@ impl HubApp {
         self.dm_pin_cleanup_wake.notified().await;
     }
 
-    /// Replaces the pending file DMs DM pin reconciliation waits for.
-    pub(crate) fn await_dm_deliveries(&self, deliveries: BTreeSet<hub_core::ids::DeliveryId>) {
-        self.dm_pin_awaited_deliveries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(deliveries);
-    }
-
-    /// A pending delivery became terminal (receipt or cancel). If it is a file DM reconciliation
-    /// waits for, its file may have lost its last reference: request cleanup, since maintenance
-    /// may have used up its retries meanwhile (pass-3 D2-01).
-    pub(crate) fn dm_delivery_settled(&self, delivery_id: hub_core::ids::DeliveryId) {
-        let awaited = self
-            .dm_pin_awaited_deliveries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&delivery_id);
-        if awaited {
-            self.request_dm_pin_cleanup();
-        }
+    /// A pending delivery became terminal (receipt or cancel). A settled file delivery may have
+    /// written a dirty DM-cleanup row, so ask maintenance to check it; the read finds nothing
+    /// for a text-only delivery.
+    pub(crate) fn dm_delivery_settled(&self, _delivery_id: hub_core::ids::DeliveryId) {
+        // P5: a settled file delivery writes its dirty row in a store path that cannot wake the
+        // runtime. The pending check is one read and wakes nothing when there is no work.
+        self.request_dm_pin_cleanup();
     }
 
     pub fn subscribe_state_invalidations(
@@ -1258,7 +1256,130 @@ impl HubApp {
         );
     }
 
-    pub(crate) fn signal_relationship_publication_failure(
+    /// Records `error` as this account's unowned relationship-publication failure, which the
+    /// next publication runtime reports as its own degraded state; the host reads it back with
+    /// [`Self::pending_relationship_publication_error`].
+    /// F8: replaces the account's set of markers the publication runtime reported waiting for
+    /// the network. In memory only.
+    pub(crate) fn set_network_waiting_publications(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        packet_ids: BTreeSet<hub_core::ids::PacketId>,
+    ) {
+        let mut waiting = self
+            .network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if packet_ids.is_empty() {
+            waiting.remove(&account_id);
+        } else {
+            waiting.insert(account_id, packet_ids);
+        }
+    }
+
+    /// F8: adds or removes one marker from the account's waiting set under one lock.
+    pub(crate) fn note_network_waiting_publication(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        packet_id: hub_core::ids::PacketId,
+        waiting: bool,
+    ) {
+        let mut waiting_map = self
+            .network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let set = waiting_map.entry(account_id).or_default();
+        if waiting {
+            set.insert(packet_id);
+        } else {
+            set.remove(&packet_id);
+        }
+        if set.is_empty() {
+            waiting_map.remove(&account_id);
+        }
+    }
+
+    /// F8: the account's markers currently waiting for the network.
+    pub(crate) fn network_waiting_publications(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> BTreeSet<hub_core::ids::PacketId> {
+        self.network_waiting_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&account_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// F9: one online governance refresh attempt for `peer_account` finished, successfully or
+    /// not. A counted attempt bumps the durable completed-attempt count of every waiting marker
+    /// for that peer, once per UTC day; on success the publication runtime is woken so a marker
+    /// that can now proceed completes normally. The store work runs on the blocking pool.
+    pub(crate) async fn note_peer_governance_refresh_attempt_finished(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        completed: bool,
+        counted: bool,
+    ) {
+        if counted {
+            let utc_day = hub_core::time::utc_day_number(hub_core::time::unix_now_ms_saturating());
+            let store = self.shared_store();
+            let recorded = tokio::task::spawn_blocking(move || {
+                Self::record_peer_refresh_attempt(&store, account_id, peer_account, utc_day);
+            })
+            .await;
+            if let Err(error) = recorded {
+                tracing::warn!(
+                    ?error,
+                    "relationship publication: the blocking refresh-attempt task failed"
+                );
+            }
+        }
+        if completed {
+            let _ = self.relationship_publication_wakes.signal_wake(account_id);
+        }
+    }
+
+    /// F9: [`Self::note_peer_governance_refresh_attempt_finished`]'s store work, the fallback
+    /// when a cancelled attempt is dropped rather than awaited.
+    pub(crate) fn note_peer_governance_refresh_attempt_finished_now(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        completed: bool,
+        counted: bool,
+    ) {
+        if counted {
+            let utc_day = hub_core::time::utc_day_number(hub_core::time::unix_now_ms_saturating());
+            Self::record_peer_refresh_attempt(self.store(), account_id, peer_account, utc_day);
+        }
+        if completed {
+            let _ = self.relationship_publication_wakes.signal_wake(account_id);
+        }
+    }
+
+    fn record_peer_refresh_attempt(
+        store: &Store,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        utc_day: u32,
+    ) {
+        if let Err(error) =
+            store
+                .relationships()
+                .record_peer_refresh_completed(account_id, peer_account, utc_day)
+        {
+            tracing::warn!(
+                ?peer_account,
+                ?error,
+                "relationship publication: a finished refresh could not bump a waiting marker"
+            );
+        }
+    }
+
+    pub fn signal_relationship_publication_failure(
         &self,
         account_id: hub_core::ids::AccountId,
         error: String,

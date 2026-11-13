@@ -52,7 +52,103 @@ impl AudienceEpoch {
     }
 }
 impl ScopedRoomUseCases {
+    /// Opens a retired root with the history links of the root chain that
+    /// succeeded it: the direct grant first, then a backward walk from the
+    /// newest root this device can open, following `previous_root_id`.
     pub(super) fn open_audience_roots(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &GovernanceState,
+        epoch: &ScopedChannelKeyEpoch,
+        pending: &[SignedRoomScopedOperation],
+    ) -> Result<Option<AudienceRoots>, ScopedRoomError> {
+        if let Some(keys) = self.open_audience_roots_direct(device, state, epoch, pending)? {
+            return Ok(Some(keys));
+        }
+        let Some(target) = epoch.audience_root.as_ref() else {
+            return Ok(None);
+        };
+        let target_root_id = target.root_id;
+        let line = state.space_line();
+        // One map for the whole walk: every root to the Space-line epoch that
+        // announced it.
+        let roots: std::collections::BTreeMap<[u8; 32], &ScopedChannelKeyEpoch> = state
+            .channel_key_epochs(line)
+            .filter_map(|candidate| {
+                let root = candidate.audience_root.as_ref()?;
+                Some((root.root_id, candidate))
+            })
+            .collect();
+        #[cfg(test)]
+        note_audience_root_chain_scan();
+        // Start at the newest root this device can open: the current one by
+        // its grant, else the newest one it had already opened this run.
+        let newest = state
+            .channel_key_epoch(line)
+            .filter(|candidate| candidate.audience_root.is_some());
+        let start = match newest {
+            Some(newest) => self
+                .open_audience_roots_direct(device, state, newest, pending)?
+                .map(|keys| (newest, keys)),
+            None => None,
+        };
+        let start = match start {
+            Some(start) => start,
+            None => {
+                let cached = roots
+                    .values()
+                    .filter_map(|candidate| {
+                        let root = candidate.audience_root.as_ref()?;
+                        let keys = self
+                            .app
+                            .scoped_room_runtime
+                            .cached_audience_roots(root.root_id)?;
+                        Some((*candidate, keys))
+                    })
+                    .max_by_key(|(candidate, _)| candidate.epoch);
+                let Some(start) = cached else {
+                    return Ok(None);
+                };
+                start
+            }
+        };
+        let (mut current, mut held) = start;
+        loop {
+            let current_root = current.audience_root.as_ref().unwrap();
+            if current_root.root_id == target_root_id {
+                return Ok(Some(held));
+            }
+            let Some(previous_root_id) = current_root.previous_root_id else {
+                return Ok(None);
+            };
+            let Some(previous) = roots.get(&previous_root_id) else {
+                return Ok(None);
+            };
+            let previous_root = previous.audience_root.as_ref().unwrap();
+            let Some(history) = held.1.as_deref() else {
+                return Ok(None);
+            };
+            let Ok((key, history)) =
+                hub_crypto::audience_key::open_audience_history_link(current_root, history)
+            else {
+                return Ok(None);
+            };
+            if key.commitment(&previous_root.root_id) != previous_root.key_commitment
+                || history.as_ref().is_some_and(|history| {
+                    history.commitment(&previous_root.root_id) != previous_root.history_commitment
+                })
+            {
+                return Ok(None);
+            }
+            held = self
+                .app
+                .scoped_room_runtime
+                .cache_audience_roots(previous_root.root_id, (key, history));
+            current = *previous;
+        }
+    }
+
+    fn open_audience_roots_direct(
         &self,
         device: &DeviceKeyBundle,
         state: &GovernanceState,
@@ -234,6 +330,9 @@ impl ScopedRoomUseCases {
             index::counted_key_holders(self.app.store(), state, epoch.epoch_id)?
         {
             if state.membership(account).is_none() {
+                if epoch_rotation::left_open_space_by_choice(state, account) {
+                    continue;
+                }
                 return Ok(false);
             }
             if let std::collections::btree_map::Entry::Vacant(e) = authorities.entry(account) {
@@ -256,12 +355,15 @@ impl ScopedRoomUseCases {
     }
 
     /// Called only by the existing epoch-authoring paths, never by join.
+    /// `link_history` is false for the retirement a policy split authors: the
+    /// new root then carries no link to the root the split retires.
     pub(super) fn prepare_audience_epoch(
         &self,
         device: &DeviceKeyBundle,
         state: &GovernanceState,
         channel: &ChannelKeyEpochIdBody,
         pending: &[SignedRoomScopedOperation],
+        link_history: bool,
         now_ms: u64,
     ) -> Result<Option<AudienceEpoch>, ScopedRoomError> {
         let Some(audience_id) = state.channel_audience(channel.channel_id) else {
@@ -317,7 +419,7 @@ impl ScopedRoomUseCases {
             nonce,
         };
         let root_id = derive_audience_root_epoch_id(&root_epoch)?;
-        let root = AudienceRootContext {
+        let mut root = AudienceRootContext {
             epoch: root_epoch,
             root_id,
             key_commitment: key.commitment(&root_id),
@@ -330,7 +432,24 @@ impl ScopedRoomUseCases {
                 pending,
             )?,
             previous_root_id: previous_root,
+            history_link: None,
         };
+        if link_history
+            && let Some(previous) = previous
+            && previous.audience_root.is_some()
+            && let Some(previous_binding) = previous.audience
+            && state.audience_grantable(previous_binding.root_id, audience_id)
+            && let Some((previous_key, previous_history)) =
+                self.open_audience_roots(device, state, previous, pending)?
+        {
+            root.history_link = Some(hub_crypto::audience_key::seal_audience_history_link(
+                &root,
+                &history,
+                &previous_key,
+                previous_history.as_deref(),
+                &mut entropy,
+            )?);
+        }
         let binding = AudienceChannelBinding {
             root_id,
             audience_id,
@@ -460,4 +579,21 @@ pub(super) fn seal_root_to_account(
         });
     }
     Ok(grants)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the Space-line passes an `open_audience_roots` backward walk
+    /// made on this thread.
+    static AUDIENCE_ROOT_CHAIN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_audience_root_chain_scan() {
+    AUDIENCE_ROOT_CHAIN_SCANS.with(|scans| scans.set(scans.get() + 1));
+}
+
+#[cfg(test)]
+pub(super) fn audience_root_chain_scans() -> usize {
+    AUDIENCE_ROOT_CHAIN_SCANS.with(std::cell::Cell::get)
 }

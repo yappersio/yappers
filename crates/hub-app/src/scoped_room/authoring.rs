@@ -31,7 +31,7 @@ use hub_core::{
     room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
     room_scoped_control::RoomChannelAccessMode,
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
@@ -111,22 +111,14 @@ pub(super) fn writer_scope(
     }
 }
 
-/// The scope's canonical genesis-generation frontier proof: the empty
-/// frontier's own manifest commitment, exactly as `hub_room`'s durable
-/// admission store computes it for a genesis-only scope (this slice's own
-/// bound, G6). Duplicated with public `hub-core` functions rather than
-/// exposed from `hub-store`, matching how every other module in this
-/// codebase that needs this derivation (for example
+/// The scope's canonical genesis-generation body: the empty frontier's own
+/// manifest commitment, exactly as `hub_room`'s durable admission store
+/// computes it for a genesis-only scope (this slice's own bound, G6).
+/// Duplicated with public `hub-core` functions rather than exposed from
+/// `hub-store`, matching how every other module in this codebase that needs
+/// this derivation (for example
 /// `room_support_staging::checkpoint_acceptance`) keeps its own copy of the
 /// same small, ADR-specified formula.
-pub(super) fn genesis_scope_proof(
-    scope: RoomScopeIdBody,
-) -> Result<RoomScopeProofReference, ScopedRoomError> {
-    let scope_id = derive_room_scope_id(&scope)?;
-    let generation = genesis_generation_body(scope_id)?;
-    Ok(RoomScopeProofReference { scope, generation })
-}
-
 fn genesis_generation_body(
     scope_id: RoomScopeId,
 ) -> Result<RoomScopeGenerationIdBody, ScopedRoomError> {
@@ -148,7 +140,7 @@ pub(super) fn genesis_generation_id(
 
 /// The envelope authority of every `SPACE_GOVERNANCE`-scope governance
 /// record (and, reused as-is, `CHANNEL_CREATED`'s own genesis operation,
-/// which carries no channel proof yet): the scope proofs. Its
+/// which carries no channel scope yet): the Space scope. Its
 /// `authorizing_grant` is the fixed `PUBLIC_GENESIS` tag; the right a record
 /// acts under is the named authority its governance header carries (ADR
 /// 0055 plan slice S46m, `super::governance`).
@@ -156,8 +148,8 @@ pub(super) fn space_authority(
     room_id: RoomId,
 ) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
     Ok(RoomScopedOperationAuthority {
-        space_proof: genesis_scope_proof(space_scope(room_id))?,
-        channel_proof: None,
+        space_scope: space_scope(room_id),
+        channel_scope: None,
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_GENESIS,
             operation_id: None,
@@ -167,15 +159,15 @@ pub(super) fn space_authority(
 
 /// Authority for a `CHANNEL_AUTHORITY`-scope action issued after the
 /// channel's own genesis (today, only `CHANNEL_ACCESS_GRANTED`): unlike the
-/// channel's founding operation, this one must carry a channel proof or
+/// channel's founding operation, this one must carry a channel scope or
 /// `decode_room_scoped_control_action` rejects it.
 pub(super) fn channel_grant_authority(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
     Ok(RoomScopedOperationAuthority {
-        space_proof: genesis_scope_proof(space_scope(room_id))?,
-        channel_proof: Some(genesis_scope_proof(channel_scope(room_id, channel_id))?),
+        space_scope: space_scope(room_id),
+        channel_scope: Some(channel_scope(room_id, channel_id)),
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_GENESIS,
             operation_id: None,
@@ -194,8 +186,8 @@ pub(super) fn writer_authority(
     membership_operation_id: RoomOperationId,
 ) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
     Ok(RoomScopedOperationAuthority {
-        space_proof: genesis_scope_proof(space_scope(room_id))?,
-        channel_proof: Some(genesis_scope_proof(channel_scope(room_id, channel_id))?),
+        space_scope: space_scope(room_id),
+        channel_scope: Some(channel_scope(room_id, channel_id)),
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_OPERATION,
             operation_id: Some(membership_operation_id),

@@ -141,6 +141,7 @@ async fn a_friend_takes_the_profile_and_file_of_a_sender_that_paired_a_new_devic
                 .map(
                     |profile_revision| hub_core::device_catalog::CatalogProfileRevision {
                         account_id: r,
+                        manifest_generation: peer_card.unsigned.manifest_generation,
                         profile_revision,
                     },
                 )

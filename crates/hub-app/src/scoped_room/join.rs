@@ -1127,7 +1127,7 @@ async fn finish_ticket_join_inner(
 
     // ADR 0055 plan slice S34d: see the module doc's "Issuer-side sealing
     // rule".
-    use_cases.seal_open_channels(device, room_id, peer_account_id, now_ms)?;
+    use_cases.seal_join(device, room_id, peer_account_id, now_ms)?;
 
     // This is the join exchange's very last frame: `finish_ticket_join` does
     // not return until this write completes, and the caller
@@ -2097,6 +2097,7 @@ pub(super) fn sign_link_request(
         requested_at_ms: now_ms,
         display_name,
         note,
+        ext: Default::default(),
     };
     let authorization = own_device_authorization(authority.governance_envelopes(), device).ok_or(
         ScopedJoinError::Protocol("this device's authorization is not in its account's governance"),

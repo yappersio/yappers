@@ -202,8 +202,10 @@ pub(crate) fn add_owner_in_write(
     let current = read_record(&records, key)?;
     if let Some(record) = &current {
         require_record_binding(record, exact_bytes)?;
-        require_monotonic(record, now_ms)?;
     }
+    let now_ms = current
+        .as_ref()
+        .map_or(now_ms, |record| use_time(record, now_ms));
     let claims = write.open_table(GC_CLAIMS)?;
     if claims.get(claim_key(key).as_slice())?.is_some() {
         return Err(PhysicalBlobStoreError::ClaimConflict);
@@ -289,7 +291,7 @@ pub(crate) fn swap_scoped_attachment_mirror_in_write(
         read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?
     };
     require_record_binding(&current, exact_bytes)?;
-    require_monotonic(&current, now_ms)?;
+    let now_ms = use_time(&current, now_ms);
     if current.revision != expected_revision {
         return Err(PhysicalBlobStoreError::RevisionConflict {
             expected: expected_revision,
@@ -341,7 +343,7 @@ pub(crate) fn release_scoped_attachment_mirror_in_write(
         read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?
     };
     require_record_binding(&current, exact_bytes)?;
-    require_monotonic(&current, now_ms)?;
+    let now_ms = use_time(&current, now_ms);
     if current.revision != expected_revision {
         return Err(PhysicalBlobStoreError::RevisionConflict {
             expected: expected_revision,
@@ -487,8 +489,10 @@ pub(crate) fn admit_unowned_in_write(
     let current = read_record(&records, key)?;
     if let Some(record) = current.as_ref() {
         require_record_binding(record, exact_bytes)?;
-        require_monotonic(record, now_ms)?;
     }
+    let now_ms = current
+        .as_ref()
+        .map_or(now_ms, |record| use_time(record, now_ms));
     if write
         .open_table(GC_CLAIMS)?
         .get(claim_key(key).as_slice())?
@@ -550,7 +554,7 @@ pub(crate) fn remove_owner_with_floor_in_write(
     let records = write.open_table(RECORDS)?;
     let current = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
     require_record_binding(&current, exact_bytes)?;
-    require_monotonic(&current, now_ms)?;
+    let now_ms = use_time(&current, now_ms);
     let owner_key = owner_key(key, owner)?;
     let owners = write.open_table(OWNERS)?;
     validate_owner_state(&owners, key, Some(&current))?;
@@ -614,7 +618,7 @@ pub(crate) fn acquire_lease_in_write(
     }
     let now_ms = current
         .as_ref()
-        .map_or(now_ms, |record| lease_use_time(record, now_ms));
+        .map_or(now_ms, |record| use_time(record, now_ms));
     let owners = write.open_table(OWNERS)?;
     validate_owner_state(&owners, key, current.as_ref())?;
     drop(owners);
@@ -741,7 +745,7 @@ pub(crate) fn release_lease_in_write(
     let records = write.open_table(RECORDS)?;
     let current = read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     require_record_binding(&current, lease.exact_bytes)?;
-    let now_ms = lease_use_time(&current, now_ms);
+    let now_ms = use_time(&current, now_ms);
     let active_after = active_lease_count(&leases, lease.key, lease_now_ms)?
         .checked_sub((lease.expires_at_ms > lease_now_ms) as usize)
         .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
@@ -804,7 +808,7 @@ pub(crate) fn renew_lease_in_write(
     let mut record =
         read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     require_record_binding(&record, lease.exact_bytes)?;
-    let now_ms = lease_use_time(&record, now_ms);
+    let now_ms = use_time(&record, now_ms);
     lease.acquired_at_ms = lease_now_ms;
     lease.expires_at_ms = expires_at_ms;
     record.revision = next_revision(record.revision)?;
@@ -1084,24 +1088,13 @@ fn require_record_binding(
         Err(PhysicalBlobStoreError::HashSizeConflict)
     }
 }
-fn require_monotonic(
-    record: &PhysicalBlobRecord,
-    now_ms: u64,
-) -> Result<(), PhysicalBlobStoreError> {
-    if now_ms < record.last_used_at_ms {
-        Err(PhysicalBlobStoreError::InvalidTime)
-    } else {
-        Ok(())
-    }
-}
-
-/// The wall time a lease write stamps on `record`: `now_ms`, or the record's
-/// last use when a concurrent write already committed a later reading. Lease
-/// callers read the clock before redb orders their write (a serve's release
-/// and heartbeat run outside the admission lock), so a strict check would
-/// refuse a GET that merely lost that race; recency still only moves forward,
-/// as the expired-lease sweep and recovery keep it.
-fn lease_use_time(record: &PhysicalBlobRecord, now_ms: u64) -> u64 {
+/// The wall time a write stamps on `record`: `now_ms`, or the record's last use when that is
+/// later. A lease write can lose the race for redb's order to a later reading (a serve's
+/// release and heartbeat read the clock outside the admission lock); and a device whose clock
+/// once ran ahead stamped a last use the clock reaches only later (D5). Refusing either would
+/// stop content GC and every re-download of the content for good; recency still only moves
+/// forward.
+fn use_time(record: &PhysicalBlobRecord, now_ms: u64) -> u64 {
     now_ms.max(record.last_used_at_ms)
 }
 

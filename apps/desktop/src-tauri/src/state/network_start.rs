@@ -132,19 +132,7 @@ impl DesktopState {
             if self.shutting_down.load(Ordering::Acquire) {
                 return revision;
             }
-            let account = match self.account.lock() {
-                Ok(account) => *account,
-                Err(_) => {
-                    return self
-                        .set_network_condition_for_generation(
-                            generation,
-                            NetworkCondition::failed(
-                                DesktopNetworkFailure::AccountStateUnavailable,
-                            ),
-                        )
-                        .or(revision);
-                }
-            };
+            let account = *lock_unpoisoned(&self.account);
             match account {
                 StartupAccount::Ready(identity) => {
                     revision = self

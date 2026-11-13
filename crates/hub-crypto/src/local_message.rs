@@ -615,9 +615,7 @@ fn validate_plaintext(plaintext: &[u8]) -> Result<(), LocalMessageError> {
     if plaintext.len() > MAX_LOCAL_MESSAGE_BYTES {
         return Err(LocalMessageError::MessageTooLarge);
     }
-    let text = str::from_utf8(plaintext).map_err(|_| LocalMessageError::InvalidUtf8)?;
-    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)
-        .map_err(|_| LocalMessageError::MessageTooLarge)?;
+    str::from_utf8(plaintext).map_err(|_| LocalMessageError::InvalidUtf8)?;
     Ok(())
 }
 
@@ -752,8 +750,14 @@ mod reaction_seal_tests {
             )
             .is_err()
         );
+        assert!(seal_local_message(&device, &binding, over.as_bytes(), &mut Entropy(51)).is_ok());
         assert!(matches!(
-            seal_local_message(&device, &binding, over.as_bytes(), &mut Entropy(51)),
+            seal_local_message(
+                &device,
+                &binding,
+                "x".repeat(MAX_LOCAL_MESSAGE_BYTES + 1).as_bytes(),
+                &mut Entropy(52)
+            ),
             Err(LocalMessageError::MessageTooLarge)
         ));
     }

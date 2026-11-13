@@ -589,13 +589,41 @@ impl HubApp {
         self.recover_pending_relationship_publications_for_activation(account_id)?;
         run_after_relationship_publication_preflight_hook(self, account_id);
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
-        self.rebuild_account_view_with_candidate_retry(account_id)?;
+        self.rebuild_activation_account_view(account_id)?;
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.rebuild_account(account_id, &[])?;
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.clear_pending_relationship_publication_error(account_id)
             .map_err(|_| crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable)?;
         Ok(())
+    }
+
+    /// Rebuilds the account view for activation. A marker left for the full network (AP-4)
+    /// keeps its publication gate, which refuses an ordinary rebuild (SW-23); activation then
+    /// goes on without a published view and reads fold the complete evidence for reading
+    /// (`account_projection`) until the network completes the marker and publishes its own.
+    fn rebuild_activation_account_view(
+        &self,
+        account_id: AccountId,
+    ) -> Result<(), LocalAccountActivationError> {
+        match self.rebuild_account_view_with_candidate_retry(account_id) {
+            Ok(_) => Ok(()),
+            Err(error)
+                if error.publication_in_flight()
+                    && crate::relationship_publication::first_pending_for_activation(
+                        self.store(),
+                        account_id,
+                    )?
+                    .is_some() =>
+            {
+                tracing::warn!(
+                    ?account_id,
+                    "a relationship publication waits for the network; activation goes on without publishing its view"
+                );
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Rebuilds the account-view checkpoint during activation, again when a

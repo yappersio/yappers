@@ -160,13 +160,13 @@ canonical_body!(
     "manifest-id-body-v1",
     DEVICE_MANIFEST_BODY_BYTES,
     ManifestIdBody::validate_canonical_order;
-    ext = 256
+    ext = crate::limits::MANIFEST_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceManifest,
     "device-manifest-v1",
     DEVICE_MANIFEST_BODY_BYTES,
     DeviceManifest::validate_integrity;
-    forward_ext = id_body, 256;
+    forward_ext = id_body, crate::limits::MANIFEST_EXTENSION_BYTES;
     wire = crate::message::MessageType::DeviceManifest
 );

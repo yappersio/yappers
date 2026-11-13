@@ -115,18 +115,29 @@ pub async fn scoped_create_channel(
     .map_err(Into::into)
 }
 
+/// B5: with `after`, only the messages newer than it (`before` is then ignored).
 #[tauri::command]
 pub async fn scoped_channel_messages(
     space_id: String,
     channel_id: String,
     before: Option<String>,
+    after: Option<String>,
     limit: usize,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedMessagePageResponse, CommandError> {
-    state
-        .scoped_channel_messages(space_id, channel_id, before, limit)
-        .await
-        .map_err(Into::into)
+    match after {
+        Some(after) => {
+            state
+                .scoped_channel_messages_after(space_id, channel_id, after, limit)
+                .await
+        }
+        None => {
+            state
+                .scoped_channel_messages(space_id, channel_id, before, limit)
+                .await
+        }
+    }
+    .map_err(Into::into)
 }
 
 /// Test round 1, T20: the page of a channel that holds one message, for

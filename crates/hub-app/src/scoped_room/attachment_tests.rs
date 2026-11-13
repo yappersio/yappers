@@ -1929,6 +1929,7 @@ fn build_message_revision_with_attachment_reference(
         plaintext_bytes: foreign_reference.plaintext_bytes,
         file_name: ContentFileName::new(foreign_reference.file_name.clone()).unwrap(),
         media_type: ContentType::new(foreign_reference.media_type.clone()).unwrap(),
+        ext: Default::default(),
     };
     let payload = ChannelMessagePayload {
         ext: Default::default(),
@@ -2244,6 +2245,7 @@ async fn a_signed_message_edit_cannot_underreport_reference_sizes_or_the_immutab
         plaintext_bytes: 1,
         file_name: ContentFileName::new(original.file_name.clone()).unwrap(),
         media_type: ContentType::new(original.media_type.clone()).unwrap(),
+        ext: Default::default(),
     };
     assert!(
         inconsistent.validate_shape().is_err(),
@@ -2651,6 +2653,7 @@ fn the_smallest_payload_naming_an_attachment_meets_the_derive_bound() {
         plaintext_bytes: 1,
         file_name: ContentFileName::new("a".to_owned()).unwrap(),
         media_type: ContentType::new("a".to_owned()).unwrap(),
+        ext: Default::default(),
     };
     let payload = ChannelMessagePayload {
         ext: Default::default(),
@@ -4441,6 +4444,7 @@ async fn origin_custody_duplicate_foreign_identity_and_stale_governance_cannot_c
         operations: BoundedVec::new(vec![token]).unwrap(),
         objects: BoundedVec::new(Vec::new()).unwrap(),
         index: hub_store::RoomScopedIndexDelta::default(),
+        deletion_work: false,
     };
     let key = hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
     let prior = owner
