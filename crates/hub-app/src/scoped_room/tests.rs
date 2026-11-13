@@ -2800,6 +2800,67 @@ fn governance_heads_past_the_bound_are_refused_alone() {
     assert!(heads.len() <= BOUND, "{heads:?}");
 }
 
+/// B4: a received role record publishes the Space's roles scope, not the
+/// whole Space: the member list and channels need not reload.
+#[test]
+fn an_admitted_role_record_publishes_the_roles_scope_only() {
+    let owner = TestAccount::create("b4-roles-owner");
+    let importer = TestAccount::create("b4-roles-importer");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let genesis = space_ops(&owner.app, room_id);
+    let rooms = importer.app.scoped_rooms();
+    rooms
+        .admit_batch(room_id, genesis.clone(), Vec::new())
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Helpers",
+            hub_core::room_permissions::RoomPermissions::MANAGE_SPACE,
+            Default::default(),
+            2_000,
+        )
+        .unwrap();
+    let held: BTreeSet<RoomOperationId> = genesis
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    let role: Vec<SignedRoomScopedOperation> = space_ops(&owner.app, room_id)
+        .into_iter()
+        .filter(|operation| !held.contains(&operation.unsigned.operation_id))
+        .collect();
+    let mut invalidations = importer.app.subscribe_state_invalidations();
+    let report = rooms.admit_batch(room_id, role, Vec::new()).unwrap();
+    assert!(!report.admitted.is_empty(), "{report:?}");
+    let mut scopes = Vec::new();
+    while let Ok(event) = invalidations.try_recv() {
+        scopes.extend(event.scopes.as_ref().iter().copied());
+    }
+    assert!(
+        scopes.contains(&StateInvalidationScope::SpaceRoles { room_id }),
+        "{scopes:?}"
+    );
+    assert!(
+        !scopes.contains(&StateInvalidationScope::Space { room_id }),
+        "{scopes:?}"
+    );
+}
+
 #[test]
 fn missing_previous_is_pending_then_admitted() {
     let owner = TestAccount::create("s10-owner-4");

@@ -655,6 +655,47 @@ fn object_for_operation(
 /// one, appoints or removes a system Admin (ADR 0055 plan slice S33a, owner
 /// decision 30), or hands the Space's ownership on (plan slice S38): what
 /// changes a member's permissions.
+/// B4: what part of its Space a governance record changes, for the scope its
+/// admission publishes: one member, the roles, the channels, the moderation
+/// settings, or anything else of the Space.
+enum SpacePart {
+    Member(AccountId),
+    Roles,
+    Channels,
+    Moderation,
+    Other,
+}
+
+fn space_part(action: &DecodedRoomScopedControlAction) -> SpacePart {
+    use DecodedRoomScopedControlAction as Action;
+    match action {
+        Action::Denial(action) => SpacePart::Member(action.subject_account_id),
+        Action::ObservedUnban(action) => SpacePart::Member(action.subject_account_id),
+        Action::MemberPurged(action) => SpacePart::Member(action.subject_account_id),
+        Action::TargetInviteAccepted(action) => SpacePart::Member(action.target_account_id),
+        Action::SpaceEveryonePermissionsSet(_) => SpacePart::Roles,
+        action if is_role_action(action) => SpacePart::Roles,
+        Action::ChannelCreated(_)
+        | Action::ChannelUpdated(_)
+        | Action::ChannelArchived(_)
+        | Action::CategoryCreated(_)
+        | Action::CategoryUpdated(_)
+        | Action::CategoryArchived(_)
+        | Action::CategoryPermissionOverrideSet(_)
+        | Action::ChannelPlacementSet(_)
+        | Action::ChannelAccessGranted(_)
+        | Action::ChannelAccessRevoked(_)
+        | Action::ChannelPermissionOverrideSet(_)
+        | Action::ChannelPermissionSyncSet(_) => SpacePart::Channels,
+        Action::WordFilterSet(_)
+        | Action::WordFilterEntriesSet(_)
+        | Action::ChannelSlowModeSet(_)
+        | Action::NewMemberWaitSet(_)
+        | Action::MessageApproved(_) => SpacePart::Moderation,
+        _ => SpacePart::Other,
+    }
+}
+
 fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
         action,
@@ -3038,6 +3079,9 @@ impl ScopedRoomUseCases {
         let mut space_summary_changed = false;
         // MC3 F1-d: whether anything outside a writer lane landed.
         let mut space_changed = false;
+        // B4: the parts of the Space the batch changed, published in place of
+        // the whole Space when nothing else of it did.
+        let mut space_parts: BTreeSet<StateInvalidationScope> = BTreeSet::new();
         // Batch 15: another account's channel message, a push catch-up's progress.
         let mut foreign_message = false;
         for operation in newly_admitted {
@@ -3065,15 +3109,36 @@ impl ScopedRoomUseCases {
             }
             if let Some(channel_id) = scope.channel_id {
                 channel_ids.insert(channel_id);
-                space_changed |= scope.kind != RoomScopeKind::WRITER_LANE;
+                // B4: a channel's governance changes the Space's channels.
+                if scope.kind != RoomScopeKind::WRITER_LANE {
+                    space_parts.insert(StateInvalidationScope::SpaceChannels { room_id });
+                }
                 // ADR 0055 plan slice S41c: the Space list counts the
                 // channels that exist, are not deleted and the local account
                 // reads.
                 space_summary_changed |= changes_space_summary(operation, local_account_id);
                 continue;
             }
-            space_changed = true;
-            match decode_room_scoped_control_action(operation) {
+            let decoded = decode_room_scoped_control_action(operation);
+            match decoded.as_ref().map(space_part) {
+                Ok(SpacePart::Member(account_id)) => {
+                    space_parts.insert(StateInvalidationScope::SpaceMember {
+                        room_id,
+                        account_id,
+                    });
+                }
+                Ok(SpacePart::Roles) => {
+                    space_parts.insert(StateInvalidationScope::SpaceRoles { room_id });
+                }
+                Ok(SpacePart::Channels) => {
+                    space_parts.insert(StateInvalidationScope::SpaceChannels { room_id });
+                }
+                Ok(SpacePart::Moderation) => {
+                    space_parts.insert(StateInvalidationScope::SpaceModeration { room_id });
+                }
+                Ok(SpacePart::Other) | Err(_) => space_changed = true,
+            }
+            match decoded {
                 Ok(DecodedRoomScopedControlAction::Denial(action)) => {
                     every_channel = true;
                     local_account_denied |= action.subject_account_id == local_account_id;
@@ -3141,20 +3206,33 @@ impl ScopedRoomUseCases {
                 ],
             );
         }
+        // B4: the whole Space only when something besides its members, roles,
+        // channels and moderation changed; else just the parts that did.
+        let mut space_scopes: Vec<StateInvalidationScope> = if space_changed {
+            vec![StateInvalidationScope::Space { room_id }]
+        } else {
+            space_parts.into_iter().collect()
+        };
         if channel_ids.is_empty() {
-            let scopes = [StateInvalidationScope::Space { room_id }];
-            let _ = self
-                .app
-                .publish_state_invalidation(local_account_id, scopes);
+            if space_scopes.is_empty() {
+                space_scopes.push(StateInvalidationScope::Space { room_id });
+            }
+            for scopes in space_scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+                let _ = self
+                    .app
+                    .publish_state_invalidation(local_account_id, scopes.iter().copied());
+            }
             return;
         }
-        const CHANNELS_PER_EVENT: usize = MAX_STATE_INVALIDATION_SCOPES - 1;
+        for scopes in space_scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+            let _ = self
+                .app
+                .publish_state_invalidation(local_account_id, scopes.iter().copied());
+        }
+        const CHANNELS_PER_EVENT: usize = MAX_STATE_INVALIDATION_SCOPES;
         let channel_ids: Vec<RoomChannelId> = channel_ids.into_iter().collect();
         for chunk in channel_ids.chunks(CHANNELS_PER_EVENT) {
-            let mut scopes = Vec::with_capacity(chunk.len() + 1);
-            if space_changed {
-                scopes.push(StateInvalidationScope::Space { room_id });
-            }
+            let mut scopes = Vec::with_capacity(chunk.len());
             scopes.extend(chunk.iter().copied().map(|channel_id| {
                 StateInvalidationScope::SpaceChannel {
                     room_id,

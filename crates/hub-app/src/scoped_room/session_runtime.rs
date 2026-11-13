@@ -3513,6 +3513,7 @@ async fn run(
                                     matches!(scope,
                                         StateInvalidationScope::SpaceList
                                             | StateInvalidationScope::Space { .. }
+                                            | StateInvalidationScope::SpaceMember { .. }
                                             | StateInvalidationScope::NetworkRoutes)
                                 }))
                             {
