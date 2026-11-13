@@ -3528,13 +3528,27 @@ async fn the_sweep_closes_an_offer_to_a_kicked_heir() {
             .map(|offer| offer.operation_id),
         Some(offer_id)
     );
-    owner.app.replace_app_password_open_root(Some(owner.root()));
     let target = SweepTarget {
         channels: SweptChannels::Only(BTreeSet::new()),
         losses: Some(BTreeSet::new()),
         accounts: Some(BTreeSet::new()),
         seal_others: false,
     };
+    // No root session is open: the close cannot be signed, but the sweep
+    // still runs and leaves the offer for the owner's next action.
+    owner
+        .app
+        .scoped_rooms()
+        .sweep_channels(&owner.device, room_id, &target, test_now_ms())
+        .expect("a sweep without a root session still runs");
+    assert_eq!(
+        space_state(&owner, room_id)
+            .ownership_offers()
+            .first()
+            .map(|offer| offer.operation_id),
+        Some(offer_id)
+    );
+    owner.app.replace_app_password_open_root(Some(owner.root()));
     owner
         .app
         .scoped_rooms()

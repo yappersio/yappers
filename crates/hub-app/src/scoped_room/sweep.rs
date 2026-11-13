@@ -1414,7 +1414,15 @@ impl ScopedRoomUseCases {
         // A sweep that checks every member's devices resolves them once, not
         // once per channel.
         let state = governance::state(&self.app, room_id)?;
-        self.close_offers_for_gone_heirs(device, room_id, &author, &state, now_ms)?;
+        if let Err(error) =
+            self.close_offers_for_gone_heirs(device, room_id, &author, &state, now_ms)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped sweep: closing an offer to a gone heir failed"
+            );
+        }
         let manager = state
             .permission_of(author.account_id())
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
