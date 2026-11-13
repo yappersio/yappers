@@ -742,9 +742,6 @@ pub struct HubApp {
     dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
     /// Wakes DM attachment maintenance for a [`Self::request_dm_pin_cleanup`].
     dm_pin_cleanup_wake: tokio::sync::Notify,
-    /// The pending file DMs the last DM pin reconciliation found: one settling may release the
-    /// pin kept only for it, so it requests cleanup ([`Self::dm_delivery_settled`]).
-    dm_pin_awaited_deliveries: Mutex<BTreeSet<hub_core::ids::DeliveryId>>,
     /// Where each DM file's next fetch resumes among the devices that may hold it.
     dm_fetch_rotations: dm_attachments::FetchRotations,
     /// Test 0.0.1 #10: the attachment downloads running now, for their progress.
@@ -947,7 +944,6 @@ impl HubApp {
             dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
             dm_pin_cleanup_wake: tokio::sync::Notify::new(),
-            dm_pin_awaited_deliveries: Mutex::new(BTreeSet::new()),
             dm_fetch_rotations: dm_attachments::FetchRotations::default(),
             attachment_downloads: attachment_downloads::AttachmentDownloads::default(),
             scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
@@ -1061,26 +1057,13 @@ impl HubApp {
         self.dm_pin_cleanup_wake.notified().await;
     }
 
-    /// Replaces the pending file DMs DM pin reconciliation waits for.
-    pub(crate) fn await_dm_deliveries(&self, deliveries: BTreeSet<hub_core::ids::DeliveryId>) {
-        self.dm_pin_awaited_deliveries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(deliveries);
-    }
-
-    /// A pending delivery became terminal (receipt or cancel). If it is a file DM reconciliation
-    /// waits for, its file may have lost its last reference: request cleanup, since maintenance
-    /// may have used up its retries meanwhile (pass-3 D2-01).
-    pub(crate) fn dm_delivery_settled(&self, delivery_id: hub_core::ids::DeliveryId) {
-        let awaited = self
-            .dm_pin_awaited_deliveries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&delivery_id);
-        if awaited {
-            self.request_dm_pin_cleanup();
-        }
+    /// A pending delivery became terminal (receipt or cancel). A settled file delivery may have
+    /// written a dirty DM-cleanup row, so ask maintenance to check it; the read finds nothing
+    /// for a text-only delivery.
+    pub(crate) fn dm_delivery_settled(&self, _delivery_id: hub_core::ids::DeliveryId) {
+        // P5: a settled file delivery writes its dirty row in a store path that cannot wake the
+        // runtime. The pending check is one read and wakes nothing when there is no work.
+        self.request_dm_pin_cleanup();
     }
 
     pub fn subscribe_state_invalidations(
