@@ -328,21 +328,25 @@ pub(crate) fn repair_dm_file_index_page(
         .collect::<Result<Vec<_>, _>>()?;
     let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
     for (key, value) in &page {
-        let id = DeliveryId::from_bytes(
-            key.as_slice()
-                .try_into()
-                .map_err(|_| StoreError::Corrupt("DM pending repair key"))?,
-        );
-        let meta =
-            decode_meta(value).map_err(|_| StoreError::Corrupt("DM pending repair metadata"))?;
+        let Ok(id_bytes) = <[u8; 16]>::try_from(key.as_slice()) else {
+            // D8: one unreadable outbox edge is skipped; the cursor still passes it.
+            continue;
+        };
+        let id = DeliveryId::from_bytes(id_bytes);
+        let Ok(meta) = decode_meta(value) else {
+            continue;
+        };
         if meta.state != OutboxState::Pending {
             continue;
         }
-        let revision = revisions
-            .get(revision_key(id, meta.active_revision).as_slice())?
-            .ok_or(StoreError::Corrupt("DM pending repair revision"))?;
-        let packet = decode_revision(revision.value())
-            .map_err(|_| StoreError::Corrupt("DM pending repair envelope"))?;
+        let revision = match revisions.get(revision_key(id, meta.active_revision).as_slice()) {
+            Ok(Some(revision)) => revision,
+            Ok(None) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(packet) = decode_revision(revision.value()) else {
+            continue;
+        };
         if packet.content_type.as_str()
             == hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
         {

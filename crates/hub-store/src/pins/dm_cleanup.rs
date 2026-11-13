@@ -248,30 +248,35 @@ pub(crate) fn delivery_settled(
 ) -> Result<(), StoreError> {
     let mut table = write.open_table(schema::DM_FILE_REFERENCES)?;
     let prefix = key(REVERSE, &[account.as_bytes(), delivery.as_bytes()]);
-    let edges = prefix_rows(&table, &prefix, None, PAGE + 1)?;
-    if edges.len() > PAGE {
-        return Err(StoreError::Corrupt("DM file pending edge bound"));
-    }
-    for (reverse, _) in edges {
-        if reverse.len() != 1 + 32 + 16 + 64 {
-            return Err(StoreError::Corrupt("DM file pending edge"));
+    // D8: a delivery never stops the others, however many edges it left (or however many a
+    // crash left unreadable): each page is reclaimed, and one bad edge is dropped alone.
+    loop {
+        let edges = prefix_rows(&table, &prefix, None, PAGE)?;
+        if edges.is_empty() {
+            break;
         }
-        let hash = CiphertextBlobHash::from_bytes(reverse[49..81].try_into().unwrap());
-        let content = ContentId::from_bytes(reverse[81..113].try_into().unwrap());
-        table.remove(
-            key(
-                PENDING,
-                &[
-                    account.as_bytes(),
-                    hash.as_bytes(),
-                    content.as_bytes(),
-                    delivery.as_bytes(),
-                ],
-            )
-            .as_slice(),
-        )?;
-        table.remove(reverse.as_slice())?;
-        dirty(&mut table, account, hash, content)?;
+        for (reverse, _) in edges {
+            if reverse.len() != 1 + 32 + 16 + 64 {
+                table.remove(reverse.as_slice())?;
+                continue;
+            }
+            let hash = CiphertextBlobHash::from_bytes(reverse[49..81].try_into().unwrap());
+            let content = ContentId::from_bytes(reverse[81..113].try_into().unwrap());
+            table.remove(
+                key(
+                    PENDING,
+                    &[
+                        account.as_bytes(),
+                        hash.as_bytes(),
+                        content.as_bytes(),
+                        delivery.as_bytes(),
+                    ],
+                )
+                .as_slice(),
+            )?;
+            table.remove(reverse.as_slice())?;
+            dirty(&mut table, account, hash, content)?;
+        }
     }
     table.remove(key(UNKNOWN, &[account.as_bytes(), delivery.as_bytes()]).as_slice())?;
     table.remove(key(DELIVERY, &[account.as_bytes(), delivery.as_bytes()]).as_slice())?;
@@ -535,5 +540,119 @@ impl ContentPinRepository<'_> {
         drop(pins);
         write.commit()?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::ids::{AccountId, DeliveryId};
+
+    #[test]
+    fn a_delivery_with_more_than_a_page_of_edges_settles_them_all() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let account = AccountId::from_bytes([3; 32]);
+        let delivery = DeliveryId::from_bytes([4; 16]);
+        let files = (0..65_u8)
+            .map(|index| {
+                (
+                    ContentId::from_bytes([index; 32]),
+                    CiphertextBlobHash::from_bytes([index.wrapping_add(100); 32]),
+                )
+            })
+            .collect::<Vec<_>>();
+        let write = store.database().begin_write().unwrap();
+        pending_files(&write, account, delivery, Some(&files)).unwrap();
+        delivery_settled(&write, account, delivery).unwrap();
+        let table = write.open_table(schema::DM_FILE_REFERENCES).unwrap();
+        assert!(
+            prefix_rows(
+                &table,
+                &key(REVERSE, &[account.as_bytes(), delivery.as_bytes()]),
+                None,
+                1,
+            )
+            .unwrap()
+            .is_empty(),
+            "every reverse edge was reclaimed across pages"
+        );
+        assert!(
+            prefix_rows(
+                &table,
+                &key(DELIVERY, &[account.as_bytes(), delivery.as_bytes()]),
+                None,
+                1,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        drop(table);
+        write.commit().unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_pending_edge_is_dropped_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let account = AccountId::from_bytes([5; 32]);
+        let delivery = DeliveryId::from_bytes([6; 16]);
+        let content = ContentId::from_bytes([7; 32]);
+        let hash = CiphertextBlobHash::from_bytes([8; 32]);
+        let write = store.database().begin_write().unwrap();
+        pending_files(&write, account, delivery, Some(&[(content, hash)])).unwrap();
+        {
+            let mut table = write.open_table(schema::DM_FILE_REFERENCES).unwrap();
+            table
+                .insert(
+                    key(REVERSE, &[account.as_bytes(), delivery.as_bytes(), &[9; 5]]).as_slice(),
+                    [].as_slice(),
+                )
+                .unwrap();
+        }
+        delivery_settled(&write, account, delivery).unwrap();
+        let table = write.open_table(schema::DM_FILE_REFERENCES).unwrap();
+        assert!(
+            prefix_rows(
+                &table,
+                &key(REVERSE, &[account.as_bytes(), delivery.as_bytes()]),
+                None,
+                4,
+            )
+            .unwrap()
+            .is_empty(),
+            "the bad edge is dropped and the good edge reclaimed"
+        );
+        assert!(
+            table
+                .get(
+                    key(
+                        DIRTY,
+                        &[account.as_bytes(), hash.as_bytes(), content.as_bytes()]
+                    )
+                    .as_slice()
+                )
+                .unwrap()
+                .is_some()
+        );
+        drop(table);
+        write.commit().unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_outbox_edge_does_not_stop_the_repair_page() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let first = [1_u8; 16];
+        let second = [2_u8; 16];
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            outbox.insert(first.as_slice(), [0xff].as_slice()).unwrap();
+            outbox.insert(second.as_slice(), [0xfe].as_slice()).unwrap();
+        }
+        let next = crate::outbox::repair_dm_file_index_page(&write, None, 2).unwrap();
+        assert_eq!(next.as_deref(), Some(second.as_slice()));
+        write.commit().unwrap();
     }
 }

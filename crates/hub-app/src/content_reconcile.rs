@@ -110,6 +110,29 @@ impl hub_net::ContentPinMutationObserver for PinObserver {
 pub(crate) fn observe_pin_changes(app: &Arc<HubApp>, blobs: &FilesystemBlobStore) {
     blobs.observe_content_pin_mutations(Arc::new(PinObserver(Arc::downgrade(app))));
 }
+/// D8: one turn of the DM pin repair scan at start, bounded like every other page. Returns
+/// whether another page remains.
+async fn repair_dm_pins_once(app: &Arc<HubApp>) -> Result<bool, ContentPinReconciliationError> {
+    let Some(identity) = app
+        .store()
+        .local_identity()
+        .map_err(|_| ContentPinReconciliationError::Worker)?
+    else {
+        return Ok(false);
+    };
+    let app = Arc::clone(app);
+    tokio::task::spawn_blocking(move || {
+        app.store()
+            .content_pins()
+            .request_dm_pin_repair(identity.account_id())
+            .map_err(|_| ContentPinReconciliationError::Worker)?;
+        crate::dm_pin_reconciliation::repair_page(&app, identity.account_id())
+            .map_err(|_| ContentPinReconciliationError::Worker)
+    })
+    .await
+    .map_err(|_| ContentPinReconciliationError::Worker)?
+}
+
 /// Owns background consistency work independently of whether the account network is enabled.
 /// Dropping or shutting it down cancels the current bounded page and preserves its dirty rows.
 pub struct ContentPinReconciliationRuntime {
@@ -134,11 +157,27 @@ impl ContentPinReconciliationRuntime {
         let worker_degraded = Arc::clone(&degraded);
         let join = tokio::spawn(async move {
             let mut state = worker::PageState::default();
+            let mut dm_repair_pending = true;
             let mut last_publish = tokio::time::Instant::now();
             let mut changed = false;
             loop {
                 if cancelled.is_cancelled() {
                     return;
+                }
+                // D8: one bounded repair scan per start queues a crash's unpinned DM files for
+                // reclamation, independent of whether the network (and its maintenance
+                // runtime) starts.
+                if dm_repair_pending {
+                    match repair_dm_pins_once(&app).await {
+                        Ok(more) => dm_repair_pending = more,
+                        Err(error) => {
+                            tracing::warn!(?error, "DM pin repair scan deferred");
+                            dm_repair_pending = false;
+                        }
+                    }
+                    if dm_repair_pending {
+                        continue;
+                    }
                 }
                 let result = async {
                     let _owner = app.content_reconciliation_owner.lock().await;
