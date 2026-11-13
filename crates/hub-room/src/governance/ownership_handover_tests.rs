@@ -319,6 +319,64 @@ fn f3_an_offer_naming_an_ineffective_sibling_still_continues_the_chain() {
     assert_eq!(evaluator.owner(), Some(THIRD));
 }
 
+/// F4: a lagging kick faces the new owner when any open member of the
+/// handover's logical link had not seen it, whichever sibling carries the
+/// lower id.
+#[test]
+fn f4_a_kick_faces_the_owner_through_any_lagging_sibling() {
+    let cast = cast();
+    let mut lower_first = None;
+    let mut lower_second = None;
+    for offset in 0..64_usize {
+        let mut story = Story::new(&cast, 6334, member_bits());
+        story.builder.step += offset;
+        let (member, third) = join_both(&mut story);
+        let offer = story.offer(0, MEMBER, member, vec![member, third]);
+        let kick = story.deny(
+            1,
+            RoomScopedDenialKind::GRANT_REVOKED,
+            MEMBER,
+            Some(member),
+            vec![offer],
+        );
+        let saw = story.accept_offer(2, offer, vec![offer, kick]);
+        let missed = story.accept_offer(3, offer, vec![offer]);
+        if saw < missed && lower_first.is_none() {
+            lower_first = Some(offset);
+        }
+        if missed < saw && lower_second.is_none() {
+            lower_second = Some(offset);
+        }
+        if lower_first.is_some() && lower_second.is_some() {
+            break;
+        }
+    }
+    let (Some(lower_first), Some(lower_second)) = (lower_first, lower_second) else {
+        panic!("the helper produced no two sibling id orders in 64 tries");
+    };
+    for offset in [lower_first, lower_second] {
+        let mut story = Story::new(&cast, 6334, member_bits());
+        story.builder.step += offset;
+        let (member, third) = join_both(&mut story);
+        let offer = story.offer(0, MEMBER, member, vec![member, third]);
+        let kick = story.deny(
+            1,
+            RoomScopedDenialKind::GRANT_REVOKED,
+            MEMBER,
+            Some(member),
+            vec![offer],
+        );
+        let saw = story.accept_offer(2, offer, vec![offer, kick]);
+        let missed = story.accept_offer(3, offer, vec![offer]);
+        let evaluator = assert_order_independent(&story, 6334);
+        effective(&evaluator, saw);
+        effective(&evaluator, missed);
+        without_effect(&evaluator, kick, ScopedRejectReason::OwnerCannotBeDenied);
+        assert_eq!(evaluator.owner(), Some(MEMBER));
+        assert!(evaluator.state().ownership_dispute().is_empty());
+    }
+}
+
 /// R1: an owner record naming a sibling acceptance of the heir's logical
 /// link has owner standing, even when that acceptance is not the group's
 /// least-id name.

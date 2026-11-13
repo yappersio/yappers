@@ -1933,11 +1933,29 @@ impl<'a> Ctx<'a> {
     /// for a loss, else in its causal past. No clock a record states decides
     /// who owned the Space when it was signed.
     fn seen_by(&self, node: NodeId, other: NodeId) -> bool {
-        if self.record(node).frontier.is_some() {
-            self.frontier_contains(node, other)
-        } else {
-            self.graph.reaches(node, other)
-        }
+        self.link_group(other).iter().copied().any(|member| {
+            if self.record(node).frontier.is_some() {
+                self.frontier_contains(node, member)
+            } else {
+                self.graph.reaches(node, member)
+            }
+        })
+    }
+
+    /// Whether every open member of `link`'s logical group holds `denial`; a
+    /// member another one had seen is superseded, and one open member that
+    /// did not see the denial lets it face the owner.
+    fn link_kept(&self, link: NodeId, denial: NodeId) -> bool {
+        let group = self.link_group(link);
+        group
+            .iter()
+            .copied()
+            .filter(|member| {
+                !group
+                    .iter()
+                    .any(|other| other != member && self.frontier_contains(*other, *member))
+            })
+            .all(|member| self.frontier_contains(member, denial))
     }
 
     /// Whether `node`, a denial, faces `account` as the Space's owner (ADR
@@ -1963,7 +1981,7 @@ impl<'a> Ctx<'a> {
             .iter()
             .enumerate()
             .skip(seen)
-            .take_while(|(index, link)| *index == seen || !self.frontier_contains(**link, node))
+            .take_while(|(index, link)| *index == seen || !self.link_kept(**link, node))
             .any(|(_, link)| {
                 ownership_of(self.graph, *link).is_some_and(|(owner, _)| owner == account)
             })
