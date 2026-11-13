@@ -503,6 +503,95 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
 /// (ADR 0055 owner decision 32): its own batch seals the current epoch of
 /// such a channel to the subject, which then reads what was written there
 /// before, while a member without the role still sees nothing of it.
+/// F4: a kicker that sends nothing still rotates once its sweep is due. The
+/// first kick is in-batch, the second inside the window is lazy, and the
+/// owner's due sweep makes the rotation.
+#[test]
+fn an_in_window_kick_rotates_when_the_kickers_sweep_is_due() {
+    let owner = TestAccount::create("f4-sweep-owner");
+    let bob = TestAccount::create("f4-sweep-bob");
+    let carol = TestAccount::create("f4-sweep-carol");
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("the owner kicks bob");
+    let before = current_epoch(&owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), 700_010)
+        .expect("the owner kicks carol inside the window");
+    assert_eq!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the second kick is lazy"
+    );
+
+    sweep(&owner, room_id, 700_020);
+
+    assert_ne!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the due sweep rotates the lazy loss"
+    );
+}
+
+/// F4: a non-manager's send does not consume the window a lazy loss leaves;
+/// a manager's send still makes the rotation.
+#[test]
+fn a_non_managers_send_does_not_rotate_a_lazy_loss() {
+    let owner = TestAccount::create("f4-sender-owner");
+    let bob = TestAccount::create("f4-sender-bob");
+    let carol = TestAccount::create("f4-sender-carol");
+    let dave = TestAccount::create("f4-sender-dave");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    import_channel(&owner, &carol, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("the owner kicks bob");
+    import_space(&owner, &carol, room_id);
+    import_channel(&owner, &carol, room_id, channel);
+    import_lane(&owner, &carol, room_id, channel);
+    let before = current_epoch(&owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), 700_010)
+        .expect("the owner kicks dave inside the window");
+
+    send(&carol, room_id, channel, "carol", 700_020);
+    assert_eq!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "a non-manager's send leaves the lazy loss for a manager"
+    );
+
+    send(&owner, room_id, channel, "owner", 700_030);
+    assert_ne!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the manager's send rotates it"
+    );
+}
+
+/// A role assignment gives its subject the channels the role's grant opens
+/// (ADR 0055 owner decision 32): its own batch seals the current epoch of
+/// such a channel to the subject, which then reads what was written there
+/// before, while a member without the role still sees nothing of it.
 #[test]
 fn a_role_assignment_seals_the_subject_the_channels_key_in_its_batch() {
     let owner = TestAccount::create("s34d2-assign-owner");
