@@ -350,9 +350,9 @@ pub async fn restore_finish(
 }
 
 /// ADR 0062 attack drill: signs, as this device, a record dated `created_at_ms` -- a channel
-/// post (`kind` "post", `target` the channel), a kick (`kind` "kick", `target` the subject
-/// account) or an ownership transfer (`kind` "transfer", `target` the new owner) -- as a thief
-/// holding a removed device would, with whatever date it chooses.
+/// post (`kind` "post", `target` the channel) or a kick (`kind` "kick", `target` the subject
+/// account) -- as a thief holding a removed device would, with whatever date it chooses. A
+/// thief signs no ownership offer: that needs the account root (ADR 0063 F7).
 pub async fn backdated_record(
     state: &DesktopState,
     kind: String,
@@ -393,12 +393,6 @@ pub async fn backdated_record(
                 let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
                 rooms
                     .kick_member(device.signing_device(), room, subject, created_at_ms)
-                    .map_err(|e| format!("{e:?}"))?
-            }
-            "transfer" => {
-                let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
-                rooms
-                    .transfer_ownership(device.signing_device(), room, subject, created_at_ms)
                     .map_err(|e| format!("{e:?}"))?
             }
             _ => return Err("unknown backdated kind".to_owned()),

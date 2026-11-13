@@ -13,7 +13,9 @@ import {
   scopedMemberRoleLook,
   scopedRemoveAdmin,
   scopedSpaceRoles,
-  scopedTransferOwnership,
+  scopedAcceptOwnership,
+  scopedCloseOwnershipOffer,
+  scopedOfferOwnership,
   scopedUnassignRole,
   scopedUpdateRole,
   type ScopedOperationResponse,
@@ -287,7 +289,7 @@ type SingleWrite = () => Promise<ScopedOperationResponse>;
 type SeveralWrite = () => Promise<ScopedOperationsResponse>;
 
 /** Label, the Tauri command it invokes with its arguments, and the wrapper itself. */
-const SINGLE_WRITES: [string, string, Record<string, string>, SingleWrite][] = [
+const SINGLE_WRITES: [string, string, Record<string, string | null>, SingleWrite][] = [
   [
     "scopedDeleteRole",
     "scoped_delete_role",
@@ -307,10 +309,22 @@ const SINGLE_WRITES: [string, string, Record<string, string>, SingleWrite][] = [
     () => scopedAppointAdmin(SPACE_ID, ACCOUNT_ID),
   ],
   [
-    "scopedTransferOwnership",
-    "scoped_transfer_ownership",
-    { spaceId: SPACE_ID, accountId: ACCOUNT_ID },
-    () => scopedTransferOwnership(SPACE_ID, ACCOUNT_ID),
+    "scopedOfferOwnership",
+    "scoped_offer_ownership",
+    { spaceId: SPACE_ID, accountId: ACCOUNT_ID, rootPassword: "pw" },
+    () => scopedOfferOwnership(SPACE_ID, ACCOUNT_ID, "pw"),
+  ],
+  [
+    "scopedAcceptOwnership",
+    "scoped_accept_ownership",
+    { spaceId: SPACE_ID, offerId: OPERATION_ID, rootPassword: null },
+    () => scopedAcceptOwnership(SPACE_ID, OPERATION_ID),
+  ],
+  [
+    "scopedCloseOwnershipOffer",
+    "scoped_close_ownership_offer",
+    { spaceId: SPACE_ID, offerId: OPERATION_ID },
+    () => scopedCloseOwnershipOffer(SPACE_ID, OPERATION_ID),
   ],
 ];
 
@@ -343,11 +357,14 @@ describe("role and Admin writes", () => {
     );
     await expect(scopedAppointAdmin(SPACE_ID, "short")).rejects.toThrow("accountId is invalid");
     await expect(scopedRemoveAdmin("short", ACCOUNT_ID)).rejects.toThrow("spaceId is invalid");
-    await expect(scopedTransferOwnership("bad", ACCOUNT_ID)).rejects.toThrow(
+    await expect(scopedOfferOwnership("bad", ACCOUNT_ID)).rejects.toThrow(
       "spaceId is invalid",
     );
-    await expect(scopedTransferOwnership(SPACE_ID, "short")).rejects.toThrow(
+    await expect(scopedOfferOwnership(SPACE_ID, "short")).rejects.toThrow(
       "accountId is invalid",
+    );
+    await expect(scopedAcceptOwnership(SPACE_ID, "short")).rejects.toThrow(
+      "offerId is invalid",
     );
     expect(invoke).not.toHaveBeenCalled();
   });

@@ -129,14 +129,44 @@ pub async fn scoped_cut_member_use(
         .map_err(Into::into)
 }
 
+/// ADR 0063: the owner offers the Space; `root_password` unlocks the
+/// account root that signs the offer.
 #[tauri::command]
-pub async fn scoped_transfer_ownership(
+pub async fn scoped_offer_ownership(
     space_id: String,
     account_id: String,
+    root_password: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
-        .scoped_transfer_ownership(space_id, account_id)
+        .scoped_offer_ownership(space_id, account_id, root_password)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0063: the heir accepts an open offer, signed by its account root.
+#[tauri::command]
+pub async fn scoped_accept_ownership(
+    space_id: String,
+    offer_id: String,
+    root_password: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_accept_ownership(space_id, offer_id, root_password)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0063: withdraws, declines or steps back from an offer.
+#[tauri::command]
+pub async fn scoped_close_ownership_offer(
+    space_id: String,
+    offer_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_close_ownership_offer(space_id, offer_id)
         .await
         .map_err(Into::into)
 }
