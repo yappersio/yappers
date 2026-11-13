@@ -3,6 +3,7 @@ import { ChevronRight, Laptop } from "lucide-react";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { DeviceRemovalCue } from "./DeviceRemovalCue";
 import { DeviceStateCue } from "./DeviceStateCue";
 import {
   deviceDisplayName,
@@ -66,7 +67,9 @@ export function DeviceLedger({
                 onClick={() =>
                   onSelect({ deviceId: device.deviceId, deviceGeneration: device.deviceGeneration })
                 }
-                aria-label={messages.devices.openDetails(name)}
+                aria-label={device.removal == null
+                  ? messages.devices.openDetails(name)
+                  : `${messages.devices.openDetails(name)} ${messages.devices.removal(device.removal)}`}
               >
                 <span data-scope="list-row" data-part="icon" aria-hidden="true"
                   className="hub-has-scope hub-scope-list-row hub-has-part hub-part-icon"
@@ -77,8 +80,10 @@ export function DeviceLedger({
                   <strong data-type="nav-item" data-user-text="">{name}</strong>
                   {/* Signed in is the usual state, so an active row says only how it connects. */}
                   <span className="device-ledger-cues" data-type="caption">
-                    {device.status !== "active" && <DeviceStateCue status={device.status} />}
-                    {accountId !== null && device.status === "active" &&
+                    {device.removal != null
+                      ? <DeviceRemovalCue removal={device.removal} />
+                      : device.status !== "active" && <DeviceStateCue status={device.status} />}
+                    {device.removal == null && accountId !== null && device.status === "active" &&
                       <DeviceConnectionCue accountId={accountId} device={device} />}
                   </span>
                 </span>

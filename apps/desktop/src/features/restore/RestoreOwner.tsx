@@ -33,7 +33,7 @@ import { useStore } from "zustand";
 import {
   askFriendForRestoreBackup, confirmRestoreBackup, declineFriendBackup, mergeFriendBackup, removeDevices, restoreBackupAvailable,
   restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult, type BackupMergeReview, type ContactSnapshot,
-  type OwnDeviceReview, type RestoreBackupSearch,
+  type DeviceSnapshot, type OwnDeviceReview, type RestoreBackupSearch,
 } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { listenForInvalidations } from "../../bridge/stateEvents";
@@ -47,6 +47,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { DeviceRemovalCue } from "../devices/DeviceRemovalCue";
 import { deviceDisplayName } from "../devices/deviceModel";
 import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments } from "../settings/accountStateExport";
 
@@ -62,6 +63,7 @@ import {
 } from "./restoreModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
+const NO_DEVICES: readonly DeviceSnapshot[] = [];
 
 /** The installed copy's omissions, kept across the reload that applies its settings. */
 const OMISSIONS_KEY = "hub.restore.omissions.v1";
@@ -455,7 +457,19 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
   const { messages, localeTag } = useI18n();
   const text = messages.devices.restore;
   const confirm = useConfirm();
-  const [chosen, setChosen] = useState(() => preselectedDevices(devices));
+  const projectionDevices = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.devices.items
+      : NO_DEVICES);
+  const removalIn = (list: readonly DeviceSnapshot[], device: OwnDeviceReview) =>
+    list.find((row) =>
+      row.deviceId === device.deviceId && row.deviceGeneration === device.deviceGeneration)?.removal ?? null;
+  const removalOf = (device: OwnDeviceReview) => removalIn(projectionDevices, device);
+  const [chosen, setChosen] = useState(() => {
+    const initial = preselectedDevices(devices);
+    for (const device of devices) if (removalOf(device) !== null) initial.delete(device.deviceId);
+    return initial;
+  });
   const [busy, setBusy] = useState(false);
   const named = devices.map((device) => ({ ...device, isLocal: false }));
   const now = Date.now();
@@ -465,45 +479,76 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
     return text.lastSeen(ago === "now" ? new Intl.RelativeTimeFormat(localeTag, { numeric: "auto" }).format(0, "second")
       : new Intl.RelativeTimeFormat(localeTag, { numeric: "auto" }).format(-ago.value, ago.unit));
   };
+  const failed = devices.filter((device) => removalOf(device) === "failed");
+  const hasRemoval = devices.some((device) => removalOf(device) !== null);
 
-  async function remove() {
-    const picked = devices.filter((device) => chosen.has(device.deviceId));
-    const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
-      confirmLabel: text.removeSelected(picked.length), tone: "danger" });
-    if (answer.status !== "confirmed") return;
+  async function runRemoval(targets: OwnDeviceReview[], closeWhenDone: boolean) {
+    if (targets.length === 0) return;
     setBusy(true);
     try {
-      const result = await removeDevices(picked.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })));
+      const result = await removeDevices(targets.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })));
       if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
       if (result.removed > 0) toast.show({ tone: "positive", title: text.removed(result.removed), dedupeKey: "restore-removed" });
       if (result.incomplete) toast.show({ tone: "warning", title: text.removeIncomplete, dedupeKey: "restore-remove-incomplete" });
-      onDone();
+      setChosen((current) => {
+        const next = new Set(current);
+        for (const device of targets) next.delete(device.deviceId);
+        return next;
+      });
+      const after = result.snapshot !== null && result.snapshot.account.state === "ready"
+        ? result.snapshot.account.devices.items
+        : projectionDevices;
+      // A removal still running (removing or publishing) stays on its row; only a finished one closes.
+      if (closeWhenDone && !targets.some((device) => removalIn(after, device) !== null)) onDone();
     } catch (error) {
-      setBusy(false);
       toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-remove-failed" });
+    } finally {
+      setBusy(false);
     }
+  }
+
+  async function remove() {
+    const picked = devices.filter((device) => chosen.has(device.deviceId));
+    if (picked.length === 0) return;
+    const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
+      confirmLabel: text.removeSelected(picked.length), tone: "danger" });
+    if (answer.status !== "confirmed") return;
+    await runRemoval(picked, true);
   }
 
   return (
     <HubDialog open onClose={onDone} size="md" title={text.reviewTitle} description={text.reviewLead} closeLabel={messages.common.close}
       contentProps={{ "data-mobile-page": "" }}
       footer={<>
-        <HubButton variant="secondary" disabled={busy} onClick={onDone}>{text.keepAll}</HubButton>
-        <HubButton variant="danger" busy={busy} disabled={busy || chosen.size === 0} onClick={() => void remove()}>
-          {text.removeSelected(chosen.size)}
+        <HubButton variant="secondary" disabled={busy} onClick={onDone}>
+          {hasRemoval ? text.reviewDone : text.keepAll}
         </HubButton>
+        {failed.length > 0 && (
+          <HubButton variant="danger" busy={busy} disabled={busy} onClick={() => void runRemoval(failed, false)}>
+            {messages.devices.retryRemoval(failed.length)}
+          </HubButton>
+        )}
+        {chosen.size > 0 && (
+          <HubButton variant="danger" busy={busy} disabled={busy} onClick={() => void remove()}>
+            {text.removeSelected(chosen.size)}
+          </HubButton>
+        )}
       </>}>
       <ul data-scope="restore-devices" data-part="list" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-list">
         {devices.map((device) => {
           const name = deviceDisplayName({ ...device, isLocal: false }, named, messages.devices);
           const platform = device.platform === null ? null : (text.platform[device.platform] ?? device.platform);
+          const removal = removalOf(device);
           return (
             <li key={device.deviceId} data-scope="restore-devices" data-part="row" data-unused={device.unused || undefined}
+              data-removal={removal ?? undefined}
               className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-row">
-              <HubCheckbox checked={chosen.has(device.deviceId)} disabled={busy}
+              <HubCheckbox checked={chosen.has(device.deviceId)} disabled={busy || removal !== null}
                 label={<span data-scope="restore-devices" data-part="text" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-text">
                   <b dir="auto">{platform === null ? name : `${name} · ${platform}`}</b>
-                  <span data-type="caption">{seen(device.lastSeenMs)}</span>
+                  {removal === null
+                    ? <span data-type="caption">{seen(device.lastSeenMs)}</span>
+                    : <DeviceRemovalCue removal={removal} />}
                 </span>}
                 onCheckedChange={(checked) => setChosen((current) => {
                   const next = new Set(current);

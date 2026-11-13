@@ -165,6 +165,18 @@ export const deviceMessages: MessageCatalog["devices"] = {
         return "Etkin değil";
     }
   },
+  removal: (removal: NonNullable<DeviceSnapshot["removal"]>): string => {
+    switch (removal) {
+      case "removing":
+        return "Kaldırılıyor…";
+      case "publishing":
+        return "Kaldırma tamamlanıyor…";
+      case "failed":
+        return "Kaldırma tamamlanamadı";
+    }
+  },
+  retryRemoval: (count: number) => count === 1 ? "Kaldırmayı yeniden dene" : `${count} kaldırmayı yeniden dene`,
+  removalTitle: "Cihaz kaldırmaları",
   // #32/#34: geri yükleme adımı (yedek araması, sonra kullanmadığın cihazlar) ve kullanılmayan cihaz şeridi.
   restore: {
     title: "Hesabın geri yükleniyor",
@@ -187,6 +199,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     notSeen: "Geri yüklemeden beri görülmedi",
     removeSelected: (count: number) => `Seçilenleri kaldır (${count})`,
     keepAll: "Hepsini tut",
+    reviewDone: "Tamam",
     removeTitle: (count: number) => `${count} cihaz kaldırılsın mı?`,
     removeDescription: "Artık mesajlarını almazlar. Elinde olan bir cihazı yeniden eşleştirebilirsin.",
     removed: (count: number) => `${count} cihaz kaldırıldı`,
