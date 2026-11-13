@@ -326,7 +326,7 @@ export function ScopedMemberPanel({
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
-      onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
+      onShown={onShown} onOpen={view => openPersonProfile(view.accountId, spaceId)}
       statusOf={view => memberStatus(view, context, personPresenceOf, localeTag, admin).status}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}

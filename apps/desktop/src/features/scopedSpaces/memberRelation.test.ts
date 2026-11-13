@@ -23,6 +23,16 @@ const TEXT = enCatalog.people;
 const YUKI = "b".repeat(64);
 const SPACE_ID = "c".repeat(64);
 
+function control(deliveryPath: FriendControlResponse["deliveryPath"]): FriendControlResponse {
+  return {
+    snapshot: { revision: 4 } as unknown as AppSnapshot,
+    requestId: "1", deliveryId: null, packetId: null, deliveryPath,
+    receiptVerified: deliveryPath === "direct_receipt",
+    outboxPending: deliveryPath === "deferred" || deliveryPath === "direct_only",
+    localFriendInvitePrepared: true, deliveryStateDegraded: false, networkRefreshFailed: false,
+  };
+}
+
 beforeEach(() => {
   vi.mocked(blockContact).mockReset();
   vi.mocked(requestFriendFromSpace).mockReset();
@@ -102,29 +112,43 @@ describe("blocking a Space member", () => {
 
 describe("Add friend from the member list (plan slice FF1)", () => {
   it("sends the request straight away, through the member's friend code, and refreshes from the snapshot", async () => {
-    const snapshot = { revision: 4 } as unknown as AppSnapshot;
-    vi.mocked(requestFriendFromSpace).mockResolvedValue({ snapshot } as FriendControlResponse);
+    vi.mocked(requestFriendFromSpace).mockResolvedValue(control("direct_receipt"));
     const onSnapshot = vi.fn();
-    await expect(runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", onSnapshot)).resolves.toBeNull();
+    await expect(runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", onSnapshot)).resolves.toEqual({
+      errorCode: null, notice: null,
+    });
     expect(requestFriendFromSpace).toHaveBeenCalledWith(SPACE_ID, YUKI, "Ayla");
-    expect(onSnapshot).toHaveBeenCalledWith(snapshot);
+    expect(onSnapshot).toHaveBeenCalledWith({ revision: 4 });
+  });
+
+  it("says queued for direct_only and deferred, and retry later for retry_later", async () => {
+    for (const path of ["direct_only", "deferred"] as const) {
+      vi.mocked(requestFriendFromSpace).mockResolvedValue(control(path));
+      await expect(runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", vi.fn())).resolves.toEqual({
+        errorCode: null, notice: "queued",
+      });
+    }
+    vi.mocked(requestFriendFromSpace).mockResolvedValue(control("retry_later"));
+    await expect(runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", vi.fn())).resolves.toEqual({
+      errorCode: null, notice: "retry_later",
+    });
   });
 
   it("returns a refusal's code, said in People's words", async () => {
     vi.mocked(requestFriendFromSpace).mockRejectedValue({ code: "member_friend_code_unavailable" });
-    const errorCode = await runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", vi.fn());
-    expect(errorCode).toBe("member_friend_code_unavailable");
-    expect(TEXT.error(errorCode ?? "")).toBe(
-      "They can't get a friend request from here right now. Ask them for their friend code.");
+    const result = await runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", vi.fn());
+    expect(result).toEqual({ errorCode: "member_friend_code_unavailable", notice: null });
+    expect(TEXT.error(result.errorCode ?? "")).toBe(
+      "Their invite can't be used. Ask them for their friend code.");
   });
 
   it("asks for a profile first instead of sending without the reader's name", async () => {
-    await expect(runMemberFriendRequest(SPACE_ID, YUKI, null, vi.fn())).resolves.toBe(
-      "profile_required_for_friend_request",
-    );
-    await expect(runMemberFriendRequest(SPACE_ID, YUKI, "  ", vi.fn())).resolves.toBe(
-      "profile_required_for_friend_request",
-    );
+    await expect(runMemberFriendRequest(SPACE_ID, YUKI, null, vi.fn())).resolves.toEqual({
+      errorCode: "profile_required_for_friend_request", notice: null,
+    });
+    await expect(runMemberFriendRequest(SPACE_ID, YUKI, "  ", vi.fn())).resolves.toEqual({
+      errorCode: "profile_required_for_friend_request", notice: null,
+    });
     expect(requestFriendFromSpace).not.toHaveBeenCalled();
   });
 });

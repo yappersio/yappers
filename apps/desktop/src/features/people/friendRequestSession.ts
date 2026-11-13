@@ -22,6 +22,9 @@ export type FriendRequestIssue =
   | "network_refresh_failed"
   | "friend_invite_preparation_failed";
 
+/** How long a queued/retry-later request notice stays up, as the People dialog shows it. */
+export const FRIEND_REQUEST_NOTICE_MS = 3_500;
+
 export type FriendRequestSession =
   | { generation: number; phase: "idle" }
   | { generation: number; phase: "pending" }

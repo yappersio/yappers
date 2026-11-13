@@ -318,7 +318,7 @@ export function ScopedSpaceMembersSection({
           onQuery={setQuery}
           onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
           onShown={onShown}
-          onOpen={(view) => openPersonProfile(view.accountId)}
+          onOpen={(view) => openPersonProfile(view.accountId, spaceId)}
           statusOf={statusOf}
           actionsOf={(view, viewRoles) =>
             memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}

@@ -3,7 +3,7 @@
 // this to the full list (search, attachments, edit and delete, the pending
 // divider, and so on) once it rebuilds these screens.
 
-import { channelId, spaceId } from "../ids.mjs";
+import { accountId, channelId, spaceId } from "../ids.mjs";
 
 export const SPACES_SCENARIOS = [
   { id: "space-context-menu", world: "default", route: "/spaces", steps: [
@@ -72,6 +72,24 @@ export const SPACES_SCENARIOS = [
       { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
       { kind: "wait", ms: 600 },
     ],
+  },
+  {
+    id: "space-member-profile-offline",
+    world: "link-map-mixed",
+    params: { profile: accountId("noah"), profileSpace: spaceId("tokyo") },
+    steps: [{ kind: "wait-for", selector: "[data-person-profile]" }],
+  },
+  {
+    id: "space-member-profile-online",
+    world: "default",
+    params: { profile: accountId("noah"), profileSpace: spaceId("tokyo") },
+    steps: [{ kind: "wait-for", selector: "[data-person-profile]" }],
+  },
+  {
+    id: "space-member-profile-offline-mobile",
+    world: "link-map-mixed",
+    params: { profile: accountId("noah"), profileSpace: spaceId("tokyo") },
+    steps: [{ kind: "wait-for", selector: "[data-person-profile]" }],
   },
   {
     id: "spaces-text-shared",

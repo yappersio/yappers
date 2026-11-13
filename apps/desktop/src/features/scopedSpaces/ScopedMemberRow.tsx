@@ -104,7 +104,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     if (event.target !== event.currentTarget) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      openPersonProfile(view.accountId);
+      openPersonProfile(view.accountId, context.spaceId);
       return;
     }
     if (items.length === 0) return;
@@ -135,7 +135,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
           if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
           // The row's own buttons (More, the extra roles) act on their own.
           if (event.target instanceof Element && event.target.closest("button") !== null) return;
-          openPersonProfile(view.accountId);
+          openPersonProfile(view.accountId, context.spaceId);
         }}
         data-focus-origin="person-profile-trigger"
         style={{

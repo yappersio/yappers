@@ -36,6 +36,10 @@ export interface PreviewUrlParams {
   readonly recovery: "pending" | "fetching_history" | "incomplete" | null;
   /** `recoverySource=<source>` pre-answers the source step for the gate's file/ask paths. */
   readonly recoverySource: "device" | "friend" | "file" | "empty" | null;
+  /** `profile=<accountId>` opens that person's profile once the account is ready (a screenshot seed). */
+  readonly profile: string | null;
+  /** `profileSpace=<spaceId>` is the Space the seeded profile shows its Add friend from. */
+  readonly profileSpace: string | null;
 }
 
 function parseDelay(value: string | null): number | null {
@@ -79,5 +83,7 @@ export function parsePreviewUrl(search: string): PreviewUrlParams {
     recoverySource: params.get("recoverySource") === "device" || params.get("recoverySource") === "friend" ||
       params.get("recoverySource") === "file" || params.get("recoverySource") === "empty"
       ? params.get("recoverySource") as "device" | "friend" | "file" | "empty" : null,
+    profile: params.get("profile"),
+    profileSpace: params.get("profileSpace"),
   };
 }

@@ -133,16 +133,22 @@ export function withLocalPresence(
 
 /**
  * One Space's presence while the calling view is mounted, the local account's row this device's
- * own (`withLocalPresence`); `null` until the first answer.
+ * own (`withLocalPresence`); `null` until the first answer, and no watch without a Space.
  */
-export function useSpacePresence(accountId: string, spaceId: string): ScopedSpacePresence | null {
-  useEffect(() => watchSpacePresence(accountId, spaceId), [accountId, spaceId]);
+export function useSpacePresence(accountId: string, spaceId: string | null): ScopedSpacePresence | null {
+  useEffect(
+    () => (spaceId === null ? undefined : watchSpacePresence(accountId, spaceId)),
+    [accountId, spaceId],
+  );
   const presence = useSyncExternalStore(
     subscribe,
-    () => watches.get(watchKey(accountId, spaceId))?.presence ?? null,
+    () => (spaceId === null ? null : watches.get(watchKey(accountId, spaceId))?.presence ?? null),
     () => null,
   );
-  return useMemo(() => withLocalPresence(presence, accountId), [accountId, presence]);
+  return useMemo(
+    () => (spaceId === null ? null : withLocalPresence(presence, accountId)),
+    [accountId, presence, spaceId],
+  );
 }
 
 /** Live sessions this device holds with online members, by path (only what the backend reports). */

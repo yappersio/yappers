@@ -152,10 +152,10 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const personProfile = usePersonProfileHost();
   const openAuthor = useCallback(
     (peerAccountId: string, anchor?: HTMLElement | null) => {
-      if (personProfile !== null) personProfile(peerAccountId, anchor);
-      else openPersonProfile(peerAccountId);
+      if (personProfile !== null) personProfile(peerAccountId, anchor, spaceId);
+      else openPersonProfile(peerAccountId, spaceId);
     },
-    [personProfile],
+    [personProfile, spaceId],
   );
   // The member menu of an author's name or avatar (0.0.1 test #98), the members panel's own.
   const [authorMenu, setAuthorMenu] = useState<MemberMenuTarget | null>(null);
