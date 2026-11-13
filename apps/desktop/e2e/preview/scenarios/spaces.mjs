@@ -92,6 +92,28 @@ export const SPACES_SCENARIOS = [
     steps: [{ kind: "wait-for", selector: "[data-person-profile]" }],
   },
   {
+    id: "composer-focus-panel",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="space-members"][data-part="row"]' },
+      { kind: "click-target", selector: '[data-scope="space-composer"] textarea' },
+      { kind: "wait", ms: 300 },
+    ],
+  },
+  {
+    id: "composer-focus-profile",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="message-group"][data-part="author"]' },
+      { kind: "click-named", role: "button", name: "Sofia Rossi" },
+      { kind: "wait-for", selector: "[data-person-profile]" },
+      { kind: "click-target", selector: '[data-scope="space-composer"] textarea' },
+      { kind: "wait", ms: 300 },
+    ],
+  },
+  {
     id: "spaces-text-shared",
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,

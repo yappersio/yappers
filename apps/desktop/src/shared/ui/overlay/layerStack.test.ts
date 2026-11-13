@@ -33,14 +33,23 @@ describe("focus return policy without a DOM renderer", () => {
   }
   afterEach(() => vi.unstubAllGlobals());
 
-  it("a valid opener still has priority over another focused control", () => {
+  it("a focused control an outside press landed on keeps focus", () => {
     const opener = target("opener");
     const current = target("current");
     const route = target("route");
     host(current, route);
     returnFocus(opener);
-    expect(opener.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(opener.focus).not.toHaveBeenCalled();
     expect(route.focus).not.toHaveBeenCalled();
+  });
+
+  it("a closing surface returns focus to the opener", () => {
+    const opener = target("opener");
+    const closing = target("closing", { closing: true });
+    const route = target("route");
+    host(closing, route);
+    returnFocus(opener);
+    expect(opener.focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
   it("a stale inner layer does not override the parent's restored opener", () => {
