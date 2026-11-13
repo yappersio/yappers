@@ -2607,7 +2607,9 @@ fn member_seals_to_owner(
 /// member's after its kick, which the owner stores without effect. In the
 /// owner's store the member holds every epoch but the kick's rotation; in
 /// the member's, which never heard of the kick, every seal has effect.
-/// `third` holds nothing of the Space. Consumes `1_000 ..= 2_100`.
+/// The kick sits past the ten-minute in-batch rotation window so it rotates
+/// at once (keys lane, `denial::IN_BATCH_ROTATION_WINDOW_MS`). `third` holds
+/// nothing of the Space. Consumes `1_000 ..= 602_100`.
 fn epochs_with_a_kicked_member(
     owner: &TestAccount,
     member: &TestAccount,
@@ -2625,10 +2627,10 @@ fn epochs_with_a_kicked_member(
     owner
         .app
         .scoped_rooms()
-        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .kick_member(owner.device(), room_id, member.account_id(), 602_000)
         .expect("the owner kicks the member");
     // The member has not heard of its kick: it seals on.
-    member_seals_to_owner(owner, member, room_id, channel_id, 2_100);
+    member_seals_to_owner(owner, member, room_id, channel_id, 602_100);
     import_lanes_of(member, owner, room_id, channel_id, member.account_id());
     (room_id, channel_id)
 }
