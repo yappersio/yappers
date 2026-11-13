@@ -352,10 +352,6 @@ async fn check_provider(
             report.passed = 15;
             if check.cleanup_pending {
                 cleanup(&reader, &check, &roster).await?;
-                app.store().mailbox().retain_mailbox_probe_revocation(
-                    &check,
-                    grant_update(&check, &roster, GrantState::REVOKED, 2)?,
-                )?;
                 observe_probe_cleanup(
                     app,
                     device,
@@ -505,10 +501,6 @@ async fn check_provider(
                 return Err(InitialSetupError::Binding);
             }
             cleanup(&read, &check, &roster).await?;
-            app.store().mailbox().retain_mailbox_probe_revocation(
-                &check,
-                grant_update(&check, &roster, GrantState::REVOKED, 2)?,
-            )?;
             observe_probe_cleanup(app, device, configured.pin().service_key(), &read, &roster)
                 .await?;
             close_checked_source(

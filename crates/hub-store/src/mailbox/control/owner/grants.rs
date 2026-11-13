@@ -145,12 +145,26 @@ pub(in crate::mailbox::control) fn merge(
         };
         let merged = merge_grant_updates(&current, incoming.store_id, std::slice::from_ref(bytes))
             .map_err(merge_error)?;
-        let retained = merged
-            .updates
-            .as_slice()
-            .first()
-            .ok_or(MailboxError::Integrity("missing merged grant"))?;
         let was = old.as_ref().map(active).transpose()?;
+        // The GC rule dropped the decision (a revoked provider-check grant): its row leaves
+        // the ledger and its digest, as it leaves the store's grant table.
+        let Some(retained) = merged.updates.as_slice().first() else {
+            if let Some(was) = was {
+                let count = if was {
+                    &mut counts.active
+                } else {
+                    &mut counts.retired
+                };
+                *count = count
+                    .checked_sub(1)
+                    .ok_or(MailboxError::Integrity("grant count"))?;
+                super::super::revision::bump(tx, account)?;
+                invalidate_ready(tx, account, incoming.store_id)?;
+                tx.open_table(schema::MAILBOX_OWN_GRANTS)?
+                    .remove(key.as_slice())?;
+            }
+            continue;
+        };
         let is = active(retained)?;
         if let Some(was) = was {
             if was {
