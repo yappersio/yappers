@@ -2007,10 +2007,8 @@ impl<'a> Ctx<'a> {
         at: NodeId,
         channel: Option<RoomChannelId>,
     ) -> Judged<Held> {
-        match self.verdict(ownership) {
-            GovernanceVerdict::Effective => {}
-            GovernanceVerdict::NoEffect(_) => return Ok(Held::Never),
-            _ => return Err(dependency()),
+        if !self.link_effect(ownership)? {
+            return Ok(Held::Never);
         }
         let contenders = self.contenders(ownership);
         if contenders.contains(&at) {
@@ -3209,6 +3207,33 @@ impl<'a> Ctx<'a> {
                 Err(no_effect(ScopedRejectReason::IneffectiveReference))
             }
             _ => Err(dependency()),
+        }
+    }
+
+    /// Whether any member of `link`'s logical group has effect (ADR 0063 F3).
+    fn link_effect(&self, link: NodeId) -> Judged<bool> {
+        let mut pending = false;
+        for member in self.link_group(link).iter().copied() {
+            match self.verdict(member) {
+                GovernanceVerdict::Effective => return Ok(true),
+                GovernanceVerdict::NoEffect(_) => {}
+                _ => pending = true,
+            }
+        }
+        if pending {
+            Err(dependency())
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// A record resting on the link `link` needs some member of its logical
+    /// group to have effect.
+    fn rests_on_link(&self, link: NodeId) -> Judged<()> {
+        if self.link_effect(link)? {
+            Ok(())
+        } else {
+            Err(no_effect(ScopedRejectReason::IneffectiveReference))
         }
     }
 
@@ -5738,7 +5763,7 @@ impl<'a> Ctx<'a> {
         let Some(link) = self.link_of(offer) else {
             return Err(dependency());
         };
-        self.rests_on(link)?;
+        self.rests_on_link(link)?;
         if self
             .closes_of(offer)
             .any(|close| self.frontier_contains(node, close))

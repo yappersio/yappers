@@ -288,6 +288,37 @@ fn own2_a_former_heirs_fork_cannot_dispute() {
     }
 }
 
+/// F3: an offer naming a sibling acceptance without effect still binds while
+/// another member of the same logical link has effect, so the chain goes on.
+#[test]
+fn f3_an_offer_naming_an_ineffective_sibling_still_continues_the_chain() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6333, member_bits());
+    let (member, third) = join_both(&mut story);
+    let offer = story.offer(0, MEMBER, member, vec![member, third]);
+    let first = story.accept_offer(2, offer, vec![offer]);
+    let sibling = story.accept_offer(3, offer, vec![offer, first]);
+    let next_offer = story.offer(2, THIRD, third, vec![first]);
+    let second = story.accept_offer(4, next_offer, vec![next_offer]);
+    let mut inputs = story.inputs();
+    inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == next_offer)
+        .expect("the next offer")
+        .header
+        .authority = BoundedVec::new(vec![sibling]).unwrap();
+    let evaluator = assert_order_independent_with(&story, inputs, 6333);
+    effective(&evaluator, first);
+    without_effect(
+        &evaluator,
+        sibling,
+        ScopedRejectReason::OwnershipAlreadyHandedOver,
+    );
+    effective(&evaluator, next_offer);
+    effective(&evaluator, second);
+    assert_eq!(evaluator.owner(), Some(THIRD));
+}
+
 /// R1: an owner record naming a sibling acceptance of the heir's logical
 /// link has owner standing, even when that acceptance is not the group's
 /// least-id name.
