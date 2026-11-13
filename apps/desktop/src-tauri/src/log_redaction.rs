@@ -5,8 +5,10 @@
 //! a secret out of the finished text, so a line added tomorrow cannot leak one. Five passes, each
 //! over the text the one before left:
 //!
-//! 1. links: the user info of any URL, and the whole body of an `yappers://` deep link (an
-//!    invite or a join link is a secret in itself);
+//! 1. links: the whole body of every link -- a deep link (an invite or a join link is a secret in
+//!    itself) and any web link, whose host and path tell what was visited or used -- except a
+//!    link to our own servers (`yappers.io` and its subdomains: the bundled relays), which only
+//!    loses its user info;
 //! 2. word lists: twelve or more lowercase words of three to eight letters in a row -- the shape
 //!    of recovery words. This runs before the named secrets, whose value ends at a blank and
 //!    would leave the eleven words after the first one to be found here;
@@ -172,6 +174,23 @@ fn userinfo_end(bytes: &[u8], body: usize, end: usize) -> Option<usize> {
     (at > 0).then_some(body + at)
 }
 
+/// Whether the link whose body spans `body..end` names `yappers.io` or a subdomain of it.
+fn is_our_host(text: &str, bytes: &[u8], body: usize, end: usize) -> bool {
+    let start = userinfo_end(bytes, body, end).map_or(body, |at| at + 1);
+    let Some(authority) = text.get(start..end) else {
+        return false;
+    };
+    let host = authority
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    host == "yappers.io" || host.ends_with(".yappers.io")
+}
+
 fn redact_links(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut rewrite = Rewrite::new(text);
@@ -197,7 +216,9 @@ fn redact_links(text: &str) -> String {
             .map_or(0, |at| at + 1);
         let scheme = text.get(scheme_start..colon).unwrap_or("");
         if end > body {
-            if scheme.to_ascii_lowercase().ends_with("yappers") {
+            let ours = !scheme.to_ascii_lowercase().ends_with("yappers")
+                && is_our_host(text, bytes, body, end);
+            if !ours {
                 rewrite.replace(body, end, REDACTED);
             } else if let Some(at) = userinfo_end(bytes, body, end) {
                 rewrite.replace(body, at, REDACTED);

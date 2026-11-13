@@ -25,6 +25,9 @@ project_id = "yappers-12345"
 
 # Rates, all optional, shown at their defaults.
 [limits]
+# A mailbox not listed below is refused unless this is true; then all of them
+# share a small budget that never touches the listed mailboxes' capacity.
+unknown_mailboxes = false
 # A mailbox not listed below: wakes a second, its burst, and wakes a day.
 unknown_mailbox_per_second = 5
 unknown_mailbox_burst = 64
@@ -36,6 +39,7 @@ call_spacing_ms = 2000
 calls_per_hour = 30
 
 # Mailboxes with their own rate, by endpoint id (64 hex, the mailbox's
-# mailbox_endpoint_id= startup line): our VPS mailbox.
+# mailbox_endpoint_id= startup line): our VPS mailbox. With unknown_mailboxes
+# off, only these mailboxes get pushes.
 [mailboxes]
 # "0123...cdef" = { per_second = 200, burst = 400 }

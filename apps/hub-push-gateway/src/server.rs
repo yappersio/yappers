@@ -1,5 +1,5 @@
 //! `POST /v1/wake`: checks a mailbox's signed batch (signature, freshness,
-//! replay, the mailbox's rate), then opens each registration with the
+//! the allowlist, replay, the mailbox's rate), then opens each registration with the
 //! gateway key it names, bound to that mailbox, and pushes it within the
 //! device's rate. `GET /health` answers `ok`.
 
@@ -48,12 +48,14 @@ const REPLAY_CAPACITY: usize = 200_000;
 /// allowlisted rate sends in a window, far below the whole (review F2).
 const REPLAY_PER_MAILBOX: usize = 25_000;
 /// Wakes all mailboxes outside the allowlist may send together, a second
-/// and in a burst: fresh endpoint keys each get their own rate, so this bounds
-/// them together, and keeps what they can put in the replay window well under
-/// its capacity (120 s at 500/s is 60,000). Allowlisted mailboxes are outside it.
+/// and in a burst, when `[limits] unknown_mailboxes` lets them in at all:
+/// fresh endpoint keys each get their own rate, so this bounds them together
+/// to a small provider budget, and keeps what they can put in the replay
+/// window well under its capacity (120 s at 50/s is 6,000). Allowlisted
+/// mailboxes are outside it.
 const UNKNOWN_INGRESS: Rate = Rate {
-    per_second: 500.0,
-    burst: 1_000.0,
+    per_second: 50.0,
+    burst: 128.0,
 };
 const MAILBOX_CAPACITY: usize = 100_000;
 const TOKEN_CAPACITY: usize = 1_000_000;
@@ -63,11 +65,16 @@ pub struct Gateway {
     keys: Vec<PushGatewaySecret>,
     pusher: Arc<dyn Pusher>,
     mailbox_rates: HashMap<IrohEndpointId, [Rate; 1]>,
+    /// Whether mailboxes outside `mailbox_rates` are served at all.
+    unknown_mailboxes: bool,
     unknown_mailbox_rates: [Rate; 2],
     message_rates: [Rate; 2],
     call_rates: [Rate; 2],
     state: Mutex<Limits>,
     admission: Arc<Admission>,
+    /// Registrations opened so far, for the tests that count HPKE work.
+    #[cfg(test)]
+    opened: std::sync::atomic::AtomicUsize,
 }
 
 struct Limits {
@@ -91,6 +98,8 @@ impl Gateway {
             keys,
             pusher,
             admission: Arc::new(Admission::default()),
+            #[cfg(test)]
+            opened: std::sync::atomic::AtomicUsize::new(0),
             mailbox_rates: mailboxes
                 .iter()
                 .map(|(id, rate)| {
@@ -103,6 +112,7 @@ impl Gateway {
                     )
                 })
                 .collect(),
+            unknown_mailboxes: limits.unknown_mailboxes,
             unknown_mailbox_rates: [
                 Rate {
                     per_second: f64::from(limits.unknown_mailbox_per_second),
@@ -148,6 +158,9 @@ impl Gateway {
         mailbox: IrohEndpointId,
         wake: &PushWake,
     ) -> Result<hub_core::push::PushRegistrationPlain, PushWakeResult> {
+        #[cfg(test)]
+        self.opened
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let key = self
             .keys
             .iter()
@@ -221,6 +234,44 @@ fn retry_after(wait: Duration, reason: &'static str) -> Response {
         .into_response()
 }
 
+/// The refusal the final check would give a batch now, from what is already
+/// known, without charging a rate or remembering the nonce.
+fn precheck(
+    gateway: &Gateway,
+    mailbox: IrohEndpointId,
+    known: Option<&[Rate; 1]>,
+    nonce: [u8; 16],
+    wake_count: usize,
+) -> Option<Response> {
+    let now = Instant::now();
+    let mut limits = gateway.limits();
+    match limits.replay.check(mailbox, nonce, now) {
+        Replay::Fresh => {}
+        Replay::Replayed => return Some(refuse(StatusCode::CONFLICT, "replayed batch")),
+        Replay::Full => {
+            return Some(retry_after(Duration::from_secs(10), "replay window full"));
+        }
+    }
+    let cost = wake_count as f64;
+    let mailbox_wait = match known {
+        Some(rates) => limits.allowlisted.wait_existing(mailbox, rates, cost, now),
+        None => limits
+            .mailboxes
+            .wait_existing(mailbox, &gateway.unknown_mailbox_rates, cost, now),
+    };
+    if !mailbox_wait.is_zero() {
+        return Some(retry_after(mailbox_wait, "mailbox rate"));
+    }
+    let ingress_wait = if known.is_none() {
+        limits
+            .unknown_ingress
+            .wait_existing((), &[UNKNOWN_INGRESS], cost, now)
+    } else {
+        Duration::ZERO
+    };
+    (!ingress_wait.is_zero()).then(|| retry_after(ingress_wait, "gateway busy"))
+}
+
 async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     let Ok(signed) = decode_canonical_body::<SignedPushWakeBatch>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "not a signed wake batch");
@@ -235,14 +286,29 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         return refuse(StatusCode::BAD_REQUEST, "stale batch");
     }
     let mailbox = batch.mailbox_endpoint_id;
+    let known = gateway.mailbox_rates.get(&mailbox);
+    // A mailbox outside the allowlist gets no provider budget unless the
+    // operator opened one; refused before any registration is opened.
+    if known.is_none() && !gateway.unknown_mailboxes {
+        return refuse(StatusCode::FORBIDDEN, "mailbox not listed");
+    }
     let wakes = batch.wakes.into_inner();
     let wake_count = wakes.len();
     // Reserve every wake before creating tasks. The guards move into the
     // tasks, so cancelling a request cannot free capacity before work stops.
     let deadline = Instant::now() + WAKE_DEADLINE;
-    let Some(permits) = gateway.admission.reserve(mailbox, wakes.len()) else {
+    let Some(permits) = gateway
+        .admission
+        .reserve(mailbox, known.is_some(), wakes.len())
+    else {
         return retry_after(Duration::from_secs(1), "gateway busy");
     };
+    // L13: a replayed batch, or one its mailbox or the shared ingress has no
+    // room for now, is refused before any registration is opened. Nothing is
+    // charged or remembered here; that waits for the final check below.
+    if let Some(refused) = precheck(&gateway, mailbox, known, batch.nonce, wake_count) {
+        return refused;
+    }
     let mut prepared = Vec::with_capacity(wakes.len());
     for (wake, mut permit) in wakes.into_iter().zip(permits) {
         let registration = gateway.open_wake(mailbox, &wake);
@@ -266,7 +332,6 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             Replay::Replayed => return refuse(StatusCode::CONFLICT, "replayed batch"),
             Replay::Full => return retry_after(Duration::from_secs(10), "replay window full"),
         }
-        let known = gateway.mailbox_rates.get(&mailbox);
         if known.is_none() {
             let wait = limits.mailboxes.wait_existing(
                 mailbox,
@@ -328,7 +393,7 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     let count = |kind: PushWakeResult| results.iter().filter(|result| **result == kind).count();
     eprintln!(
         "push: wake batch listed_mailbox={} wakes={} sent={} gone={} rate_limited={} retry={} rejected={}",
-        gateway.mailbox_rates.contains_key(&mailbox),
+        known.is_some(),
         results.len(),
         count(PushWakeResult::SENT),
         count(PushWakeResult::GONE),
@@ -390,15 +455,40 @@ mod tests {
         key: hub_core::wire::X25519PublicKey,
     }
 
+    /// A gateway serving unlisted mailboxes, the fixture's (marker 5) among them.
     fn fixture() -> Fixture {
+        fixture_with(
+            LimitsSection {
+                unknown_mailboxes: true,
+                ..LimitsSection::default()
+            },
+            &[],
+        )
+    }
+
+    /// A gateway with `limits` that allowlists the mailboxes of `listed` markers.
+    fn fixture_with(limits: LimitsSection, listed: &[u8]) -> Fixture {
         let secret = PushGatewaySecret::generate(&mut OsEntropy).unwrap();
         let key = secret.public_key();
         let pushed = Arc::new(Counting::default());
+        let mailboxes: Vec<_> = listed
+            .iter()
+            .map(|marker| {
+                let signer = ed25519_dalek::SigningKey::from_bytes(&[*marker; 32]);
+                (
+                    IrohEndpointId::from_bytes(signer.verifying_key().to_bytes()),
+                    MailboxRate {
+                        per_second: 200,
+                        burst: 400,
+                    },
+                )
+            })
+            .collect();
         let gateway = Arc::new(Gateway::new(
             vec![secret],
             Arc::clone(&pushed) as Arc<dyn Pusher>,
-            LimitsSection::default(),
-            &[],
+            limits,
+            &mailboxes,
         ));
         Fixture {
             gateway,
@@ -636,7 +726,10 @@ mod tests {
         let gateway = Arc::new(Gateway::new(
             vec![secret],
             Arc::clone(&pushed) as Arc<dyn Pusher>,
-            LimitsSection::default(),
+            LimitsSection {
+                unknown_mailboxes: true,
+                ..LimitsSection::default()
+            },
             &[(ours, rate)],
         ));
         let fixture = Fixture {
@@ -788,5 +881,88 @@ mod tests {
             fixture.pushed.0.lock().unwrap().as_slice(),
             [PushWakeClass::CALL, PushWakeClass::CALL]
         );
+    }
+
+    /// M-04: by default a self-made mailbox key gets no provider budget at all,
+    /// while an allowlisted mailbox is served.
+    #[tokio::test]
+    async fn an_unlisted_mailbox_is_refused_by_default() {
+        let listed = fixture_with(LimitsSection::default(), &[6]).other_mailbox(6);
+        let stranger = listed.other_mailbox(5);
+        let wakes = vec![stranger.wake(1, PushWakeClass::MESSAGE, stranger.mailbox())];
+        let (status, results) = post(&stranger.gateway, stranger.batch(wakes, 1, now_ms())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(results.is_empty());
+        assert_eq!(stranger.gateway.admission.used(), 0);
+        assert_eq!(stranger.gateway.limits().replay.len(), 0);
+        let wakes = vec![listed.wake(2, PushWakeClass::MESSAGE, listed.mailbox())];
+        let (status, results) = post(&listed.gateway, listed.batch(wakes, 1, now_ms())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(results, vec![PushWakeResult::SENT]);
+        assert_eq!(listed.pushed.0.lock().unwrap().len(), 1);
+    }
+
+    /// L13: a replayed batch, or one past its mailbox's rate, opens no
+    /// registration at all.
+    #[tokio::test(start_paused = true)]
+    async fn refused_batches_open_no_registration() {
+        let fixture = fixture();
+        let opened = || {
+            fixture
+                .gateway
+                .opened
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let full = |nonce: u8| {
+            fixture.batch(
+                (0..64)
+                    .map(|token| fixture.wake(token, PushWakeClass::MESSAGE, fixture.mailbox()))
+                    .collect(),
+                nonce,
+                now_ms(),
+            )
+        };
+        let first = full(1);
+        assert_eq!(
+            post(&fixture.gateway, first.clone()).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(opened(), 64);
+        assert_eq!(post(&fixture.gateway, first).await.0, StatusCode::CONFLICT);
+        // The mailbox spent its burst of 64 on the first batch.
+        assert_eq!(
+            post(&fixture.gateway, full(2)).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(opened(), 64, "no refused batch opened a registration");
+    }
+
+    /// M-04: unlisted mailboxes hold one full batch in flight between them;
+    /// the allowlisted mailboxes keep the rest of the global and provider pools.
+    #[test]
+    fn unlisted_mailboxes_never_take_the_listed_reserve() {
+        let admission = Arc::new(Admission::default());
+        let source = |marker: u8| IrohEndpointId::from_bytes([marker; 32]);
+        let mut unlisted = admission.reserve(source(1), false, 64).unwrap();
+        for permit in &mut unlisted {
+            assert!(permit.provider(PushPlatform::FCM));
+        }
+        assert!(
+            admission.reserve(source(2), false, 1).is_none(),
+            "another fresh key finds the unlisted share spent"
+        );
+        let mut listed = Vec::new();
+        for marker in 3..6 {
+            listed.extend(admission.reserve(source(marker), true, 64).unwrap());
+        }
+        assert_eq!(admission.used(), 256);
+        let fcm = listed
+            .iter_mut()
+            .map(|permit| permit.provider(PushPlatform::FCM))
+            .filter(|admitted| *admitted)
+            .count();
+        assert_eq!(fcm, 64, "the FCM pool keeps 128 - 64 for listed mailboxes");
+        drop(unlisted);
+        assert!(admission.reserve(source(2), false, 64).is_some());
     }
 }

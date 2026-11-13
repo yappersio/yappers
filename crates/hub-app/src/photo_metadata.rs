@@ -10,9 +10,13 @@
 //! A photo these walks cannot read is decoded and re-encoded whole, which
 //! leaves every piece of metadata behind (a WebP as a lossless WebP). One
 //! that cannot be decoded either, and the phone formats nothing here decodes
-//! (HEIC/HEIF, AVIF, TIFF), are [`PhotoStrip::CannotStrip`]: the sender
-//! decides whether it goes as it is. A WebP's orientation tag is dropped
-//! without rotating: no camera writes one.
+//! (HEIC/HEIF, AVIF, TIFF, JPEG XL in its container, Canon CR3), are
+//! [`PhotoStrip::CannotStrip`]: the sender decides whether it goes as it is.
+//! A WebP's orientation tag is dropped without rotating: no camera writes one.
+//!
+//! A video in an ISO-BMFF file (MP4, MOV, M4V, 3GP) loses its location, its
+//! tags and its times in place (`photo_metadata_bmff.rs`, M11); one whose
+//! boxes do not add up is [`PhotoStrip::CannotStrip`] too.
 
 use std::io::Cursor;
 
@@ -26,6 +30,9 @@ use image::{
 };
 
 use crate::clean_image::{decode_bounded, decode_png_8bit};
+
+#[path = "photo_metadata_bmff.rs"]
+mod bmff;
 
 const JPEG_QUALITY: u8 = 90;
 
@@ -42,10 +49,12 @@ pub enum PhotoStrip {
 }
 
 /// Whether `bytes` opens a photo format that can carry a location but has
-/// no decoder here: HEIC/HEIF, AVIF or TIFF.
+/// no decoder here: HEIC/HEIF, AVIF, TIFF, JPEG XL in its container (which
+/// holds Exif and XMP boxes) or Canon CR3.
 pub fn undecodable_photo(bytes: &[u8]) -> bool {
     bytes.starts_with(b"II*\0")
         || bytes.starts_with(b"MM\0*")
+        || bytes.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n")
         || (bytes.get(4..8) == Some(b"ftyp")
             && matches!(
                 bytes.get(8..12),
@@ -62,17 +71,20 @@ pub fn undecodable_photo(bytes: &[u8]) -> bool {
                         | b"msf1"
                         | b"avif"
                         | b"avis"
+                        | b"crx "
                 )
             ))
 }
 
-/// Whether `bytes` opens a photo: one [`strip_photo_metadata`] cleans, or
-/// one of the [`undecodable_photo`] formats.
+/// Whether `bytes` opens a photo or an ISO-BMFF video: one
+/// [`strip_photo_metadata`] cleans, or one of the [`undecodable_photo`]
+/// formats.
 pub fn is_photo(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xff, 0xd8, 0xff])
         || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || (bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
         || undecodable_photo(bytes)
+        || bmff::is_bmff(bytes)
 }
 
 /// `bytes` without metadata (see [`PhotoStrip`]). Blocking: call it off the
@@ -86,6 +98,12 @@ pub fn strip_photo_metadata(bytes: &[u8]) -> PhotoStrip {
         (strip_webp(bytes), Format::WebP)
     } else if undecodable_photo(bytes) {
         return PhotoStrip::CannotStrip;
+    } else if bmff::is_bmff(bytes) {
+        return match bmff::strip_bmff(bytes) {
+            Some(Some(clean)) => PhotoStrip::Stripped(clean),
+            Some(None) => PhotoStrip::AlreadyClean,
+            None => PhotoStrip::CannotStrip,
+        };
     } else {
         return PhotoStrip::AlreadyClean;
     };
@@ -540,6 +558,10 @@ mod tests {
             b"\0\0\0\x18ftypheic\0\0\0\0",
             b"\0\0\0\x1cftypavif\0\0\0\0",
             b"II*\0\x08\0\0\0",
+            b"\0\0\0\x0cJXL \r\n\x87\n\0\0\0\x14ftypjxl ",
+            b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom",
+            // A video whose boxes do not add up (M11).
+            b"\0\0\0\x14ftypisom\0\0\x02\0isom\xff\xff\xff\xffmoov",
         ] {
             assert_eq!(strip_photo_metadata(bytes), PhotoStrip::CannotStrip);
             assert!(is_photo(bytes));
