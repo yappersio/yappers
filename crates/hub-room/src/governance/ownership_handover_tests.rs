@@ -92,6 +92,77 @@ fn t4_an_acceptance_that_had_seen_the_handover_is_late() {
     assert_eq!(evaluator.owner(), Some(MEMBER));
 }
 
+/// T5: the OWNER clocks on an offer and the acceptance that takes it decide
+/// nothing. Given clocks that claim each other's dot, or omit it, the same
+/// handover stands or the existing clock shape check refuses the record;
+/// no clock changes who owns the Space.
+#[test]
+fn t5_owner_clocks_decide_nothing() {
+    use hub_core::room_scoped_governance::{SpaceField, SubjectClock, SubjectKey, SubjectWrite};
+    let cast = cast();
+    let mut story = Story::new(&cast, 6305, member_bits());
+    let (member, third) = join_both(&mut story);
+    let offer = story.offer(0, MEMBER, member, vec![member, third]);
+    let accepted = story.accept_offer(2, offer, vec![offer]);
+    let baseline = evaluate(&story.inputs());
+    effective(&baseline, offer);
+    effective(&baseline, accepted);
+    assert_eq!(baseline.owner(), Some(MEMBER));
+
+    let mut inputs = story.inputs();
+    let offer_chain = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == offer)
+        .map(|input| chain_ref_of(&input.operation))
+        .unwrap();
+    let accepted_chain = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == accepted)
+        .map(|input| chain_ref_of(&input.operation))
+        .unwrap();
+    for input in &mut inputs {
+        let id = input.operation.unsigned.operation_id;
+        if id != offer && id != accepted {
+            continue;
+        }
+        let mut writes = input.header.writes.clone().into_inner();
+        for write in &mut writes {
+            if write.subject == SubjectKey::SpaceField(SpaceField::Owner) {
+                let mut entries = write.clock.entries.as_slice().to_vec();
+                if id == offer {
+                    entries.push((accepted_chain, 1));
+                    entries.sort_unstable();
+                    entries.dedup();
+                } else {
+                    entries.retain(|(chain, _)| *chain != offer_chain);
+                }
+                *write = SubjectWrite {
+                    subject: write.subject,
+                    supersedes: write.supersedes.clone(),
+                    clock: SubjectClock {
+                        entries: BoundedVec::new(entries).unwrap(),
+                        truncated: write.clock.truncated,
+                    },
+                };
+            }
+        }
+        input.header.writes = BoundedVec::new(writes).unwrap();
+    }
+    let changed = evaluate(&inputs);
+    if verdict(&changed, offer) == GovernanceVerdict::Effective {
+        effective(&changed, accepted);
+        assert_eq!(changed.owner(), Some(MEMBER));
+    } else {
+        for id in [offer, accepted] {
+            assert!(
+                !verdict(&changed, id).is_effective(),
+                "a clock the shape check refuses never decides an owner"
+            );
+        }
+        assert_eq!(changed.owner(), Some(OWNER));
+    }
+}
+
 /// T6: the owner's two devices offer the Space to MEMBER and THIRD at once;
 /// only MEMBER accepts. MEMBER owns the Space, the other offer has no
 /// effect, and THIRD's acceptance after it had seen MEMBER's is late.
@@ -176,6 +247,61 @@ fn t7_a_double_accept_is_a_dispute_until_one_side_steps_back() {
         );
     }
     assert_eq!(evaluator.owner(), None);
+}
+
+/// OWN-2: one heir accepting the same offer from two devices is one
+/// contender, not a dispute. The least operation id is the handover and the
+/// Space stays the heir's in every order.
+#[test]
+fn own2_two_acceptances_by_one_heir_are_one_contender() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6330, member_bits());
+    let (member, third) = join_both(&mut story);
+    let offer = story.offer(0, MEMBER, member, vec![member, third]);
+    let first = story.accept_offer(2, offer, vec![offer]);
+    let second = story.accept_offer(3, offer, vec![offer]);
+    let evaluator = assert_order_independent(&story, 6330);
+    let (handover, duplicate) = if first < second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    effective(&evaluator, handover);
+    without_effect(
+        &evaluator,
+        duplicate,
+        ScopedRejectReason::OwnershipAlreadyHandedOver,
+    );
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert!(evaluator.state().ownership_dispute().is_empty());
+    for acceptance in [first, second] {
+        assert_eq!(evaluator.cut_component_size(acceptance), 1);
+    }
+}
+
+/// OWN-2: a former heir's fork from another of its devices cannot dispute
+/// the handover it already made; both acceptances are one contender and the
+/// heir still owns the Space.
+#[test]
+fn own2_a_former_heirs_fork_cannot_dispute() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 6331, member_bits());
+    let (member, third) = join_both(&mut story);
+    let handover = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    let forged = story.offer(1, MEMBER, member, vec![member, third]);
+    let fork = story.accept_offer(3, forged, vec![forged]);
+    let evaluator = assert_order_independent(&story, 6331);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert!(evaluator.state().ownership_dispute().is_empty());
+    assert!(
+        verdict(&evaluator, handover).is_effective() ^ verdict(&evaluator, fork).is_effective()
+    );
+    for acceptance in [handover, fork] {
+        assert_ne!(
+            verdict(&evaluator, acceptance),
+            no_effect(ScopedRejectReason::OwnershipDisputed)
+        );
+    }
 }
 
 /// T8: a step back that had not seen the rival acceptance, and one outside
@@ -349,18 +475,126 @@ fn t14_a_dispute_of_an_earlier_link_leaves_the_space_without_owner() {
     effective(&evaluator, second);
     assert_eq!(evaluator.owner(), Some(THIRD));
 
-    let forged = story.offer(1, MEMBER, member, vec![member, third]);
-    let rival = story.accept_offer(3, forged, vec![forged]);
+    // MEMBER's lagging other device offers link A1 back to the founder; the
+    // founder accepts it without having seen the second handover. The two
+    // acceptances of A1 dispute it and nobody owns the Space.
+    let forged = story.offer(3, OWNER, story.genesis, vec![first]);
+    let rival = story.accept_offer(1, forged, vec![forged]);
     let evaluator = assert_order_independent(&story, 6320);
-    for acceptance in [first, rival] {
+    effective(&evaluator, first);
+    for acceptance in [second, rival] {
         without_effect(
             &evaluator,
             acceptance,
             ScopedRejectReason::OwnershipDisputed,
         );
     }
-    without_effect(&evaluator, second, ScopedRejectReason::IneffectiveReference);
     assert_eq!(evaluator.owner(), None);
+}
+
+/// OWN-4: a chain of handovers, about 1,000 offer and acceptance records,
+/// evaluates near-linearly: the owner queries index title records by link and
+/// offer instead of scanning every ownership record per judgment.
+#[test]
+fn own4_a_thousand_title_records_stay_near_linear() {
+    let cast = cast();
+    let mut timings = Vec::new();
+    let mut judged = Vec::new();
+    for handovers in [125_usize, 500] {
+        let mut story = Story::new(&cast, 6340, member_bits());
+        let (member, third) = join_both(&mut story);
+        let mut last = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+        for hop in 0..handovers - 1 {
+            last = if hop % 2 == 0 {
+                story.hand_over(2, 0, OWNER, story.genesis, vec![last])
+            } else {
+                story.hand_over(0, 2, MEMBER, member, vec![last])
+            };
+        }
+        let inputs = story.inputs();
+        let started = std::time::Instant::now();
+        let evaluator = evaluate(&inputs);
+        timings.push(started.elapsed());
+        judged.push(evaluator.judgments());
+        assert!(
+            verdict(&evaluator, last).is_effective(),
+            "the last handover stands"
+        );
+        assert_eq!(
+            evaluator.owner(),
+            Some(if handovers % 2 == 1 { MEMBER } else { OWNER })
+        );
+        eprintln!(
+            "OWN-4 {handovers} handovers ({} title records): {:?}, judgments {}",
+            handovers * 2,
+            timings.last(),
+            judged.last().unwrap_or(&0)
+        );
+    }
+    assert!(
+        judged[1] < judged[0] * 8,
+        "title-record judgments grew superlinearly: {judged:?}"
+    );
+    assert!(
+        timings[1] < timings[0] * 12,
+        "title-record evaluation grew superlinearly: {timings:?}"
+    );
+}
+
+/// T17: a large-member Space with one handover. A late forged offer and its
+/// acceptance add a bounded number of judgments: no ownership query walks the
+/// member set. (The story helper caps one history at 10,000 operations, so
+/// this stands at 1,000 generated members; the 5,000-member run is the same
+/// shape.)
+#[test]
+fn t17_a_large_member_space_handover_is_bounded() {
+    struct ScaleEntropy(u64);
+    impl hub_crypto::EntropySource for ScaleEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+            destination.fill(0);
+            let bytes = self.0.to_le_bytes();
+            let len = destination.len().min(bytes.len());
+            destination[..len].copy_from_slice(&bytes[..len]);
+            Ok(())
+        }
+    }
+    let mut cast = cast();
+    for index in 0..1_000_u64 {
+        let mut account = [0_u8; 32];
+        account[..8].copy_from_slice(&(index + 1).to_le_bytes());
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut ScaleEntropy(20_000 + index)).unwrap(),
+            account: AccountId::from_bytes(account),
+            manifest: super::super::MEMBER_MANIFEST,
+        });
+    }
+    let mut story = Story::new(&cast, 6_400, member_bits());
+    let genesis = story.genesis;
+    let (member, third) = join_both(&mut story);
+    for index in 0..1_000_usize {
+        let author = index % 2;
+        let invite = story.invite(author, cast[5 + index].account, vec![genesis]);
+        story.accept(5 + index, invite, vec![invite]);
+    }
+    let handover = story.hand_over(0, 2, MEMBER, member, vec![genesis]);
+    let baseline = evaluate(&story.inputs());
+    assert_eq!(baseline.owner(), Some(MEMBER));
+
+    let forged = story.offer(1, THIRD, third, vec![genesis]);
+    let rival = story.accept_offer(4, forged, vec![forged]);
+    let with_forged = evaluate(&story.inputs());
+    assert_eq!(with_forged.owner(), None);
+    assert!(!verdict(&with_forged, handover).is_effective());
+    assert!(!verdict(&with_forged, rival).is_effective());
+    let extra = with_forged.judgments().saturating_sub(baseline.judgments());
+    eprintln!(
+        "T17 1,000 generated members: baseline {} judgments, forged {extra} more",
+        baseline.judgments()
+    );
+    assert!(
+        extra <= 20_000,
+        "a late forged offer and acceptance cost {extra} judgments"
+    );
 }
 
 /// The state the app reads (ADR 0063): an open offer until it is accepted

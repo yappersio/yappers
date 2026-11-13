@@ -96,8 +96,9 @@ impl RootSigningKey {
     }
 
     /// ADR 0063: this account's signature of a Space title record -- an
-    /// ownership offer or acceptance it authors -- at its place on its
-    /// device chain. Refused for a record another account authors.
+    /// ownership offer, acceptance or close it authors -- over the digest of
+    /// the record's whole id body. Refused for a record another account
+    /// authors.
     pub fn sign_space_title_record(
         &self,
         signed: &hub_core::room_scoped_control::SpaceTitleRecordSigned,

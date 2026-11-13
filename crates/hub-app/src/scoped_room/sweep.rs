@@ -182,8 +182,12 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
-    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomOwnershipOfferClosedAction, RoomScopedControlAction,
+        decode_room_scoped_control_action,
+    },
     room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
+    wire::Ed25519Signature,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{AcceptedRoomAccountAuthority, GovernanceState};
@@ -1332,6 +1336,58 @@ impl ScopedRoomUseCases {
             .map(drop)
     }
 
+    /// ADR 0063, sweep rule: the owner's device closes its own open offer
+    /// when the heir is no longer a member -- kicked, banned or gone. The
+    /// close is a title record, so it needs the account root the app
+    /// password has open; without one the sweep leaves the offer alone and
+    /// the owner's next action closes it.
+    fn close_offers_for_gone_heirs(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        author: &Arc<AcceptedRoomAccountAuthority>,
+        state: &GovernanceState,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let offers: Vec<RoomOperationId> = state
+            .ownership_offers()
+            .iter()
+            .filter(|offer| {
+                offer.offering_account_id == author.account_id()
+                    && !state.is_member(offer.heir_account_id)
+            })
+            .map(|offer| offer.operation_id)
+            .collect();
+        if offers.is_empty() {
+            return Ok(());
+        }
+        let Ok(Some(root)) = self.app.app_password_open_root(author.account_id()) else {
+            return Ok(());
+        };
+        let mut batch = Vec::with_capacity(offers.len());
+        for offer_operation_id in offers {
+            let control =
+                RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+                    version: hub_core::wire::WireVersion::new(),
+                    offer_operation_id,
+                    account_signature: Ed25519Signature::from_bytes([0; 64]),
+                    ext: Default::default(),
+                })?;
+            batch.push(governance::sign_title_record(
+                &self.app,
+                device,
+                root.root(),
+                author,
+                &control,
+                &batch,
+                now_ms,
+            )?);
+        }
+        let mut authorities = std::collections::BTreeMap::new();
+        authorities.insert((room_id, author.account_id()), Arc::clone(author));
+        self.commit_operations(room_id, batch, Vec::new(), &authorities, Vec::new())
+    }
+
     /// Sweeps `target`'s channels of `room_id` as `device` (see the module
     /// doc's steps), channel by channel, under the room lock, from the state
     /// it reads now, authoring each step in its own batch, its ranked steps
@@ -1358,6 +1414,7 @@ impl ScopedRoomUseCases {
         // A sweep that checks every member's devices resolves them once, not
         // once per channel.
         let state = governance::state(&self.app, room_id)?;
+        self.close_offers_for_gone_heirs(device, room_id, &author, &state, now_ms)?;
         let manager = state
             .permission_of(author.account_id())
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));

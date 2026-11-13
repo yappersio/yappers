@@ -448,12 +448,15 @@ impl Book {
             .into_iter()
             .map(|acceptance| graph.nodes[acceptance].author())
             .collect();
-        let mut title_tops: BTreeMap<(AccountId, DeviceId, u32), u64> = BTreeMap::new();
+        let mut title_tops: BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)> =
+            BTreeMap::new();
         for title in ctx.subject(super::super::subject::OWNER) {
             let record = &graph.nodes[*title];
             if !matches!(
                 record.action,
-                Action::OwnershipOffered(_) | Action::OwnershipAccepted(_)
+                Action::OwnershipOffered(_)
+                    | Action::OwnershipAccepted(_)
+                    | Action::OwnershipOfferClosed(_)
             ) {
                 continue;
             }
@@ -464,8 +467,10 @@ impl Book {
                     body.author_device_id,
                     body.author_device_generation,
                 ))
-                .or_insert(0);
-            *top = (*top).max(body.author_seq);
+                .or_insert((0, record.id()));
+            if (body.author_seq, record.id()) > *top {
+                *top = (body.author_seq, record.id());
+            }
         }
         state.title_tops = title_tops;
         state.archived = !effective_of(ctx, SubjectId::SpaceArchived).is_empty();

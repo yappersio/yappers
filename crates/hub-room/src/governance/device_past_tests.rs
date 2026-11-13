@@ -72,8 +72,13 @@ fn a_removed_owner_devices_title_record_and_its_chain_below_stand() {
     let offer = story.offer(1, MEMBER, member, vec![below]);
     let after = story.appoint(1, MEMBER, member, vec![offer]);
     let accepted = story.accept_offer(2, offer, vec![offer]);
+    // C1: a later fix by another sibling that had seen this one and names
+    // `after` as a top keeps nothing the first fix did not.
+    let after_top = top_of(&story, after);
+    let later = fix_past(&mut story, 5, 1, vec![after_top], vec![fix, offer, after]);
     let evaluator = assert_order_independent(&story, 71);
     assert_eq!(verdict(&evaluator, fix), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, later), GovernanceVerdict::Effective);
     for kept in [below, offer, accepted] {
         assert_eq!(verdict(&evaluator, kept), GovernanceVerdict::Effective);
     }

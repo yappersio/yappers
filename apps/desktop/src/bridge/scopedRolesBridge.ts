@@ -428,14 +428,17 @@ export async function scopedAcceptOwnership(
   }).then(parseScopedOperationResponse);
 }
 
-/** Withdraws, declines or steps back from the offer `offerId` (ADR 0063). */
+/** Withdraws, declines or steps back from the offer `offerId` (ADR 0063), root-signed. */
 export async function scopedCloseOwnershipOffer(
   spaceId: string,
   offerId: string,
+  rootPassword?: string,
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(offerId, "offerId");
-  return invoke<unknown>("scoped_close_ownership_offer", { spaceId, offerId }).then(
-    parseScopedOperationResponse,
-  );
+  return invoke<unknown>("scoped_close_ownership_offer", {
+    spaceId,
+    offerId,
+    rootPassword: rootPassword ?? null,
+  }).then(parseScopedOperationResponse);
 }

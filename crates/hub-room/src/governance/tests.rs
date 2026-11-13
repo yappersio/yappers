@@ -2994,6 +2994,7 @@ impl<'a> Story<'a> {
         let action = RoomOwnershipOfferClosedAction {
             version: WireVersion::new(),
             offer_operation_id: offer,
+            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::ownership_offer_closed(&action).unwrap();

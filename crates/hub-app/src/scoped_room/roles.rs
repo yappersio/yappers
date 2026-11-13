@@ -74,8 +74,8 @@
 //! every channel it holds a chain in, so what it did there before stays the
 //! owner's and what it did after, not having seen it, stands as a member's.
 //! [`ScopedRoomUseCases::close_ownership_offer`] withdraws, declines or, in
-//! a dispute, steps back. Each wakes the Space list, the Space and every
-//! channel, since the owner reads each.
+//! a dispute, steps back; it is root-signed too. Each wakes the Space list,
+//! the Space and every channel, since the owner reads each.
 //!
 //! # Refusals
 //!
@@ -841,7 +841,6 @@ impl ScopedRoomUseCases {
         let author_account_id = author.account_id();
         let membership = refusal(&state, author_account_id)?;
         let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
-        let space = authoring::space_scope(room_id);
         for open in state.ownership_offers() {
             if open.offering_account_id != author_account_id {
                 continue;
@@ -850,10 +849,12 @@ impl ScopedRoomUseCases {
                 RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
                     version: WireVersion::new(),
                     offer_operation_id: open.operation_id,
+                    account_signature: Ed25519Signature::from_bytes([0; 64]),
                     ext: Default::default(),
                 })?;
-            let signed =
-                governance::sign(&self.app, device, space, &author, &close, &batch, now_ms)?;
+            let signed = governance::sign_title_record(
+                &self.app, device, root, &author, &close, &batch, now_ms,
+            )?;
             batch.push(signed);
         }
         let action = RoomOwnershipOfferedAction {
@@ -940,10 +941,12 @@ impl ScopedRoomUseCases {
     /// Closes the open offer `offer_operation_id` (ADR 0063): the offering
     /// account withdraws it, or the heir declines it -- or, in a disputed
     /// handover, the heir steps back. Needs no standing, as a leave needs
-    /// none. Returns the close's own operation id.
+    /// none, but is account-signed like every title record: `root` is the
+    /// local account's root key. Returns the close's own operation id.
     pub fn close_ownership_offer(
         &self,
         device: &DeviceKeyBundle,
+        root: &RootSigningKey,
         room_id: RoomId,
         offer_operation_id: RoomOperationId,
         now_ms: u64,
@@ -956,9 +959,22 @@ impl ScopedRoomUseCases {
             RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
                 version: WireVersion::new(),
                 offer_operation_id,
+                account_signature: Ed25519Signature::from_bytes([0; 64]),
                 ext: Default::default(),
             })?;
-        self.author_role_operation(device, author, &control, now_ms)
+        let close =
+            governance::sign_title_record(&self.app, device, root, &author, &control, &[], now_ms)?;
+        let operation_id = close.unsigned.operation_id;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, author.account_id()), author);
+        self.commit_operations(
+            room_id,
+            vec![close],
+            Vec::new(),
+            &authorities,
+            role_invalidations(room_id),
+        )?;
+        Ok(operation_id)
     }
 
     /// The local account's authority for `room_id` and the room's

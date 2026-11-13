@@ -516,17 +516,19 @@ fn role_and_admin_signatures_bind_their_mask_subject_and_reference() {
     }
 }
 
-/// ADR 0063: an ownership offer and acceptance carry their author
-/// account's root signature over the title record -- room, kind, the
-/// author's place on its device chain and what the record hands on or takes.
-/// It verifies from the operation alone; any change to that place or
-/// subject, or another account's root, fails. A root never signs a record
+/// ADR 0063: an ownership offer, acceptance and close carry their author
+/// account's root signature over the digest of their whole id body with the
+/// signature zeroed. It verifies from the operation alone; any change to the
+/// place, subject, authority, parents or time, a replay of another record's
+/// signature, or another account's root, fails. A root never signs a record
 /// another account authors.
 #[test]
 fn ownership_title_records_carry_their_author_root_signature() {
     use hub_core::{
+        bounded::BoundedVec,
         room_scoped_control::{
-            RoomOwnershipAcceptedAction, RoomOwnershipOfferedAction, SpaceTitleRecordSigned,
+            RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
+            RoomOwnershipOfferedAction, SpaceTitleRecordSigned,
         },
         wire::{Ed25519Signature, WireVersion},
     };
@@ -548,17 +550,21 @@ fn ownership_title_records_carry_their_author_root_signature() {
     let root = root_of(9);
     let stranger = root_of(10);
     let (_, template) = signed("admin_appoint");
-    let operation = |action: RoomScopedControlAction, seq: u64| {
+    let operation = |action: &RoomScopedControlAction,
+                     seq: u64,
+                     mutate: &dyn Fn(&mut SignedRoomScopedOperation)| {
         let mut operation = template.clone();
         let body = &mut operation.unsigned.id_body;
         body.author_account_id = root.account_id();
         body.author_seq = seq;
         body.previous_operation_id = Some(RoomOperationId::from_bytes([30; 32]));
-        body.operation_body = BoundedBytes::new(governance_body(&action)).unwrap();
+        body.operation_body = BoundedBytes::new(governance_body(action)).unwrap();
+        mutate(&mut operation);
         operation.unsigned.operation_id =
             derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
         operation
     };
+    let unchanged = |_: &mut SignedRoomScopedOperation| {};
     fn offer(signature: Ed25519Signature) -> RoomOwnershipOfferedAction {
         RoomOwnershipOfferedAction {
             version: WireVersion::new(),
@@ -580,40 +586,77 @@ fn ownership_title_records_carry_their_author_root_signature() {
         })
         .unwrap()
     }
+    fn closed(signature: Ed25519Signature) -> RoomScopedControlAction {
+        RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+            version: WireVersion::new(),
+            offer_operation_id: RoomOperationId::from_bytes([12; 32]),
+            account_signature: signature,
+            ext: Default::default(),
+        })
+        .unwrap()
+    }
     let unsigned = Ed25519Signature::from_bytes([0; 64]);
-    let builds: [fn(Ed25519Signature) -> RoomScopedControlAction; 2] = [offered, accepted];
+    let builds: [fn(Ed25519Signature) -> RoomScopedControlAction; 3] = [offered, accepted, closed];
     for build in builds {
-        let draft = operation(build(unsigned), 7);
+        let draft = operation(&build(unsigned), 7, &unchanged);
         let (title, _) = SpaceTitleRecordSigned::of_operation(&draft).unwrap();
         assert_eq!(
             stranger.sign_space_title_record(&title).unwrap_err(),
             CryptoError::SigningIdentityMismatch
         );
         let signature = root.sign_space_title_record(&title).unwrap();
-        verify_space_title_record(&operation(build(signature), 7)).unwrap();
+        verify_space_title_record(&operation(&build(signature), 7, &unchanged)).unwrap();
         // Another place on the chain, an unsigned record, a stranger's root.
         assert_eq!(
-            verify_space_title_record(&operation(build(signature), 8)).unwrap_err(),
+            verify_space_title_record(&operation(&build(signature), 8, &unchanged)).unwrap_err(),
             CryptoError::InvalidSignature
         );
         assert!(verify_space_title_record(&draft).is_err());
-        let mut foreign = title.clone();
+        let mut foreign = title;
         foreign.author_account_id = stranger.account_id();
+        foreign.body_digest[0] ^= 1;
         let forged = stranger.sign_space_title_record(&foreign).unwrap();
-        assert!(verify_space_title_record(&operation(build(forged), 7)).is_err());
+        assert!(verify_space_title_record(&operation(&build(forged), 7, &unchanged)).is_err());
     }
-    // Another heir under the offer's signature.
-    let draft = operation(offered(unsigned), 7);
+    // A forked offer: changed authority, parents or time keeps no signature.
+    let draft = operation(&offered(unsigned), 7, &unchanged);
     let (title, _) = SpaceTitleRecordSigned::of_operation(&draft).unwrap();
     let signature = root.sign_space_title_record(&title).unwrap();
+    let signed_offer = operation(&offered(signature), 7, &unchanged);
+    verify_space_title_record(&signed_offer).unwrap();
+    for mutate in [
+        &(|operation: &mut SignedRoomScopedOperation| {
+            let grant = &mut operation.unsigned.id_body.authority.authorizing_grant;
+            grant.kind = hub_core::room_scoped_operation::RoomScopedGrantKind::PUBLIC_OPERATION;
+            grant.operation_id = Some(RoomOperationId::from_bytes([31; 32]));
+        }) as &dyn Fn(&mut SignedRoomScopedOperation),
+        &|operation: &mut SignedRoomScopedOperation| {
+            operation.unsigned.id_body.causal_parents =
+                BoundedVec::new(vec![RoomOperationId::from_bytes([40; 32])]).unwrap();
+        },
+        &|operation: &mut SignedRoomScopedOperation| {
+            operation.unsigned.id_body.created_at_ms += 1;
+        },
+    ] {
+        let mut forked = signed_offer.clone();
+        mutate(&mut forked);
+        forked.unsigned.operation_id =
+            derive_room_scoped_operation_id(&forked.unsigned.id_body).unwrap();
+        assert_eq!(
+            verify_space_title_record(&forked).unwrap_err(),
+            CryptoError::InvalidSignature
+        );
+    }
+    // Another heir under the offer's signature.
     let rebound = RoomOwnershipOfferedAction {
         new_owner_account_id: AccountId::from_bytes([20; 32]),
         ..offer(signature)
     };
     assert_eq!(
         verify_space_title_record(&operation(
-            RoomScopedControlAction::ownership_offered(&rebound).unwrap(),
-            7
+            &RoomScopedControlAction::ownership_offered(&rebound).unwrap(),
+            7,
+            &unchanged,
         ))
         .unwrap_err(),
         CryptoError::InvalidSignature
@@ -623,6 +666,64 @@ fn ownership_title_records_carry_their_author_root_signature() {
         verify_space_title_record(&template).unwrap_err(),
         CryptoError::InvalidProtocolBody
     );
+}
+
+/// ADR 0063 OWN-1: a signature replayed from one title record onto another
+/// operation, even one with the same action, never verifies.
+#[test]
+fn a_replayed_title_record_signature_never_verifies() {
+    use hub_core::{
+        room_scoped_control::{RoomOwnershipOfferedAction, SpaceTitleRecordSigned},
+        wire::{Ed25519Signature, WireVersion},
+    };
+    use hub_crypto::{AccountMnemonic, governance::verify_space_title_record};
+
+    struct Filled(u8);
+    impl EntropySource for Filled {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            Ok(())
+        }
+    }
+    let root = AccountMnemonic::generate(&mut Filled(9))
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let (_, template) = signed("admin_appoint");
+    let operation = |signature: Ed25519Signature, seq: u64, created_at_ms: u64| {
+        let mut operation = template.clone();
+        let body = &mut operation.unsigned.id_body;
+        let action = RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
+            version: WireVersion::new(),
+            new_owner_account_id: AccountId::from_bytes([8; 32]),
+            new_owner_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+            account_signature: signature,
+            ext: Default::default(),
+        })
+        .unwrap();
+        body.author_account_id = root.account_id();
+        body.author_seq = seq;
+        body.previous_operation_id = Some(RoomOperationId::from_bytes([30; 32]));
+        body.created_at_ms = created_at_ms;
+        body.operation_body = BoundedBytes::new(governance_body(&action)).unwrap();
+        operation.unsigned.operation_id =
+            derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
+        operation
+    };
+    let unsigned = Ed25519Signature::from_bytes([0; 64]);
+    let draft = operation(unsigned, 7, 1_000);
+    let (title, _) = SpaceTitleRecordSigned::of_operation(&draft).unwrap();
+    let signature = root.sign_space_title_record(&title).unwrap();
+    verify_space_title_record(&operation(signature, 7, 1_000)).unwrap();
+    for replayed in [
+        operation(signature, 8, 1_000),
+        operation(signature, 7, 1_001),
+    ] {
+        assert_eq!(
+            verify_space_title_record(&replayed).unwrap_err(),
+            CryptoError::InvalidSignature
+        );
+    }
 }
 
 /// Regenerates the `invite_accept.*` lines for the shared vectors file after

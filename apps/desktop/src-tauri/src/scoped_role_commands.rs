@@ -158,15 +158,17 @@ pub async fn scoped_accept_ownership(
         .map_err(Into::into)
 }
 
-/// ADR 0063: withdraws, declines or steps back from an offer.
+/// ADR 0063: withdraws, declines or steps back from an offer, signed by the
+/// account root that `root_password` unlocks.
 #[tauri::command]
 pub async fn scoped_close_ownership_offer(
     space_id: String,
     offer_id: String,
+    root_password: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
-        .scoped_close_ownership_offer(space_id, offer_id)
+        .scoped_close_ownership_offer(space_id, offer_id, root_password)
         .await
         .map_err(Into::into)
 }

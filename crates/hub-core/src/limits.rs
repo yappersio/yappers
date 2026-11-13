@@ -437,13 +437,12 @@ pub const ROOM_OWNERSHIP_OFFERED_ACTION_BYTES: usize = 1 + 32 + 32 + 64;
 pub const ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES: usize = 1 + 32 + 64;
 const _: () = assert!(ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES);
 /// Exact canonical `OWNERSHIP_OFFER_CLOSED` body (ADR 0063): V1 version, the
-/// offer, empty extension region.
-pub const ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES: usize = 1 + 32;
+/// offer, the closing account's root signature, empty extension region.
+pub const ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES: usize = 1 + 32 + 64;
 const _: () = assert!(ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES);
-/// Largest canonical [`crate::room_scoped_control::SpaceTitleRecordSigned`]:
-/// V1, room, kind, account, device, generation and sequence (varints), an
-/// optional previous operation, an optional account, an operation.
-pub const SPACE_TITLE_RECORD_SIGNED_BYTES: usize = 1 + 32 + 3 + 32 + 32 + 5 + 10 + 33 + 33 + 32;
+/// Exact canonical [`crate::room_scoped_control::SpaceTitleRecordSigned`]:
+/// V1 version, the author account and the digest of the whole id body.
+pub const SPACE_TITLE_RECORD_SIGNED_BYTES: usize = 1 + 32 + 32;
 const _: () = assert!(
     ROOM_OWNERSHIP_OFFERED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "an ownership transfer must fit the scoped control body budget"

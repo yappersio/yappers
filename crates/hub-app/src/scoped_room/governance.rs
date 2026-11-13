@@ -73,8 +73,10 @@ use hub_core::{
     room_operation::{RoomOperationCausalParents, RoomOperationKind},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomGovernanceCheckpointAction, RoomScopedControlAction,
-        RoomScopedControlKind, RoomScopedDenialKind, decode_room_scoped_control_action,
+        DecodedRoomScopedControlAction, RoomGovernanceCheckpointAction,
+        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
+        RoomScopedControlAction, RoomScopedControlKind, RoomScopedDenialKind,
+        SpaceTitleRecordSigned, decode_room_scoped_control_action,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
@@ -1376,62 +1378,6 @@ pub(super) fn sign_title_record(
     )
 }
 
-/// `control`, a title record, carrying `root`'s signature over its title
-/// record at the place `author_seq` and `previous` give it on `device`'s
-/// chain in `scope` (ADR 0063 F7).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The signature binds the record's exact place on its device chain."
-)]
-fn root_signed(
-    control: &RoomScopedControlAction,
-    action: &DecodedRoomScopedControlAction,
-    root: &hub_crypto::RootSigningKey,
-    scope: RoomScopeIdBody,
-    device: &DeviceKeyBundle,
-    account_id: AccountId,
-    author_seq: u64,
-    previous: Option<RoomOperationId>,
-) -> Result<RoomScopedControlAction, ScopedRoomError> {
-    use hub_core::room_scoped_control::{
-        RoomOwnershipAcceptedAction, RoomOwnershipOfferedAction, SpaceTitleRecordSigned,
-        TitleRecordPlace,
-    };
-    let place = TitleRecordPlace {
-        room_id: scope.room_id,
-        author_account_id: account_id,
-        author_device_id: device.device_id(),
-        author_device_generation: device.generation(),
-        author_seq,
-        previous_operation_id: previous,
-    };
-    let title = SpaceTitleRecordSigned::at(place, action).ok_or(ScopedRoomError::Rejected(
-        ScopedRejectReason::InvalidPayload,
-    ))?;
-    let signature = root.sign_space_title_record(&title)?;
-    let mut signed = match action {
-        DecodedRoomScopedControlAction::OwnershipOffered(offer) => {
-            RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
-                account_signature: signature,
-                ..offer.clone()
-            })?
-        }
-        DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
-            RoomScopedControlAction::ownership_accepted(&RoomOwnershipAcceptedAction {
-                account_signature: signature,
-                ..acceptance.clone()
-            })?
-        }
-        _ => {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::InvalidPayload,
-            ));
-        }
-    };
-    signed.ext = control.ext.clone();
-    Ok(signed)
-}
-
 /// [`sign`] for a fix of `removed`'s past (ADR 0062 N2): its causal parents leave out every
 /// record `removed` signed at or after its removal.
 pub(super) fn sign_device_past_fix(
@@ -1539,7 +1485,7 @@ fn sign_with_pending(
         action: &action,
     };
     let header = governance.evaluator.draft_header(&draft)?;
-    let control = match &action {
+    let mut control = match &action {
         DecodedRoomScopedControlAction::GovernanceCheckpoint(placeholder) => {
             let parents = &causal_parents;
             let mut committed =
@@ -1548,26 +1494,11 @@ fn sign_with_pending(
             committed.ext = control.ext.clone();
             committed
         }
-        // ADR 0063 F7: the author account's root signs the title record at
-        // this place on the chain; a title record never leaves unsigned.
-        DecodedRoomScopedControlAction::OwnershipOffered(_)
-        | DecodedRoomScopedControlAction::OwnershipAccepted(_) => {
-            let root = root.ok_or(ScopedRoomError::Rejected(
-                ScopedRejectReason::InvalidOwnershipOfferContext,
-            ))?;
-            root_signed(
-                control, &action, root, scope, device, account_id, author_seq, previous,
-            )?
-        }
         _ => control.clone(),
-    };
-    let record = GovernanceRecord {
-        header,
-        action: control,
     };
     // ADR 0062 H4: never dated before what it names, whatever this clock says.
     let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
-    let id_body = RoomScopedOperationIdBody {
+    let mut id_body = RoomScopedOperationIdBody {
         ext: Default::default(),
         version: WireVersion::new(),
         scope,
@@ -1581,8 +1512,56 @@ fn sign_with_pending(
         authority: envelope,
         created_at_ms: stamp,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&record)?)?,
+        operation_body: BoundedBytes::new(encode_canonical_body(&GovernanceRecord {
+            header: header.clone(),
+            action: control.clone(),
+        })?)?,
     };
+    // ADR 0063 F7: the author account's root signs the digest of the whole
+    // id body with the title record's signature zeroed, so the signature
+    // binds the authority, parents and time too; a title record never leaves
+    // unsigned.
+    if matches!(
+        action,
+        DecodedRoomScopedControlAction::OwnershipOffered(_)
+            | DecodedRoomScopedControlAction::OwnershipAccepted(_)
+            | DecodedRoomScopedControlAction::OwnershipOfferClosed(_)
+    ) {
+        let root = root.ok_or(ScopedRoomError::Rejected(
+            ScopedRejectReason::InvalidOwnershipOfferContext,
+        ))?;
+        let title = SpaceTitleRecordSigned::of_id_body(&id_body).ok_or(
+            ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload),
+        )?;
+        let signature = root.sign_space_title_record(&title)?;
+        let ext = control.ext.clone();
+        control = match &action {
+            DecodedRoomScopedControlAction::OwnershipOffered(offer) => {
+                RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
+                    account_signature: signature,
+                    ..offer.clone()
+                })?
+            }
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                RoomScopedControlAction::ownership_accepted(&RoomOwnershipAcceptedAction {
+                    account_signature: signature,
+                    ..acceptance.clone()
+                })?
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
+                RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+                    account_signature: signature,
+                    ..close.clone()
+                })?
+            }
+            _ => unreachable!("judged a title record above"),
+        };
+        control.ext = ext;
+        id_body.operation_body = BoundedBytes::new(encode_canonical_body(&GovernanceRecord {
+            header,
+            action: control,
+        })?)?;
+    }
     let operation_id = derive_room_scoped_operation_id(&id_body)?;
     let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
         version: WireVersion::new(),

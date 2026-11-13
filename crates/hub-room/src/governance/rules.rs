@@ -1516,36 +1516,56 @@ impl<'a> Ctx<'a> {
 
     /// Every present acceptance of an offer handing on `link`.
     fn acceptances_of(&self, link: NodeId) -> Vec<NodeId> {
-        self.subject(OWNER)
-            .iter()
-            .copied()
+        let link_id = self.record(link).id();
+        self.read(Watch::OwnershipLink(link_id));
+        self.graph
+            .offers_by_link
+            .get(&link_id)
+            .into_iter()
+            .flatten()
+            .filter(|offer| self.record(**offer).is_present())
+            .flat_map(|offer| {
+                let offer_id = self.record(*offer).id();
+                self.read(Watch::OwnershipOffer(offer_id));
+                self.graph
+                    .acceptances_by_offer
+                    .get(&offer_id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+            })
+            .filter(|acceptance| self.record(*acceptance).is_present())
             .filter(|acceptance| {
-                matches!(
-                    self.record(*acceptance).action,
-                    Action::OwnershipAccepted(_)
-                ) && self
-                    .offer_named(*acceptance)
+                self.offer_named(*acceptance)
                     .and_then(|offer| self.link_of(offer))
                     == Some(link)
             })
             .collect()
     }
 
-    /// Every due close of `offer` that binds to it: authored by the
-    /// offering account or the heir.
+    /// Every effective close of `offer` that binds to it: authored by the
+    /// offering account or the heir. A close whose verdict is not effective
+    /// -- refused, pending or held -- closes nothing.
     fn closes_of(&self, offer: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let offer_record = self.record(offer);
-        self.subject(OWNER).iter().copied().filter(move |close| {
-            let record = self.record(*close);
-            matches!(record.action, Action::OwnershipOfferClosed(_))
-                && self.offer_named(*close) == Some(offer)
-                && validate_ownership_offer_closed_context(
-                    &offer_record.operation,
-                    &record.operation,
-                )
-                .is_ok()
-                && self.gate(*close).is_none()
-        })
+        let offer_id = offer_record.id();
+        self.read(Watch::OwnershipOffer(offer_id));
+        self.graph
+            .closes_by_offer
+            .get(&offer_id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |close| {
+                let record = self.record(*close);
+                record.is_present()
+                    && validate_ownership_offer_closed_context(
+                        &offer_record.operation,
+                        &record.operation,
+                    )
+                    .is_ok()
+                    && self.verdict(*close).is_effective()
+            })
     }
 
     /// Whether the offer `offer` binds to the link it names: its author is
@@ -1602,7 +1622,7 @@ impl<'a> Ctx<'a> {
     /// The standing acceptances of `link` that had seen no other standing
     /// one (ADR 0063 F3): one that had, a late one, came from an heir that
     /// knew the Space was handed over.
-    fn open_acceptances(&self, link: NodeId) -> Vec<NodeId> {
+    fn open_acceptance_list(&self, link: NodeId) -> Vec<NodeId> {
         let standing: Vec<NodeId> = self
             .acceptances_of(link)
             .into_iter()
@@ -1619,10 +1639,45 @@ impl<'a> Ctx<'a> {
             .collect()
     }
 
+    /// The open acceptances of `link` grouped by heir (ADR 0063 OWN-2): one
+    /// account's acceptances, from several devices or of several offers of
+    /// one link, are one contender, the least id. Every such acceptance's
+    /// frontier still counts for [`Ctx::ownership_at`].
+    fn open_acceptances(&self, link: NodeId) -> Vec<NodeId> {
+        let mut by_heir: BTreeMap<AccountId, (RoomOperationId, NodeId)> = BTreeMap::new();
+        for acceptance in self.open_acceptance_list(link) {
+            let id = self.record(acceptance).id();
+            by_heir
+                .entry(self.record(acceptance).author())
+                .and_modify(|(least, node)| {
+                    if id < *least {
+                        *least = id;
+                        *node = acceptance;
+                    }
+                })
+                .or_insert((id, acceptance));
+        }
+        by_heir.into_values().map(|(_, node)| node).collect()
+    }
+
+    /// Every open acceptance whose heir still contends for `link`: the
+    /// collapsed contenders' heirs, each with all its own frontiers.
+    fn contender_frontiers(&self, link: NodeId) -> Vec<NodeId> {
+        let heirs: BTreeSet<AccountId> = self
+            .contenders(link)
+            .into_iter()
+            .map(|acceptance| self.record(acceptance).author())
+            .collect();
+        self.open_acceptance_list(link)
+            .into_iter()
+            .filter(|acceptance| heirs.contains(&self.record(*acceptance).author()))
+            .collect()
+    }
+
     /// The contenders for `link` (ADR 0063 F3, F4): its open acceptances,
-    /// less those whose heir stepped back from a dispute -- unless that
-    /// leaves none. One contender is the handover; several are a dispute,
-    /// and the Space has no owner.
+    /// one per heir, less those whose heir stepped back from a dispute --
+    /// unless that leaves none. One contender is the handover; several are a
+    /// dispute, and the Space has no owner.
     fn contenders(&self, link: NodeId) -> Vec<NodeId> {
         let open = self.open_acceptances(link);
         if open.len() < 2 {
@@ -1631,25 +1686,34 @@ impl<'a> Ctx<'a> {
         let staying: Vec<NodeId> = open
             .iter()
             .copied()
-            .filter(|acceptance| !self.stepped_back(*acceptance, &open))
+            .filter(|acceptance| !self.stepped_back(link, *acceptance, &open))
             .collect();
         if staying.is_empty() { open } else { staying }
     }
 
     /// Whether the heir of the contender `acceptance` stepped back (ADR 0063
-    /// F4): its own close of its offer had seen its acceptance and a rival
-    /// contender. A close outside a dispute it had seen counts for nothing.
-    fn stepped_back(&self, acceptance: NodeId, contenders: &[NodeId]) -> bool {
-        let Some(offer) = self.offer_named(acceptance) else {
-            return false;
-        };
+    /// F4): its own close of one of its offers had seen one of its
+    /// acceptances and a rival contender. A close outside a dispute it had
+    /// seen counts for nothing.
+    fn stepped_back(&self, link: NodeId, acceptance: NodeId, contenders: &[NodeId]) -> bool {
         let heir = self.record(acceptance).author();
-        self.closes_of(offer).any(|close| {
-            self.record(close).author() == heir
-                && self.graph.reaches(close, acceptance)
-                && contenders
-                    .iter()
-                    .any(|other| *other != acceptance && self.graph.reaches(close, *other))
+        let own: Vec<NodeId> = self
+            .open_acceptance_list(link)
+            .into_iter()
+            .filter(|own| self.record(*own).author() == heir)
+            .collect();
+        let offers: BTreeSet<NodeId> = own
+            .iter()
+            .filter_map(|acceptance| self.offer_named(*acceptance))
+            .collect();
+        offers.iter().any(|offer| {
+            self.closes_of(*offer).any(|close| {
+                self.record(close).author() == heir
+                    && own.iter().any(|own| self.graph.reaches(close, *own))
+                    && contenders
+                        .iter()
+                        .any(|other| *other != acceptance && self.graph.reaches(close, *other))
+            })
         })
     }
 
@@ -1827,7 +1891,7 @@ impl<'a> Ctx<'a> {
         }
         let author = self.record(at).author();
         let mut held = Held::Holds;
-        for taker in contenders {
+        for taker in self.contender_frontiers(ownership) {
             let kept = match channel {
                 None if self.takes_at(node, at, taker) => Held::Lost,
                 None => Held::Holds,
@@ -3104,12 +3168,8 @@ impl<'a> Ctx<'a> {
         let record = self.record(node);
         let body = record.body();
         let cut = no_effect(ScopedRejectReason::DeviceRevoked);
-        // ADR 0063 F7: a title record is its account's, root-signed
-        // (admission refuses one without a valid signature), and it vouches
-        // for its device chain below it: no removal takes either.
-        if self.under_title_record(node) {
-            return None;
-        }
+        // A fix by a removed device never has effect, whatever it fixes; the
+        // check stays first so a title record below it cannot shield it.
         if matches!(record.action, Action::DevicePastFixed(_)) {
             let author = SubjectId::DevicePast(
                 body.author_account_id,
@@ -3132,6 +3192,12 @@ impl<'a> Ctx<'a> {
             .filter(|fix| *fix != node && !self.cuts.same_component(node, *fix))
             .collect();
         if fixes.is_empty() {
+            return None;
+        }
+        // ADR 0063 F7: a title record is its account's, root-signed
+        // (admission refuses one without a valid signature), and it vouches
+        // for its device chain below it: no removal takes either.
+        if self.under_title_record(node) {
             return None;
         }
         let Ok(scope_id) = derive_room_scope_id(&body.scope) else {
@@ -3167,7 +3233,9 @@ impl<'a> Ctx<'a> {
         let is_title = |candidate: NodeId| {
             matches!(
                 self.record(candidate).action,
-                Action::OwnershipOffered(_) | Action::OwnershipAccepted(_)
+                Action::OwnershipOffered(_)
+                    | Action::OwnershipAccepted(_)
+                    | Action::OwnershipOfferClosed(_)
             )
         };
         if is_title(node) {
@@ -3262,6 +3330,21 @@ impl<'a> Ctx<'a> {
     fn rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
+        // OWN-7: one subject's self-losses are one contender, the least
+        // operation id; a fork of it has no effect without reading or
+        // re-judging the whole subject bucket.
+        if let Some(key) = self.graph.self_loss_key(node)
+            && key.0 == 0
+        {
+            if self.graph.least_self_loss(key) == Some(node) {
+                // Only the least member needs to hear of a newer, lower one;
+                // a non-least member reads the removal watch alone.
+                self.read(Watch::SelfLoss(key.0, key.1, key.2));
+            } else {
+                self.read(Watch::SelfLossRemoval(key.0, key.1, key.2));
+                return Ok(no_effect(Reason::AfterDenialCutoff));
+            }
+        }
         if !matches!(record.action, Action::SpaceCreated(_)) {
             let (genesis, _, _) = self.space()?;
             if let Action::SpaceCreated(created) = &self.record(genesis).action

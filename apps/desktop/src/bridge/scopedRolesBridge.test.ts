@@ -323,8 +323,8 @@ const SINGLE_WRITES: [string, string, Record<string, string | null>, SingleWrite
   [
     "scopedCloseOwnershipOffer",
     "scoped_close_ownership_offer",
-    { spaceId: SPACE_ID, offerId: OPERATION_ID },
-    () => scopedCloseOwnershipOffer(SPACE_ID, OPERATION_ID),
+    { spaceId: SPACE_ID, offerId: OPERATION_ID, rootPassword: "pw" },
+    () => scopedCloseOwnershipOffer(SPACE_ID, OPERATION_ID, "pw"),
   ],
 ];
 

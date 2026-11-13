@@ -78,6 +78,12 @@ fn rankable(graph: &Graph, node: NodeId) -> bool {
     verdict.is_admitted() || *verdict == GovernanceVerdict::Held
 }
 
+/// The key of a self-loss (OWN-7): one subject's leave of itself, or one of
+/// its cutoffs naming that same leave. Many forks of one chain share it.
+fn self_loss_key(graph: &Graph, node: NodeId) -> Option<(u8, AccountId, RoomOperationId)> {
+    graph.self_loss_key(node)
+}
+
 /// Whom an ownership record makes the owner, and under which membership
 /// incarnation: the genesis its founder, under the genesis itself; an
 /// ownership acceptance (ADR 0063) its author, the heir of the offer it
@@ -139,6 +145,13 @@ pub(super) struct Cuts {
     standers: BTreeMap<SourceKey, BTreeSet<NodeId>>,
     /// Each loss's keys in `takers` and `standers`, to take it out again.
     keys: BTreeMap<NodeId, (Vec<SourceKey>, Vec<SourceKey>)>,
+    /// A subject's self-losses grouped by (kind, subject, incarnation):
+    /// leaves of itself, or cutoffs naming its own leave. They share one
+    /// rank key, so their cut edges form a star around the least id instead
+    /// of a clique (OWN-7).
+    self_groups: BTreeMap<(u8, AccountId, RoomOperationId), Vec<NodeId>>,
+    /// Each self-loss to its group key.
+    self_group_of: BTreeMap<NodeId, (u8, AccountId, RoomOperationId)>,
     /// Every pair of losses checked for a cut, for tests that bound the work.
     #[cfg(test)]
     pub(super) checks: u64,
@@ -251,6 +264,14 @@ impl Cuts {
             }));
         }
         self.losses.extend(new.iter().copied());
+        let mut groups_changed = BTreeSet::new();
+        for node in &new {
+            if let Some(key) = self_loss_key(graph, *node) {
+                self.self_groups.entry(key).or_default().push(*node);
+                self.self_group_of.insert(*node, key);
+                groups_changed.insert(key);
+            }
+        }
         for node in &new {
             let taken = taken_keys(graph, *node);
             let offered = offered_keys(graph, *node);
@@ -277,6 +298,14 @@ impl Cuts {
                 if other == *node || (touched.contains(&other) && other < *node) {
                     continue;
                 }
+                // One subject's self-losses share one key; their star is
+                // built once below instead of a clique here (OWN-7).
+                if let (Some(ours), Some(theirs)) =
+                    (self.self_group_of.get(node), self.self_group_of.get(&other))
+                    && ours == theirs
+                {
+                    continue;
+                }
                 #[cfg(test)]
                 {
                     self.checks += 1;
@@ -289,6 +318,9 @@ impl Cuts {
                 }
             }
         }
+        for key in groups_changed {
+            self.connect_self_group(graph, key);
+        }
         for node in &new {
             if rankable(graph, *node) {
                 self.rankable.insert(*node);
@@ -297,39 +329,46 @@ impl Cuts {
         self.recompute(graph, &touched)
     }
 
-    /// Follows one record's verdict change: a loss that became rankable or
-    /// stopped being so, or a record a loss's named authority proves its
-    /// precedence through -- the genesis, an ownership acceptance, an Admin appointment
-    /// -- whose effect decides that precedence. Returns every loss whose
-    /// component or suppression changed.
-    pub(super) fn refresh(&mut self, graph: &Graph, node: NodeId) -> BTreeSet<NodeId> {
+    /// Follows a batch of records' verdict changes: a loss that became
+    /// rankable or stopped being so, or a record a loss's named authority
+    /// proves its precedence through -- the genesis, an ownership acceptance,
+    /// an Admin appointment. Every seed is recomputed once, so a batch of
+    /// self-losses on one key does not recompute their component per record.
+    /// Returns every loss whose component or suppression changed.
+    pub(super) fn refresh_many(
+        &mut self,
+        graph: &Graph,
+        nodes: impl IntoIterator<Item = NodeId>,
+    ) -> BTreeSet<NodeId> {
         let mut seeds = BTreeSet::new();
-        if self.losses.contains(&node) {
-            let now = rankable(graph, node);
-            if now != self.rankable.contains(&node) {
-                if now {
-                    self.rankable.insert(node);
-                } else {
-                    self.rankable.remove(&node);
+        for node in nodes {
+            if self.losses.contains(&node) {
+                let now = rankable(graph, node);
+                if now != self.rankable.contains(&node) {
+                    if now {
+                        self.rankable.insert(node);
+                    } else {
+                        self.rankable.remove(&node);
+                    }
+                    seeds.insert(node);
                 }
-                seeds.insert(node);
             }
-        }
-        let proves = matches!(
-            graph.nodes[node].action,
-            Action::SpaceCreated(_) | Action::OwnershipAccepted(_) | Action::AdminAppointed(_)
-        );
-        if proves {
-            let naming = graph
-                .namers
-                .get(&graph.nodes[node].id())
-                .into_iter()
-                .flatten();
-            seeds.extend(
-                naming
-                    .copied()
-                    .filter(|namer| self.component.contains_key(namer)),
+            let proves = matches!(
+                graph.nodes[node].action,
+                Action::SpaceCreated(_) | Action::OwnershipAccepted(_) | Action::AdminAppointed(_)
             );
+            if proves {
+                let naming = graph
+                    .namers
+                    .get(&graph.nodes[node].id())
+                    .into_iter()
+                    .flatten();
+                seeds.extend(
+                    naming
+                        .copied()
+                        .filter(|namer| self.component.contains_key(namer)),
+                );
+            }
         }
         if seeds.is_empty() {
             return BTreeSet::new();
@@ -344,11 +383,22 @@ impl Cuts {
     /// record naming one leaves with it.
     pub(super) fn remove(&mut self, graph: &Graph, removed: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
         let mut seeds = BTreeSet::new();
+        let mut groups_changed = BTreeSet::new();
         for node in removed {
             if !self.losses.remove(node) {
                 continue;
             }
             self.rankable.remove(node);
+            if let Some(key) = self.self_group_of.remove(node)
+                && let Some(members) = self.self_groups.get_mut(&key)
+            {
+                members.retain(|member| *member != *node);
+                if members.is_empty() {
+                    self.self_groups.remove(&key);
+                } else {
+                    groups_changed.insert(key);
+                }
+            }
             if let Some((taken, offered)) = self.keys.remove(node) {
                 for key in taken {
                     if let Some(losses) = self.takers.get_mut(&key) {
@@ -381,6 +431,9 @@ impl Cuts {
             self.suppressed.remove(node);
         }
         seeds.retain(|node| !removed.contains(node));
+        for key in groups_changed {
+            self.connect_self_group(graph, key);
+        }
         let emptied: Vec<usize> = self
             .components
             .iter()
@@ -437,6 +490,15 @@ impl Cuts {
             .iter()
             .filter_map(|(node, keys)| Some((new(node)?, keys.clone())))
             .collect();
+        self.self_group_of = self
+            .self_group_of
+            .iter()
+            .filter_map(|(node, key)| Some((new(node)?, *key)))
+            .collect();
+        for members in self.self_groups.values_mut() {
+            *members = members.iter().filter_map(new).collect();
+        }
+        self.self_groups.retain(|_, members| !members.is_empty());
     }
 
     /// Finds the components around `seeds` again: every loss the cut graph
@@ -466,15 +528,7 @@ impl Cuts {
             }
             self.suppressed.remove(node);
         }
-        let mut settled = BTreeSet::new();
-        for node in &region {
-            if settled.contains(node) || !self.rankable.contains(node) {
-                continue;
-            }
-            let forward = reach(*node, &self.edges, &self.rankable);
-            let backward = reach(*node, &self.reverse, &self.rankable);
-            let mut members: Vec<NodeId> = forward.intersection(&backward).copied().collect();
-            settled.extend(members.iter().copied());
+        for mut members in self.strongly_connected(&region) {
             if members.len() < 2 {
                 continue;
             }
@@ -494,6 +548,65 @@ impl Cuts {
             .collect()
     }
 
+    /// The strongly connected components of the rankable region members
+    /// (Kosaraju, linear in the region's losses and edges), so a component
+    /// of many self-losses costs one pass, not one reach per member.
+    fn strongly_connected(&self, region: &BTreeSet<NodeId>) -> Vec<Vec<NodeId>> {
+        let nodes: Vec<NodeId> = region
+            .iter()
+            .copied()
+            .filter(|node| self.rankable.contains(node))
+            .collect();
+        let mut visited = BTreeSet::new();
+        let mut order = Vec::with_capacity(nodes.len());
+        for start in nodes.iter().copied() {
+            if visited.contains(&start) {
+                continue;
+            }
+            let mut stack = vec![(start, false)];
+            while let Some((node, expanded)) = stack.pop() {
+                if expanded {
+                    order.push(node);
+                    continue;
+                }
+                if !visited.insert(node) {
+                    continue;
+                }
+                stack.push((node, true));
+                for next in self.edges.get(&node).into_iter().flatten() {
+                    if region.contains(next)
+                        && self.rankable.contains(next)
+                        && !visited.contains(next)
+                    {
+                        stack.push((*next, false));
+                    }
+                }
+            }
+        }
+        let mut assigned = BTreeSet::new();
+        let mut components = Vec::new();
+        for start in order.into_iter().rev() {
+            if !assigned.insert(start) {
+                continue;
+            }
+            let mut members = Vec::new();
+            let mut stack = vec![start];
+            while let Some(node) = stack.pop() {
+                members.push(node);
+                for next in self.reverse.get(&node).into_iter().flatten() {
+                    if region.contains(next)
+                        && self.rankable.contains(next)
+                        && assigned.insert(*next)
+                    {
+                        stack.push(*next);
+                    }
+                }
+            }
+            components.push(members);
+        }
+        components
+    }
+
     /// A loss's component, by its members, and its suppression.
     fn standing_of(&self, node: NodeId) -> (Vec<NodeId>, Option<ScopedRejectReason>) {
         let members = self
@@ -503,6 +616,35 @@ impl Cuts {
             .cloned()
             .unwrap_or_default();
         (members, self.suppressed(node))
+    }
+
+    /// Connects one self-loss group as a star around its least operation id:
+    /// every member cuts and is cut by that one when the pair is concurrent,
+    /// so ranking keeps the same outcome without a clique of edges.
+    fn connect_self_group(&mut self, graph: &Graph, key: (u8, AccountId, RoomOperationId)) {
+        let members = self.self_groups.get(&key).cloned().unwrap_or_default();
+        let Some(least) = members
+            .iter()
+            .copied()
+            .min_by_key(|member| graph.nodes[*member].id())
+        else {
+            return;
+        };
+        for member in members {
+            if member == least {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.checks += 1;
+            }
+            if cuts(graph, least, member) {
+                self.connect(least, member);
+            }
+            if cuts(graph, member, least) {
+                self.connect(member, least);
+            }
+        }
     }
 
     fn connect(&mut self, cutter: NodeId, cut: NodeId) {
@@ -549,25 +691,6 @@ impl Cuts {
         }
         self.suppressed.extend(suppressed);
     }
-}
-
-/// Every loss of `within` that `start` reaches along `edges` through losses
-/// of `within`, itself included.
-fn reach(
-    start: NodeId,
-    edges: &BTreeMap<NodeId, BTreeSet<NodeId>>,
-    within: &BTreeSet<NodeId>,
-) -> BTreeSet<NodeId> {
-    let mut reached = BTreeSet::from([start]);
-    let mut stack = vec![start];
-    while let Some(node) = stack.pop() {
-        for next in edges.get(&node).into_iter().flatten() {
-            if within.contains(next) && reached.insert(*next) {
-                stack.push(*next);
-            }
-        }
-    }
-    reached
 }
 
 /// Why a loss that `cutter` suppresses has no effect: what `cutter` takes.

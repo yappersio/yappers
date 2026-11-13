@@ -3378,6 +3378,171 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     assert!(!space_state(&third, room_id).is_effective(revoked_rename));
 }
 
+/// ADR 0063 OWN-1: a title record without its author account's valid root
+/// signature is refused at admission, both an offer and an unsigned close,
+/// even though the device signature itself verifies.
+#[tokio::test(start_paused = true)]
+async fn an_unsigned_title_record_is_refused_at_admission() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        codec::encode_canonical_body,
+        room_scoped_control::{DecodedRoomScopedControlAction, RoomScopedControlAction},
+        room_scoped_governance::decode_governance_record,
+        room_scoped_operation::{RoomScopedOperationUnsigned, derive_room_scoped_operation_id},
+        wire::{Ed25519Signature, WireVersion},
+    };
+
+    let seed = fresh_seed();
+    let owner = Device::import("title-unsigned-owner", &seed).await;
+    let member = Device::create("title-unsigned-member").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&owner, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    let offer_id = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            member.account_id(),
+            test_now_ms(),
+        )
+        .expect("the owner offers");
+    let offer = authoring::find_scope_operation(owner.app.store(), space, offer_id)
+        .expect("read the Space scope")
+        .expect("the offer");
+
+    let unsigned = |operation: &SignedRoomScopedOperation,
+                    change: &dyn Fn(&mut DecodedRoomScopedControlAction)| {
+        let mut record = decode_governance_record(operation).expect("decode the record");
+        let mut action = record.decode_action().expect("decode the action");
+        change(&mut action);
+        record.action = match action {
+            DecodedRoomScopedControlAction::OwnershipOffered(offered) => {
+                RoomScopedControlAction::ownership_offered(&offered).expect("encode the offer")
+            }
+            DecodedRoomScopedControlAction::OwnershipAccepted(accepted) => {
+                RoomScopedControlAction::ownership_accepted(&accepted)
+                    .expect("encode the acceptance")
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(closed) => {
+                RoomScopedControlAction::ownership_offer_closed(&closed).expect("encode the close")
+            }
+            other => panic!("not a title record: {other:?}"),
+        };
+        let mut id_body = operation.unsigned.id_body.clone();
+        id_body.operation_body =
+            BoundedBytes::new(encode_canonical_body(&record).expect("encode the record"))
+                .expect("bound the record");
+        let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+        owner
+            .device
+            .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                version: WireVersion::new(),
+                operation_id,
+                id_body,
+            })
+            .expect("sign the record")
+    };
+    let forged_offer = unsigned(&offer, &|action| {
+        let DecodedRoomScopedControlAction::OwnershipOffered(offered) = action else {
+            panic!("an offer");
+        };
+        offered.account_signature = Ed25519Signature::from_bytes([0; 64]);
+    });
+    let report = import_operations_report(&owner, &member, room_id, vec![forged_offer]);
+    assert!(
+        report.rejected.iter().any(|rejection| matches!(
+            rejection.reason,
+            admission::ScopedAdmissionRejectReason::Signature(
+                hub_room::ScopedSupportSignatureError::InvalidTitleRecordSignature
+            )
+        )),
+        "{report:?}"
+    );
+
+    let close_id = owner
+        .app
+        .scoped_rooms()
+        .close_ownership_offer(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            offer_id,
+            test_now_ms(),
+        )
+        .expect("the owner closes");
+    let close = authoring::find_scope_operation(owner.app.store(), space, close_id)
+        .expect("read the Space scope")
+        .expect("the close");
+    let unsigned_close = unsigned(&close, &|action| {
+        let DecodedRoomScopedControlAction::OwnershipOfferClosed(closed) = action else {
+            panic!("a close");
+        };
+        closed.account_signature = Ed25519Signature::from_bytes([0; 64]);
+    });
+    let report = import_operations_report(&owner, &member, room_id, vec![unsigned_close]);
+    assert!(
+        report.rejected.iter().any(|rejection| matches!(
+            rejection.reason,
+            admission::ScopedAdmissionRejectReason::Signature(
+                hub_room::ScopedSupportSignatureError::InvalidTitleRecordSignature
+            )
+        )),
+        "{report:?}"
+    );
+    assert!(!space_state(&member, room_id).is_admitted(close_id));
+}
+
+/// ADR 0063 sweep rule: the owner's device closes its own open offer when
+/// the heir is kicked, so the offer does not linger on an account that can no
+/// longer accept it.
+#[tokio::test(start_paused = true)]
+async fn the_sweep_closes_an_offer_to_a_kicked_heir() {
+    let seed = fresh_seed();
+    let owner = Device::import("sweep-close-owner", &seed).await;
+    let member = Device::create("sweep-close-member").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&owner, &[&member], base);
+    let offer_id = owner
+        .app
+        .scoped_rooms()
+        .offer_ownership(
+            &owner.device,
+            owner.root().root(),
+            room_id,
+            member.account_id(),
+            test_now_ms(),
+        )
+        .expect("the owner offers");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, member.account_id(), test_now_ms())
+        .expect("the owner kicks the heir");
+    assert_eq!(
+        space_state(&owner, room_id)
+            .ownership_offers()
+            .first()
+            .map(|offer| offer.operation_id),
+        Some(offer_id)
+    );
+    owner.app.replace_app_password_open_root(Some(owner.root()));
+    let target = SweepTarget {
+        channels: SweptChannels::Only(BTreeSet::new()),
+        losses: Some(BTreeSet::new()),
+        accounts: Some(BTreeSet::new()),
+        seal_others: false,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .sweep_channels(&owner.device, room_id, &target, test_now_ms())
+        .expect("the sweep closes the offer");
+    assert!(space_state(&owner, room_id).ownership_offers().is_empty());
+}
+
 /// ADR 0062 N2: a removed device's ownership transfer signed after its removal, which an
 /// unaware sibling admitted before it learned of the removal, has no effect anywhere once that
 /// sibling learns and fixes: the fix names only records signed before the removal and rests on

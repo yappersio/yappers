@@ -745,7 +745,7 @@ impl GovernanceEvaluator {
             let record = &self.graph.nodes[*node];
             let mut watches = vec![Watch::Id(record.id())];
             if record.is_present() {
-                watches.extend(self.graph.touched(*node));
+                watches.extend(self.graph.removal_watches(*node));
             }
             for watch in &watches {
                 for reader in self.readers.get(watch).into_iter().flatten() {
@@ -1099,72 +1099,83 @@ impl GovernanceEvaluator {
         let mut history: BTreeMap<NodeId, Vec<GovernanceVerdict>> = BTreeMap::new();
         let mut causes: BTreeMap<NodeId, BTreeMap<NodeId, u32>> = BTreeMap::new();
         let mut oscillation = None;
-        while let Some((_, node)) = dirty.pop_first() {
-            if self.deferred.contains(&node) {
-                continue;
-            }
-            let (verdict, summary, reads) = {
-                let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
-                #[cfg(test)]
-                self.graph
-                    .judgments
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let verdict = ctx.judge(node);
-                let summary = if self.graph.nodes[node].is_present() {
-                    ctx.member_summary(node, &verdict).ok()
-                } else {
-                    None
+        // Only admitted or held losses are ranked, by the precedence their
+        // named authority proves (see `cuts`): every verdict change of a
+        // batch reseeds the cut graph once, not once per record, so many
+        // self-losses on one key do not recompute their component N times.
+        let mut cut_seeds = BTreeSet::new();
+        loop {
+            while let Some((_, node)) = dirty.pop_first() {
+                if self.deferred.contains(&node) {
+                    continue;
+                }
+                let (verdict, summary, reads) = {
+                    let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
+                    #[cfg(test)]
+                    self.graph
+                        .judgments
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let verdict = ctx.judge(node);
+                    let summary = if self.graph.nodes[node].is_present() {
+                        ctx.member_summary(node, &verdict).ok()
+                    } else {
+                        None
+                    };
+                    (verdict, summary, ctx.into_reads())
                 };
-                (verdict, summary, ctx.into_reads())
-            };
-            self.replace_reads(node, reads);
-            let summary_changed = self.graph.nodes[node]
-                .member_summary
-                .as_ref()
-                .map(|summary| (summary.fingerprint, summary.complete))
-                != summary
+                self.replace_reads(node, reads);
+                let summary_changed = self.graph.nodes[node]
+                    .member_summary
                     .as_ref()
-                    .map(|summary| (summary.fingerprint, summary.complete));
-            self.graph.nodes[node].member_summary = summary;
-            if self.graph.nodes[node].verdict == verdict {
-                if summary_changed {
-                    for reader in self.dependents(node) {
-                        dirty.insert((self.graph.nodes[reader].depth, reader));
+                    .map(|summary| (summary.fingerprint, summary.complete))
+                    != summary
+                        .as_ref()
+                        .map(|summary| (summary.fingerprint, summary.complete));
+                self.graph.nodes[node].member_summary = summary;
+                if self.graph.nodes[node].verdict == verdict {
+                    if summary_changed {
+                        for reader in self.dependents(node) {
+                            dirty.insert((self.graph.nodes[reader].depth, reader));
+                        }
                     }
+                    continue;
                 }
-                continue;
-            }
-            let count = changes.entry(node).or_insert(0);
-            if *count >= MAX_VERDICT_CHANGES {
-                self.deferred.insert(node);
-                if oscillation.is_none() {
-                    oscillation = Some(self.oscillation(node, &history, &causes));
+                let count = changes.entry(node).or_insert(0);
+                if *count >= MAX_VERDICT_CHANGES {
+                    self.deferred.insert(node);
+                    if oscillation.is_none() {
+                        oscillation = Some(self.oscillation(node, &history, &causes));
+                    }
+                    continue;
                 }
-                continue;
+                *count += 1;
+                let recent = history.entry(node).or_default();
+                recent.push(verdict.clone());
+                if recent.len() > 6 {
+                    recent.remove(0);
+                }
+                if verdict == GovernanceVerdict::Pending(GovernanceWait::FutureDated) {
+                    self.future_dated.insert(node);
+                } else {
+                    self.future_dated.remove(&node);
+                }
+                self.graph.nodes[node].verdict = verdict;
+                changed.insert(self.graph.nodes[node].id());
+                touch(&mut self.tracker, &self.graph, node);
+                cut_seeds.insert(node);
+                for reader in self.dependents(node) {
+                    *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
+                    dirty.insert((self.graph.nodes[reader].depth, reader));
+                }
             }
-            *count += 1;
-            let recent = history.entry(node).or_default();
-            recent.push(verdict.clone());
-            if recent.len() > 6 {
-                recent.remove(0);
+            if cut_seeds.is_empty() {
+                break;
             }
-            if verdict == GovernanceVerdict::Pending(GovernanceWait::FutureDated) {
-                self.future_dated.insert(node);
-            } else {
-                self.future_dated.remove(&node);
-            }
-            self.graph.nodes[node].verdict = verdict;
-            changed.insert(self.graph.nodes[node].id());
-            touch(&mut self.tracker, &self.graph, node);
-            for reader in self.dependents(node) {
-                *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
-                dirty.insert((self.graph.nodes[reader].depth, reader));
-            }
-            // Only admitted or held losses are ranked, by the precedence
-            // their named authority proves (see `cuts`): a verdict change
-            // may form, split or rank a component again.
-            for loss in self.cuts.refresh(&self.graph, node) {
-                *causes.entry(loss).or_default().entry(node).or_insert(0) += 1;
+            for loss in self
+                .cuts
+                .refresh_many(&self.graph, std::mem::take(&mut cut_seeds))
+            {
+                *causes.entry(loss).or_default().entry(loss).or_insert(0) += 1;
                 dirty.insert((self.graph.nodes[loss].depth, loss));
                 touch(&mut self.tracker, &self.graph, loss);
             }

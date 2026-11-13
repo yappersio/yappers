@@ -3121,20 +3121,21 @@ fn ownership_accepted() -> RoomOwnershipAcceptedAction {
     }
 }
 
-/// The close of offer `[12; 32]`.
+/// The close of offer `[12; 32]`, root signature `[0x7c; 64]`.
 fn ownership_offer_closed() -> RoomOwnershipOfferClosedAction {
     RoomOwnershipOfferClosedAction {
         version: WireVersion::new(),
         offer_operation_id: RoomOperationId::from_bytes([12; 32]),
+        account_signature: Ed25519Signature::from_bytes([0x7c; 64]),
         ext: Default::default(),
     }
 }
 
 /// Each body assembled field by field matches its golden vector at its
 /// exact bound -- offer: V1 byte, heir, incarnation, signature; acceptance:
-/// V1 byte, offer, signature; close: V1 byte, offer -- and its wrapper is V1
-/// byte, kind 35, 59 or 61, the body's length prefix and the body. Nothing
-/// past a bound decodes.
+/// V1 byte, offer, signature; close: V1 byte, offer, signature -- and its
+/// wrapper is V1 byte, kind 35, 59 or 61, the body's length prefix and the
+/// body. Nothing past a bound decodes.
 #[test]
 fn ownership_records_match_their_golden_vectors_at_their_exact_bounds() {
     let mut offered = vec![0x01];
@@ -3192,6 +3193,7 @@ fn ownership_records_match_their_golden_vectors_at_their_exact_bounds() {
 
     let mut closed = vec![0x01];
     closed.extend([12; 32]);
+    closed.extend([0x7c; 64]);
     assert_eq!(closed, vector("ownership_offer_closed.payload"));
     assert_eq!(closed.len(), ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES);
     assert_eq!(
@@ -3412,31 +3414,28 @@ fn ownership_records_live_in_the_space_scope_and_bind_their_offer() {
     assert!(validate_revocation_cutoff_context(&offer, &record_of(2)).is_err());
 }
 
-/// A title record's signed body covers its room, kind, author and place on
-/// the author's device chain, and what it hands on or takes; a close and
+/// A title record's signed body is the digest of its whole id body with its
+/// account signature zeroed, for an offer, an acceptance and a close alike;
 /// every other record has none.
 #[test]
-fn ownership_title_records_sign_their_place_and_subject() {
+fn ownership_title_records_sign_their_whole_id_body() {
+    let zero = Ed25519Signature::from_bytes([0; 64]);
     let offer = envelope(
         &RoomScopedControlAction::ownership_offered(&ownership_offered()).unwrap(),
         false,
     );
     let (signed, signature) = SpaceTitleRecordSigned::of_operation(&offer).unwrap();
-    let body = &offer.unsigned.id_body;
+    let draft = envelope(
+        &RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
+            account_signature: zero,
+            ..ownership_offered()
+        })
+        .unwrap(),
+        false,
+    );
     assert_eq!(
         signed,
-        SpaceTitleRecordSigned {
-            version: WireVersion::new(),
-            room_id: body.scope.room_id,
-            control_kind: 35,
-            author_account_id: body.author_account_id,
-            author_device_id: body.author_device_id,
-            author_device_generation: body.author_device_generation,
-            author_seq: body.author_seq,
-            previous_operation_id: body.previous_operation_id,
-            subject_account_id: Some(AccountId::from_bytes([8; 32])),
-            subject_operation_id: RoomOperationId::from_bytes([11; 32]),
-        }
+        SpaceTitleRecordSigned::of_id_body(&draft.unsigned.id_body).unwrap()
     );
     assert_eq!(signature, Ed25519Signature::from_bytes([0x5a; 64]));
     let acceptance = envelope(
@@ -3444,34 +3443,46 @@ fn ownership_title_records_sign_their_place_and_subject() {
         false,
     );
     let (signed, signature) = SpaceTitleRecordSigned::of_operation(&acceptance).unwrap();
-    assert_eq!(signed.control_kind, 59);
-    assert_eq!(signed.subject_account_id, None);
+    let draft = envelope(
+        &RoomScopedControlAction::ownership_accepted(&RoomOwnershipAcceptedAction {
+            account_signature: zero,
+            ..ownership_accepted()
+        })
+        .unwrap(),
+        false,
+    );
     assert_eq!(
-        signed.subject_operation_id,
-        RoomOperationId::from_bytes([12; 32])
+        signed,
+        SpaceTitleRecordSigned::of_id_body(&draft.unsigned.id_body).unwrap()
     );
     assert_eq!(signature, Ed25519Signature::from_bytes([0x6b; 64]));
     let close = envelope(
         &RoomScopedControlAction::ownership_offer_closed(&ownership_offer_closed()).unwrap(),
         false,
     );
-    assert!(SpaceTitleRecordSigned::of_operation(&close).is_none());
-    let longest = SpaceTitleRecordSigned {
-        control_kind: u16::MAX,
-        author_device_generation: u32::MAX,
-        author_seq: u64::MAX,
-        previous_operation_id: Some(RoomOperationId::from_bytes([3; 32])),
-        ..signed
-    };
-    assert_eq!(
-        encode_canonical_body(&SpaceTitleRecordSigned {
-            subject_account_id: Some(AccountId::from_bytes([4; 32])),
-            ..longest
+    let (signed, signature) = SpaceTitleRecordSigned::of_operation(&close).unwrap();
+    let draft = envelope(
+        &RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+            account_signature: zero,
+            ..ownership_offer_closed()
         })
-        .unwrap()
-        .len(),
+        .unwrap(),
+        false,
+    );
+    assert_eq!(
+        signed,
+        SpaceTitleRecordSigned::of_id_body(&draft.unsigned.id_body).unwrap()
+    );
+    assert_eq!(signature, Ed25519Signature::from_bytes([0x7c; 64]));
+    assert_eq!(
+        encode_canonical_body(&signed).unwrap().len(),
         SPACE_TITLE_RECORD_SIGNED_BYTES
     );
+    let other = envelope(
+        &RoomScopedControlAction::admin_appointed(&admin_appointed()).unwrap(),
+        false,
+    );
+    assert!(SpaceTitleRecordSigned::of_operation(&other).is_none());
 }
 
 #[test]

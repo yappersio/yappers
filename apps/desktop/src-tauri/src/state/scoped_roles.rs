@@ -425,17 +425,20 @@ impl DesktopState {
     }
 
     /// Withdraws, declines or steps back from the offer `offer_id` (ADR
-    /// 0063). Needs no password.
+    /// 0063), signed by the account root as [`Self::scoped_offer_ownership`]
+    /// is.
     pub async fn scoped_close_ownership_offer(
         &self,
         space_id: String,
         offer_id: String,
+        root_password: Option<String>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let offer_id = parse_scoped_operation_id(&offer_id)?;
+        let root = self.unlock_title_root(root_password).await?;
         let scoped = self.app.scoped_rooms();
         self.scoped_role_write(|device, now| {
-            scoped.close_ownership_offer(device, room_id, offer_id, now)
+            scoped.close_ownership_offer(device, root.root(), room_id, offer_id, now)
         })
         .await
         .map(ScopedOperationResponse::new)

@@ -278,7 +278,7 @@ pub struct GovernanceState {
     /// ADR 0063 F7: each device chain's highest Space-scope title record,
     /// by (account, device, generation): what lies at or below it there no
     /// device removal takes.
-    title_tops: BTreeMap<(AccountId, DeviceId, u32), u64>,
+    title_tops: BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)>,
     name: Option<RoomName>,
     description: Option<hub_core::room_scoped_control::RoomDescription>,
     archived: bool,
@@ -1177,11 +1177,17 @@ impl GovernanceState {
         &self.ownership_dispute
     }
 
-    /// ADR 0063 F7: the position of the highest title record the device
-    /// chain (account, device, generation) signed in the Space scope, which
-    /// vouches for that chain at and below it against any device removal.
+    /// ADR 0063 F7: the position and id of the highest title record the
+    /// device chain (account, device, generation) signed in the Space scope,
+    /// which vouches for its own chain at and below it against any device
+    /// removal.
     #[must_use]
-    pub fn title_top(&self, account: AccountId, device: DeviceId, generation: u32) -> Option<u64> {
+    pub fn title_top(
+        &self,
+        account: AccountId,
+        device: DeviceId,
+        generation: u32,
+    ) -> Option<(u64, RoomOperationId)> {
         self.title_tops.get(&(account, device, generation)).copied()
     }
 

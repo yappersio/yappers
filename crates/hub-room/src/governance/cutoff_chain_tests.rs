@@ -27,6 +27,67 @@ fn chain(cast: &[Author], links: usize) -> (Story<'_>, RoomOperationId, Vec<Room
     (story, own, links_made)
 }
 
+/// OWN-7: many self-losses of one subject and incarnation, each from its own
+/// forked device chain, share one cut key. They must not make the cut graph
+/// recompute their component per record.
+#[test]
+fn a_thousand_forked_leaves_stay_near_linear() {
+    struct LeafEntropy(u64);
+    impl hub_crypto::EntropySource for LeafEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+            destination.fill(0);
+            let bytes = self.0.to_le_bytes();
+            let len = destination.len().min(bytes.len());
+            destination[..len].copy_from_slice(&bytes[..len]);
+            Ok(())
+        }
+    }
+    let mut timings = Vec::new();
+    for leaves in [500_usize, 1_000] {
+        let mut cast = cast();
+        for seed in 0..leaves {
+            cast.push(Author {
+                key: DeviceKeyBundle::generate(1, &mut LeafEntropy(seed as u64 + 1)).unwrap(),
+                account: MEMBER,
+                manifest: super::super::MEMBER_MANIFEST,
+            });
+        }
+        let mut story = Story::new(&cast, 9_800, member_bits());
+        let (member, _) = join_both(&mut story);
+        let mut made = Vec::with_capacity(leaves);
+        for leaf in 0..leaves {
+            made.push(story.deny(
+                5 + leaf,
+                RoomScopedDenialKind::MEMBER_LEFT,
+                MEMBER,
+                Some(member),
+                vec![member],
+            ));
+        }
+        let inputs = story.inputs();
+        let started = std::time::Instant::now();
+        let evaluator = evaluate(&inputs);
+        timings.push(started.elapsed());
+        eprintln!(
+            "OWN-7 {leaves}: judgments {} cut checks {} causal tests {}",
+            evaluator.judgments(),
+            evaluator.cut_checks(),
+            evaluator.causal_tests()
+        );
+        for leaf in &made {
+            assert!(
+                verdict(&evaluator, *leaf).is_admitted(),
+                "a self-loss is admitted"
+            );
+        }
+    }
+    eprintln!("OWN-7 forked leaves, 500 and 1000: {timings:?}");
+    assert!(
+        timings[1] < timings[0] * 8,
+        "self-loss evaluation grew superlinearly: {timings:?}"
+    );
+}
+
 #[test]
 fn a_chain_of_records_naming_records_is_refused_in_near_linear_time() {
     let cast = cast();

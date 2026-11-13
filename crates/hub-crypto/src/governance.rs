@@ -235,10 +235,11 @@ impl fmt::Debug for CryptographicallyVerifiedManifestProof<'_> {
     }
 }
 
-/// ADR 0063: `operation`, an ownership offer or acceptance, carries its
-/// author account's root signature over its title record. AccountId is the
-/// root public key, so the operation alone settles it. An operation that is
-/// no title record is refused.
+/// ADR 0063: `operation`, an ownership offer, acceptance or close, carries
+/// its author account's root signature over the digest of its whole id body
+/// with the signature zeroed. AccountId is the root public key, so the
+/// operation alone settles it. An operation that is no title record is
+/// refused.
 pub fn verify_space_title_record(
     operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
 ) -> Result<(), CryptoError> {

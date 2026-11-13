@@ -406,6 +406,8 @@ pub enum IdentifierDomain {
     RoomScopedWriterLane,
     RoomScopedChainRef,
     RoomScopedOperation,
+    /// ADR 0063 F7: the digest a title record's account signature covers.
+    SpaceTitleRecordBody,
     RoomScopedRoomId,
     RoomScopedContentFingerprint,
     RoomScopeFrontierPage,
@@ -472,6 +474,7 @@ impl IdentifierDomain {
             Self::RoomScopedWriterLane => "hub.room-scoped-writer-lane-id.v1",
             Self::RoomScopedChainRef => "hub.room-scoped-chain-ref.v1",
             Self::RoomScopedOperation => "hub.room-scoped-operation-id.v1",
+            Self::SpaceTitleRecordBody => "hub.space-title-record-body.v1",
             Self::RoomScopedRoomId => "hub.room-scoped-room-id.v1",
             Self::RoomScopedContentFingerprint => "hub.room-scoped-content-fingerprint.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",

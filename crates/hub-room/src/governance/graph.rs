@@ -59,6 +59,15 @@ pub(super) enum Watch {
     CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
+    /// Every ownership record of one link (ADR 0063 OWN-4).
+    OwnershipLink(RoomOperationId),
+    /// Every acceptance or close of one ownership offer.
+    OwnershipOffer(RoomOperationId),
+    /// One subject incarnation's self-losses (OWN-7).
+    SelfLoss(u8, AccountId, RoomOperationId),
+    /// A self-loss group whose member was removed: its non-least members
+    /// judge again to see whether one of them is now the least.
+    SelfLossRemoval(u8, AccountId, RoomOperationId),
     /// Every record this build cannot apply whose unknown part is critical
     /// (P-FORWARD-COMPAT slice 4).
     CriticalUnknown,
@@ -303,6 +312,15 @@ pub(super) struct Graph {
     /// Each record id to every stored record naming it: as a parent, in its
     /// header or in its action.
     pub(super) namers: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each ownership link to the offers handing it on (ADR 0063 OWN-4).
+    pub(super) offers_by_link: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each ownership offer to its acceptances.
+    pub(super) acceptances_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each ownership offer to its closes.
+    pub(super) closes_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each subject incarnation's self-losses (OWN-7): its own leaves and
+    /// cutoffs naming one, by (kind, subject, incarnation).
+    pub(super) self_losses_by_key: BTreeMap<(u8, AccountId, RoomOperationId), Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -326,6 +344,51 @@ pub(super) struct Graph {
 impl Graph {
     pub(super) fn get(&self, operation_id: RoomOperationId) -> Option<NodeId> {
         self.by_id.get(&operation_id).copied()
+    }
+
+    /// The key of a self-loss (OWN-7): one subject's leave of itself, or one
+    /// of its cutoffs naming that same leave.
+    pub(super) fn self_loss_key(&self, node: NodeId) -> Option<(u8, AccountId, RoomOperationId)> {
+        let record = &self.nodes[node];
+        let author = record.author();
+        match &record.action {
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.kind
+                    == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+                    && denial.subject_account_id == author =>
+            {
+                denial
+                    .grant_operation_id
+                    .map(|incarnation| (0, author, incarnation))
+            }
+            DecodedRoomScopedControlAction::RevocationCutoff(cutoff)
+                if cutoff.subject_account_id == author =>
+            {
+                let loss = self.get(cutoff.revocation_id)?;
+                matches!(
+                    self.nodes[loss].action,
+                    DecodedRoomScopedControlAction::Denial(ref denial)
+                        if denial.kind
+                            == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+                            && denial.subject_account_id == author
+                            && self.nodes[loss].author() == author
+                )
+                .then_some((1, author, cutoff.revocation_id))
+            }
+            _ => None,
+        }
+    }
+
+    /// The least operation id among a self-loss group's present records
+    /// (OWN-7), the group's one contender.
+    pub(super) fn least_self_loss(&self, key: (u8, AccountId, RoomOperationId)) -> Option<NodeId> {
+        self.self_losses_by_key
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|node| self.nodes[*node].is_present())
+            .min_by_key(|node| self.nodes[*node].id())
     }
 
     /// A bucket's present records.
@@ -385,6 +448,40 @@ impl Graph {
             member_summary: None,
         });
         self.by_id.insert(operation_id, node);
+        let offered_link = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
+                .header
+                .authority
+                .as_slice()
+                .first()
+                .copied(),
+            _ => None,
+        };
+        let (accepted_offer, closed_offer) = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                (Some(acceptance.offer_operation_id), None)
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
+                (None, Some(close.offer_operation_id))
+            }
+            _ => (None, None),
+        };
+        let self_loss = self.self_loss_key(node);
+        if let Some(key) = self_loss {
+            self.self_losses_by_key.entry(key).or_default().push(node);
+        }
+        if let Some(link) = offered_link {
+            self.offers_by_link.entry(link).or_default().push(node);
+        }
+        if let Some(offer) = accepted_offer {
+            self.acceptances_by_offer
+                .entry(offer)
+                .or_default()
+                .push(node);
+        }
+        if let Some(offer) = closed_offer {
+            self.closes_by_offer.entry(offer).or_default().push(node);
+        }
         for id in self.references(node) {
             self.namers.entry(id).or_default().push(node);
         }
@@ -490,6 +587,52 @@ impl Graph {
     /// record staying reads it.
     pub(super) fn remove(&mut self, node: NodeId) {
         let operation_id = self.nodes[node].id();
+        let offered_link = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
+                .header
+                .authority
+                .as_slice()
+                .first()
+                .copied(),
+            _ => None,
+        };
+        let (accepted_offer, closed_offer) = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                (Some(acceptance.offer_operation_id), None)
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
+                (None, Some(close.offer_operation_id))
+            }
+            _ => (None, None),
+        };
+        let self_loss = self.self_loss_key(node);
+        let drop_node = |index: &mut BTreeMap<RoomOperationId, Vec<NodeId>>,
+                         key: RoomOperationId,
+                         node: NodeId| {
+            if let Some(nodes) = index.get_mut(&key) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    index.remove(&key);
+                }
+            }
+        };
+        if let Some(link) = offered_link {
+            drop_node(&mut self.offers_by_link, link, node);
+        }
+        if let Some(offer) = accepted_offer {
+            drop_node(&mut self.acceptances_by_offer, offer, node);
+        }
+        if let Some(offer) = closed_offer {
+            drop_node(&mut self.closes_by_offer, offer, node);
+        }
+        if let Some(key) = self_loss
+            && let Some(nodes) = self.self_losses_by_key.get_mut(&key)
+        {
+            nodes.retain(|other| *other != node);
+            if nodes.is_empty() {
+                self.self_losses_by_key.remove(&key);
+            }
+        }
         self.by_id.remove(&operation_id);
         if self.nodes[node].is_present() {
             self.count(node, false);
@@ -605,6 +748,10 @@ impl Graph {
             .waiting
             .values_mut()
             .chain(self.namers.values_mut())
+            .chain(self.offers_by_link.values_mut())
+            .chain(self.acceptances_by_offer.values_mut())
+            .chain(self.closes_by_offer.values_mut())
+            .chain(self.self_losses_by_key.values_mut())
             .chain(self.buckets.values_mut())
         {
             renumber(nodes);
@@ -1073,12 +1220,39 @@ impl Graph {
             touched.push(Watch::Subject(subject));
             touched.extend(subject.families());
         }
+        match &record.action {
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => {
+                if let Some(link) = record.header.authority.as_slice().first() {
+                    touched.push(Watch::OwnershipLink(*link));
+                }
+            }
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                touched.push(Watch::OwnershipOffer(acceptance.offer_operation_id));
+            }
+            DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
+                touched.push(Watch::OwnershipOffer(close.offer_operation_id));
+            }
+            _ => {}
+        }
+        if let Some((kind, subject, incarnation)) = self.self_loss_key(node) {
+            touched.push(Watch::SelfLoss(kind, subject, incarnation));
+        }
         if let DecodedRoomScopedControlAction::Unknown(unknown) = record.action
             && unknown.is_critical()
         {
             touched.push(Watch::CriticalUnknown);
         }
         touched
+    }
+
+    /// What a removed record changes besides [`Graph::touched`]: its
+    /// self-loss group judges again, since another member may now be least.
+    pub(super) fn removal_watches(&self, node: NodeId) -> Vec<Watch> {
+        let mut watches = self.touched(node);
+        if let Some((kind, subject, incarnation)) = self.self_loss_key(node) {
+            watches.push(Watch::SelfLossRemoval(kind, subject, incarnation));
+        }
+        watches
     }
 
     /// The records a record's causal past continues through in its own
