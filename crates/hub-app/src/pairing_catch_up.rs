@@ -124,6 +124,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
                     local_authority,
                     fetched.responder_device_id(),
                     fetched.responder_device_generation(),
+                    None,
                     entropy,
                 )
                 .await

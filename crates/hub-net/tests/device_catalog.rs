@@ -414,7 +414,7 @@ fn request(client_key: &SecretKey, server_key: &SecretKey, marker: u8) -> Catalo
         initiator_endpoint_id: IrohEndpointId::from_bytes(*client_key.public().as_bytes()),
         responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
         request_nonce: CatalogRequestNonce::from_bytes([marker.wrapping_add(3); 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 16,
     };
     CatalogRequest {
@@ -811,7 +811,7 @@ async fn catalog_client_reads_terminal_page_over_alpn() {
         initiator_endpoint_id: IrohEndpointId::from_bytes(*client_key.public().as_bytes()),
         responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
         request_nonce: CatalogRequestNonce::from_bytes([4; 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 16,
     };
     let request = CatalogRequest {
@@ -1360,7 +1360,7 @@ async fn catalog_handler_rejects_initiator_endpoint_mismatch() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([99; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
         request_nonce: CatalogRequestNonce::from_bytes([14; 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 16,
     };
     let request = CatalogRequest {

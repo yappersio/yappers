@@ -631,6 +631,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             &authority,
             responder_device_id,
             responder_device_generation,
+            None,
             entropy,
         )
         .await
@@ -645,6 +646,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
         local_authority: &crate::CurrentManifestAuthority,
         responder_device_id: DeviceId,
         responder_device_generation: u32,
+        known_catalog_id: Option<hub_core::ids::CatalogId>,
         entropy: &mut E,
     ) -> Result<FetchedDeviceCatalog, DeviceCatalogError> {
         let account_id = local_authority.manifest().id_body.account_id;
@@ -681,23 +683,19 @@ impl<'app> DeviceCatalogUseCases<'app> {
         }
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
-        let request = sign_catalog_request_with_summary_budget(
-            local_device,
-            CatalogRequestUnsigned {
-                ext: Default::default(),
-                version: WireVersion::new(),
-                account_id: current_manifest.id_body.account_id,
-                requester_device_id: local_device.device_id(),
-                requester_device_generation: local_device.generation(),
-                requester_manifest_id: current_manifest.manifest_id,
-                initiator_endpoint_id: requester.iroh_endpoint_id,
-                responder_endpoint_id: destination_id,
-                request_nonce: CatalogRequestNonce::from_bytes(nonce),
-                peer_governance_summaries: summaries.clone(),
-                limit: 256,
-            },
-            MAX_CATALOG_SELECTED_BODY_BYTES,
-        )?;
+        let request = local_device.sign_catalog_request(CatalogRequestUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: current_manifest.id_body.account_id,
+            requester_device_id: local_device.device_id(),
+            requester_device_generation: local_device.generation(),
+            requester_manifest_id: current_manifest.manifest_id,
+            initiator_endpoint_id: requester.iroh_endpoint_id,
+            responder_endpoint_id: destination_id,
+            request_nonce: CatalogRequestNonce::from_bytes(nonce),
+            known_catalog_id,
+            limit: 256,
+        })?;
         let authority = local_authority.for_catalog_request(local_device, request.request_id)?;
         let known_profiles = contact_profiles::known_revisions(self.app, account_id);
         let (pages, profile_cards) = self

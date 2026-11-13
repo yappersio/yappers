@@ -26,32 +26,6 @@ pub(super) fn build_catalog_pages(
     )
 }
 
-pub(super) fn sign_catalog_request_with_summary_budget(
-    device: &DeviceKeyBundle,
-    mut unsigned: CatalogRequestUnsigned,
-    byte_budget: usize,
-) -> Result<CatalogRequest, DeviceCatalogError> {
-    if byte_budget > MAX_CATALOG_SELECTED_BODY_BYTES {
-        return Err(DeviceCatalogError::InvalidPagination);
-    }
-    // CatalogRequest adds its v1 version (1 byte), fixed request id (32), and
-    // signature (64) to the unsigned encoding. Size before signing so a future
-    // oversized list cannot fail at the canonical signing boundary.
-    let bytes = postcard::experimental::serialized_size(&unsigned)
-        .map_err(|_| DeviceCatalogError::InvalidPagination)?;
-    if bytes
-        .checked_add(1 + 32 + 64)
-        .is_none_or(|size| size > byte_budget)
-    {
-        unsigned.peer_governance_summaries = BoundedVec::new(Vec::new())?;
-    }
-    let request = device.sign_catalog_request(unsigned)?;
-    if encode_canonical_body(&request)?.len() > byte_budget {
-        return Err(DeviceCatalogError::InvalidPagination);
-    }
-    Ok(request)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_catalog_pages_with_budget(
     request: &CatalogRequest,

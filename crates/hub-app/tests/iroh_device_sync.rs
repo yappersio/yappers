@@ -598,6 +598,7 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
             &authority_a,
             fixture.device_b.device_id(),
             fixture.device_b.generation(),
+            None,
             &mut ScriptEntropy {
                 values: [[150; 32], [151; 32], [152; 32]],
                 index: 0,

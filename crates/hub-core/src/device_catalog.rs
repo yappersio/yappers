@@ -160,7 +160,10 @@ pub struct CatalogRequestUnsigned {
     pub initiator_endpoint_id: IrohEndpointId,
     pub responder_endpoint_id: IrohEndpointId,
     pub request_nonce: CatalogRequestNonce,
-    pub peer_governance_summaries: PeerGovernanceSummaries,
+    /// The catalog id the requester last verified from this responder, when its own state has
+    /// not changed since; the responder may then answer with one empty page that carries the
+    /// same id.
+    pub known_catalog_id: Option<CatalogId>,
     pub limit: u16,
     pub ext: crate::codec::OpaqueExtensions,
 }
@@ -316,10 +319,15 @@ extensions! {
 
 impl CatalogRequestUnsigned {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
-        if self.requester_device_generation == 0 || !(1..=256).contains(&self.limit) {
+        if self.requester_device_generation == 0
+            || !(1..=256).contains(&self.limit)
+            || self
+                .known_catalog_id
+                .is_some_and(|catalog_id| catalog_id.as_bytes().iter().all(|byte| *byte == 0))
+        {
             return Err(DeviceCatalogShapeError::InvalidRequest);
         }
-        validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())
+        Ok(())
     }
 }
 

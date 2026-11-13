@@ -40,7 +40,7 @@ fn summary(peer: u8, hash: u8) -> PeerGovernanceSummary {
 }
 
 #[test]
-fn summary_pages_split_by_bytes_and_request_fallback_keeps_local_planning() {
+fn summary_pages_split_by_bytes_and_preserve_local_planning() {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
     let account = AccountId::from_bytes([11; 32]);
     let manifest = ManifestId::from_bytes([12; 32]);
@@ -55,22 +55,10 @@ fn summary_pages_split_by_bytes_and_request_fallback_keeps_local_planning() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
         request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-        peer_governance_summaries: summaries.clone(),
+        known_catalog_id: None,
         limit: 256,
     };
-    let default_request = sign_catalog_request_with_summary_budget(
-        &device,
-        unsigned.clone(),
-        MAX_CATALOG_SELECTED_BODY_BYTES,
-    )
-    .unwrap();
-    assert_eq!(
-        default_request.unsigned.peer_governance_summaries,
-        summaries
-    );
-    let request = sign_catalog_request_with_summary_budget(&device, unsigned, 1500).unwrap();
-    assert!(request.unsigned.peer_governance_summaries.is_empty());
-    assert!(encode_canonical_body(&request).unwrap().len() <= 1500);
+    let request = device.sign_catalog_request(unsigned).unwrap();
     let catalog_id = derive_catalog_id(&CatalogIdBody {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -106,15 +94,6 @@ fn summary_pages_split_by_bytes_and_request_fallback_keeps_local_planning() {
     assert!(
         plan_refreshes(summaries.as_slice(), assembled.as_slice()).is_empty(),
         "identical remote targets need no refresh when the full local list is retained"
-    );
-    assert_eq!(
-        plan_refreshes(
-            request.unsigned.peer_governance_summaries.as_slice(),
-            assembled.as_slice()
-        )
-        .len(),
-        16,
-        "using the truncated wire list as local evidence would refresh every target"
     );
     let default = build_catalog_pages(
         &request,
@@ -254,7 +233,7 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([41; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([42; 32]),
         request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([43; 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 1,
     };
     let request = CatalogRequest {
@@ -360,7 +339,7 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
             initiator_endpoint_id: endpoint,
             responder_endpoint_id: endpoint,
             request_nonce: CatalogRequestNonce::from_bytes([nonce; 32]),
-            peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+            known_catalog_id: None,
             limit: 1,
         };
         signer.sign_catalog_request(unsigned).unwrap()
@@ -724,7 +703,7 @@ fn a_catalog_page_keeps_a_newer_document_kind_and_the_fetch_skips_only_that_entr
             initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-            peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+            known_catalog_id: None,
             limit: 256,
         })
         .unwrap();
@@ -812,7 +791,7 @@ fn head_heavy_catalog_uses_byte_bounded_pages() {
             initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
-            peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+            known_catalog_id: None,
             limit: 256,
         })
         .unwrap();
@@ -878,7 +857,7 @@ fn manifest_pagination_cursor_follows_own_manifests() {
             initiator_endpoint_id: IrohEndpointId::from_bytes([82; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([83; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([84; 32]),
-            peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+            known_catalog_id: None,
             limit: 1,
         })
         .unwrap();
@@ -1085,7 +1064,7 @@ fn catalog_pages_omit_a_retired_peers_entry_and_summary() {
         initiator_endpoint_id: endpoint,
         responder_endpoint_id: endpoint,
         request_nonce: CatalogRequestNonce::from_bytes([61; 32]),
-        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 256,
     };
     let request = device.sign_catalog_request(unsigned).unwrap();

@@ -2534,7 +2534,7 @@ async fn catalog_and_governance_requests_wait_for_the_responders_work_permits() 
                 initiator_endpoint_id: requester_server.identity().iroh_endpoint_id(),
                 responder_endpoint_id: responder_identity.iroh_endpoint_id(),
                 request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([51; 32]),
-                peer_governance_summaries: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                known_catalog_id: None,
                 limit: 256,
             })
             .unwrap();

@@ -362,6 +362,7 @@ impl PendingDevicePairing {
                 &local_authority,
                 installed.transcript.challenge.approver_device_id,
                 installed.transcript.challenge.approver_device_generation,
+                None,
                 &mut entropy,
             )
             .await

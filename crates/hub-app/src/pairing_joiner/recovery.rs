@@ -298,6 +298,7 @@ impl PendingPairingRecovery {
                     &local_authority,
                     source.device_id,
                     source.device_generation,
+                    None,
                     &mut entropy,
                 )
                 .await

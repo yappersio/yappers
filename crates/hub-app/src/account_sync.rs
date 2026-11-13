@@ -1139,6 +1139,7 @@ impl AccountSyncUseCases {
                 authority,
                 peer_device_id,
                 peer_device_generation,
+                None,
                 entropy,
             )
             .await?)
