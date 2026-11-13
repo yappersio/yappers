@@ -2805,10 +2805,10 @@ fn governance_heads_past_the_bound_are_refused_alone() {
     assert!(heads.len() <= BOUND, "{heads:?}");
 }
 
-/// B4: a received role record publishes the Space's roles scope, not the
-/// whole Space: the member list and channels need not reload.
+/// B4: a received role record publishes the Space's roles scope. S1: until
+/// the desktop consumes that part, the whole Space is published beside it.
 #[test]
-fn an_admitted_role_record_publishes_the_roles_scope_only() {
+fn an_admitted_role_record_publishes_the_roles_scope_and_the_space() {
     let owner = TestAccount::create("b4-roles-owner");
     let importer = TestAccount::create("b4-roles-importer");
     let room_id = owner
@@ -2861,7 +2861,7 @@ fn an_admitted_role_record_publishes_the_roles_scope_only() {
         "{scopes:?}"
     );
     assert!(
-        !scopes.contains(&StateInvalidationScope::Space { room_id }),
+        scopes.contains(&StateInvalidationScope::Space { room_id }),
         "{scopes:?}"
     );
 }

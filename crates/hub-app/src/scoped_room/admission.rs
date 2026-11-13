@@ -3208,10 +3208,16 @@ impl ScopedRoomUseCases {
         }
         // B4: the whole Space only when something besides its members, roles,
         // channels and moderation changed; else just the parts that did.
+        // S1: until the desktop consumes the four part scopes, the Space is
+        // published beside them too.
         let mut space_scopes: Vec<StateInvalidationScope> = if space_changed {
             vec![StateInvalidationScope::Space { room_id }]
         } else {
-            space_parts.into_iter().collect()
+            let mut scopes: Vec<StateInvalidationScope> = space_parts.into_iter().collect();
+            if !scopes.is_empty() {
+                scopes.push(StateInvalidationScope::Space { room_id });
+            }
+            scopes
         };
         if channel_ids.is_empty() {
             if space_scopes.is_empty() {
