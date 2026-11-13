@@ -1189,6 +1189,58 @@ fn ops_admitted_kind() -> RoomScopedFrameKind {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_hello_without_features_encodes_as_before() {
+    let plain = hello(30, 31, 40);
+    assert_eq!(plain.session_features(), RoomScopedSessionFeatures::NONE);
+    let encoded = encode_canonical_body(&plain).unwrap();
+    assert_eq!(
+        encoded.len(),
+        237,
+        "the empty-region hello is {} bytes",
+        encoded.len()
+    );
+
+    let mut featured = plain;
+    featured.ext.session_features = Some(RoomScopedSessionFeatures::SESSIONS_PER_CONNECTION);
+    let featured = encode_canonical_body(&featured).unwrap();
+    assert!(featured.len() > encoded.len());
+}
+
+#[test]
+fn a_hello_states_its_session_features() {
+    let mut hello = hello(30, 31, 40);
+    hello.ext.session_features = Some(RoomScopedSessionFeatures::SESSIONS_PER_CONNECTION);
+    let encoded = encode_canonical_body(&hello).unwrap();
+    let decoded = decode_canonical_body::<RoomScopedHello>(&encoded).unwrap();
+    assert_eq!(
+        decoded.session_features(),
+        RoomScopedSessionFeatures::SESSIONS_PER_CONNECTION
+    );
+    assert!(
+        decoded
+            .session_features()
+            .contains(RoomScopedSessionFeatures::SESSIONS_PER_CONNECTION)
+    );
+
+    hello.ext.session_features = Some(RoomScopedSessionFeatures::from_bits(0xFFFF));
+    let encoded = encode_canonical_body(&hello).unwrap();
+    let decoded = decode_canonical_body::<RoomScopedHello>(&encoded).unwrap();
+    assert_eq!(decoded.session_features().bits(), 0xFFFF);
+}
+
+#[test]
+fn the_transcript_covers_the_hello_features() {
+    let plain = transcript();
+    let mut featured = plain.clone();
+    featured.initiator.ext.session_features =
+        Some(RoomScopedSessionFeatures::SESSIONS_PER_CONNECTION);
+    assert_ne!(
+        encode_canonical_body(&plain).unwrap(),
+        encode_canonical_body(&featured).unwrap()
+    );
+}
+
+#[test]
 fn handshake_carriers_round_trip() {
     let initiator = hello(30, 31, 40);
     initiator.validate_shape().unwrap();

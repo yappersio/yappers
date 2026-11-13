@@ -261,6 +261,43 @@ closed_u16_registry!(
 /// (ADR 0055 owner decision item 12 / gap G14).
 pub const ROOM_SCOPED_SESSION_CLOSE_RETRY_AFTER_MS: std::ops::RangeInclusive<u32> = 250..=5_000;
 
+/// What a device's build supports in a scoped session, a bit set. A bit this
+/// build does not know is kept and means nothing here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RoomScopedSessionFeatures(u16);
+
+impl RoomScopedSessionFeatures {
+    pub const NONE: Self = Self(0);
+    /// The device takes a further session handshake on a new bidirectional
+    /// stream of a live connection. Reserved: no build sets it yet.
+    pub const SESSIONS_PER_CONNECTION: Self = Self(1);
+
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
+    /// Whether every feature of `features` is set here.
+    #[must_use]
+    pub const fn contains(self, features: Self) -> bool {
+        self.0 & features.0 == features.0
+    }
+}
+
+extensions! {
+    /// A hello's extension region. Every field is ignorable.
+    pub struct RoomScopedHelloExt {
+        /// What the sender's build supports; absent means none.
+        2 => session_features: RoomScopedSessionFeatures,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedHello {
     pub version: WireVersion,
@@ -278,10 +315,16 @@ pub struct RoomScopedHello {
     pub nonce: RoomScopedSessionNonce,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: RoomScopedHelloExt,
 }
 
 impl RoomScopedHello {
+    /// What the sender's build supports, none when the field is absent.
+    #[must_use]
+    pub fn session_features(&self) -> RoomScopedSessionFeatures {
+        self.ext.session_features.unwrap_or_default()
+    }
+
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
         if all_zero(self.room_id.as_bytes()) {
             return Err(RoomScopedSessionShapeError::ZeroRoomId);
