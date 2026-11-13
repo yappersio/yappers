@@ -137,8 +137,6 @@ async fn voice_link_opens_over_a_local_iroh_router_and_carries_direct_media() {
     .unwrap()
     .unwrap();
     let frame = EncryptedMediaDatagram {
-        session_id: alice_link.media_session_id(),
-        receiver_device_id: alice_link.peer_hello().device_id,
         key_epoch: 1,
         sequence: 1,
         codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
@@ -373,8 +371,6 @@ async fn a_flood_of_stalled_voice_connections_stays_bounded_and_a_member_still_l
         .unwrap()
         .unwrap();
     let frame = EncryptedMediaDatagram {
-        session_id: alice_link.media_session_id(),
-        receiver_device_id: alice_link.peer_hello().device_id,
         key_epoch: 1,
         sequence: 1,
         codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,

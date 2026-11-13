@@ -348,11 +348,9 @@ fn report(report_sequence: u64) -> VoiceLinkReceiverReport {
     }
 }
 
-/// One media frame `link` sends its peer.
-fn media(link: &VoiceLink, sequence: u64) -> EncryptedMediaDatagram {
+/// One media frame a link sends its peer.
+fn media(sequence: u64) -> EncryptedMediaDatagram {
     EncryptedMediaDatagram {
-        session_id: link.media_session_id(),
-        receiver_device_id: link.peer_hello().device_id,
         key_epoch: 1,
         sequence,
         codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
@@ -709,19 +707,15 @@ async fn a_relayed_link_carries_media_and_reports_its_path() {
     assert_eq!(bob.path(), HubTransportPath::Relay);
 
     // Media still crosses a relayed link.
-    alice.send_media(&media(&alice, 1)).unwrap();
-    assert_eq!(bob.recv_media().await.unwrap(), media(&alice, 1));
-    assert!(matches!(
-        alice.send_media(&media(&bob, 2)),
-        Err(VoiceLinkError::MisaddressedMedia)
-    ));
+    alice.send_media(&media(1)).unwrap();
+    assert_eq!(bob.recv_media().await.unwrap(), media(1));
 
     // iroh moves the connection back to a direct path, and the link reports
     // the change.
     fixture.set_path(HubTransportPath::Direct);
     changes.changed().await.unwrap();
     assert_eq!(*changes.borrow(), HubTransportPath::Direct);
-    alice.send_media(&media(&alice, 2)).unwrap();
+    alice.send_media(&media(2)).unwrap();
     assert_eq!(bob.recv_media().await.unwrap().sequence, 2);
 }
 
@@ -1149,7 +1143,7 @@ async fn a_throttled_upload_paces_video_and_never_voice() {
         // Voice sent while the frame is on its way arrives at once.
         tokio::time::sleep(Duration::from_millis(500)).await;
         let sent_at = Instant::now();
-        alice.send_media(&media(&alice, 1)).unwrap();
+        alice.send_media(&media(1)).unwrap();
         bob.recv_media().await.unwrap();
         sent_at.elapsed()
     };

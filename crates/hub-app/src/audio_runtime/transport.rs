@@ -11,7 +11,7 @@ use hub_core::{
     },
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
     codec::CanonicalWireError,
-    ids::{AccountId, AudioSessionId, DeviceId},
+    ids::{AccountId, DeviceId},
     video_media::{StreamPeer, derive_call_video_session_id},
     wire::WireVersion,
 };
@@ -209,7 +209,6 @@ impl DirectLink {
         let tasks = spawn_link_tasks(
             link,
             Arc::clone(&session),
-            parameters.context.session_id,
             (control, control_rx),
             remaining,
             events,
@@ -532,7 +531,6 @@ fn remaining_session_time(
 fn spawn_link_tasks(
     link: VoiceLinkId,
     session: Arc<LiveAudioSession<HubAudioAuthority>>,
-    session_id: AudioSessionId,
     (control, control_rx): (HubBiStream, mpsc::Receiver<MediaControlMessage>),
     read_timeout: Duration,
     events: mpsc::Sender<LinkEvent>,
@@ -555,7 +553,7 @@ fn spawn_link_tasks(
         run_control_writer(link, &mut send, control_rx, writer_events).await;
     });
     let datagrams = tokio::spawn(async move {
-        run_datagram_reader(link, session, session_id, events).await;
+        run_datagram_reader(link, session, events).await;
     });
     LinkTasks(vec![reader, writer, datagrams])
 }
@@ -640,12 +638,11 @@ async fn run_control_writer(
 async fn run_datagram_reader(
     link: VoiceLinkId,
     session: Arc<LiveAudioSession<HubAudioAuthority>>,
-    session_id: AudioSessionId,
     events: mpsc::Sender<LinkEvent>,
 ) {
     loop {
         let kind = match session.connection().read_datagram().await {
-            Ok(datagram) => match decode_encrypted_media_datagram(&datagram, session_id) {
+            Ok(datagram) => match decode_encrypted_media_datagram(&datagram) {
                 Ok(envelope) => LinkEventKind::Media(envelope),
                 // A newer peer's datagram is dropped, as unreliable media may be.
                 Err(error) if error.is_unknown() => continue,

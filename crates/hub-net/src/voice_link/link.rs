@@ -171,9 +171,6 @@ pub enum VoiceLinkError {
         reason: VoiceLinkCloseReason,
         retry_after_ms: Option<u32>,
     },
-    /// A media frame for another link or another receiver.
-    #[error("voice link media frame is not addressed to this link's peer")]
-    MisaddressedMedia,
     #[error("voice link peer sent nothing for three heartbeat intervals")]
     HeartbeatTimeout,
     /// The peer sent a control frame whose tag this build does not know;
@@ -742,13 +739,9 @@ impl VoiceLink {
 
     /// Sends one encrypted media frame to the peer as a datagram, over
     /// whatever path the connection currently has, direct or relayed. The
-    /// frame must name this link's media session and the peer's device.
+    /// datagram is scoped to this link: the seal's associated data names its
+    /// session, sender and receiver.
     pub fn send_media(&self, frame: &EncryptedMediaDatagram) -> Result<(), VoiceLinkError> {
-        if frame.session_id != self.media_session_id
-            || frame.receiver_device_id != self.peer_hello().device_id
-        {
-            return Err(VoiceLinkError::MisaddressedMedia);
-        }
         let datagram = encode_encrypted_media_datagram(frame)?;
         self.transport.send_datagram(datagram)?;
         Ok(())
@@ -758,12 +751,9 @@ impl VoiceLink {
     /// link. A datagram that is not one is dropped, as unreliable media may
     /// be.
     pub async fn recv_media(&self) -> Result<EncryptedMediaDatagram, VoiceLinkError> {
-        let local_device = self.local_hello().device_id;
         loop {
             let datagram = self.transport.read_datagram().await?;
-            if let Ok(frame) = decode_encrypted_media_datagram(&datagram, self.media_session_id)
-                && frame.receiver_device_id == local_device
-            {
+            if let Ok(frame) = decode_encrypted_media_datagram(&datagram) {
                 return Ok(frame);
             }
         }
