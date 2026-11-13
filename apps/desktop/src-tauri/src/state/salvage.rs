@@ -63,6 +63,7 @@ pub struct SalvageCategoryDone {
     pub read: u64,
     pub damaged: u64,
     pub skipped: u64,
+    pub bytes: u64,
     /// A reason the category could not import; absent on success.
     pub note: Option<String>,
 }
@@ -110,6 +111,7 @@ pub struct SalvageCategoryDto {
     pub read: u64,
     pub damaged: u64,
     pub skipped: u64,
+    pub bytes: u64,
     pub done: bool,
     pub available: bool,
     pub another_version: bool,
@@ -260,6 +262,7 @@ fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageC
         read: report.map_or(0, |report| report.read),
         damaged: report.map_or(0, |report| report.damaged),
         skipped: done.map_or(0, |done| done.skipped),
+        bytes: done.map_or(0, |done| done.bytes),
         done: done.is_some(),
         available: done.is_some()
             || report.is_some_and(|report| report.offered())
@@ -318,6 +321,7 @@ fn status_from_source(source: Option<PathBuf>) -> SalvageStatusDto {
                 read: 0,
                 damaged: 0,
                 skipped: 0,
+                bytes: 0,
                 done: false,
                 available: true,
                 another_version: false,
@@ -610,10 +614,7 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
                 note: Some("Tickets are re-issued after the device change".to_owned()),
                 ..Default::default()
             }),
-            SalvageCategory::SentFiles => Ok(SalvageCategoryDone {
-                note: Some("Imported by the files step".to_owned()),
-                ..Default::default()
-            }),
+            SalvageCategory::SentFiles => import_files(&state, &source, &work).await,
         };
         match outcome {
             Ok(done) => {
@@ -806,6 +807,7 @@ async fn import_dm(
             + report.read_cursors,
         damaged: report.damaged,
         skipped: report.skipped,
+        bytes: 0,
         note: None,
     })
 }
@@ -856,6 +858,141 @@ async fn import_settings(
         skipped,
         ..Default::default()
     })
+}
+
+/// B7: every ciphertext blob whose old owner was this account's own upload is streamed through
+/// the normal verified import. Downloads are left for the network to fetch again.
+async fn import_files(
+    state: &DesktopState,
+    source: &Path,
+    work: &Path,
+) -> Result<SalvageCategoryDone, &'static str> {
+    let old_store = hub_store::Store::open(Some(work)).map_err(|_| "salvage_store_unreadable")?;
+    let custody = old_store
+        .physical_blobs()
+        .custody()
+        .map_err(|_| "salvage_store_unreadable")?;
+    drop(old_store);
+    let mut blobs: BTreeMap<[u8; 32], (hub_core::ids::ContentId, u64)> = BTreeMap::new();
+    for blob in custody {
+        for owner in blob.owners {
+            if let hub_store::PhysicalBlobOwnerKind::Content(content_id) = owner {
+                blobs.insert(
+                    *blob.record.key.as_bytes(),
+                    (content_id, blob.record.exact_bytes),
+                );
+            }
+        }
+    }
+    if blobs.is_empty() {
+        return Ok(SalvageCategoryDone::default());
+    }
+    let old_root = source.join(super::CONTENT_BLOB_DIRECTORY);
+    if !old_root.is_dir() {
+        return Ok(SalvageCategoryDone {
+            skipped: blobs.len() as u64,
+            note: Some("The old file store is missing".to_owned()),
+            ..Default::default()
+        });
+    }
+    let copy_root = work.join("old-blobs");
+    if !copy_root.is_dir() {
+        copy_tree_no_links(&old_root, &copy_root).map_err(|_| "salvage_files_unreadable")?;
+    }
+    let old_blobs = hub_net::FilesystemBlobStore::load(&copy_root)
+        .await
+        .map_err(|_| "salvage_files_unreadable")?;
+    let temp_root = work.join("files");
+    tokio::fs::create_dir_all(&temp_root)
+        .await
+        .map_err(|_| "salvage_files_unreadable")?;
+    let mut read = 0;
+    let mut skipped = 0;
+    let mut bytes: u64 = 0;
+    for (hash, (content_id, exact_bytes)) in blobs {
+        let hash = hub_core::ids::CiphertextBlobHash::from_bytes(hash);
+        let temporary = temp_root.join(format!(
+            "{}.ciphertext",
+            data_encoding::HEXLOWER.encode(hash.as_bytes())
+        ));
+        let imported = async {
+            let (_, mut reader) = old_blobs
+                .open_verified_ciphertext(hash)
+                .await
+                .map_err(|_| "salvage_files_unreadable")?;
+            let mut file = tokio::fs::File::create(&temporary)
+                .await
+                .map_err(|_| "salvage_files_unreadable")?;
+            tokio::io::copy(&mut reader, &mut file)
+                .await
+                .map_err(|_| "salvage_files_unreadable")?;
+            drop(file);
+            let new_blobs = state.content_blobs.lock().await;
+            let target = new_blobs
+                .as_ref()
+                .ok_or("salvage_content_store_unavailable")?;
+            target
+                .import_pinned_ciphertext(&temporary, content_id)
+                .await
+                .map_err(|_| "salvage_files_import_failed")?;
+            Ok::<(), &'static str>(())
+        }
+        .await;
+        let _ = tokio::fs::remove_file(&temporary).await;
+        if imported.is_err() {
+            skipped += 1;
+            continue;
+        }
+        let now = now_ms();
+        let reference = hub_store::ContentPinReference {
+            owner_id: hub_store::dm_pin_owner(
+                hub_crypto::LocalMessageDirection::Outgoing,
+                content_id,
+            ),
+            reason: hub_store::ContentPinReason::OutgoingTransfer,
+            created_at_ms: now,
+            expires_at_ms: None,
+            retain_until_ms: now,
+        };
+        if state
+            .app
+            .store()
+            .content_pins()
+            .add_reference(content_id, hash, exact_bytes, reference, now)
+            .is_err()
+        {
+            skipped += 1;
+            continue;
+        }
+        read += 1;
+        bytes = bytes.saturating_add(exact_bytes);
+    }
+    Ok(SalvageCategoryDone {
+        read,
+        skipped,
+        bytes,
+        ..Default::default()
+    })
+}
+
+fn copy_tree_no_links(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    if metadata.is_file() {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(source, destination)?;
+        return Ok(());
+    }
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)?.flatten() {
+        let name = entry.file_name();
+        copy_tree_no_links(&entry.path(), &destination.join(name))?;
+    }
+    Ok(())
 }
 
 fn work_name(source: &Path) -> String {
