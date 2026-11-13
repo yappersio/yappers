@@ -20,8 +20,9 @@ const GC_RESTART_DELAY: Duration = Duration::from_millis(50);
 /// [`GC_RESTART_DELAY`]; one that does not is gone: iroh-blobs ends its GC loop for good on
 /// the first error of a run (`store::gc::run_gc` breaks), and nothing restarts it.
 const GC_PICKUP_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a run the loop took may hold the store's exclusive lock.
-const GC_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a run the loop took may hold the store's exclusive lock. A slow run must finish
+/// under the lock; only a run that exceeds five minutes is treated as gone (D3/F11).
+const GC_COMPLETION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub(crate) struct BlobGcController {
@@ -212,7 +213,7 @@ mod tests {
 
     use iroh_blobs::{Hash, store::ProtectOutcome};
 
-    use super::BlobGcController;
+    use super::{BlobGcController, BlobGcState};
 
     /// net-room-mailbox #10: an idle store's protect callback parks instead of
     /// answering, so iroh-blobs' GC loop never wakes; an armed collection
@@ -301,5 +302,55 @@ mod tests {
                 .is_err(),
             "a late call of the callback parks"
         );
+    }
+
+    /// F11: a run the loop took keeps the exclusive lock past a minute; only the five-minute
+    /// completion timeout treats it as gone.
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_run_keeps_the_lock_past_a_minute() {
+        let controller = BlobGcController::new();
+        let callback = controller.config().add_protected.unwrap();
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        let exclusive = Arc::clone(&lock).write_owned().await;
+        let collecting = tokio::spawn({
+            let controller = controller.clone();
+            async move {
+                controller
+                    .collect(HashSet::new(), exclusive)
+                    .await
+                    .map(|_| ())
+            }
+        });
+        let mut live = HashSet::new();
+        assert!(matches!(
+            callback(&mut live).await,
+            ProtectOutcome::Continue
+        ));
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            lock.try_read().is_err(),
+            "a slow run the loop took keeps the lock"
+        );
+
+        {
+            let mut state = controller.state.lock().unwrap();
+            let previous = std::mem::replace(&mut *state, BlobGcState::Poisoned);
+            match previous {
+                BlobGcState::Running {
+                    completion,
+                    exclusive,
+                } => {
+                    let _ = completion.send(());
+                    *state = BlobGcState::Completed { exclusive };
+                }
+                other => {
+                    *state = other;
+                    panic!("the collection must be running");
+                }
+            }
+        }
+        assert_eq!(collecting.await.unwrap().err(), None);
+        assert!(lock.try_read().is_ok(), "the lock returns with the result");
     }
 }
