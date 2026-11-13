@@ -78,6 +78,11 @@ impl ValidatedAccountViewCheckpoint {
     pub fn has_pending_inbound(&self, peer: AccountId) -> bool {
         self.pending_inbound_peers.contains(&peer)
     }
+    /// The accounts whose inbound requests wait here, as [`Self::has_pending_inbound`] counts.
+    #[must_use]
+    pub fn pending_inbound_peers(&self) -> &BTreeSet<AccountId> {
+        &self.pending_inbound_peers
+    }
     pub fn live_friend_slots(&self) -> usize {
         self.live_friend_slots
     }

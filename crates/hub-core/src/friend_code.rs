@@ -99,7 +99,7 @@ impl FriendCode {
     /// Whether `input` is spelled as a code or a code link, valid or not:
     /// the text a resolver reads as this format rather than a short code.
     pub fn is_code_text(input: &str) -> bool {
-        body_of(input).is_some()
+        spelling(input).is_some()
     }
 
     /// Reads the code text or its link spelling, in any letter case, with
@@ -111,7 +111,10 @@ impl FriendCode {
         if !input.is_ascii() {
             return Err(FriendCodeError::InvalidEncoding);
         }
-        let body = body_of(input).ok_or(FriendCodeError::InvalidPrefix)?;
+        let body = match spelling(input).ok_or(FriendCodeError::InvalidPrefix)? {
+            Spelling::Current(body) => body,
+            Spelling::Newer => return Err(FriendCodeError::Unsupported),
+        };
         if body.len() != PERMANENT_CODE_BODY_CHARS {
             return Err(FriendCodeError::InvalidLength);
         }
@@ -126,10 +129,17 @@ impl FriendCode {
     }
 }
 
-/// The uppercased body after the code or link prefix, whitespace dropped;
-/// `None` when neither prefix leads, or for the app's own `yappers://`
-/// open-intent scheme.
-fn body_of(input: &str) -> Option<String> {
+/// How the text spells a code.
+enum Spelling {
+    /// This format: the uppercased body after the code or link prefix.
+    Current(String),
+    /// A later format, whose prefix names its version: `YAPPERS2:` and the like.
+    Newer,
+}
+
+/// The text's spelling, whitespace dropped; `None` when no code prefix
+/// leads, or for the app's own `yappers://` open-intent scheme.
+fn spelling(input: &str) -> Option<Spelling> {
     let compact: String = input
         .chars()
         .filter(|character| !character.is_whitespace())
@@ -138,7 +148,7 @@ fn body_of(input: &str) -> Option<String> {
     if compact.starts_with("YAPPERS://") {
         return None;
     }
-    [
+    let current = [
         PERMANENT_CODE_PREFIX,
         PERMANENT_CODE_LINK_PREFIX,
         "HTTP://YAPPERS.IO/#",
@@ -149,7 +159,13 @@ fn body_of(input: &str) -> Option<String> {
         compact
             .strip_prefix(prefix.to_ascii_uppercase().as_str())
             .map(str::to_owned)
-    })
+    });
+    if let Some(body) = current {
+        return Some(Spelling::Current(body));
+    }
+    let (version, _) = compact.strip_prefix("YAPPERS")?.split_once(':')?;
+    ((1..=3).contains(&version.len()) && version.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then_some(Spelling::Newer)
 }
 
 /// Typed code parse failures; none imply a valid account identity.
@@ -164,6 +180,10 @@ pub enum FriendCodeError {
     /// A character outside base32, or nonzero unused trailing bits.
     #[error("the code encoding is invalid")]
     InvalidEncoding,
+    /// A later code format, whose prefix names a newer version: a newer
+    /// version of the app made it.
+    #[error("the code was made by a newer version of the app")]
+    Unsupported,
 }
 
 #[cfg(test)]
@@ -188,5 +208,35 @@ mod tests {
         assert_eq!(FriendCode::parse(&code.link()).unwrap(), code);
         assert!(FriendCode::is_code_text(&code.link()));
         assert!(!FriendCode::is_code_text("4XH2K-9MQ7R"));
+    }
+
+    #[test]
+    fn a_later_code_format_is_unsupported_and_a_broken_one_stays_invalid() {
+        let body = FriendCode::new([0xab; 16]).encode()["YAPPERS:".len()..].to_owned();
+        assert_eq!(
+            FriendCode::parse(&format!("YAPPERS2:{body}")),
+            Err(FriendCodeError::Unsupported)
+        );
+        assert!(FriendCode::is_code_text(&format!("yappers2:{body}")));
+        assert_eq!(
+            FriendCode::parse(&format!("YAPPERS:{body}A")),
+            Err(FriendCodeError::InvalidLength)
+        );
+        assert_eq!(
+            FriendCode::parse(&format!("YAPPERS:{}", &body[..20])),
+            Err(FriendCodeError::InvalidLength)
+        );
+        assert_eq!(
+            FriendCode::parse(&format!("YAPPERS:{body}{body}=")),
+            Err(FriendCodeError::InvalidLength)
+        );
+        assert_eq!(
+            FriendCode::parse(&format!("YAPPERSXXXX:{body}")),
+            Err(FriendCodeError::InvalidPrefix)
+        );
+        assert_eq!(
+            FriendCode::parse(&format!("yappers://{body}")),
+            Err(FriendCodeError::InvalidPrefix)
+        );
     }
 }

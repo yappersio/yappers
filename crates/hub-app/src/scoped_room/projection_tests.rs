@@ -50,6 +50,7 @@ use super::{
 mod dashboard_tests;
 mod future_dated_tests;
 mod lane_floor_tests;
+mod space_read_tests;
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. Trimmed to exactly what this file's tests use: unlike
@@ -1705,6 +1706,7 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
             channel_id,
             sent.operation_id,
             "v2",
+            &[],
             1_200,
         )
         .unwrap();
@@ -1747,6 +1749,7 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
             channel_id,
             sent.operation_id,
             "v3",
+            &[],
             1_300,
         )
         .unwrap();
@@ -1820,6 +1823,7 @@ fn non_author_edit_is_refused_with_invalid_message_edit_context() {
             channel_id,
             owner_sent.operation_id,
             "hijacked",
+            &[],
             5_100,
         )
         .unwrap_err();
@@ -2234,6 +2238,7 @@ fn edit_after_delete_is_refused_and_message_still_reads_deleted() {
             channel_id,
             sent.operation_id,
             "too late",
+            &[],
             1_300,
         )
         .unwrap_err();

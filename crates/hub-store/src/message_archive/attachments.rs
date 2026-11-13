@@ -4,9 +4,10 @@
 //! them along; a fetch reads the rows of one blob hash.
 //!
 //! The table holds three key spaces: each file's row by blob hash, account and delivery; the
-//! same rows by account and delivery, so a removed DM finds its files; and the backfill state of
-//! the DMs archived before schema 77, which the store cannot open: hub-app opens them in pages
-//! after start ([`MessageArchiveRepository::index_backfilled_attachments`]).
+//! same rows by account and delivery, so a removed DM finds its files; and the reindex state a
+//! repair leaves when it drops rows it could not trust: the store cannot open the sealed DMs, so
+//! hub-app opens them in pages after start
+//! ([`MessageArchiveRepository::index_backfilled_attachments`]).
 
 use hub_core::ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId};
 use hub_crypto::LocalMessageDirection;
@@ -352,8 +353,8 @@ impl MessageArchiveRepository<'_> {
         Ok(audience)
     }
 
-    /// The DMs archived before schema 77 (or before a repair) whose files the audience index
-    /// does not hold yet; `None` once every archived DM is indexed.
+    /// The DMs a repair left whose files the audience index does not hold again yet; `None`
+    /// once every archived DM is indexed.
     pub fn attachment_index_backfill(
         &self,
     ) -> Result<Option<AttachmentIndexBackfill>, MessageArchiveStoreError> {

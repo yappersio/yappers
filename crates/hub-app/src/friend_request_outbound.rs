@@ -14,7 +14,9 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId, PacketId},
     request_work::RequestWork,
 };
-use hub_crypto::{EntropyError, OsEntropy, WorkError, friend_request_work_challenge};
+use hub_crypto::{
+    EntropyError, EntropySource, OsEntropy, WorkError, friend_request_work_challenge,
+};
 use hub_net::IrohEndpoint;
 use hub_store::{AccountViewCheckpointStoreError, LocalIdentity};
 
@@ -98,20 +100,57 @@ mod request;
 pub use request::send_friend_request;
 pub(crate) use request::send_friend_request_on_endpoint;
 
+/// L-05: work solved for one friend request: the id the request is made with, which the work
+/// names with the UTC day it was solved on (`hub_crypto::friend_request_work_challenge`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FriendRequestWork {
+    /// The id of the request the work is for.
+    pub request_id: [u8; 16],
+    /// The work.
+    pub work: RequestWork,
+    /// The difficulty it was solved at, for a request that keeps another id (F9).
+    pub bits: u8,
+}
+
 /// Backlog item 7h: the work of `work_bits` a friend request from `sender` to `recipient`
-/// carries, solved off the async runtime; none for `0`. A sender solves it before it takes
-/// any lock, as it may take half a minute; dropping the future stops the solver.
+/// carries, solved off the async runtime at `now_ms` for a fresh request id; none for `0`. A
+/// sender solves it before it takes any lock, as it may take half a minute; dropping the future
+/// stops the solver. The request is then made with that id ([`FriendRequestWork`]).
 pub async fn solve_friend_request_work(
     sender: AccountId,
     recipient: AccountId,
     work_bits: u8,
-) -> Result<Option<RequestWork>, FriendControlOutboundError> {
+    now_ms: u64,
+) -> Result<Option<FriendRequestWork>, FriendControlOutboundError> {
     if work_bits == 0 {
         return Ok(None);
     }
-    hub_net::solve_request_work(friend_request_work_challenge(sender, recipient), work_bits)
+    let mut request_id = [0; 16];
+    OsEntropy.fill(&mut request_id)?;
+    let challenge = friend_request_work_challenge(sender, recipient, &request_id, now_ms);
+    let work = hub_net::solve_request_work(challenge, work_bits)
         .await?
-        .map(Some)
+        .ok_or(FriendControlOutboundError::WorkUnavailable)?;
+    Ok(Some(FriendRequestWork {
+        request_id,
+        work,
+        bits: work_bits,
+    }))
+}
+
+/// F9: the work of `bits` for the request `request_id` from `sender` to `recipient` made at
+/// `created_at_ms`, solved off the async runtime: for a pending request sent again as it is,
+/// which keeps its own id, not the one its work was first solved for.
+async fn solve_kept_request_work(
+    sender: AccountId,
+    recipient: AccountId,
+    request_id: &[u8; 16],
+    created_at_ms: u64,
+    bits: u8,
+) -> Result<RequestWork, FriendControlOutboundError> {
+    let challenge = friend_request_work_challenge(sender, recipient, request_id, created_at_ms);
+    hub_net::solve_request_work(challenge, bits)
+        .await?
         .ok_or(FriendControlOutboundError::WorkUnavailable)
 }
 

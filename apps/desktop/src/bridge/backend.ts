@@ -27,8 +27,13 @@ export function recoveryWordsAvailable(): Promise<boolean> {
   return invoke<boolean>("recovery_words_available");
 }
 
-export function revealRecoveryWords(password?: string): Promise<string[]> {
-  return invoke<string[]>("reveal_recovery_words", { password: password ?? null, uiConfirmed: true });
+/**
+ * M1: the host confirms a reveal itself (the app password, the platform prompt, or a native
+ * dialog in `language`); the webview cannot. `recovery_confirmation_required`: the person
+ * declined; `recovery_password_required`: this platform needs an app password first.
+ */
+export function revealRecoveryWords(password?: string, language: "en" | "tr" = "en"): Promise<string[]> {
+  return invoke<string[]>("reveal_recovery_words", { password: password ?? null, language });
 }
 import { listen } from "@tauri-apps/api/event";
 import type { NativeSessionBinding } from "./sessionBinding";
@@ -75,6 +80,8 @@ export interface AccountRestoreStatus {
   reason: (typeof ACCOUNT_RESTORE_REASONS)[number] | null;
   /** True only while the native retry owner for this exact attempt is alive. */
   retrying: boolean;
+  /** #179: "Start empty" was chosen; the app opens once this device is authorized. */
+  startEmpty?: boolean;
   binding: {
     accountId: string;
     localDeviceId: string;
@@ -179,6 +186,11 @@ export interface DeviceSnapshot {
   unused: boolean;
   /** #34: another device not seen for 30 days: this device stops dialing it until it returns. */
   inactive: boolean;
+  /**
+   * #180: a removal this device runs in the background: `removing` (friends re-sync before it is
+   * signed), `publishing` (signed here, going out to the network) or `failed`; null otherwise.
+   */
+  removal?: "removing" | "publishing" | "failed" | null;
 }
 
 export interface AppSnapshot {
@@ -582,6 +594,16 @@ export function importAccount(words: string, password?: string): Promise<AppSnap
   ).then(parseAppSnapshot);
 }
 
+/**
+ * #179 "Start empty": the restored account opens as soon as this device is authorized on the
+ * account's verified history, with empty local data; another device's data or a trusted friend's
+ * copy syncs in later. After the restore it stops the backup search holding the restore step (the
+ * search keeps looking). Without any verified history yet the restore keeps waiting.
+ */
+export function startAccountRestoreEmpty(): Promise<AppSnapshot> {
+  return invoke<unknown>("start_account_restore_empty").then(parseAppSnapshot);
+}
+
 /** Drops a staged restore that installed nothing; the device returns to onboarding. */
 export function abandonAccountRestore(): Promise<AppSnapshot> {
   return invoke<unknown>("abandon_account_restore").then(parseAppSnapshot);
@@ -670,7 +692,10 @@ export interface OwnDeviceReview {
 export interface DevicesRemoveResponse {
   revision: number;
   snapshot: AppSnapshot | null;
+  /** Removals signed and durable when the call returned. */
   removed: number;
+  /** #180: removals still running in the background; each device's `removal` says how far. */
+  pending: number;
   incomplete: boolean;
 }
 
@@ -1095,10 +1120,10 @@ export async function getConversationPlaceholders(
 }
 
 /**
- * Sends a DM saying `text` (test round 1, T20); `replyTo`, a DM's
- * `deliveryId` in this conversation, makes it a reply. A DM that answers
- * nothing goes out exactly as a `text/plain` `sendPacket` would. A reply to a
- * DM of another conversation is `direct_message_reply_outside_conversation`.
+ * Sends a DM saying `text`; `replyTo`, a DM's `deliveryId` in this
+ * conversation, makes it a reply (test round 1, T20). Every text DM goes out
+ * this way, as one structured direct message. A reply to a DM of another
+ * conversation is `direct_message_reply_outside_conversation`.
  */
 export function sendDirectMessage(
   peerAccountId: string,

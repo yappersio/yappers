@@ -119,11 +119,30 @@ impl FriendPacketIngress {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
         let (local, sender) = (body.packet.to_account, body.packet.from_account);
+        let sender_device = (body.packet.from_device, body.packet.from_device_generation);
         let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
-        if result.is_ok() {
+        log_sender_authority_refusal(sender, &result);
+        match &result {
             // An accepted friend's packet over a live link: its app runs now (#3).
-            self.app.note_direct_contact(local, sender, now_ms);
+            Ok(_) => {
+                self.app.note_direct_contact(local, sender, now_ms);
+                self.app.note_device_reached(peer.endpoint_id());
+            }
+            // #181: refused on the sender's authority -- a device this one does not hold, or
+            // one it holds an older manifest of -- so that device's account manifest is pulled
+            // from it now; the sender's retry then lands. The refusal itself stands.
+            Err(error) if error.sender_authority_may_be_stale() => {
+                self.app
+                    .hint_contact_device(crate::manifest_refresh_runtime::ContactDeviceHint {
+                        local,
+                        peer: sender,
+                        device_id: sender_device.0,
+                        device_generation: sender_device.1,
+                        endpoint: peer.endpoint_id(),
+                    });
+            }
+            Err(_) => {}
         }
         result
     }
@@ -135,8 +154,10 @@ impl FriendPacketIngress {
     ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
+        let sender = body.packet.from_account;
         let result = self.receive_inner(None, body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
+        log_sender_authority_refusal(sender, &result);
         result
     }
 
@@ -268,6 +289,18 @@ impl FriendPacketIngress {
                 return Err(error);
             }
         };
+        // US-03 (`live_dm_rate.rs`): an accepted contact's live DM items are paced; the excess is
+        // refused without a receipt and waits in its sender's outbox for a retry.
+        if authenticated_sender.is_some()
+            && peer_authored_dm_item(content)
+            && !self.app.live_dm_rate.admit(
+                envelope.to_account,
+                envelope.from_account,
+                tokio::time::Instant::now(),
+            )
+        {
+            return Err(FriendPacketIngressError::LiveDmRateLimited);
+        }
         let verified_packet = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
@@ -403,8 +436,7 @@ impl FriendPacketIngress {
                 Ok(match content {
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
                     // or waits for it.
-                    SupportedFriendPacketContent::TextPlain
-                    | SupportedFriendPacketContent::DirectMessageReply
+                    SupportedFriendPacketContent::DirectMessage
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
@@ -520,8 +552,7 @@ impl FriendPacketIngress {
                 self.app.answer_profile_card_request(envelope.from_account);
             }
             let shows_row = match content {
-                SupportedFriendPacketContent::TextPlain
-                | SupportedFriendPacketContent::DirectMessageReply
+                SupportedFriendPacketContent::DirectMessage
                 | SupportedFriendPacketContent::DirectMessageAttachments
                 | SupportedFriendPacketContent::DirectMessageEdit
                 | SupportedFriendPacketContent::DirectMessageDelete
@@ -769,8 +800,7 @@ impl FriendPacketService for FriendPacketIngress {
 fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
     matches!(
         content,
-        SupportedFriendPacketContent::TextPlain
-            | SupportedFriendPacketContent::DirectMessageReply
+        SupportedFriendPacketContent::DirectMessage
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageReaction
@@ -790,6 +820,9 @@ fn unix_time_ms() -> u64 {
 pub enum FriendPacketIngressError {
     #[error("profile cache capacity is exhausted; retry after contact metadata is reclaimed")]
     ProfileCacheCapacity,
+    /// US-03: the contact's live DM bucket is empty; its sender retries later.
+    #[error("the contact's live DM rate is exhausted; retry later")]
+    LiveDmRateLimited,
     #[error("friend packet content is unsupported")]
     UnsupportedFriendPacketContent,
     #[error(transparent)]
@@ -878,9 +911,24 @@ impl FriendPacketIngressError {
         )
     }
 
+    /// Whether the packet may have been refused only because this device holds an older
+    /// manifest of its sender's account: a sender-authority, manifest-proof or device-route
+    /// refusal of an accepted contact.
+    fn sender_authority_may_be_stale(&self) -> bool {
+        matches!(
+            self.diagnostic_failure(),
+            LocalDiagnosticFriendPacketFailure::SenderAuthority
+                | LocalDiagnosticFriendPacketFailure::ManifestProof
+                | LocalDiagnosticFriendPacketFailure::DeviceRoute
+        ) && !self.contact_not_accepted()
+    }
+
     fn service_rejection(&self) -> &'static str {
         const INVALID: &str = "invalid or unauthorized friend packet";
         const CHANGING: &str = "this device's contacts were changing while it took the packet";
+        if matches!(self, Self::LiveDmRateLimited) {
+            return "the sender's DMs arrive faster than this device takes them; retry later";
+        }
         let Self::AcceptedArtifactIngress(error) = self else {
             return INVALID;
         };
@@ -934,7 +982,7 @@ impl FriendPacketIngressError {
             Self::UnsupportedFriendPacketContent | Self::Canonical(_) => {
                 LocalDiagnosticFriendPacketFailure::Payload
             }
-            Self::Inbox(_) | Self::ProfileCacheCapacity => {
+            Self::Inbox(_) | Self::ProfileCacheCapacity | Self::LiveDmRateLimited => {
                 LocalDiagnosticFriendPacketFailure::DurableIngress
             }
             Self::RecipientDeviceInactive
@@ -944,6 +992,26 @@ impl FriendPacketIngressError {
             }
             Self::InvalidReceiptCarrier => LocalDiagnosticFriendPacketFailure::Receipt,
         }
+    }
+}
+
+/// #210: a packet refused for its sender's authority names its exact reason in the log, so a
+/// real-device report shows which check refused it, not only the diagnostics family count.
+fn log_sender_authority_refusal(
+    sender: hub_core::ids::AccountId,
+    result: &Result<PreparedFriendReceipt, FriendPacketIngressError>,
+) {
+    if let Err(error) = result
+        && matches!(
+            error.diagnostic_failure(),
+            LocalDiagnosticFriendPacketFailure::SenderAuthority
+        )
+    {
+        tracing::info!(
+            peer = %crate::latency_trace::Short(sender.as_bytes()),
+            %error,
+            "friend packet: refused for its sender's authority"
+        );
     }
 }
 
@@ -1048,6 +1116,10 @@ mod diagnostic_tests {
             ),
             (
                 FriendPacketIngressError::Inbox(hub_store::InboxStoreError::PacketConflict),
+                Failure::DurableIngress,
+            ),
+            (
+                FriendPacketIngressError::LiveDmRateLimited,
                 Failure::DurableIngress,
             ),
             (

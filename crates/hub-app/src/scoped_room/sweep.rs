@@ -135,6 +135,21 @@
 //! own account's devices alone, and seals arriving meanwhile join that pass
 //! ([`own_seal_channels`], [`ScopedRoomUseCases::seal_own_devices`]).
 //!
+//! # Expired invites
+//!
+//! Each watcher also cancels, with a signed `TARGET_INVITE_CANCELLED`, the
+//! open targeted invites its own device issued in the room once they
+//! expired by more than the allowed clock skew
+//! ([`ScopedRoomUseCases::cancel_expired_own_invites`]): first a while after
+//! it starts, then when the earliest invite ahead is due, at least every
+//! [`INVITE_EXPIRY_RECHECK`]. An acceptance only claims its own signing
+//! time, so one that had seen the cancellation has no effect whatever time
+//! it claims. Only the issuing device cancels, so an invite is cancelled
+//! once, not by every sibling, and the skew margin keeps a fast clock from
+//! cancelling an invite its invitee may still accept in time. Only the
+//! account's own invites are looked at, the open ones alone, never the
+//! members.
+//!
 //! # Who seals a changed account's devices
 //!
 //! Every reader that learns of a changed account could seal its new devices
@@ -204,6 +219,11 @@ const OTHER_DEVICES_SWEEP_DELAY: Duration = Duration::from_secs(30);
 /// How far past [`OTHER_DEVICES_SWEEP_DELAY`] that wait spreads, in
 /// milliseconds.
 const OTHER_DEVICES_SWEEP_SPAN_MS: u64 = 270_000;
+/// Security hunt 2026-11-12, #10: the longest a watcher waits before it
+/// looks again for its account's expired targeted invites (see the module
+/// doc's "Expired invites"), so one issued since the last look is
+/// cancelled within about this long of its expiry.
+const INVITE_EXPIRY_RECHECK: Duration = Duration::from_secs(60 * 60);
 /// P-SPACE-SCALE SS6: how much longer each rank waits than the one before
 /// it (see the module doc's "Who acts").
 const RANK_STEP: Duration = Duration::from_secs(15);
@@ -212,6 +232,8 @@ const RANK_STEP: Duration = Duration::from_secs(15);
 const MAX_RANK_WAIT: u32 = 40;
 /// The context of [`sweep_rank`]'s hash.
 const SWEEP_RANK_CONTEXT: &str = "hub.sweep-rank.v1";
+/// The context of [`rank_wait`]'s spread past [`MAX_RANK_WAIT`].
+const SWEEP_SPREAD_CONTEXT: &str = "hub.sweep-spread.v1";
 
 /// The ranked steps of one channel (see the module doc's "Who acts").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -262,9 +284,22 @@ pub(super) struct DeferredSteps {
 }
 
 /// How long a step deferred at `rank` waits after the sweep that deferred it:
-/// [`RANK_STEP`] per rank, up to rank [`MAX_RANK_WAIT`].
-pub(super) fn rank_wait(rank: u32) -> Duration {
-    RANK_STEP * rank.min(MAX_RANK_WAIT)
+/// [`RANK_STEP`] per rank, up to rank [`MAX_RANK_WAIT`]. Past that rank each
+/// device waits as long again at most, by a hash of `spread` (its own id),
+/// so the devices ranked past it do not all act at once (security review
+/// 2026-11-12, verified-6 H3).
+pub(super) fn rank_wait(rank: u32, spread: &[u8]) -> Duration {
+    let ranked = RANK_STEP * rank.min(MAX_RANK_WAIT);
+    if rank <= MAX_RANK_WAIT {
+        return ranked;
+    }
+    let window = u64::try_from((RANK_STEP * MAX_RANK_WAIT).as_millis()).unwrap_or(u64::MAX);
+    let hash = blake3::Hasher::new_derive_key(SWEEP_SPREAD_CONTEXT)
+        .update(spread)
+        .finalize();
+    let mut first = [0; 8];
+    first.copy_from_slice(&hash.as_bytes()[..8]);
+    ranked + Duration::from_millis(u64::from_be_bytes(first) % window.max(1))
 }
 
 /// `device_id`'s rank among `eligible` for one sweep step of `channel_id`
@@ -654,9 +689,10 @@ impl RankedSweep {
         accounts: Option<BTreeSet<AccountId>>,
         floor_ms: u64,
         exchanges: u64,
+        device_id: DeviceId,
     ) -> Self {
         Self {
-            at: Instant::now() + rank_wait(steps.rank),
+            at: Instant::now() + rank_wait(steps.rank, device_id.as_bytes()),
             steps: steps.steps,
             accounts,
             floor_ms,
@@ -795,6 +831,10 @@ async fn watch_room(
     let mut checkpoint_at: Option<Instant> = None;
     // R2-C-01: keys that reached this device's account late, for its siblings.
     let mut own_seals: Option<OwnSeals> = None;
+    // Security hunt 2026-11-12, #10: the next look for this account's
+    // expired invites, once a first catch-up had time to land.
+    let mut invites_at =
+        own.map(|_| Instant::now() + SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter());
     loop {
         let wake = due.as_ref().map(|due| due.at);
         let own_seals_wake = own_seals.as_ref().map(|own_seals| own_seals.at);
@@ -865,6 +905,11 @@ async fn watch_room(
                     run_ranked(app, device, room_id, ranked);
                 })
                 .await;
+            }
+            () = tokio::time::sleep_until(invites_at.unwrap_or_else(Instant::now)),
+                if invites_at.is_some() =>
+            {
+                invites_at = Some(cancel_expired_invites(&app, &device, room_id).await);
             }
             () = tokio::time::sleep_until(checkpoint_at.unwrap_or_else(Instant::now)),
                 if checkpoint_at.is_some() =>
@@ -993,6 +1038,39 @@ async fn off_runtime(
             kept
         }
     }
+}
+
+/// Security hunt 2026-11-12, #10: cancels, as `device` and off the async
+/// runtime, the expired open invites `device` issued in `room_id`, and
+/// returns when to look again: when the earliest invite still ahead is due,
+/// at most [`INVITE_EXPIRY_RECHECK`] from now. A failure is logged and looked
+/// at again then.
+async fn cancel_expired_invites(
+    app: &Arc<HubApp>,
+    device: &Arc<DeviceKeyBundle>,
+    room_id: RoomId,
+) -> Instant {
+    let (app, device) = (Arc::clone(app), Arc::clone(device));
+    let ahead_ms = tokio::task::spawn_blocking(move || {
+        let now_ms = current_time_ms()?;
+        match app
+            .scoped_rooms()
+            .cancel_expired_own_invites(&device, room_id, now_ms)
+        {
+            Ok(next) => next.map(|due_ms| due_ms.saturating_sub(now_ms)),
+            Err(error) => {
+                tracing::warn!(room = ?room_id, ?error, "scoped sweep: the invite expiry look failed");
+                None
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    let wait = ahead_ms.map_or(INVITE_EXPIRY_RECHECK, |ahead_ms| {
+        Duration::from_millis(ahead_ms).min(INVITE_EXPIRY_RECHECK)
+    });
+    Instant::now() + wait + sweep_jitter()
 }
 
 /// P-SPACE-CHECKPOINTS SC4: how long this device waits before writing
@@ -1172,7 +1250,13 @@ fn run_sweep(
         };
         let exchanges = runtime.equal_exchanges(room_id, topic);
         let accounts = sweep.target.accounts.clone();
-        let later = RankedSweep::new(&steps, accounts, sweep.floor_ms, exchanges);
+        let later = RankedSweep::new(
+            &steps,
+            accounts,
+            sweep.floor_ms,
+            exchanges,
+            device.device_id(),
+        );
         let joined = match ranked.remove(&steps.channel_id) {
             Some(earlier) => earlier.joined(later),
             None => later,

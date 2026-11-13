@@ -171,7 +171,7 @@ mod hosted_read_tests {
         let mut header = hub_core::recovery::RecoveryClaimHeaderBody {
             ext: Default::default(),
             version: WireVersion::new(),
-            kind: hub_core::recovery::RecoveryClaimKind::Request,
+            kind: hub_core::recovery::RecoveryClaimKind::REQUEST,
             account_id: root.account_id(),
             topic_id: hub_core::ids::RecoveryTopicId::from_bytes([13; 32]),
             device_id: hub_core::ids::DeviceId::from_bytes([14; 32]),

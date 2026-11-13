@@ -7,9 +7,10 @@ use hub_core::ids::{AccountId, DeliveryId};
 use hub_core::time::unix_now_ms_saturating;
 use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
@@ -31,6 +32,10 @@ const MAX_MAILBOX_DELIVERIES_PER_FLUSH: usize = 16;
 const PEER_DIRECT_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(10);
 const PEER_DIRECT_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const MAX_PENDING_EXPLICIT_DELIVERIES: usize = 64;
+/// Report A: how many delivered fan-outs of one route may still finish (their grace, their
+/// mailbox copy) while the route takes its next deliveries. A route with this many waits for
+/// one to end before its next flush, so a long burst holds bounded work.
+const MAX_DETACHED_TAILS_PER_ROUTE: usize = 16;
 const MAX_PENDING_INDEX_ROWS_PER_TURN: usize = 128;
 type RetryRouteKey = (AccountId, AccountId);
 
@@ -413,6 +418,26 @@ impl PeerOwnerQueue {
     }
 }
 
+/// Report A: what lets a route's delivered fan-outs finish after its flush handed the route
+/// on: their bound ([`MAX_DETACHED_TAILS_PER_ROUTE`]), and their cancellation when the route
+/// goes. They run in the runtime's flush tasks, so its shutdown ends them too.
+#[derive(Clone)]
+struct RouteTails {
+    slots: Arc<Semaphore>,
+    cancel: CancellationToken,
+}
+
+impl RouteTails {
+    fn new() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(MAX_DETACHED_TAILS_PER_ROUTE)),
+            cancel: CancellationToken::new(),
+        }
+    }
+}
+
+type RouteTailBook = BTreeMap<RetryRouteKey, RouteTails>;
+
 fn replace_active_route(
     key: RetryRouteKey,
     cancellations: &mut BTreeMap<RetryRouteKey, oneshot::Sender<()>>,
@@ -472,6 +497,10 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         selector.add(key);
     }
     let mut flushes = tokio::task::JoinSet::new();
+    // A flush reports here as soon as its own deliveries are done; its task may run on with
+    // the tails of its delivered fan-outs (Report A).
+    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel::<PeerFlushCompletion>();
+    let mut route_tails = RouteTailBook::new();
     let mut owners = PeerOwnerQueue::default();
     let mut peer_backoff = PeerDirectBackoffs::new();
     let mut active_cancellations = BTreeMap::new();
@@ -501,6 +530,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         ($now_ms:expr) => {
             spawn_available_peer_owners_at(
                 &mut flushes,
+                &completion_tx,
+                &mut route_tails,
                 &mut owners,
                 &app,
                 &endpoint,
@@ -587,6 +618,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         fail_explicit_route(&mut explicit_retries, key);
                         if let Some(cancel) = active_cancellations.remove(&key) {
                             let _ = cancel.send(());
+                        }
+                        if let Some(tails) = route_tails.remove(&key) {
+                            tails.cancel.cancel();
                         }
                         // A route replacement may already have sent cancellation.
                         // Removal still joins that owner before acknowledging retirement.
@@ -694,6 +728,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 // This device's own network changed: every peer may be
                 // reachable again.
                 peer_backoff.clear();
+                app.unreachable_devices.clear();
                 selector.recover_all(DeliveryRetryTrigger::EndpointAddressChanged);
             },
             _ = tokio::task::yield_now(), if !selector.recovery.is_empty() => {
@@ -741,64 +776,66 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     spawn_owners!();
                 }
             },
-            Some(completed) = flushes.join_next(), if !flushes.is_empty() => {
-                if let Ok(completed) = completed {
-                    if !completed.cancelled&&completed.report.failed_routes>0 {
-                        app.signal_friend_recovery_probe(completed.key.0,completed.key.1);
-                    }
-                    active_cancellations.remove(&completed.key);
-                    owners.complete(completed.key);
-                    let follow_up = if completed.cancelled {
-                        None
-                    } else {
-                        observe_peer_flush(
-                            &mut peer_backoff,
-                            completed.key,
-                            completed.skip_direct,
-                            &completed.report,
-                        )
-                    };
-                    if let Some(trigger) = follow_up
-                        && completed.explicit_delivery.is_none()
-                        && routes.contains_key(&completed.key)
-                    {
-                        owners.queue([completed.key], trigger);
-                    }
-                    if completed.cancelled {
-                        finish_batch_key(&mut active_batches, completed.key, None);
-                    } else if let Some(delivery_id) = completed.explicit_delivery {
-                        finish_explicit_retry(
-                            &mut explicit_retries,
-                            completed.key,
-                            delivery_id,
-                            completed.report,
-                        );
-                    } else {
-                        finish_batch_key(
-                            &mut active_batches,
-                            completed.key,
-                            Some(completed.report),
-                        );
-                    }
-                    if !completed.cancelled {
-                        sweeps.flushed(&completed.report);
-                        publish_snapshot(&snapshots, completed.trigger, completed.report);
-                    }
-                    if let Some(waiters) = remove_waiters.remove(&completed.key) {
-                        for waiter in waiters {
-                            let _ = waiter.send(true);
-                        }
+            Some(completed) = completion_rx.recv() => {
+                if !completed.cancelled&&completed.report.failed_routes>0 {
+                    app.signal_friend_recovery_probe(completed.key.0,completed.key.1);
+                }
+                active_cancellations.remove(&completed.key);
+                owners.complete(completed.key);
+                let follow_up = if completed.cancelled {
+                    None
+                } else {
+                    observe_peer_flush(
+                        &mut peer_backoff,
+                        completed.key,
+                        completed.skip_direct,
+                        &completed.report,
+                    )
+                };
+                if let Some(trigger) = follow_up
+                    && completed.explicit_delivery.is_none()
+                    && routes.contains_key(&completed.key)
+                {
+                    owners.queue([completed.key], trigger);
+                }
+                if completed.cancelled {
+                    finish_batch_key(&mut active_batches, completed.key, None);
+                } else if let Some(delivery_id) = completed.explicit_delivery {
+                    finish_explicit_retry(
+                        &mut explicit_retries,
+                        completed.key,
+                        delivery_id,
+                        completed.report,
+                    );
+                } else {
+                    finish_batch_key(
+                        &mut active_batches,
+                        completed.key,
+                        Some(completed.report),
+                    );
+                }
+                if !completed.cancelled {
+                    sweeps.flushed(&completed.report);
+                    publish_snapshot(&snapshots, completed.trigger, completed.report);
+                }
+                if let Some(waiters) = remove_waiters.remove(&completed.key) {
+                    for waiter in waiters {
+                        let _ = waiter.send(true);
                     }
                 }
                 spawn_owners!();
             },
+            // A flush task that handed its route on may still run its tails; it ends here.
+            Some(_) = flushes.join_next(), if !flushes.is_empty() => {},
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_available_peer_owners_at(
-    flushes: &mut tokio::task::JoinSet<PeerFlushCompletion>,
+    flushes: &mut tokio::task::JoinSet<()>,
+    completions: &mpsc::UnboundedSender<PeerFlushCompletion>,
+    route_tails: &mut RouteTailBook,
     owners: &mut PeerOwnerQueue,
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
@@ -825,10 +862,16 @@ fn spawn_available_peer_owners_at(
         let skip_direct = explicit.is_none() && skips_direct(peer_backoff, &key);
         let app = Arc::clone(app);
         let endpoint = endpoint.clone();
+        let completions = completions.clone();
+        let tails = route_tails
+            .entry(key)
+            .or_insert_with(RouteTails::new)
+            .clone();
         let (cancel, cancelled) = oneshot::channel();
         let previous = active_cancellations.insert(key, cancel);
         debug_assert!(previous.is_none());
         flushes.spawn(async move {
+            let (report_tx, report_rx) = oneshot::channel();
             // Boxed: moved by value into the select below, this large flush is copied onto the
             // poll stack at each step.
             let work = Box::pin(async move {
@@ -841,46 +884,60 @@ fn spawn_available_peer_owners_at(
                             delivery_id,
                             explicit_now_ms,
                             config,
+                            tails,
+                            report_tx,
                         )
-                        .await
+                        .await;
                     }
                     None => {
-                        flush_routes(
+                        flush_route(
                             app,
                             endpoint,
-                            vec![route],
+                            route,
                             now_ms,
                             config,
                             trigger.resets_backoff(),
                             skip_direct,
+                            tails,
+                            report_tx,
                         )
-                        .await
+                        .await;
                     }
                 }
             });
-            let (report, was_cancelled) = run_cancellable_peer_work(work, cancelled).await;
-            PeerFlushCompletion {
+            let (report, was_cancelled, tails) =
+                run_cancellable_peer_work(work, report_rx, cancelled).await;
+            let _ = completions.send(PeerFlushCompletion {
                 key,
                 trigger,
                 skip_direct,
                 explicit_delivery: explicit.map(|(delivery_id, _)| delivery_id),
                 cancelled: was_cancelled,
                 report,
+            });
+            // The route has its next flush already; this task finishes what the delivered
+            // fan-outs of this one still owe.
+            if let Some(tails) = tails {
+                tails.await;
             }
         });
     }
 }
 
+/// Runs a peer owner's `work` until it reports or its owner cancels it. A work that reported
+/// comes back unfinished when it still runs the tails of its delivered fan-outs.
 async fn run_cancellable_peer_work<F>(
-    work: F,
+    mut work: F,
+    mut report: oneshot::Receiver<DeliveryRetryRuntimeReport>,
     mut cancelled: oneshot::Receiver<()>,
-) -> (DeliveryRetryRuntimeReport, bool)
+) -> (DeliveryRetryRuntimeReport, bool, Option<F>)
 where
-    F: std::future::Future<Output = DeliveryRetryRuntimeReport>,
+    F: std::future::Future<Output = ()> + Unpin,
 {
     tokio::select! {
-        report = work => (report, false),
-        _ = &mut cancelled => (DeliveryRetryRuntimeReport::default(), true),
+        reported = &mut report => (reported.unwrap_or_default(), false, Some(work)),
+        () = &mut work => (report.try_recv().unwrap_or_default(), false, None),
+        _ = &mut cancelled => (DeliveryRetryRuntimeReport::default(), true, None),
     }
 }
 
@@ -937,6 +994,7 @@ fn fail_explicit_route(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn flush_explicit_delivery(
     app: Arc<HubApp>,
     endpoint: IrohEndpoint,
@@ -944,23 +1002,25 @@ async fn flush_explicit_delivery(
     delivery_id: DeliveryId,
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
-) -> DeliveryRetryRuntimeReport {
+    tails: RouteTails,
+    report_tx: oneshot::Sender<DeliveryRetryRuntimeReport>,
+) {
     let retry = app.delivery_retry().with_policy(config.policy);
     let mut report = DeliveryRetryRuntimeReport {
         routes_considered: 1,
         ..DeliveryRetryRuntimeReport::default()
     };
-    match route
+    let (result, fan_out_tails) = route
         .flush_delivery(&retry, &endpoint, delivery_id, now_ms)
-        .await
-    {
+        .await;
+    match result {
         Ok(delivery) => merge_generic_delivery_report(&mut report, delivery),
         Err(error) => {
             tracing::warn!(?error, "delivery retry: an exact delivery retry failed");
             report.failed_routes = 1;
         }
     }
-    report
+    hand_route_on(report, report_tx, fan_out_tails, tails).await;
 }
 
 fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRuntimeReport) {
@@ -1004,15 +1064,18 @@ fn merge_generic_delivery_report(
     total.exact.absorb_report(report);
 }
 
-async fn flush_routes(
+#[allow(clippy::too_many_arguments)]
+async fn flush_route(
     app: Arc<HubApp>,
     endpoint: IrohEndpoint,
-    routes: Vec<DeliveryRetryRoute>,
+    route: DeliveryRetryRoute,
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
     reset_backoff: bool,
     skip_direct: bool,
-) -> DeliveryRetryRuntimeReport {
+    tails: RouteTails,
+    report_tx: oneshot::Sender<DeliveryRetryRuntimeReport>,
+) {
     // Swarm spam run 3: a peer known unreachable gets its due deliveries left
     // in its mailbox in batches, its pending ones dialed no more one by one.
     let (class_limit, reset_backoff) = if skip_direct {
@@ -1027,41 +1090,57 @@ async fn flush_routes(
         )
     };
     let mut report = DeliveryRetryRuntimeReport {
-        routes_considered: u32::try_from(routes.len()).unwrap_or(u32::MAX),
+        routes_considered: 1,
         ..DeliveryRetryRuntimeReport::default()
     };
-    let mut attempts = tokio::task::JoinSet::new();
-    for route in routes {
-        let app = Arc::clone(&app);
-        let endpoint = endpoint.clone();
-        attempts.spawn(async move {
-            let retry = app.delivery_retry().with_policy(config.policy);
-            route
-                .flush(
-                    &retry,
-                    &endpoint,
-                    now_ms,
-                    class_limit,
-                    reset_backoff,
-                    skip_direct,
-                )
-                .await
-        });
-    }
-    while let Some(result) = attempts.join_next().await {
-        match result {
-            Ok(Ok(route_report)) => merge_generic_delivery_report(&mut report, route_report),
-            Ok(Err(error)) => {
-                tracing::warn!(?error, "delivery retry: a route flush failed");
-                report.failed_routes = report.failed_routes.saturating_add(1);
-            }
-            Err(error) => {
-                tracing::warn!(?error, "delivery retry: a route flush task failed");
-                report.failed_routes = report.failed_routes.saturating_add(1);
-            }
+    let retry = app.delivery_retry().with_policy(config.policy);
+    let (result, fan_out_tails) = route
+        .flush(
+            &retry,
+            &endpoint,
+            now_ms,
+            class_limit,
+            reset_backoff,
+            skip_direct,
+        )
+        .await;
+    match result {
+        Ok(route_report) => merge_generic_delivery_report(&mut report, route_report),
+        Err(error) => {
+            tracing::warn!(?error, "delivery retry: a route flush failed");
+            report.failed_routes = 1;
         }
     }
-    report
+    hand_route_on(report, report_tx, fan_out_tails, tails).await;
+}
+
+/// Report A: reports a finished flush, so its route takes its next delivery at once, then
+/// runs what the flush's delivered fan-outs still owe until it ends or the route goes. A route
+/// already finishing [`MAX_DETACHED_TAILS_PER_ROUTE`] of them reports once one ends.
+async fn hand_route_on(
+    report: DeliveryRetryRuntimeReport,
+    report_tx: oneshot::Sender<DeliveryRetryRuntimeReport>,
+    fan_out_tails: crate::delivery_retry::FanOutTails<'_>,
+    tails: RouteTails,
+) {
+    if fan_out_tails.is_empty() {
+        let _ = report_tx.send(report);
+        return;
+    }
+    let mut finish = std::pin::pin!(fan_out_tails.finish());
+    let slot = tokio::select! {
+        slot = Arc::clone(&tails.slots).acquire_owned() => slot,
+        _ = &mut finish => {
+            let _ = report_tx.send(report);
+            return;
+        }
+    };
+    let _ = report_tx.send(report);
+    tokio::select! {
+        _ = finish => {}
+        () = tails.cancel.cancelled() => {}
+    }
+    drop(slot);
 }
 
 fn earliest_ms(left: Option<u64>, right: Option<u64>) -> Option<u64> {

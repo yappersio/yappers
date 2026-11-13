@@ -82,6 +82,9 @@ pub struct ScopedSpaceGenesis {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceInvite {
     pub issuer_account_id: AccountId,
+    /// The device that signed the invite: the one that cancels it once it
+    /// expired (adversarial review 2026-11-12, G6).
+    pub issuer_device_id: DeviceId,
     pub target_account_id: AccountId,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
@@ -519,6 +522,8 @@ pub enum ScopedRejectReason {
     StaleInviteAfterDenial,
     #[error("the joining account is banned and its invite follows no unban of that ban")]
     BannedAccountJoin,
+    #[error("the joining account already holds a membership its join had seen")]
+    TargetAlreadyMember,
     #[error("the operation rests on an admitted operation that has no effect")]
     IneffectiveReference,
     #[error("issuer lacks manage_roles permission")]
@@ -645,6 +650,14 @@ pub enum ScopedRejectReason {
     /// or the previous one has no effect.
     #[error("the governance checkpoint is not due")]
     CheckpointNotDue,
+    /// Security review 2026-11-12 (verified-6 H3): the checkpoint names a
+    /// `previous` older than an effective checkpoint of its scope it had
+    /// seen (or none while it had seen one), or its author had another
+    /// checkpoint naming the same `previous`.
+    #[error(
+        "a checkpoint names a previous checkpoint older than one it had seen, or repeats its author's"
+    )]
+    CheckpointNotLatest,
     /// P-SPACE-CHECKPOINTS section 2: a committed count or root differs from
     /// this device's recomputation at the checkpoint's causal frontier.
     #[error("the governance checkpoint differs from the governance it covers")]

@@ -57,7 +57,32 @@ fn provenance(
         freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
     }
 }
+/// A request node numbered by `number`, for fixtures with more requests than markers.
+pub(crate) fn numbered_request(author: AccountId, peer: AccountId, number: u16) -> TestEvent {
+    let TestEvent::Request(mut request) = requested(author, peer, 1) else {
+        unreachable!("requested builds a request node")
+    };
+    let mut id = [7_u8; 32];
+    id[..2].copy_from_slice(&number.to_be_bytes());
+    let mut request_id = [7_u8; 16];
+    request_id[..2].copy_from_slice(&number.to_be_bytes());
+    request.event_id = RelationshipEventId::from_bytes(id);
+    request.request_id = FriendRequestId::from_bytes(request_id);
+    request.provenance.event_id = request.event_id;
+    TestEvent::Request(request)
+}
+
 pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestEvent {
+    requested_at(author, peer, marker, u64::from(marker))
+}
+
+/// [`requested`], signed as made at `created_at_ms`.
+pub(crate) fn requested_at(
+    author: AccountId,
+    peer: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+) -> TestEvent {
     let id = RelationshipEventId::from_bytes([marker; 32]);
     TestEvent::Request(AcceptedPairRelationshipEvent {
         event_id: id,
@@ -74,6 +99,7 @@ pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestE
             author,
             ManifestId::from_bytes([marker.wrapping_add(10); 32]),
         ),
+        created_at_ms,
     })
 }
 
@@ -83,6 +109,21 @@ pub(crate) fn accepted(
     request: &TestEvent,
     marker: u8,
 ) -> TestEvent {
+    accepted_after(author, peer, request, &[], marker)
+}
+
+/// An acceptance of `request` that also names `seen` as causal parents.
+pub(crate) fn accepted_after(
+    author: AccountId,
+    peer: AccountId,
+    request: &TestEvent,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    let mut parents: Vec<_> = seen.iter().map(|event| event_id(event)).collect();
+    parents.push(event_id(request));
+    parents.sort_unstable();
+    parents.dedup();
     let selected = RelationshipContactAccepted {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -96,7 +137,7 @@ pub(crate) fn accepted(
         marker,
         RelationshipEventKind::CONTACT_ACCEPTED,
         encode_canonical_body(&selected).unwrap(),
-        vec![event_id(request)],
+        parents,
     )
 }
 
@@ -129,12 +170,56 @@ pub(crate) fn removed(
     acceptance: &TestEvent,
     marker: u8,
 ) -> TestEvent {
+    removed_after(author, peer, acceptance, &[], marker)
+}
+
+/// A removal of `acceptance` that also names `seen` as causal parents.
+pub(crate) fn removed_after(
+    author: AccountId,
+    peer: AccountId,
+    acceptance: &TestEvent,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    removal_with(
+        author,
+        peer,
+        acceptance,
+        request_id(acceptance),
+        seen,
+        marker,
+    )
+}
+
+/// A removal selecting `target` as the acceptance of `request`, whatever `target` is.
+pub(crate) fn removal_of(
+    author: AccountId,
+    peer: AccountId,
+    target: &TestEvent,
+    request: FriendRequestId,
+    marker: u8,
+) -> TestEvent {
+    removal_with(author, peer, target, request, &[], marker)
+}
+
+fn removal_with(
+    author: AccountId,
+    peer: AccountId,
+    target: &TestEvent,
+    request: FriendRequestId,
+    seen: &[&TestEvent],
+    marker: u8,
+) -> TestEvent {
+    let mut parents: Vec<_> = seen.iter().map(|event| event_id(event)).collect();
+    parents.push(event_id(target));
+    parents.sort_unstable();
+    parents.dedup();
     let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
-        request_id: request_id(acceptance),
+        request_id: request,
         peer_account: peer,
-        accepted_event_id: event_id(acceptance),
+        accepted_event_id: event_id(target),
     };
     event(
         author,
@@ -142,7 +227,24 @@ pub(crate) fn removed(
         marker,
         RelationshipEventKind::CONTACT_REMOVED,
         encode_canonical_body(&selected).unwrap(),
-        vec![event_id(acceptance)],
+        parents,
+    )
+}
+
+/// An event of a kind this build does not know, with an opaque body, citing `parent`.
+pub(crate) fn unknown_kind(
+    author: AccountId,
+    peer: AccountId,
+    parent: &TestEvent,
+    marker: u8,
+) -> TestEvent {
+    event(
+        author,
+        peer,
+        marker,
+        RelationshipEventKind::from_code(9).unwrap(),
+        vec![0xa5; 4],
+        vec![event_id(parent)],
     )
 }
 

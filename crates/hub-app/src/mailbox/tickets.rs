@@ -13,6 +13,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 mod grants;
+pub(crate) use grants::contact_grant_share;
 pub use grants::prepare_reply_grants;
 mod exchange;
 pub(crate) use exchange::stage_exchange_draft;

@@ -47,7 +47,7 @@ pub(super) fn prepare_route_in_read(
     {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    hub_crypto::verify_hub_card(card, target_manifest)?;
+    hub_crypto::check_hub_card(card, target_manifest)?;
     let proposed_authority = if require_persisted_target {
         persisted_route_authority(read, target_manifest, governance)?
     } else {

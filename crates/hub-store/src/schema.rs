@@ -13,16 +13,8 @@ pub(crate) const MIRROR_ROOM_INTERESTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MIRROR_CONTENT_INTERESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mirror_content_interests");
 
-pub(crate) const ROOM_SCOPED_CHECKPOINT_ACCEPTED: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_checkpoint_accepted");
-pub(crate) const ROOM_SCOPED_CHECKPOINT_TIPS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_checkpoint_tips");
 pub(crate) const ROOM_SCOPED_DURABLE_OPERATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_durable_operations");
-pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_durable_documents");
-pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENT_INDEX: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_durable_document_index");
 pub(crate) const ROOM_SCOPED_ADMISSION_SCOPES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_scopes");
 pub(crate) const ROOM_SCOPED_ADMISSION_OBJECTS: TableDefinition<&[u8], &[u8]> =
@@ -41,6 +33,10 @@ pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
 // The join denials a book holds, by room, requester and link (`room_scoped_join_request`).
 pub(crate) const ROOM_SCOPED_JOIN_DENIALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_denials");
+// US-08: how many new join requests each room's full book refused, by room
+// (`room_scoped_join_request`).
+pub(crate) const ROOM_SCOPED_JOIN_REFUSALS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_join_refusals");
 // ADR 0055 plan slice S44c, owner decision 79: each member account's
 // last-seen evidence, by room and account (schema 69).
 pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
@@ -219,8 +215,9 @@ pub(crate) const OUTBOX_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
 // (the table's length) without reading the outbox.
 pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_terminal_index");
-// A-9 (schema 87): one row per pending outbox delivery, keyed by sender account, recipient account
-// and delivery id and holding its next retry time, so a route's retry sweep reads its own rows.
+// A-9 (schema 87; FIFO since 136): one row per pending outbox delivery, keyed by sender account,
+// recipient account, queue sequence and delivery id and holding its next retry time, so a route's
+// retry sweep reads its own rows in the order they were queued.
 pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
     TableDefinition::new("outbox_pending_routes");
 // The same pending deliveries by sender account and next retry time, so the earliest retry of a
@@ -467,13 +464,9 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
-    ROOM_SCOPED_DURABLE_DOCUMENTS,
-    ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
-    ROOM_SCOPED_CHECKPOINT_ACCEPTED,
-    ROOM_SCOPED_CHECKPOINT_TIPS,
     ROOM_SCOPED_ADMISSION_SCOPES,
     ROOM_SCOPED_ADMISSION_OBJECTS,
     MANIFEST_STATE,
@@ -554,10 +547,22 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
+// #185: the Spaces this device waits to leave until it holds enough of them
+// to sign the leave, by room (`room_scoped_pending_leave`).
+pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_pending_leaves");
+
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
+/// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.
+pub(crate) const MIN_READER_KEY: &str = "min_reader_level";
 
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_backup_friends");
+
+/// #181: friends' last known display names from a restored backup
+/// (`contact_last_known_names`), owner || peer -> UTF-8 name.
+pub(crate) const CONTACT_LAST_KNOWN_NAMES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("contact_last_known_names");
 
 pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_file_references");

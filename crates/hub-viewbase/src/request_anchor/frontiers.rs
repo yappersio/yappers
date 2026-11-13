@@ -95,7 +95,7 @@ fn activations(
     let mut candidates = BTreeSet::new();
     for id in operations.iter().filter_map(|operation| {
         let body = &operation.unsigned.id_body;
-        if body.action_kind != GovernanceActionKind::DEVICE_ACTIVATED
+        if !body.is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
             || !accepted.contains(&operation.unsigned.governance_op_id)
         {
             return None;

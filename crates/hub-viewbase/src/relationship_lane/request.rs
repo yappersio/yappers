@@ -234,7 +234,7 @@ fn validate(
                     manifest_id: ManifestId::from_bytes(anchor),
                 },
             ))?;
-        hub_crypto::verify_hub_card(&card, manifest)
+        hub_crypto::check_hub_card(&card, manifest)
             .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
     }
     let generation = generation.ok_or(RelationshipRequestStatus::Buffered(
@@ -278,6 +278,7 @@ fn validate(
         referenced_event_id: None,
         causal_parents: Vec::new(),
         provenance,
+        created_at_ms: request.created_at,
     })
 }
 fn canonical_failure(error: CanonicalWireError) -> RelationshipRequestStatus {

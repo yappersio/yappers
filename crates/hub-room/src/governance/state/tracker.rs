@@ -1325,6 +1325,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             });
             given.push(Contribution::Invite(ScopedSpaceInvite {
                 issuer_account_id: record.author(),
+                issuer_device_id: record.body().author_device_id,
                 target_account_id: invite.target_account_id,
                 issued_at_ms: record.body().created_at_ms,
                 expires_at_ms: invite.expires_at_ms,
@@ -1451,15 +1452,13 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             ));
         }
         (Action::Denial(denial), _) if effective => {
-            let ended = match denial.grant_operation_id {
-                Some(membership) => BTreeSet::from([membership]),
-                None => ctx
-                    .incarnations(denial.subject_account_id)
-                    .into_iter()
-                    .filter(|incarnation| ends(ctx, node, *incarnation))
-                    .map(|incarnation| graph.nodes[incarnation].id())
-                    .collect(),
-            };
+            let mut ended: BTreeSet<RoomOperationId> = ctx
+                .incarnations(denial.subject_account_id)
+                .into_iter()
+                .filter(|incarnation| ctx.ends(node, *incarnation))
+                .map(|incarnation| graph.nodes[incarnation].id())
+                .collect();
+            ended.extend(denial.grant_operation_id);
             given.push(Contribution::Denial(GovernanceDenial {
                 kind: denial.kind,
                 subject_account_id: denial.subject_account_id,
@@ -2034,28 +2033,4 @@ fn moderation_record(ctx: &Ctx<'_>, node: NodeId) -> Option<ModerationRecord> {
 /// valid removal ended it.
 fn grant_stands(ctx: &Ctx<'_>, grant: NodeId) -> bool {
     ctx.record(grant).verdict.is_effective() && ctx.removals(grant).is_empty()
-}
-
-/// Whether the effective denial `denial` ends `incarnation`: a kick or leave
-/// naming it, or a ban whose frontier holds it while no denial there ended
-/// it.
-fn ends(ctx: &Ctx<'_>, denial: NodeId, incarnation: NodeId) -> bool {
-    let Action::Denial(action) = &ctx.record(denial).action else {
-        return false;
-    };
-    if let Some(membership) = action.grant_operation_id {
-        return membership == ctx.record(incarnation).id();
-    }
-    if !ctx.frontier_contains(denial, incarnation) {
-        return false;
-    }
-    let account = action.subject_account_id;
-    !effective_of(ctx, SubjectId::Member(account))
-        .into_iter()
-        .any(|other| {
-            other != denial
-                && matches!(ctx.record(other).action, Action::Denial(_))
-                && ctx.frontier_contains(denial, other)
-                && ends(ctx, other, incarnation)
-        })
 }

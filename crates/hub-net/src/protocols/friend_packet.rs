@@ -434,6 +434,15 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
     }
 }
 
+/// Ends only `stream`, whose packet this build does not know, with
+/// [`crate::PEER_UNSUPPORTED_CODE`]: the newer sender learns it is unsupported here, and the
+/// connection and its other packets go on.
+fn reset_unsupported(stream: &mut HubBiStream) {
+    let code = iroh::endpoint::VarInt::from_u32(crate::PEER_UNSUPPORTED_CODE);
+    let _ = stream.send_mut().reset(code);
+    let _ = stream.recv_mut().stop(code);
+}
+
 impl<S: FriendPacketService> FriendPacketHandler<S> {
     /// Answers the one packet `stream` carries with its receipt.
     async fn serve(
@@ -467,6 +476,10 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                     &error,
                     0,
                 ));
+                if error.is_unknown_to_this_build() {
+                    reset_unsupported(&mut stream);
+                    return Ok(());
+                }
                 return Err(AcceptError::from_err(error));
             }
         };
@@ -506,6 +519,10 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                     &error,
                     byte_count,
                 ));
+                if error.is_unknown_to_this_build() {
+                    reset_unsupported(&mut stream);
+                    return Ok(());
+                }
                 return Err(AcceptError::from_err(error));
             }
         };

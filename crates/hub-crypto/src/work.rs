@@ -8,8 +8,12 @@
 //! one.
 //!
 //! Each use has its own context:
-//! - a friend request to a stranger, bound to the sender and the recipient account
-//!   ([`friend_request_work_challenge`]), at the difficulty the recipient published;
+//! - a friend request to a stranger, bound to the sender and the recipient account, the
+//!   request's id and the UTC day it was made ([`friend_request_work_challenge`]), at the
+//!   difficulty the recipient published: work done for one request is never reused for
+//!   another (L-05). The day bounds when work counts, not when it is made: a sender that picks
+//!   its own request ids can still solve work for a future day ahead of time (F2, accepted as
+//!   low: it buys nothing a sender could not get by solving the same work on that day);
 //! - mailbox admission, bound to its store and exact signed offer
 //!   ([`mailbox_work_challenge`]), which includes the purpose, writer and frozen body hash;
 //! - a join through a Space's join link (6e E2), bound to the seed the link device handed
@@ -27,7 +31,9 @@ use hub_core::{
 
 use crate::EntropySource;
 
-const FRIEND_REQUEST_CONTEXT: &str = "hub.friend-request-work.v1";
+const FRIEND_REQUEST_CONTEXT: &str = "hub.friend-request-work.v2";
+/// A friend request's work names the UTC day, in these, its request was made on.
+const WORK_DAY_MS: u64 = 86_400_000;
 const MAILBOX_WORK_CONTEXT: &str = "hub.mailbox.work-challenge.v1";
 const JOIN_LINK_CONTEXT: &str = "hub.join-link-work.v1";
 /// How many attempts a solver makes for each one the difficulty takes on average: missing a
@@ -60,13 +66,59 @@ impl WorkParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkChallenge([u8; 32]);
 
-/// The challenge of a friend request from `sender` to `recipient`.
+/// The challenge of the friend request `request_id` from `sender` to `recipient`, made at
+/// `created_at_ms` (Unix ms): its UTC day is what the work names.
 #[must_use]
-pub fn friend_request_work_challenge(sender: AccountId, recipient: AccountId) -> WorkChallenge {
+pub fn friend_request_work_challenge(
+    sender: AccountId,
+    recipient: AccountId,
+    request_id: &[u8; 16],
+    created_at_ms: u64,
+) -> WorkChallenge {
+    day_challenge(sender, recipient, request_id, created_at_ms / WORK_DAY_MS)
+}
+
+fn day_challenge(
+    sender: AccountId,
+    recipient: AccountId,
+    request_id: &[u8; 16],
+    day: u64,
+) -> WorkChallenge {
     challenge(
         FRIEND_REQUEST_CONTEXT,
-        &[sender.as_bytes(), recipient.as_bytes()],
+        &[
+            sender.as_bytes(),
+            recipient.as_bytes(),
+            request_id,
+            &day.to_be_bytes(),
+        ],
     )
+}
+
+/// Whether `work` makes `bits` for the friend request `request_id` from `sender` to
+/// `recipient` made at `created_at_ms`, its work naming that UTC day or one either side of it:
+/// a sender solves before it signs the request, and a request may be made around midnight.
+pub fn verify_friend_request_work(
+    params: WorkParams,
+    sender: AccountId,
+    recipient: AccountId,
+    request_id: &[u8; 16],
+    created_at_ms: u64,
+    work: &RequestWork,
+    bits: u8,
+) -> Result<bool, WorkError> {
+    let day = created_at_ms / WORK_DAY_MS;
+    let mut evaluator = WorkEvaluator::new(params)?;
+    for candidate in [Some(day), day.checked_sub(1), day.checked_add(1)]
+        .into_iter()
+        .flatten()
+    {
+        let challenge = day_challenge(sender, recipient, request_id, candidate);
+        if evaluator.work_bits(&challenge, work)? >= u32::from(bits) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Binds mailbox admission work to its store and exact signed canonical WorkOffer.
@@ -221,6 +273,9 @@ mod tests {
 
     /// The smallest evaluation Argon2id allows, so the tests stay fast.
     const TINY: WorkParams = WorkParams::new(8, 1);
+    const REQUEST: [u8; 16] = [7; 16];
+    /// 2026-11-12 12:00 UTC.
+    const AT: u64 = 1_794_484_800_000;
 
     struct Fixed(u8);
 
@@ -249,7 +304,7 @@ mod tests {
 
     #[test]
     fn solved_work_verifies_at_its_difficulty_and_not_far_above() {
-        let challenge = friend_request_work_challenge(account(1), account(2));
+        let challenge = friend_request_work_challenge(account(1), account(2), &REQUEST, AT);
         let work = solved(&challenge, 6);
         assert!(verify_work(TINY, &challenge, &work, 6).unwrap());
         assert!(verify_work(TINY, &challenge, &work, 0).unwrap());
@@ -264,17 +319,63 @@ mod tests {
 
     #[test]
     fn work_bound_to_another_recipient_or_sender_is_refused() {
-        let challenge = friend_request_work_challenge(account(1), account(2));
+        let challenge = friend_request_work_challenge(account(1), account(2), &REQUEST, AT);
         let work = solved(&challenge, 8);
         let elsewhere = [
-            friend_request_work_challenge(account(1), account(3)),
-            friend_request_work_challenge(account(4), account(2)),
-            friend_request_work_challenge(account(2), account(1)),
+            friend_request_work_challenge(account(1), account(3), &REQUEST, AT),
+            friend_request_work_challenge(account(4), account(2), &REQUEST, AT),
+            friend_request_work_challenge(account(2), account(1), &REQUEST, AT),
         ];
         // One in 256 nonces makes 8 bits by chance; these fixed ones do not.
         for other in elsewhere {
             assert!(!verify_work(TINY, &other, &work, 8).unwrap());
         }
+    }
+
+    /// L-05: a friend request's work names its request id and the UTC day it was made; work
+    /// for another request id, or for a day two away, is refused, while a day either side of
+    /// the request's own is let in.
+    #[test]
+    fn a_pow_for_another_request_id_or_day_is_refused() {
+        const DAY: u64 = 86_400_000;
+        let challenge = friend_request_work_challenge(account(1), account(2), &REQUEST, AT);
+        let work = solved(&challenge, 8);
+        let verify = |request_id: &[u8; 16], created_at_ms: u64| {
+            verify_friend_request_work(
+                TINY,
+                account(1),
+                account(2),
+                request_id,
+                created_at_ms,
+                &work,
+                8,
+            )
+            .unwrap()
+        };
+        assert!(verify(&REQUEST, AT));
+        assert!(
+            verify(&REQUEST, AT + DAY),
+            "solved the day before it was signed"
+        );
+        assert!(verify(&REQUEST, AT - DAY));
+        // One in 256 nonces makes 8 bits by chance per day tried; these fixed ones do not.
+        assert!(!verify(&[8; 16], AT), "another request's work");
+        assert!(!verify(&REQUEST, AT + 2 * DAY), "work made two days off");
+        assert!(!verify(&REQUEST, AT - 2 * DAY));
+    }
+
+    #[test]
+    fn friend_request_challenge_matches_its_golden_vector() {
+        let value = friend_request_work_challenge(account(1), account(2), &REQUEST, AT);
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&value.0),
+            "7fcbcdc18a12b2e6f8929cfa3dc94f32e80304bb3508071d97fd7f3ef283aee6"
+        );
+        assert_eq!(
+            value,
+            friend_request_work_challenge(account(1), account(2), &REQUEST, AT + 1_000),
+            "the same UTC day"
+        );
     }
 
     #[test]
@@ -303,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_or_too_hard_solve_stops() {
-        let challenge = friend_request_work_challenge(account(1), account(2));
+        let challenge = friend_request_work_challenge(account(1), account(2), &REQUEST, AT);
         assert_eq!(
             solve_work(TINY, &challenge, 12, &mut Fixed(3), &AtomicBool::new(true)),
             Ok(None)

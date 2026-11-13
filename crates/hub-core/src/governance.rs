@@ -4,8 +4,8 @@ mod authorization;
 pub use authorization::{AuthorizationExtensions, DeviceAuthorizedPayload};
 mod current;
 pub use current::{
-    GovernanceActionKind, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
-    derive_governance_op_id,
+    GovernanceActionKind, GovernanceEnvelope, GovernanceOpIdBody, GovernanceSemantics,
+    GovernanceUnsigned, derive_governance_op_id,
 };
 
 use crate::codec::canonical_body;
@@ -63,13 +63,104 @@ impl DeviceRevokedWithLanesPayload {
     }
 }
 
-/// The explicit v1 governance signer tag. Device=0 and Root=1 are frozen wire codes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Who signed a governance operation. On the wire an open u16 code, then the key the code
+/// implies: Device=0 is followed by its 32-byte key and Root=1 by nothing (the account key), so
+/// both keep their v1 bytes. Any other code is followed by an optional key and decodes as
+/// [`GovernanceSigner::Unknown`]: its signature cannot be checked here, so the operation needs a
+/// newer app ([`GovernanceSemantics::NeedsNewerApp`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GovernanceSigner {
     Device {
         signing_public_key: Ed25519PublicKey,
     },
     Root,
+    /// A signer this build does not know, kept byte for byte. Its code is never 0 or 1.
+    Unknown {
+        code: u16,
+        key: Option<Ed25519PublicKey>,
+    },
+}
+
+impl GovernanceSigner {
+    /// The frozen wire code of a device signer.
+    pub const DEVICE_CODE: u16 = 0;
+    /// The frozen wire code of the account root signer.
+    pub const ROOT_CODE: u16 = 1;
+
+    /// The signer's wire code.
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::Device { .. } => Self::DEVICE_CODE,
+            Self::Root => Self::ROOT_CODE,
+            Self::Unknown { code, .. } => code,
+        }
+    }
+}
+
+impl Serialize for GovernanceSigner {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeTuple};
+        match self {
+            Self::Device { signing_public_key } => {
+                let mut tuple = serializer.serialize_tuple(2)?;
+                tuple.serialize_element(&Self::DEVICE_CODE)?;
+                tuple.serialize_element(signing_public_key)?;
+                tuple.end()
+            }
+            Self::Root => {
+                let mut tuple = serializer.serialize_tuple(1)?;
+                tuple.serialize_element(&Self::ROOT_CODE)?;
+                tuple.end()
+            }
+            Self::Unknown { code, .. } if matches!(*code, Self::DEVICE_CODE | Self::ROOT_CODE) => {
+                Err(S::Error::custom(
+                    "an unknown governance signer reuses a known code",
+                ))
+            }
+            Self::Unknown { code, key } => {
+                let mut tuple = serializer.serialize_tuple(2)?;
+                tuple.serialize_element(code)?;
+                tuple.serialize_element(key)?;
+                tuple.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GovernanceSigner {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SignerVisitor;
+        impl<'de> serde::de::Visitor<'de> for SignerVisitor {
+            type Value = GovernanceSigner;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a governance signer code and its key")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
+                let code: u16 = sequence
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                let missing = || A::Error::invalid_length(1, &self);
+                Ok(match code {
+                    GovernanceSigner::DEVICE_CODE => GovernanceSigner::Device {
+                        signing_public_key: sequence.next_element()?.ok_or_else(missing)?,
+                    },
+                    GovernanceSigner::ROOT_CODE => GovernanceSigner::Root,
+                    code => GovernanceSigner::Unknown {
+                        code,
+                        key: sequence.next_element()?.ok_or_else(missing)?,
+                    },
+                })
+            }
+        }
+        deserializer.deserialize_tuple(2, SignerVisitor)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

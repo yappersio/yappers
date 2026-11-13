@@ -5,7 +5,12 @@ use super::*;
 fn user_read_marker_drains_all_messages_in_bounded_restartable_pages() {
     let f = Fixture::new();
     for id in 1..=65 {
-        let case = PacketCase::new(&f, id, crate::MESSAGE_ARCHIVE_CONTENT_TYPE, b"read through");
+        let case = PacketCase::new(
+            &f,
+            id,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &hub_core::direct_message::DirectMessage::encode_text("read through", None).unwrap(),
+        );
         let prepared = f
             .store
             .mailbox()
@@ -80,7 +85,12 @@ fn user_read_marker_drains_all_messages_in_bounded_restartable_pages() {
 fn user_read_marker_respects_receipt_privacy_at_mark_and_drain() {
     for disable_before_mark in [false, true] {
         let f = Fixture::new();
-        let case = PacketCase::new(&f, 66, crate::MESSAGE_ARCHIVE_CONTENT_TYPE, b"private read");
+        let case = PacketCase::new(
+            &f,
+            66,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &hub_core::direct_message::DirectMessage::encode_text("private read", None).unwrap(),
+        );
         let prepared = f
             .store
             .mailbox()
@@ -128,8 +138,8 @@ fn explicit_read_requires_held_revision_and_obeys_current_preference() {
     let case = PacketCase::new(
         &f,
         64,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"read explicitly",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("read explicitly", None).unwrap(),
     );
     assert!(matches!(
         f.store.mailbox().queue_read_receipt(
@@ -232,8 +242,9 @@ fn late_read_uses_shared_archive_and_inbox_after_disposable_mailbox_metadata_exp
     let case = PacketCase::new(
         &f,
         65,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"read after storage retention",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("read after storage retention", None)
+            .unwrap(),
     );
     let prepared = f
         .store

@@ -1,5 +1,8 @@
-//! Pending contact display comes only from the selected, validated requested node.
-//! Request photos remain deferred; no packet lane or preview cache is consulted.
+//! Request display comes only from the selected, validated requested node: a pending
+//! contact's, and an accepted one's until its signed profile card arrives (#200: the request
+//! carried the name, so the accepted friend never shows a placeholder). The node is durable
+//! relationship evidence, kept after the acceptance. Request photos remain deferred; no packet
+//! lane or preview cache is consulted.
 #![deny(missing_docs, warnings)]
 #![deny(
     clippy::unwrap_used,

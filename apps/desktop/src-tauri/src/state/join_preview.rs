@@ -4,7 +4,10 @@
 //! dialog and the card a link in a message shows.
 //!
 //! Every verdict is a typed answer, not an error: `open`, `alreadyMember`,
-//! `expired`, `revoked`, `notForYou`, `invalid` and `unreachable`. The
+//! `expired`, `revoked`, `notForYou`, `invalid`, `unreachable`,
+//! `needsUpdate` and `needsClick` (M-06: a preview nobody asked for dialed
+//! nothing, since the link names a private address or a relay the user did
+//! not choose; asking again with the user's click dials it). The
 //! network is started when it is not running; one that cannot start still
 //! previews from this device's own state, so a joined, expired, foreign or
 //! malformed link shows as such offline. Like `scoped_redeem_invite_link`,
@@ -15,6 +18,7 @@ use std::sync::Arc;
 
 use hub_app::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewStatus,
+    ScopedPreviewDial,
 };
 use hub_core::room_scoped_control::RoomScopedJoinPolicy;
 use serde::Serialize;
@@ -29,7 +33,7 @@ const MAX_PREVIEW_INPUT_BYTES: usize = 16 * 1_024;
 #[serde(rename_all = "camelCase")]
 pub struct ScopedJoinPreviewResponse {
     /// `open`, `alreadyMember`, `expired`, `revoked`, `notForYou`,
-    /// `invalid` or `unreachable`.
+    /// `invalid`, `unreachable`, `needsUpdate` or `needsClick`.
     status: &'static str,
     /// The Space the link joins; null for input that stands for no link.
     space_id: Option<String>,
@@ -63,16 +67,18 @@ pub struct ScopedJoinPreviewDetailsDto {
 }
 
 impl DesktopState {
-    /// Previews `link_or_code` (see the module doc).
+    /// Previews `link_or_code` (see the module doc); `dial` says whether the
+    /// user asked (M-06).
     pub async fn scoped_preview_join(
         &self,
         link_or_code: String,
+        dial: ScopedPreviewDial,
     ) -> Result<ScopedJoinPreviewResponse, DesktopStateError> {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
         self.ensure_join_preview_current(context)?;
-        let preview = self.read_join_preview(context, &link_or_code).await?;
+        let preview = self.read_join_preview(context, &link_or_code, dial).await?;
         self.publish_join_preview(context, preview).await
     }
 
@@ -107,6 +113,7 @@ impl DesktopState {
         &self,
         context: NetworkOperationContext,
         link_or_code: &str,
+        dial: ScopedPreviewDial,
     ) -> Result<ScopedJoinPreview, DesktopStateError> {
         let now = now_ms()?;
         if link_or_code.len() > MAX_PREVIEW_INPUT_BYTES {
@@ -126,7 +133,7 @@ impl DesktopState {
         };
         self.ensure_join_preview_current(context)?;
         let preview = match previewer {
-            Ok(previewer) => previewer.preview(link_or_code, now).await,
+            Ok(previewer) => previewer.preview(link_or_code, now, dial).await,
             Err(error) => {
                 tracing::debug!(?error, "join preview: the network is unavailable");
                 let use_cases = self.app.scoped_rooms();
@@ -158,6 +165,7 @@ fn scoped_join_preview_response(preview: ScopedJoinPreview) -> ScopedJoinPreview
         ScopedJoinPreviewStatus::Invalid => ("invalid", None),
         ScopedJoinPreviewStatus::Unreachable => ("unreachable", None),
         ScopedJoinPreviewStatus::NeedsUpdate => ("needsUpdate", None),
+        ScopedJoinPreviewStatus::NeedsClick => ("needsClick", None),
     };
     let link = preview.link;
     ScopedJoinPreviewResponse {
@@ -263,6 +271,7 @@ mod tests {
             (ScopedJoinPreviewStatus::NotForYou, "notForYou"),
             (ScopedJoinPreviewStatus::Unreachable, "unreachable"),
             (ScopedJoinPreviewStatus::NeedsUpdate, "needsUpdate"),
+            (ScopedJoinPreviewStatus::NeedsClick, "needsClick"),
             (
                 ScopedJoinPreviewStatus::AlreadyMember(None),
                 "alreadyMember",

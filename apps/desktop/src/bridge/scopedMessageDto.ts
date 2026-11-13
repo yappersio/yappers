@@ -39,6 +39,16 @@ const SCOPED_ATTACHMENT_STATES: readonly ScopedAttachmentState[] = [
   "invalid",
 ];
 
+/**
+ * `ScopedAttachmentWaitDto` (#212): a `waiting` file's progress. `receivedBytes` of
+ * `ciphertextBytes` are held, verified, as of its last try ("Paused, X of Y MB"); `retrying` while
+ * the backend tries it again now ("Retrying"). The file is not playable until it is `available`.
+ */
+export interface ScopedAttachmentWait {
+  receivedBytes: number;
+  retrying: boolean;
+}
+
 export interface ScopedMessageAttachment {
   originOperationId: string;
   fileName: string;
@@ -46,6 +56,8 @@ export interface ScopedMessageAttachment {
   ciphertextBytes: number;
   plaintextBytes: number;
   state: ScopedAttachmentState;
+  /** Set exactly while `state` is `waiting`; optimistic own-send rows may leave it out. */
+  wait?: ScopedAttachmentWait | null;
 }
 
 /**
@@ -178,7 +190,16 @@ export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttac
   const attachment = record(value, "Scoped message attachment");
   exactKeys(
     attachment,
-    ["originOperationId", "fileName", "mediaType", "ciphertextBytes", "plaintextBytes", "state"],
+    // The backend always sends `wait`; fixtures and preview mocks made before it may leave it out.
+    [
+      "originOperationId",
+      "fileName",
+      "mediaType",
+      "ciphertextBytes",
+      "plaintextBytes",
+      "state",
+      ...(Object.prototype.hasOwnProperty.call(attachment, "wait") ? ["wait"] : []),
+    ],
     "Scoped message attachment",
   );
   assertScopedId(attachment.originOperationId, "originOperationId");
@@ -198,7 +219,26 @@ export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttac
     ciphertextBytes: attachment.ciphertextBytes,
     plaintextBytes: attachment.plaintextBytes,
     state: attachment.state,
+    wait: parseScopedAttachmentWait(attachment.wait, attachment.state, attachment.ciphertextBytes),
   };
+}
+
+function parseScopedAttachmentWait(
+  value: unknown,
+  state: ScopedAttachmentState,
+  ciphertextBytes: number,
+): ScopedAttachmentWait | null {
+  const context = "Scoped message attachment wait";
+  if (value === null || value === undefined) return null;
+  if (state !== "waiting") throw new BridgeValidationError(`${context} is set while not waiting`);
+  const wait = record(value, context);
+  exactKeys(wait, ["receivedBytes", "retrying"], context);
+  assertSafeCount(wait.receivedBytes, `${context} receivedBytes`);
+  assertBoolean(wait.retrying, `${context} retrying`);
+  if (wait.receivedBytes > ciphertextBytes) {
+    throw new BridgeValidationError(`${context} receivedBytes exceeds ciphertextBytes`);
+  }
+  return { receivedBytes: wait.receivedBytes, retrying: wait.retrying };
 }
 
 const SCOPED_MESSAGE_CONTENT_KINDS = [

@@ -542,6 +542,25 @@ fn prepare_governance_cas(
     if durable.account_id() != current.account_id() {
         return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
     }
+    if !holds_exactly(current, durable) {
+        // The durable closure holds an operation the current one lacks or holds another copy
+        // of: a void activation (finding #4) or a re-signed copy (finding #5). What is stored
+        // is their union, which keeps the stored copy and never shrinks. When the union adds
+        // only void activations to the current authority, that authority is current.
+        let union = durable
+            .union(current)
+            .map_err(|_| ArtifactAuthorityEvaluationError::AuthorityFork)?;
+        if union.adds_only_void_activations(current) {
+            return Ok(GovernanceCas::new(
+                expected,
+                union.governance_cas_snapshot().clone(),
+            ));
+        }
+        if union.adds_only_void_activations(durable) {
+            return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
+        }
+        return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
+    }
     if durable.manifest().manifest_id == current.manifest().manifest_id {
         if expected != proposed {
             return Err(ArtifactAuthorityEvaluationError::AuthorityIdentifierCollision);
@@ -564,6 +583,21 @@ fn prepare_governance_cas(
         return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
     }
     Err(ArtifactAuthorityEvaluationError::AuthorityFork)
+}
+
+/// Whether `current` holds every operation of `durable` with the same bytes.
+fn holds_exactly(
+    current: &ValidatedGovernanceClosure,
+    durable: &ValidatedGovernanceClosure,
+) -> bool {
+    let current = current.operations();
+    durable.operations().iter().all(|operation| {
+        current
+            .binary_search_by_key(&operation.unsigned.governance_op_id, |held| {
+                held.unsigned.governance_op_id
+            })
+            .is_ok_and(|at| current.get(at) == Some(operation))
+    })
 }
 
 #[cfg(test)]
@@ -979,6 +1013,80 @@ mod tests {
         assert!(matches!(
             prepare_governance_cas(Some(&descendant), &sibling),
             Err(ArtifactAuthorityEvaluationError::AuthorityFork)
+        ));
+    }
+
+    /// Finding #4: a friend that first stored a removed device's late activation still takes the
+    /// honest authority: their union only adds that activation, void, so it is no fork.
+    #[test]
+    fn governance_cas_takes_the_authority_that_refuses_a_late_activation() {
+        use hub_core::{
+            codec::decode_canonical_body,
+            governance::{DeviceActivatedPayload, DeviceAuthorizedPayload},
+            pairing_bootstrap::PairingBootstrapHash,
+        };
+        let fixture = Fixture::new(MNEMONIC);
+        let first = fixture.authorize(1, refs([]), 0);
+        let joiner = device(2);
+        let legacy = fixture.authorize(2, refs([first.unsigned.governance_op_id]), 1);
+        let payload: DeviceAuthorizedPayload =
+            decode_canonical_body(legacy.unsigned.id_body.action_payload.as_slice()).unwrap();
+        let pending = fixture
+            .root
+            .authorize_pending_device_payload(payload, refs([first.unsigned.governance_op_id]), 1)
+            .unwrap();
+        let activate = |marker: u8| {
+            joiner
+                .signing_key()
+                .activate_device(
+                    DeviceActivatedPayload {
+                        ext: Default::default(),
+                        version: WireVersion::new(),
+                        account_id: fixture.account(),
+                        device_id: joiner.device_id(),
+                        device_generation: joiner.generation(),
+                        authorization_op_id: pending.unsigned.governance_op_id,
+                        bootstrap_hash: PairingBootstrapHash::from_bytes([marker; 32]),
+                    },
+                    refs([pending.unsigned.governance_op_id]),
+                    2,
+                )
+                .unwrap()
+        };
+        let honest_activation = activate(91);
+        let late_activation = activate(92);
+        let removal = fixture
+            .root
+            .revoke_device(
+                joiner.device_id(),
+                1,
+                0,
+                None,
+                refs([honest_activation.unsigned.governance_op_id]),
+                3,
+            )
+            .unwrap();
+        let stored = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            vec![first.clone(), pending.clone(), late_activation],
+        )
+        .unwrap();
+        let honest = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            vec![first, pending, honest_activation, removal],
+        )
+        .unwrap();
+
+        // The friend stores the union: the late activation stays, void, beside the honest ones.
+        let union = stored.union(&honest).unwrap();
+        assert_eq!(union.operations().len(), 5);
+        assert!(union.adds_only_void_activations(&honest));
+        let cas = prepare_governance_cas(Some(&stored), &honest).unwrap();
+        assert_eq!(cas.expected(), stored.governance_cas_snapshot());
+        assert_eq!(cas.proposed(), union.governance_cas_snapshot());
+        assert!(matches!(
+            prepare_governance_cas(Some(&honest), &stored),
+            Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired)
         ));
     }
 

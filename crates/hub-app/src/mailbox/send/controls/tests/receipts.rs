@@ -17,9 +17,11 @@ pub(super) async fn round_trip(
             a.shared_signing_device(),
             alice.current_manifest_authority(account).unwrap(),
             peer,
-            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.into())
-                .unwrap(),
-            b"private receipt",
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.into(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("private receipt", None).unwrap(),
             now,
             &mut OsEntropy,
         )

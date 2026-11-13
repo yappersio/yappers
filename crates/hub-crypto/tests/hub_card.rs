@@ -139,7 +139,11 @@ fn signed_hub_card_verifies_against_its_resolved_manifest() {
     let fixture = Fixture::new(1);
     let card = fixture.card();
 
-    let verified = verify_hub_card(&card, &fixture.proof.manifest.decode().unwrap()).unwrap();
+    let verified = verify_hub_card(
+        &card,
+        &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap()),
+    )
+    .unwrap();
 
     assert_eq!(verified.card(), &card);
     assert_eq!(
@@ -155,14 +159,22 @@ fn hub_card_rejects_signature_and_signed_body_tamper() {
     let mut signature_tamper = fixture.card();
     signature_tamper.device_signature = tampered(signature_tamper.device_signature);
     assert_eq!(
-        verify_hub_card(&signature_tamper, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
+        verify_hub_card(
+            &signature_tamper,
+            &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap())
+        )
+        .unwrap_err(),
         CryptoError::InvalidSignature
     );
 
     let mut body_tamper = fixture.card();
     body_tamper.unsigned.rotation_epoch += 1;
     assert_eq!(
-        verify_hub_card(&body_tamper, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
+        verify_hub_card(
+            &body_tamper,
+            &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap())
+        )
+        .unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
@@ -201,7 +213,11 @@ fn hub_card_rejects_tampered_inline_governance_proof() {
         Some(ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap());
 
     assert_eq!(
-        verify_hub_card(&card, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
+        verify_hub_card(
+            &card,
+            &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap())
+        )
+        .unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
@@ -215,11 +231,14 @@ fn hub_card_accepts_independently_signed_route_generations() {
         .sign_hub_card(fixture.unsigned(fresh.clone()))
         .unwrap();
     assert_eq!(
-        verify_hub_card(&fresh_card, &fixture.proof.manifest.decode().unwrap())
-            .unwrap()
-            .card()
-            .unsigned
-            .route,
+        verify_hub_card(
+            &fresh_card,
+            &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap())
+        )
+        .unwrap()
+        .card()
+        .unsigned
+        .route,
         Some(fresh)
     );
 
@@ -242,20 +261,32 @@ fn proofless_hub_card_allows_route_churn() {
     let mut rollback = fixture.unsigned(route(fixture.root.account_id(), &fixture.device, 1));
     rollback.inline_manifest_proof = None;
     let rollback = fixture.device.sign_hub_card(rollback).unwrap();
-    verify_hub_card(&rollback, &fixture.proof.manifest.decode().unwrap()).unwrap();
+    verify_hub_card(
+        &rollback,
+        &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap()),
+    )
+    .unwrap();
 
     let fixture = Fixture::new(1);
     let mut conflict = fixture.unsigned(route(fixture.root.account_id(), &fixture.device, 1));
     conflict.inline_manifest_proof = None;
     let conflict = fixture.device.sign_hub_card(conflict).unwrap();
-    verify_hub_card(&conflict, &fixture.proof.manifest.decode().unwrap()).unwrap();
+    verify_hub_card(
+        &conflict,
+        &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap()),
+    )
+    .unwrap();
 
     let mut unsigned = fixture.unsigned(route(fixture.root.account_id(), &fixture.device, 1));
     unsigned.inline_manifest_proof = None;
     let mut signature_tamper = fixture.device.sign_hub_card(unsigned).unwrap();
     signature_tamper.device_signature = tampered(signature_tamper.device_signature);
     assert_eq!(
-        verify_hub_card(&signature_tamper, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
+        verify_hub_card(
+            &signature_tamper,
+            &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap())
+        )
+        .unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
@@ -280,7 +311,7 @@ fn manifest_duplicate_stable_endpoint_is_rejected_before_hub_card_verification()
     unsigned.manifest_id = manifest.manifest_id;
     let card = fixture.device.sign_hub_card(unsigned).unwrap();
     assert_eq!(
-        verify_hub_card(&card, &manifest).unwrap_err(),
+        verify_hub_card(&card, &hub_crypto::TestValidatedManifest(&manifest)).unwrap_err(),
         CryptoError::InvalidProtocolBody
     );
 }
@@ -293,7 +324,11 @@ fn proofless_hub_card_rejects_stable_endpoint_substitution() {
     unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([0x63; 32]);
     let card = fixture.device.sign_hub_card(unsigned).unwrap();
     assert_eq!(
-        verify_hub_card(&card, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
+        verify_hub_card(
+            &card,
+            &hub_crypto::TestValidatedManifest(&fixture.proof.manifest.decode().unwrap())
+        )
+        .unwrap_err(),
         CryptoError::SelectorMismatch
     );
 }

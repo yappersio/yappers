@@ -84,8 +84,14 @@ fn trust_needs_the_unlocked_root_and_an_accepted_friend_but_revoking_never_does(
     let status = app.backup_buddies_status().unwrap();
     assert_eq!(status.buddies.len(), 1);
     assert!(!status.buddies[0].trusted && !status.buddies[0].trusts_back);
+    // RS-8: the first statement takes the wall clock as its sequence, so a statement made
+    // after a restore outranks any this account made before it.
     let standing = app.store().backup_buddies().trust(local, stranger).unwrap();
-    assert_eq!(standing.own.unwrap().unsigned.sequence, 1);
+    let first = standing.own.unwrap().unsigned.sequence;
+    assert!(first >= now_ms() - 60_000);
+    app.set_backup_buddy(Some(&root), stranger, false).unwrap();
+    let standing = app.store().backup_buddies().trust(local, stranger).unwrap();
+    assert!(standing.own.unwrap().unsigned.sequence > first);
 }
 
 #[test]
@@ -634,6 +640,7 @@ async fn an_offer_waits_for_the_holders_work_permits() {
 mod merge;
 mod removal_cutoffs;
 mod restore;
+mod start_empty;
 
 /// Recovery/pairing installs signed own-account authority before any account-data restore.
 pub(super) fn fresh_sibling(owner: &HubApp) -> (Arc<HubApp>, tempfile::TempDir) {

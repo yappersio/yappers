@@ -232,14 +232,18 @@ fn an_old_revision_signal_does_not_settle_or_delete_newer_work() {
                         expires_at_ms: None,
                         kind: PacketKind::GENERIC,
                         content_type: ContentType::new(
-                            crate::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned(),
+                            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
                         )
                         .unwrap(),
                         schema_version: 1,
                         payload_class: PayloadClass::INLINE,
                     },
                     allocation.nonce,
-                    b"one atomic message",
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "one atomic message",
+                        None,
+                    )
+                    .unwrap(),
                     entropy,
                 )
             },

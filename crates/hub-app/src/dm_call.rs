@@ -47,14 +47,16 @@
 
 #[cfg(test)]
 mod authority_tests;
+mod cooldown;
 mod link;
 #[cfg(test)]
 mod memory;
+mod sibling_holds;
 #[cfg(test)]
 mod tests;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
@@ -62,6 +64,7 @@ use std::{
 use hub_core::{
     ids::{AccountId, AudioSessionId, DeviceId, IrohEndpointId},
     manifest::ActiveDeviceEntry,
+    ring_holds::{RingHold, RingHolds},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
@@ -75,6 +78,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use cooldown::{RingCooldowns, RingEnd};
 use link::{LinkCommand, LinkEvent, LinkId, RingSession};
 
 use crate::{
@@ -94,6 +98,10 @@ const DM_CALL_REDIALS: [Duration; 2] = [Duration::from_secs(10), Duration::from_
 /// How much longer a callee device rings than its caller, for a caller that
 /// vanished without a word.
 const CALLEE_RING_GRACE: Duration = Duration::from_secs(5);
+
+/// US-04: how much shorter than the ring timeout a ring that a caller's
+/// `CANCEL` ends may have rung here and still count as unanswered.
+const CALLER_TIMEOUT_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// How long dialing one callee device may take.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -180,6 +188,9 @@ pub enum DmCallOutcome {
     NoAnswer,
     /// A callee device declined.
     Declined,
+    /// Outgoing (US-04): the callee declined or missed this caller's recent
+    /// rings and refused this one before it rang: "declined, try later".
+    DeclinedTryLater,
     /// Outgoing: every device that could be reached was in a call.
     /// Incoming: the ring arrived while this device held or rang for a call.
     Busy,
@@ -227,6 +238,10 @@ pub enum DmCallError {
     UnknownCall,
     #[error("the DM call state is unavailable")]
     Unavailable,
+    /// US-04: the peer declined or missed this device's recent calls; it
+    /// is not dialed until that cooldown passes.
+    #[error("the peer declined recent calls; try later")]
+    DeclinedTryLater,
 }
 
 /// Where rings go: the account network, or (tests) an in-memory one.
@@ -283,6 +298,39 @@ impl DmCallTransport {
             Self::Live(live) => live.account_id,
             #[cfg(test)]
             Self::Memory(memory) => memory.account_id(),
+        }
+    }
+
+    /// F4: signs `holds` as this device's ring-holds record, which its sibling devices fold
+    /// into their own books; off the async worker, and a failure only costs that sharing.
+    fn publish_ring_holds(&self, app: &Arc<HubApp>, holds: RingHolds) {
+        match self {
+            Self::Live(live) => {
+                let app = Arc::clone(app);
+                let device = Arc::clone(&live.device);
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) =
+                        app.account_checkpoints()
+                            .publish_ring_holds(&device, &holds, wall_ms())
+                    {
+                        tracing::debug!(?error, "dm call: ring holds were not published");
+                    }
+                });
+            }
+            #[cfg(test)]
+            Self::Memory(memory) => memory.publish_ring_holds(holds),
+        }
+    }
+
+    /// F4: when a sibling device of this account refuses `caller` until, by the latest
+    /// ring-holds record each active sibling signed; `None` once every such hold ended.
+    fn sibling_ring_hold(&self, app: &HubApp, caller: AccountId, now_ms: u64) -> Option<u64> {
+        match self {
+            Self::Live(live) => {
+                sibling_holds::sibling_hold(app, live.account_id, &live.device, caller, now_ms)
+            }
+            #[cfg(test)]
+            Self::Memory(memory) => memory.sibling_ring_hold(caller, now_ms),
         }
     }
 
@@ -413,6 +461,10 @@ struct DmCallState {
     attachments: u64,
     call: Option<ActiveCall>,
     sink: Option<RecordSink>,
+    /// US-04: callers this device refuses to ring for a while.
+    incoming_cooldowns: RingCooldowns,
+    /// US-04: callees this device does not dial for a while.
+    outgoing_cooldowns: RingCooldowns,
 }
 
 type RecordSink = Arc<dyn Fn(DmCallRecord) + Send + Sync>;
@@ -469,9 +521,81 @@ impl DmCallRuntime {
             .as_ref()
             .is_some_and(|call| call.view.call_id == call_id)
         {
+            // L4: the rings it answered busy hold no one off any longer.
+            if state.call.as_ref().is_some_and(|call| call.holds_slot) {
+                state.incoming_cooldowns.call_ended();
+            }
             state.call = None;
             self.publish(&state);
         }
+    }
+
+    /// US-04: books how a ring with the call's peer ended (see `cooldown.rs`):
+    /// `incoming` is how an incoming ring ended; an outgoing one is read from
+    /// its outcome, and its own cancel books nothing.
+    fn settle_cooldown(&self, view: DmCallView, outcome: DmCallOutcome, incoming: Option<RingEnd>) {
+        let mut state = self.state();
+        let now = Instant::now();
+        let peer = view.peer_account_id;
+        if view.connected_at_ms.is_some() {
+            state.incoming_cooldowns.forget(peer);
+            state.outgoing_cooldowns.forget(peer);
+            return;
+        }
+        let (book, end) = match (view.direction, outcome) {
+            (DmCallDirection::Incoming, _) => match incoming {
+                Some(end) => (&mut state.incoming_cooldowns, end),
+                None => return,
+            },
+            (DmCallDirection::Outgoing, DmCallOutcome::Declined) => {
+                (&mut state.outgoing_cooldowns, RingEnd::Declined)
+            }
+            (DmCallDirection::Outgoing, DmCallOutcome::NoAnswer) => {
+                (&mut state.outgoing_cooldowns, RingEnd::Missed)
+            }
+            (DmCallDirection::Outgoing, DmCallOutcome::DeclinedTryLater) => {
+                (&mut state.outgoing_cooldowns, RingEnd::TryLater)
+            }
+            _ => return,
+        };
+        book.ended(peer, end, now);
+    }
+
+    /// F4: whether a ring from `peer` is refused here: by this device's own book, or by a
+    /// sibling device's signed hold, which this device then keeps in its own book too.
+    fn ring_refused(&self, app: &HubApp, transport: &DmCallTransport, peer: AccountId) -> bool {
+        let now = Instant::now();
+        if self.state().incoming_cooldowns.ring(peer, now).is_some() {
+            return true;
+        }
+        let wall = wall_ms();
+        let Some(until_ms) = transport.sibling_ring_hold(app, peer, wall) else {
+            return false;
+        };
+        let left = Duration::from_millis(until_ms.saturating_sub(wall)).min(cooldown::DECLINE_MAX);
+        self.state()
+            .incoming_cooldowns
+            .hold_until(peer, now + left, now);
+        true
+    }
+
+    /// F4: this device's ring-holds record now: every caller its book still holds off.
+    fn ring_holds_record(&self) -> RingHolds {
+        let now = Instant::now();
+        let wall = wall_ms();
+        let state = self.state();
+        RingHolds::active(
+            state
+                .incoming_cooldowns
+                .holds(now)
+                .map(|(caller, until)| RingHold {
+                    caller,
+                    until_ms: wall.saturating_add(
+                        u64::try_from(until.duration_since(now).as_millis()).unwrap_or(u64::MAX),
+                    ),
+                }),
+            wall,
+        )
     }
 
     /// Hands a call that never ran to the sink.
@@ -668,6 +792,15 @@ impl DmCallUseCases {
         if peer_account_id == transport.account_id() {
             return Err(DmCallError::NotAContact);
         }
+        if self
+            .runtime()
+            .state()
+            .outgoing_cooldowns
+            .ring(peer_account_id, Instant::now())
+            .is_some()
+        {
+            return Err(DmCallError::DeclinedTryLater);
+        }
         let targets = transport.targets(&self.app, peer_account_id)?;
         let call_id = fresh_call_id()?;
         let view = DmCallView {
@@ -697,6 +830,9 @@ impl DmCallUseCases {
                 holds_slot: true,
                 commands,
             });
+            // Calling the peer is wanting to hear from it: its rings here
+            // are welcome again.
+            state.incoming_cooldowns.forget(peer_account_id);
             self.runtime().publish(&state);
         }
         let call = Call::new(
@@ -885,6 +1021,22 @@ fn incoming_ring(
         drop(session);
         return;
     }
+    // US-04/F4: a caller this device, or a sibling device of this account,
+    // still holds off is refused before anything rings or notifies here, and
+    // without a record.
+    let transport = runtime
+        .state()
+        .transport
+        .as_ref()
+        .filter(|(current, _)| *current == owner.attachment)
+        .map(|(_, transport)| Arc::clone(transport));
+    if transport
+        .as_ref()
+        .is_some_and(|transport| runtime.ring_refused(app, transport, peer_account_id))
+    {
+        link::answer(session, CallSignal::Decline);
+        return;
+    }
     let now_ms = wall_ms();
     let view = DmCallView {
         owner,
@@ -937,7 +1089,13 @@ fn incoming_ring(
         }
     };
     let Some(receiver) = receiver else {
-        link::answer_busy(session);
+        link::answer(session, CallSignal::Busy);
+        // L4: a peer ringing again and again through this device's call is
+        // held off after the first busy answer.
+        runtime
+            .state()
+            .incoming_cooldowns
+            .busy(peer_account_id, Instant::now());
         runtime.record(DmCallRecord {
             owner,
             end_reason: None,
@@ -981,6 +1139,15 @@ struct Call {
     rang: bool,
     busy: bool,
     peer_lacks_protocol: bool,
+    /// Outgoing: the links that sent `RINGING`; a `DECLINE` from any other
+    /// is a callee device cooling down (US-04), which sets `cooling`.
+    ringing_links: BTreeSet<LinkId>,
+    cooling: bool,
+    /// Incoming (US-04): when this device started ringing, and how the ring
+    /// ended for the cooldown book; `None` for an end that is no ring's
+    /// (the network went away, the call connected).
+    ringing_since: Instant,
+    incoming_ring_end: Option<RingEnd>,
     authority: Option<(AccountId, Arc<DeviceKeyBundle>)>,
     invalidations: broadcast::Receiver<StateInvalidation>,
     invalidations_open: bool,
@@ -1017,6 +1184,10 @@ impl Call {
             rang: false,
             busy: false,
             peer_lacks_protocol: false,
+            ringing_links: BTreeSet::new(),
+            cooling: false,
+            ringing_since: Instant::now(),
+            incoming_ring_end: None,
             authority,
             invalidations,
             invalidations_open: true,
@@ -1260,6 +1431,9 @@ impl Call {
                 if self.rang {
                     break DmCallOutcome::NoAnswer;
                 }
+                if self.cooling {
+                    break DmCallOutcome::DeclinedTryLater;
+                }
                 if self.peer_lacks_protocol {
                     self.end_reason
                         .get_or_insert(DmCallEndReason::PeerNeedsUpdate);
@@ -1313,6 +1487,8 @@ impl Call {
                     self.signal_all(CallSignal::Cancel);
                     break if self.rang {
                         DmCallOutcome::NoAnswer
+                    } else if self.cooling {
+                        DmCallOutcome::DeclinedTryLater
                     } else {
                         DmCallOutcome::Unavailable
                     };
@@ -1349,6 +1525,7 @@ impl Call {
         }
         match event {
             LinkEvent::Signal(CallSignal::Ringing) => {
+                self.ringing_links.insert(link);
                 self.rang = true;
                 self.update(|view| view.peer_ringing = true);
                 None
@@ -1358,6 +1535,14 @@ impl Call {
                 self.signal_all(CallSignal::AnsweredElsewhere);
                 self.links.insert(link, winner);
                 self.start_media(link, LinkCommand::Connect).err()
+            }
+            // US-04: refused before it rang, the callee device cools down.
+            LinkEvent::Signal(CallSignal::Decline)
+                if self.winner.is_none() && !self.ringing_links.contains(&link) =>
+            {
+                self.cooling = true;
+                self.links.remove(&link);
+                None
             }
             LinkEvent::Signal(CallSignal::Decline) if self.winner.is_none() => {
                 self.links.remove(&link);
@@ -1398,6 +1583,7 @@ impl Call {
         }
         let link = self.add_link(session);
         self.send(link, LinkCommand::Signal(CallSignal::Ringing));
+        self.ringing_since = Instant::now();
         let deadline = Instant::now() + DM_CALL_RING_TIMEOUT + CALLEE_RING_GRACE;
         let outcome = loop {
             tokio::select! {
@@ -1429,6 +1615,7 @@ impl Call {
                     }
                     (Some(CallCommand::Decline | CallCommand::HangUp) | None, DmCallPhase::Ringing) => {
                         self.signal_all(CallSignal::Decline);
+                        self.incoming_ring_end = Some(RingEnd::Declined);
                         break DmCallOutcome::Declined;
                     }
                     (
@@ -1447,6 +1634,7 @@ impl Call {
                 }},
                 () = sleep_until(deadline), if self.winner.is_none() => {
                     break if matches!(self.view.phase, DmCallPhase::Ringing) {
+                        self.incoming_ring_end = Some(RingEnd::Missed);
                         DmCallOutcome::Missed
                     } else {
                         DmCallOutcome::Failed
@@ -1466,7 +1654,12 @@ impl Call {
             LinkEvent::Signal(CallSignal::Connect) if connecting && self.winner.is_none() => {
                 self.start_media(link, LinkCommand::Media).err()
             }
-            LinkEvent::Signal(CallSignal::Cancel) => Some(DmCallOutcome::Missed),
+            LinkEvent::Signal(CallSignal::Cancel) => {
+                if matches!(self.view.phase, DmCallPhase::Ringing) {
+                    self.incoming_ring_end = Some(self.caller_ended_ring());
+                }
+                Some(DmCallOutcome::Missed)
+            }
             LinkEvent::Signal(CallSignal::AnsweredElsewhere) => {
                 Some(DmCallOutcome::AnsweredElsewhere)
             }
@@ -1485,10 +1678,25 @@ impl Call {
             }
             // The caller vanished, or sent what a caller never sends.
             _ => Some(match self.view.phase {
-                DmCallPhase::Ringing => DmCallOutcome::Missed,
+                DmCallPhase::Ringing => {
+                    self.incoming_ring_end = Some(RingEnd::CallerCancelled);
+                    DmCallOutcome::Missed
+                }
                 DmCallPhase::Connecting => DmCallOutcome::Failed,
                 DmCallPhase::InCall => DmCallOutcome::Completed,
             }),
+        }
+    }
+
+    /// US-04: how a caller's `CANCEL` ended this ring: unanswered when it
+    /// came at the caller's ring timeout, else cancelled by the caller. The
+    /// two are told apart by how long this device rang, so a device dialed
+    /// late in the ring reads that timeout as a cancel (the lenient side).
+    fn caller_ended_ring(&self) -> RingEnd {
+        if self.ringing_since.elapsed() + CALLER_TIMEOUT_TOLERANCE >= DM_CALL_RING_TIMEOUT {
+            RingEnd::Missed
+        } else {
+            RingEnd::CallerCancelled
         }
     }
 
@@ -1518,6 +1726,23 @@ impl Call {
             }),
         };
         tracing::debug!(?outcome, "dm call: ended");
+        self.app
+            .dm_calls
+            .settle_cooldown(self.view, outcome, self.incoming_ring_end);
+        // F4: a decline holds on this account's other devices too, by this
+        // device's signed ring-holds record; the caller is never trusted for it.
+        if self.incoming_ring_end == Some(RingEnd::Declined) {
+            let transport = self
+                .app
+                .dm_calls
+                .state()
+                .transport
+                .as_ref()
+                .map(|(_, transport)| Arc::clone(transport));
+            if let Some(transport) = transport {
+                transport.publish_ring_holds(&self.app, self.app.dm_calls.ring_holds_record());
+            }
+        }
         self.app.dm_calls.end(self.view.call_id, record);
     }
 }

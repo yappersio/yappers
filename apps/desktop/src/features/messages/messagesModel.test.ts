@@ -13,7 +13,6 @@ import {
   dmComposerLimit,
   highestIncomingArchiveSequence,
   encodeMessageDraft,
-  MESSAGE_TEXT_CONTENT_TYPE,
   MESSAGE_TEXT_MAX_BYTES,
   mergeNewestFirstMessages,
 } from "./messagesModel";
@@ -102,7 +101,6 @@ describe("conversation history model", () => {
   });
 
   it("enforces the composer's character limit within the byte bound", () => {
-    expect(MESSAGE_TEXT_CONTENT_TYPE).toBe("text/plain; charset=utf-8");
     expect(encodeMessageDraft("")).toEqual({
       kind: "invalid",
       reason: "empty",

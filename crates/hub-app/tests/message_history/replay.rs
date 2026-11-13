@@ -8,7 +8,7 @@ async fn reaction_wrong_payload_class_is_refused_before_receipt_or_archive_mutat
         direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
     };
     let fixture = Fixture::new().await;
-    fixture.receive_incoming(b"target", 80, 2000).await;
+    fixture.receive_incoming("target", 80, 2000).await;
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target: DeliveryId::from_bytes([80; 16]),
@@ -90,7 +90,7 @@ async fn format_one_parked_reaction_replays_once_at_real_account_network_start()
     };
     use redb::ReadableTable;
     let fixture = Fixture::new().await;
-    fixture.receive_incoming(b"target", 80, 2000).await;
+    fixture.receive_incoming("target", 80, 2000).await;
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target: DeliveryId::from_bytes([80; 16]),

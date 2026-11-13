@@ -57,6 +57,15 @@
 //! channels again from their floors, so a restart or a mirroring change
 //! forgets none of them.
 //!
+//! A window's pass ends the same way when its last page leaves a chain held
+//! from a floor created after the window's start: an honest peer holding
+//! less than the window (its own shorter one) ends its chains there, and so
+//! can any peer that chooses to. The channel's backfill is then not
+//! complete: the peer that served it counts as tried, and a session of
+//! another peer gets a round from the window's start, within the same
+//! [`MAX_ROUNDS`] ([`Book::finished_pass`]). A window's pass goes no laps:
+//! the peer that served it would serve the same pages again.
+//!
 //! ## Live traffic first, within a bound
 //!
 //! Each live admission holds history back for a second
@@ -233,11 +242,17 @@ struct Sources {
     tried: BTreeSet<AccountId>,
     rounds: u8,
 }
+/// A page as its session read it, with the operations the read left out as
+/// unknown to this build (P-FORWARD-COMPAT), which its cursor goes on past.
+pub(super) struct HeldPage {
+    pub(super) page: RoomScopedHistoryPage,
+    pub(super) not_understood: Vec<RoomOperationId>,
+}
 struct Room {
     sessions: BTreeMap<u64, (AccountId, Capability)>,
     topics: BTreeMap<RoomScopeId, Topic>,
     selected: Option<Outstanding>,
-    held: Option<RoomScopedHistoryPage>,
+    held: Option<HeldPage>,
     debt: u64,
     debt_at: Instant,
     live_until: Option<Instant>,
@@ -903,11 +918,13 @@ impl Book {
         Ok(true)
     }
     /// An owned bounded canonical page consumes the shared Space byte debt.
+    /// `not_understood` names the operations its read left out.
     pub(super) fn receive(
         &self,
         room_id: RoomId,
         id: u64,
         page: RoomScopedHistoryPage,
+        not_understood: Vec<RoomOperationId>,
         now: Instant,
     ) -> Result<bool, ScopedSyncError> {
         // The page moves into its frame to be measured and back out: a page
@@ -938,7 +955,10 @@ impl Book {
         if let Some((_, capability)) = room.sessions.get_mut(&id) {
             *capability = Capability::Bound;
         }
-        room.held = Some(page);
+        room.held = Some(HeldPage {
+            page,
+            not_understood,
+        });
         room.waiting_source = None;
         drop(rooms);
         #[cfg(feature = "swarm-hooks")]
@@ -951,7 +971,7 @@ impl Book {
         room_id: RoomId,
         id: u64,
         now: Instant,
-    ) -> Option<(Outstanding, RoomScopedHistoryPage)> {
+    ) -> Option<(Outstanding, HeldPage)> {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let room = rooms.get_mut(&room_id)?;
         if room.live_until.is_some_and(|live| live > now)
@@ -992,20 +1012,22 @@ impl Book {
     /// before; a lap of a round for one session is that session's. Once the
     /// laps ran out, a session of a peer that served none of them gets a
     /// round ([`Self::rearm`]). Reads at most [`LAP_CHECK_WORK`] rows; a
-    /// channel too large to check is taken as floored.
+    /// channel too large to check is taken as floored. A window's pass from
+    /// `since` is [`Self::finished_window_pass`]'s.
     pub(super) fn finished_pass(
         &self,
         app: &Arc<HubApp>,
         room_id: RoomId,
         channel: RoomChannelId,
         id: u64,
+        since: u64,
     ) -> Result<(), ScopedSyncError> {
         let store = app.store();
         let window = store
             .room_scoped_history_window(room_id)
             .map_err(ScopedRoomError::from)?;
         if !to_start(app, room_id, window) {
-            return Ok(());
+            return self.finished_window_pass(app, room_id, channel, id, since);
         }
         let cursor = store
             .room_scoped_backfill_cursor(room_id, channel)
@@ -1016,7 +1038,7 @@ impl Book {
             None => !window.windowed(),
         };
         if !finished
-            || index::channel_floored(store, room_id, channel, LAP_CHECK_WORK)? == Some(false)
+            || index::channel_floored(store, room_id, channel, None, LAP_CHECK_WORK)? == Some(false)
         {
             return Ok(());
         }
@@ -1073,8 +1095,50 @@ impl Book {
         self.wake(room_id).notify_waiters();
         Ok(())
     }
+    /// A window's pass from `since`, whose last page session `id` served,
+    /// finished `channel`. When one of the channel's chains is still held
+    /// from a floor created after `since`, the serving peer ended it above
+    /// the window: the channel's backfill is not complete. The peer counts as
+    /// tried, and a session of a peer that served none of it gets a round
+    /// from the window's start ([`Room::ran_out`], [`Self::register`],
+    /// [`Self::rearm`]), at most [`MAX_ROUNDS`] until the window changes;
+    /// meanwhile the cursor stays done, so ordinary sync serves the channel.
+    /// Reads at most [`LAP_CHECK_WORK`] rows; a channel too large to check is
+    /// taken as floored.
+    fn finished_window_pass(
+        &self,
+        app: &Arc<HubApp>,
+        room_id: RoomId,
+        channel: RoomChannelId,
+        id: u64,
+        since: u64,
+    ) -> Result<(), ScopedSyncError> {
+        let store = app.store();
+        let cursor = store
+            .room_scoped_backfill_cursor(room_id, channel)
+            .map_err(ScopedRoomError::from)?;
+        if !cursor.is_some_and(|cursor| cursor.done && !cursor.full)
+            || index::channel_floored(store, room_id, channel, Some(since), LAP_CHECK_WORK)?
+                == Some(false)
+        {
+            return Ok(());
+        }
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let room = rooms
+            .entry(room_id)
+            .or_insert_with(|| Room::new(Instant::now()));
+        let peer = room.sessions.get(&id).map(|(peer, _)| *peer);
+        room.sources.entry(channel).or_default().tried.extend(peer);
+        // No laps: the peer that served the pass would serve the same pages again.
+        room.laps.insert(channel, MAX_LAPS);
+        room.ran_out(channel);
+        drop(rooms);
+        self.wake(room_id).notify_waiters();
+        Ok(())
+    }
     /// Opens each round waiting in `room_id` ([`Room::rearm`]): a channel
-    /// whose pass is still done goes again from its start for that session
+    /// whose pass is still done goes again from its start (a window's pass
+    /// from the window's) for that session
     /// alone, behind a lap's byte debt doubling with each round, with one
     /// more lap after it. A session gone by then leaves the round to any.
     pub(super) fn rearm(&self, app: &Arc<HubApp>, room_id: RoomId) -> Result<(), ScopedSyncError> {
@@ -1101,19 +1165,19 @@ impl Book {
         let restart = RoomScopedBackfillCursor {
             before: None,
             done: false,
-            full: true,
+            full,
         };
         let mut opened = Vec::new();
         for (channel, id) in pending {
             let cursor = store
                 .room_scoped_backfill_cursor(room_id, channel)
                 .map_err(ScopedRoomError::from)?;
+            // Only a round of the pass this device runs now reopens.
             let finished = match cursor {
-                Some(cursor) => cursor.full && cursor.done,
+                Some(cursor) => cursor.full == full && cursor.done,
                 None => !window.windowed(),
             };
-            let reopened = full
-                && finished
+            let reopened = finished
                 && store
                     .compare_and_put_room_scoped_backfill_cursor(
                         room_id, channel, window, cursor, restart,
@@ -1172,7 +1236,7 @@ impl Book {
         app: &HubApp,
         room_id: RoomId,
         request: &Outstanding,
-        page: RoomScopedHistoryPage,
+        page: HeldPage,
         now: Instant,
     ) -> Result<(), ScopedSyncError> {
         let revision = app
@@ -1525,7 +1589,9 @@ fn mirror_channels_after(
         if done {
             if recheck && windowed {
                 checked += 1;
-                if index::channel_floored(store, room_id, channel, LAP_CHECK_WORK)? == Some(true) {
+                if index::channel_floored(store, room_id, channel, None, LAP_CHECK_WORK)?
+                    == Some(true)
+                {
                     step.floored.push(channel);
                 }
             }
@@ -1636,12 +1702,16 @@ fn lower_link(
 /// floor only by its own link ([`closes_exactly`], [`lower_link`]). One that
 /// cannot -- this device's segment on another branch, a fork's run -- ends
 /// the page there and moves the cursor back; a page that would not move it
-/// is `stalled`, and its session serves this Space no ranged history.
+/// is `stalled`, and its session serves this Space no ranged history. When
+/// the page's read left out `not_understood`, operations unknown to this
+/// build (P-FORWARD-COMPAT), with what followed them on their chains, its
+/// continuation may name what was left out, and the cursor goes on past it.
 pub(super) fn validate_page(
     app: &Arc<HubApp>,
     room: RoomId,
     request: &Outstanding,
     page: &RoomScopedHistoryPage,
+    not_understood: &[RoomOperationId],
 ) -> Result<AdmissiblePage, ScopedSyncError> {
     if request.topic != page.topic
         || page.ext.request_nonce != Some(request.nonce)
@@ -1785,7 +1855,7 @@ pub(super) fn validate_page(
             operation.unsigned.operation_id,
         )
     });
-    if page.next.is_some() && page.next != last {
+    if page.next.is_some() && page.next != last && not_understood.is_empty() {
         return Err(ScopedSyncError::Protocol(
             "history continuation does not name the page's last position",
         ));

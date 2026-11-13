@@ -45,6 +45,14 @@ pub struct CurrentManifestAuthority {
     inline_manifest_proof: Option<ManifestProofBytes>,
 }
 
+/// M-07: built only from complete validated governance whose snapshot is this manifest
+/// (`Self::from_validated_shared`).
+impl hub_crypto::GovernanceValidatedManifest for CurrentManifestAuthority {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestAuthorityExchange {
     pub carrier: ManifestAuthorityCarrier,

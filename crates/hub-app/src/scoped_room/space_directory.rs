@@ -15,8 +15,12 @@
 //! incarnation the directory lists live that this device's state shows a
 //! leave, kick or ban ended, it records `LEFT` with that reason. It never
 //! records a `JOINED` for an incarnation a `LEFT` already ended
-//! ([`hub_viewbase::SpaceDirectoryReduction::has_left`]): that record could
-//! never become live, and a rejoin is a new incarnation anyway. A leave on
+//! ([`hub_viewbase::SpaceDirectoryReduction::has_left`]): a rejoin is a new
+//! incarnation. Only an explicit rejoin of a Space the directory hides while
+//! its governance still holds the account a member lists that incarnation
+//! again, with a `JOINED` naming the `LEFT` it overrides
+//! ([`ScopedRoomUseCases::record_explicit_rejoin`]): a directory `LEFT` never
+//! outlives a live incarnation. A leave on
 //! this device records its `LEFT` at once ([`ScopedRoomUseCases::record_space_left`],
 //! from `super::denial`), with no runtime needed.
 //!
@@ -44,7 +48,9 @@
 //! other devices or a member ([`space_needs_sync`]). It is never hidden,
 //! the session runtime bootstraps it whether this device holds it or not,
 //! and the Space list shows it as syncing until the incarnation is
-//! admitted here.
+//! admitted here. One the account waits to leave here
+//! (`super::pending_leave`, 0.0.1 test #185) is fetched all the same, for
+//! its leave to be signed, but shown nowhere.
 //!
 //! # Origin
 //!
@@ -664,34 +670,34 @@ impl ScopedRoomUseCases {
             .map(|_| ())
     }
 
-    /// 0.0.1 test #75: removes `room_id`, a Space this device is still
-    /// fetching (see the module doc's "Needs sync"), from the account's Space
-    /// directory as `device` at `now_ms`: a `LEFT` for every incarnation the
-    /// directory lists live, so no device of the account fetches it any more,
-    /// and a state of it that arrives later stays hidden ([`space_hidden`]).
-    /// Its members are told nothing: this device holds no membership there to
-    /// leave. Refused with [`ScopedRoomError::SpaceNotFound`] for a Space that
-    /// needs no sync, which [`ScopedRoomUseCases::leave_space`] leaves.
-    pub fn forget_syncing_space(
+    /// 0.0.1 test #185: the owner's leave of its own Space, which an owner
+    /// cannot sign (`super::pending_leave`): a `LEFT` for every incarnation
+    /// of `state`'s Space the directory lists live, and for the account's
+    /// current one there, recorded as `device` at `now_ms`, as the upkeep
+    /// does for the owner's deleted Space. No device of the account fetches
+    /// or shows the Space any more ([`space_hidden`]); its members are told
+    /// nothing.
+    pub(super) fn drop_space_from_directory(
         &self,
         device: &DeviceKeyBundle,
-        room_id: RoomId,
+        state: &GovernanceState,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
+        let room_id = state.room_id();
         let directory = self.space_directory()?;
-        let state = governance::state(&self.app, room_id)?;
-        if !space_needs_sync(&directory, room_id, Some(&state)) {
-            return Err(ScopedRoomError::SpaceNotFound { room_id });
-        }
-        let records: Vec<DirectoryRecord> = directory
-            .entries()
-            .iter()
-            .filter(|entry| entry.room_id == room_id)
-            .map(|entry| {
+        let incarnations: BTreeSet<RoomOperationId> =
+            listed_memberships(directory.entries(), room_id)
+                .into_iter()
+                .chain(state.membership(self.local_account_id()?))
+                .filter(|incarnation| !directory.has_left(room_id, *incarnation))
+                .collect();
+        let records: Vec<DirectoryRecord> = incarnations
+            .into_iter()
+            .map(|membership_operation_id| {
                 DirectoryRecord::Left(SpaceDirectoryLeft {
                     version: WireVersion::new(),
                     room_id,
-                    membership_operation_id: entry.membership_operation_id,
+                    membership_operation_id,
                     reason: SpaceDirectoryLeftReason::LEFT,
                     ext: Default::default(),
                 })
@@ -706,7 +712,7 @@ impl ScopedRoomUseCases {
                 tracing::warn!(
                     room = ?room_id,
                     ?error,
-                    "scoped rooms: removing a Space being fetched failed"
+                    "scoped rooms: dropping the owner's Space from the directory failed"
                 );
                 ScopedRoomError::SpaceDirectoryUnavailable
             }
@@ -736,7 +742,11 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    /// Preserve an explicit rejoin before the hidden-directory guard sees its session.
+    /// Preserve an explicit rejoin before the hidden-directory guard sees its session:
+    /// `acceptance`, the local account's acceptance of `ticket`, is kept for sync to deliver
+    /// and listed live in the directory when the directory hides the Space here, or lists it
+    /// only as left (0.0.1 test #186: a device that holds nothing of the Space, whose state
+    /// would otherwise arrive hidden). Whether it recorded the rejoin.
     pub(super) fn record_explicit_rejoin(
         &self,
         device: &DeviceKeyBundle,
@@ -745,11 +755,10 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<bool, SpaceDirectoryError> {
         let state = governance::state(&self.app, ticket.room_id)?;
-        if !space_hidden(
-            self.space_directory()?.as_ref(),
-            &state,
-            self.local_account_id()?,
-        ) {
+        let directory = self.space_directory()?;
+        if !space_hidden(&directory, &state, self.local_account_id()?)
+            && !directory.is_departed(ticket.room_id)
+        {
             return Ok(false);
         }
         let incarnation = acceptance.unsigned.operation_id;
@@ -761,11 +770,31 @@ impl ScopedRoomUseCases {
             Vec::new(),
         )?;
         let state = governance::state(&self.app, ticket.room_id)?;
-        if !report.rejected.is_empty()
-            || (state.is_admitted(incarnation) && !state.is_effective(incarnation))
-        {
-            return Err(ScopedRoomError::SpaceDirectoryUnavailable.into());
-        }
+        // An account the Space's governance still holds a member -- only the
+        // directory recorded it as left -- founds no second incarnation (ADR
+        // 0054 `TargetAlreadyMember`, deep audit 2026-11-12, H1): the live one
+        // is listed again, since a directory LEFT never outlives a live
+        // incarnation.
+        let still_member = state.membership(self.local_account_id()?).filter(|_| {
+            state.ineffective_reason(incarnation)
+                == Some(hub_room::ScopedRejectReason::TargetAlreadyMember)
+        });
+        // The joined record names the left record it overrides, so every
+        // device of the account lists the incarnation again.
+        let mut relists_left = None;
+        let incarnation = match still_member {
+            Some(current) => {
+                relists_left = self.space_directory()?.latest_left(ticket.room_id, current);
+                current
+            }
+            None if !report.rejected.is_empty()
+                || (state.is_admitted(incarnation) && !state.is_effective(incarnation)) =>
+            {
+                return Err(ScopedRoomError::SpaceDirectoryUnavailable.into());
+            }
+            None => incarnation,
+        };
+        drop(state);
         let bootstrap = ticket
             .issuer_endpoint_hint
             .as_ref()
@@ -786,7 +815,10 @@ impl ScopedRoomUseCases {
                 room_id: ticket.room_id,
                 membership_operation_id: incarnation,
                 bootstrap: BoundedVec::new(bootstrap)?,
-                ext: Default::default(),
+                ext: hub_core::domain::SpaceDirectoryJoinedExt {
+                    relists_left,
+                    ..Default::default()
+                },
             })],
             now_ms,
         )?;

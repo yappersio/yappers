@@ -330,7 +330,7 @@ impl DesktopState {
 /// typed or pasted private address, not against a name that changes answer.
 async fn relay_host_is_public(url: &reqwest::Url) -> bool {
     let allowed = |address: std::net::IpAddr| {
-        crate::link_image::is_public_address(address)
+        hub_net::is_public_address(address)
             || (cfg!(debug_assertions) && address.to_canonical().is_loopback())
     };
     let Some(host) = url.host_str() else {

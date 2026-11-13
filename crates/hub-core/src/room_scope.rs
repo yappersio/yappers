@@ -4,11 +4,11 @@
 //! Production cutover requires scoped authority and complete proof validation.
 
 use crate::codec::canonical_body;
-use crate::wire::closed_u16_registry;
+use crate::wire::open_u16_registry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalWireError, encode_canonical_body},
+    codec::{CanonicalShapeError, CanonicalWireError, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{
         AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeGenerationId,
@@ -20,7 +20,9 @@ use crate::{
     wire::WireVersion,
 };
 
-closed_u16_registry!(
+open_u16_registry!(
+    /// The kinds of partition a room's operations live in. Open (P-FORWARD-COMPAT D3): a scope
+    /// naming a kind this build does not know is unknown, never malformed, and grants nothing.
     RoomScopeKind {
         SPACE_GOVERNANCE = 1,
         CHANNEL_AUTHORITY = 2,
@@ -28,7 +30,6 @@ closed_u16_registry!(
         ACCOUNT_CATALOG = 4,
         WRITER_LANE = 5,
     }
-    error: RoomScopeShapeError = |_| RoomScopeShapeError::UnknownKind
 );
 
 /// Account means catalog recipient for ACCOUNT_CATALOG, writer for WRITER_LANE.
@@ -47,6 +48,9 @@ pub struct RoomScopeIdBody {
 
 impl RoomScopeIdBody {
     pub fn validate_shape(&self) -> Result<(), RoomScopeShapeError> {
+        if !self.kind.is_known() {
+            return Err(RoomScopeShapeError::UnknownKind(self.kind.code()));
+        }
         if self.room_id.as_bytes() == &[0; 32]
             || self.channel_id.is_some_and(|id| id.as_bytes() == &[0; 32])
             || self
@@ -121,11 +125,21 @@ impl RoomScopedWriterLaneIdBody {
     }
 }
 
+/// A scope body's canonical shape error: unknown for a kind this build does not know, else
+/// `reason`.
+fn scope_shape_error(error: RoomScopeShapeError, reason: &'static str) -> CanonicalShapeError {
+    match error {
+        RoomScopeShapeError::UnknownKind(code) => CanonicalShapeError::unknown(code),
+        _ => CanonicalShapeError::new(reason),
+    }
+}
+
 canonical_body!(
     RoomScopeIdBody,
     "room-scope-id-body-v1",
     ROOM_SCOPE_BODY_BYTES,
     RoomScopeIdBody::validate_shape
+        => |error| scope_shape_error(error, "invalid room-scope-id-body-v1")
 );
 canonical_body!(
     RoomScopeGenerationIdBody,
@@ -138,6 +152,7 @@ canonical_body!(
     "room-scoped-writer-lane-id-body-v1",
     ROOM_SCOPED_WRITER_LANE_BODY_BYTES,
     RoomScopedWriterLaneIdBody::validate_shape
+        => |error| scope_shape_error(error, "invalid room-scoped-writer-lane-id-body-v1")
 );
 
 pub fn derive_room_scope_id(body: &RoomScopeIdBody) -> Result<RoomScopeId, CanonicalWireError> {
@@ -167,8 +182,8 @@ pub fn derive_room_scoped_writer_lane_id(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RoomScopeShapeError {
-    #[error("room scope kind is unknown")]
-    UnknownKind,
+    #[error("room scope kind {0} is unknown to this build")]
+    UnknownKind(u16),
     #[error("room scope identifier or device generation is zero")]
     ZeroIdentifier,
     #[error("room scope selectors do not match the scope kind")]

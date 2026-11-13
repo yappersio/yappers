@@ -152,6 +152,7 @@ pub(super) fn spawn_runtime(
         endpoint,
         local_device,
         RuntimeInputs {
+            hints: app.contact_device_hints(),
             routes,
             config,
             command_rx,
@@ -172,6 +173,7 @@ fn initial_route_map(
 }
 
 struct RuntimeInputs {
+    hints: Arc<super::ContactDeviceHints>,
     routes: BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
     config: ManifestRefreshRetryRuntimeConfig,
     command_rx: mpsc::Receiver<RuntimeCommand>,
@@ -187,6 +189,7 @@ async fn run_runtime(
     inputs: RuntimeInputs,
 ) {
     let RuntimeInputs {
+        hints,
         mut routes,
         config,
         mut command_rx,
@@ -203,6 +206,7 @@ async fn run_runtime(
     let mut local_recovery = LocalRecoveryGate::default();
     let mut refreshes = JoinSet::<RefreshCompletion>::new();
     let mut active_accounts = BTreeSet::new();
+    let mut hinted = HintedRoutes::default();
     let mut interval_pending = false;
     // Every turn starts the due refreshes with the same state.
     macro_rules! spawn_pending {
@@ -242,43 +246,26 @@ async fn run_runtime(
                     let _ = reply.send(());
                 }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
-                    let prior = routes.get(&route.key()).or_else(|| recovery.exhausted.get(&route.key()));
-                    let changed = prior != Some(route.as_ref());
-                    if !changed && recovery.exhausted.contains_key(&route.key()) {
-                        let _ = reply.send(Ok(()));
-                        continue;
-                    }
-                    let result = if prior.is_none()
-                        && routes.len() + recovery.exhausted.len() >= MAX_MANIFEST_REFRESH_RETRY_ROUTES
-                    {
-                        Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded)
-                    } else {
-                        if changed {
-                            recovery.exhausted.remove(&route.key());
-                            recovery.probe_only.remove(&route.key());
-                            backoffs.0.remove(&route.account_id);
-                        }
-                        account_revisions
-                            .get(&route.account_id)
-                            .copied()
-                            .unwrap_or(0)
-                            .checked_add(1)
-                            .ok_or(ManifestRefreshRetryRuntimeError::RouteRevisionExhausted)
-                            .map(|revision| {
-                                account_revisions.insert(route.account_id, revision);
-                                routes.insert(route.key(), *route);
-                            })
-                    };
+                    // A reconcile route for a hinted device makes it an ordinary route.
+                    hinted.claim(route.key());
+                    let result = upsert(
+                        &mut routes,
+                        &mut account_revisions,
+                        &mut backoffs,
+                        &mut recovery,
+                        *route,
+                    );
                     // Test round #13/#14: a new or changed route (a contact's new device seen
                     // in a packet, say) is refreshed now, not at the next interval tick.
-                    let start_now = changed && result.is_ok();
-                    let _ = reply.send(result);
+                    let start_now = matches!(result, Ok(true));
+                    let _ = reply.send(result.map(|_| ()));
                     if start_now {
                         interval_pending = true;
                         spawn_pending!();
                     }
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
+                    hinted.claim(key);
                     let removed = routes.remove(&key).is_some() | recovery.exhausted.remove(&key).is_some();
                     recovery.probe_only.remove(&key);
                     if removed
@@ -309,6 +296,30 @@ async fn run_runtime(
                 }
                 None => return,
             },
+            // #181: a friend's device this one does not hold reached it: pull from it now.
+            () = hints.wake.notified() => {
+                let mut start_now = false;
+                for hint in hints.take() {
+                    let Ok(destination) = hub_net::endpoint_addr_from_id(hint.endpoint) else {
+                        continue;
+                    };
+                    let route = ManifestRefreshRetryRoute::new_for_contact(
+                        hint.local,
+                        hint.peer,
+                        hint.device_id,
+                        hint.device_generation,
+                        destination,
+                    );
+                    match hinted.arm(&mut routes, &mut account_revisions, &mut backoffs, &mut recovery, route) {
+                        Ok(changed) => start_now |= changed,
+                        Err(error) => tracing::debug!(?error, "manifest refresh: a device hint did not fit"),
+                    }
+                }
+                if start_now {
+                    interval_pending = true;
+                    spawn_pending!();
+                }
+            },
             () = local_recovery.ready() => {
                 recovery.pending = true;
                 if refreshes.is_empty() {
@@ -327,7 +338,8 @@ async fn run_runtime(
             },
             completion = refreshes.join_next(), if !refreshes.is_empty() => {
                 active_accounts.clear();
-                if let Some(Ok(completion)) = completion {
+                if let Some(Ok(mut completion)) = completion {
+                    let ended = hinted.take_ended(&mut completion, &routes);
                     finish_completion(
                         &mut routes,
                         &mut account_revisions,
@@ -337,12 +349,143 @@ async fn run_runtime(
                         &mut recovery,
                         completion,
                     );
+                    drop_ended_hints(
+                        ended,
+                        &mut routes,
+                        &mut account_revisions,
+                        &mut backoffs,
+                        &mut recovery,
+                    );
                 }
                 if recovery.pending { interval_pending |= recovery.rearm(&mut routes); }
                 spawn_pending!();
             },
         }
     }
+}
+
+/// #181: the routes a device hint armed (`super::ContactDeviceHints`). A hint pull is one-shot:
+/// after its single attempt, success or failure, its route is dropped, so a device that never
+/// becomes listed -- a removed one still dialing in, a bogus device id -- leaves no route, no
+/// backoff and no parked entry behind. A hint never touches a route reconcile owns, and a
+/// reconcile upsert of a hinted key claims it as an ordinary route.
+#[derive(Default)]
+struct HintedRoutes(BTreeSet<RouteKey>);
+
+impl HintedRoutes {
+    /// Arms `route` for one attempt unless its device already has a route (reconcile's, or an
+    /// earlier hint's); whether it starts a refresh now.
+    fn arm(
+        &mut self,
+        routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+        account_revisions: &mut BTreeMap<hub_core::ids::AccountId, u64>,
+        backoffs: &mut AccountBackoffs,
+        recovery: &mut Recovery,
+        route: ManifestRefreshRetryRoute,
+    ) -> Result<bool, ManifestRefreshRetryRuntimeError> {
+        let key = route.key();
+        if routes.contains_key(&key) || recovery.exhausted.contains_key(&key) {
+            return Ok(false);
+        }
+        let changed = upsert(routes, account_revisions, backoffs, recovery, route)?;
+        self.0.insert(key);
+        Ok(changed)
+    }
+
+    /// Reconcile armed or removed `key`: it is no hint's any more.
+    fn claim(&mut self, key: RouteKey) {
+        self.0.remove(&key);
+    }
+
+    /// Takes the hinted routes whose attempt `completion` ended out of it before it is applied,
+    /// so their failures put no backoff on the account; and every hinted route of an account it
+    /// refreshed. Returns their keys, to drop after the completion.
+    fn take_ended(
+        &mut self,
+        completion: &mut RefreshCompletion,
+        routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    ) -> Vec<RouteKey> {
+        let mut ended = Vec::new();
+        for list in [
+            &mut completion.failed_routes,
+            &mut completion.terminal_routes,
+        ] {
+            list.retain(|route| {
+                let key = route.key();
+                let hint = self.0.contains(&key) && routes.get(&key) == Some(route);
+                if hint {
+                    ended.push(key);
+                }
+                !hint
+            });
+        }
+        if let Some((account, _)) = completion.successful_account {
+            ended.extend(self.0.iter().filter(|key| key.0 == account).copied());
+        }
+        for key in &ended {
+            self.0.remove(key);
+        }
+        ended
+    }
+}
+
+/// Drops the routes of hints whose one attempt ended, and the account's revision and backoff
+/// with its last route.
+fn drop_ended_hints(
+    ended: Vec<RouteKey>,
+    routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    account_revisions: &mut BTreeMap<hub_core::ids::AccountId, u64>,
+    backoffs: &mut AccountBackoffs,
+    recovery: &mut Recovery,
+) {
+    for key in ended {
+        routes.remove(&key);
+        recovery.exhausted.remove(&key);
+        recovery.probe_only.remove(&key);
+        if account_routes(routes, key.0).next().is_none()
+            && account_routes(&recovery.exhausted, key.0).next().is_none()
+        {
+            account_revisions.remove(&key.0);
+            backoffs.0.remove(&key.0);
+        }
+    }
+}
+
+/// Arms `route`, replacing the one of its device; whether it is new or changed, which starts
+/// a refresh now. One parked as exhausted and unchanged stays parked.
+fn upsert(
+    routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    account_revisions: &mut BTreeMap<hub_core::ids::AccountId, u64>,
+    backoffs: &mut AccountBackoffs,
+    recovery: &mut Recovery,
+    route: ManifestRefreshRetryRoute,
+) -> Result<bool, ManifestRefreshRetryRuntimeError> {
+    let prior = routes
+        .get(&route.key())
+        .or_else(|| recovery.exhausted.get(&route.key()));
+    let changed = prior != Some(&route);
+    if !changed && recovery.exhausted.contains_key(&route.key()) {
+        return Ok(false);
+    }
+    if prior.is_none()
+        && routes.len() + recovery.exhausted.len() >= MAX_MANIFEST_REFRESH_RETRY_ROUTES
+    {
+        return Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded);
+    }
+    if changed {
+        recovery.exhausted.remove(&route.key());
+        recovery.probe_only.remove(&route.key());
+        backoffs.0.remove(&route.account_id);
+    }
+    let revision = account_revisions
+        .get(&route.account_id)
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(ManifestRefreshRetryRuntimeError::RouteRevisionExhausted)?;
+    account_revisions.insert(route.account_id, revision);
+    routes.insert(route.key(), route);
+    Ok(changed)
 }
 
 /// Shutdown cancels the in-flight refresh instead of draining it: one refresh can dial

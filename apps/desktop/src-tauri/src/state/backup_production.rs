@@ -2,8 +2,9 @@
 //! send backups" setting, on by default, and the background production of this account's
 //! backup for its buddies.
 //!
-//! The setting lives in `backup-settings.json`; a missing or unreadable file reads as on, so
-//! an existing install gets the default without any migration. The webview persists the
+//! The setting lives in `backup-settings.json`; a missing file reads as on (the default), and
+//! an unreadable one as off: a damaged file never turns backups to friends back on after the
+//! user turned them off. Saving the setting again rewrites the file. The webview persists the
 //! settings documents it owns to `backup-preferences.json` whenever they change, so a backup
 //! can be produced without it. Production runs one at a time, only while the root is unlocked
 //! (the app password's open root, or the platform key store), only for an account with a
@@ -60,15 +61,16 @@ impl DesktopState {
         Arc::clone(&self.backup_production.wake)
     }
 
-    /// "Protect my trusted friends": on unless the user turned it off.
+    /// "Protect my trusted friends": on unless the user turned it off. An unreadable setting
+    /// fails closed (off): it may hold the user's "off".
     pub(crate) fn backup_friends_enabled(&self) -> bool {
         let path = self.app.store().data_dir().join(SETTINGS_FILE);
         match read_settings_file::<BackupSettingsFile>(&path) {
             Ok(Some(settings)) => settings.protect_trusted_friends,
             Ok(None) => true,
             Err(read_error) => {
-                eprintln!("Hub desktop backup setting was not read, kept on: {read_error}");
-                true
+                eprintln!("Hub desktop backup setting was not read, treated as off: {read_error}");
+                false
             }
         }
     }
@@ -214,11 +216,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn protecting_friends_is_on_by_default_and_an_unreadable_setting_keeps_it_on() {
+    async fn protecting_friends_is_on_by_default_and_an_unreadable_setting_turns_it_off() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(dir.path())).unwrap();
         assert!(state.backup_friends_enabled());
         std::fs::write(dir.path().join(SETTINGS_FILE), b"{not json").unwrap();
+        assert!(!state.backup_friends_enabled());
+        state.set_backup_friends_enabled(true).await.unwrap();
         assert!(state.backup_friends_enabled());
         state.set_backup_friends_enabled(false).await.unwrap();
         assert!(!state.backup_friends_enabled());

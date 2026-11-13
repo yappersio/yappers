@@ -446,7 +446,11 @@ fn cache_card_without_peer_governance(target: &TestAccount, source: &TestAccount
     catalog
         .validate_and_insert(authority.manifest(), &governance.operations)
         .unwrap();
-    let verified = verify_hub_card(card.card(), authority.manifest()).unwrap();
+    let verified = verify_hub_card(
+        card.card(),
+        &hub_crypto::TestValidatedManifest(authority.manifest()),
+    )
+    .unwrap();
     target
         .app
         .store()
@@ -531,8 +535,10 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
             old_a_server.signing_device(),
             a.app.current_manifest_proof(a_id).unwrap(),
             b_id,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"mutual stale authority",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("mutual stale authority", None)
+                .unwrap(),
             now_ms().unwrap(),
             &mut OsEntropy,
         )
@@ -884,8 +890,13 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
                 .current_manifest_proof(observer_account)
                 .unwrap(),
             peer_account,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"delivery resumes after peer governance catches up",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "delivery resumes after peer governance catches up",
+                None,
+            )
+            .unwrap(),
             now_ms().unwrap(),
             &mut OsEntropy,
         )
@@ -937,7 +948,11 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
     catalog
         .validate_and_insert(current.manifest(), &governance.operations)
         .unwrap();
-    let verified = verify_hub_card(newer.card(), current.manifest()).unwrap();
+    let verified = verify_hub_card(
+        newer.card(),
+        &hub_crypto::TestValidatedManifest(current.manifest()),
+    )
+    .unwrap();
     // Reproduce stores written by the old card-only importer while the observer was offline.
     observer
         .app

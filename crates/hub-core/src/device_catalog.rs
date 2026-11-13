@@ -889,6 +889,9 @@ impl CanonicalBody for DeviceCatalogBody {
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.kind.is_known() {
+            return Err(CanonicalShapeError::unknown(self.kind.code()));
+        }
         DeviceCatalogBody::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid device-catalog-body-v2"))
     }

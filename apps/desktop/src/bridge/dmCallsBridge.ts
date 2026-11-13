@@ -54,6 +54,7 @@ export const DM_CALL_ERROR_CODES = [
   "dm_call_invalid_id",
   "dm_call_unavailable",
   "dm_call_state_changed",
+  "dm_call_declined_try_later",
 ] as const;
 
 export const DM_CALL_DIRECTIONS = ["outgoing", "incoming"] as const;
@@ -68,6 +69,7 @@ export const DM_CALL_OUTCOMES = [
   "missed",
   "no_answer",
   "declined",
+  "declined_try_later",
   "busy",
   "unavailable",
   "cancelled",
@@ -77,7 +79,9 @@ export const DM_CALL_OUTCOMES = [
 
 /**
  * How a call ended, as this device saw it: `completed` (media ran), `missed` (incoming, not
- * answered here), `no_answer` (outgoing, nobody answered in 30 s), `declined`, `busy`
+ * answered here), `no_answer` (outgoing, nobody answered in 30 s), `declined`,
+ * `declined_try_later` (outgoing: the friend declined or missed recent calls and this one was
+ * refused before it rang; `dm_call_declined_try_later` refuses a start while that lasts), `busy`
  * (outgoing: every reachable device was in a call; incoming: this device was), `unavailable`
  * (outgoing: no device could be reached), `cancelled` (hung up before an answer),
  * `answered_elsewhere` (another device of this account answered or declined it) or `failed`.

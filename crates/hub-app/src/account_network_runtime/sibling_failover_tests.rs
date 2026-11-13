@@ -366,8 +366,10 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
             Arc::clone(&caller.device),
             caller.authority(),
             peer.root.account_id(),
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"C20 exact queued bytes",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("C20 exact queued bytes", None)
+                .unwrap(),
             clock(),
             &mut OsEntropy,
         )
@@ -431,7 +433,11 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
         .catalog()
         .validated_manifest(current.manifest().manifest_id)
         .unwrap();
-    let verified = hub_crypto::verify_hub_card(&published, current.manifest()).unwrap();
+    let verified = hub_crypto::verify_hub_card(
+        &published,
+        &hub_crypto::TestValidatedManifest(current.manifest()),
+    )
+    .unwrap();
     peer.app
         .store()
         .hub_cards()

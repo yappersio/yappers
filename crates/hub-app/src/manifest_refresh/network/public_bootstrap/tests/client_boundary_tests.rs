@@ -70,7 +70,11 @@ fn an_unknown_new_current_card_cannot_be_substituted_for_the_public_clients_old_
         .unwrap();
     // The replacement is valid under complete current governance. Rejection is
     // exact request binding, not a forged-signature or missing-proof artefact.
-    hub_crypto::verify_hub_card(&new_current, &fixture.manifest).unwrap();
+    hub_crypto::verify_hub_card(
+        &new_current,
+        &hub_crypto::TestValidatedManifest(&fixture.manifest),
+    )
+    .unwrap();
     assert!(
         select_current_public_card(
             &old_request,

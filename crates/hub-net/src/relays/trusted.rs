@@ -64,8 +64,10 @@ use super::RelayChoice;
 /// What one bind of an endpoint may send through.
 #[derive(Debug)]
 enum Policy {
-    /// Every relay: a bind outside privacy mode.
-    Any,
+    /// Every relay: a bind outside privacy mode. It still knows the relays its user chose (the
+    /// build's defaults and the relay choice it was bound with), for a dial nobody asked for
+    /// ([`is_chosen_relay`]).
+    Any { chosen: BTreeSet<RelayUrl> },
     /// Privacy mode: the relays its user chose alone.
     Trusted(Trusted),
 }
@@ -73,8 +75,16 @@ enum Policy {
 impl Policy {
     fn allows(&self, relay: &RelayUrl, remote: Option<EndpointId>) -> bool {
         match self {
-            Self::Any => true,
+            Self::Any { .. } => true,
             Self::Trusted(trusted) => trusted.allows(relay, remote),
+        }
+    }
+
+    /// Whether this bind's user chose `relay`, toward any peer.
+    fn chose(&self, relay: &RelayUrl) -> bool {
+        match self {
+            Self::Any { chosen } => chosen.contains(relay),
+            Self::Trusted(trusted) => trusted.allows(relay, None),
         }
     }
 }
@@ -139,14 +149,19 @@ pub(crate) fn install(
     static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     let privacy = own.is_some();
-    let policy = own.map_or(Policy::Any, |own| {
-        Policy::Trusted(Trusted {
-            own,
+    let policy = own.map_or_else(
+        || Policy::Any {
             chosen: chosen(choice),
-            own_devices: BTreeSet::new(),
-            attempts: BTreeMap::new(),
-        })
-    });
+        },
+        |own| {
+            Policy::Trusted(Trusted {
+                own,
+                chosen: chosen(choice),
+                own_devices: BTreeSet::new(),
+                attempts: BTreeMap::new(),
+            })
+        },
+    );
     let modes_meet = with_table(|table| {
         let binds = table.entry(local).or_default();
         let meet = binds
@@ -273,6 +288,20 @@ pub fn trust_relays_for_attempt(
 #[must_use]
 pub(crate) fn is_trusted(local: EndpointId, relay: &RelayUrl) -> bool {
     with_table(|table| allows(table, local, relay, None))
+}
+
+/// M-06: whether every running bind of `local` has its user's choice behind `relay`: the
+/// build's defaults, the user's own relays and the pins of its relay choice, or, in privacy
+/// mode, what that bind trusts toward any peer. Never one a peer's address alone named, nor
+/// without a running bind. A dial nobody asked for (an invite card's automatic preview) goes
+/// through no other relay (`crate::may_dial_unasked`).
+#[must_use]
+pub fn is_chosen_relay(local: EndpointId, relay: &RelayUrl) -> bool {
+    with_table(|table| {
+        table
+            .get(&local)
+            .is_some_and(|binds| binds.values().all(|policy| policy.chose(relay)))
+    })
 }
 
 /// Whether `addr` names relays and `local` trusts none of them toward its peer: the
@@ -473,6 +502,26 @@ mod tests {
         let mut addrs = route.addrs.clone();
         retain_trusted(local, peer, &mut addrs);
         assert_eq!(addrs, route.addrs);
+    }
+
+    /// M-06: in either mode, a dial nobody asked for may use the build's relays and the
+    /// user's own, never one a peer named alone, and no relay without a running bind.
+    #[test]
+    fn only_a_relay_the_user_chose_is_chosen() {
+        let default = super::super::default_relay_map().urls::<Vec<_>>()[0].clone();
+        let own = url("https://own.example.org");
+        let theirs = url("https://theirs.example.org");
+        let stored = custom(&[own.as_str()]);
+        let standard = SecretKey::from_bytes(&[0x7a; 32]).public();
+        assert!(!is_chosen_relay(standard, &default), "no running bind");
+        let _standard = install(standard, None, &stored);
+        let private = SecretKey::from_bytes(&[0x7b; 32]).public();
+        let _private = install(private, Some(RelayMap::from_iter([own.clone()])), &stored);
+        for local in [standard, private] {
+            assert!(is_chosen_relay(local, &default));
+            assert!(is_chosen_relay(local, &own));
+            assert!(!is_chosen_relay(local, &theirs));
+        }
     }
 
     /// While binds of one id run in privacy mode and in another, bound and closed in either

@@ -1005,10 +1005,19 @@ mod tests {
                 current_device,
                 governance,
                 old_manifest: old_validated,
-                old_card: verify_hub_card(&old_card, &old_manifest).unwrap(),
+                old_card: verify_hub_card(
+                    &old_card,
+                    &hub_crypto::TestValidatedManifest(&old_manifest),
+                )
+                .unwrap(),
                 manifest: validated,
-                card: verify_hub_card(&card, &manifest).unwrap(),
-                inline_card: verify_hub_card(&inline_card, &manifest).unwrap(),
+                card: verify_hub_card(&card, &hub_crypto::TestValidatedManifest(&manifest))
+                    .unwrap(),
+                inline_card: verify_hub_card(
+                    &inline_card,
+                    &hub_crypto::TestValidatedManifest(&manifest),
+                )
+                .unwrap(),
             }
         }
     }

@@ -9,7 +9,7 @@ use crate::{
     },
     domains::IdentifierDomain,
     ids::{CiphertextBlobHash, SpaceBlobGetIntentDigest},
-    wire::WireVersion,
+    wire::{WireVersion, open_u16_registry},
 };
 
 pub const SPACE_BLOB_GET_INTENT_BYTES: usize = 2 * 1_024 + crate::limits::SMALL_EXTENSION_BYTES;
@@ -17,22 +17,13 @@ pub const SPACE_BLOB_GET_INTERVALS: usize = 64;
 
 pub type SpaceBlobChunkRanges = BoundedVec<SpaceBlobChunkRange, SPACE_BLOB_GET_INTERVALS>;
 
-/// Hub-owned format selector. Version 1 authorizes only a raw blob.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SpaceBlobFormat {
-    Raw,
-}
-
-impl SpaceBlobFormat {
-    pub const RAW: Self = Self::Raw;
-
-    #[must_use]
-    pub const fn code(self) -> u8 {
-        match self {
-            Self::Raw => 0,
-        }
+open_u16_registry!(
+    /// Hub-owned format selector. Version 1 authorizes only a raw blob. Open: an intent naming
+    /// a newer build's format is unknown, a GET this build does not serve.
+    SpaceBlobFormat {
+        RAW = 0,
     }
-}
+);
 
 /// Half-open BLAKE3 chunk interval. `None` means an unbounded final end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -112,8 +103,11 @@ impl<'de> Deserialize<'de> for SpaceBlobGetIntentV1 {
             ciphertext_blob_hash: repr.ciphertext_blob_hash,
             chunk_ranges: repr.chunk_ranges,
         };
-        intent.validate_shape().map_err(D::Error::custom)?;
-        Ok(intent)
+        // A newer build's format decodes, for the codec to report the intent as unknown.
+        match intent.validate_shape() {
+            Ok(()) | Err(SpaceBlobGetIntentShapeError::UnknownFormat(_)) => Ok(intent),
+            Err(error) => Err(D::Error::custom(error)),
+        }
     }
 }
 
@@ -135,7 +129,9 @@ impl SpaceBlobGetIntentV1 {
 
     pub fn validate_shape(&self) -> Result<(), SpaceBlobGetIntentShapeError> {
         if self.format != SpaceBlobFormat::RAW {
-            return Err(SpaceBlobGetIntentShapeError::UnsupportedFormat);
+            return Err(SpaceBlobGetIntentShapeError::UnknownFormat(
+                self.format.code(),
+            ));
         }
         if self.ciphertext_blob_hash.as_bytes() == &[0; 32] {
             return Err(SpaceBlobGetIntentShapeError::ZeroHash);
@@ -191,8 +187,10 @@ impl CanonicalBody for SpaceBlobGetIntentV1 {
     const MAX_BODY_BYTES: usize = SPACE_BLOB_GET_INTENT_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        SpaceBlobGetIntentV1::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid Space Blob GET intent"))
+        SpaceBlobGetIntentV1::validate_shape(self).map_err(|error| match error {
+            SpaceBlobGetIntentShapeError::UnknownFormat(code) => CanonicalShapeError::unknown(code),
+            _ => CanonicalShapeError::new("invalid Space Blob GET intent"),
+        })
     }
 }
 
@@ -200,8 +198,8 @@ impl CanonicalBody for SpaceBlobGetIntentV1 {
 pub enum SpaceBlobGetIntentShapeError {
     #[error("Space Blob GET intent version is unsupported")]
     VersionMismatch,
-    #[error("Space Blob GET intent format is unsupported")]
-    UnsupportedFormat,
+    #[error("Space Blob GET intent format {0} is unknown to this build")]
+    UnknownFormat(u16),
     #[error("Space Blob GET intent hash is zero")]
     ZeroHash,
     #[error("Space Blob GET intent has no chunk ranges")]
@@ -296,12 +294,15 @@ mod tests {
                 end_chunk_exclusive: None,
             }],
         };
-        assert!(
-            postcard::from_bytes::<SpaceBlobGetIntentV1>(
-                &postcard::to_allocvec(&unsupported).unwrap()
-            )
-            .is_err()
-        );
+        // A newer format decodes as unknown, never as a raw GET.
+        let mut newer = postcard::to_allocvec(&unsupported).unwrap();
+        assert_eq!(newer.pop(), Some(0), "the empty region is absent");
+        assert!(matches!(
+            decode_canonical_body::<SpaceBlobGetIntentV1>(&newer),
+            Err(CanonicalWireError::Unknown(
+                crate::codec::UnknownPart::Kind(1)
+            ))
+        ));
         unsupported.format = 0;
         assert!(
             postcard::from_bytes::<SpaceBlobGetIntentV1>(

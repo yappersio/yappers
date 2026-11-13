@@ -37,7 +37,6 @@ use std::{
 
 use hub_core::{
     bounded::BoundedBytes,
-    channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::{decode_canonical_body, encode_canonical_body},
@@ -2890,10 +2889,7 @@ impl StalledPeer {
         let rooms = owner.app.scoped_rooms();
         let stalling: Vec<RoomOperationId> = (0..STALLING_MESSAGES)
             .map(|index| {
-                let text = super::test_support::text_of_bytes(
-                    &format!("stalling {index} "),
-                    CHANNEL_MESSAGE_TEXT_BYTES,
-                );
+                let text = super::test_support::largest_text(&format!("stalling {index} "));
                 rooms
                     .send_text(&owner.device, room_id, channel_id, &text, now_ms + index)
                     .expect("the owner sends a message of the largest text")

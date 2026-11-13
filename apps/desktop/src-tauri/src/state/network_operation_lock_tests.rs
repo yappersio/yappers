@@ -710,6 +710,138 @@ async fn device_revoke_releases_operations_during_network_refresh() {
     .expect("device revoke lock extraction test must not hang");
 }
 
+/// #180: "Remove unused devices" returns once the signed removal is durable here. It waits
+/// neither on the removed device, which is gone for good, nor on the account network, held
+/// here for the whole call; the device list shows the publication still going out, and the
+/// background part finishes it once the network is free.
+#[tokio::test]
+async fn removing_an_unreachable_device_returns_before_the_network_part() {
+    let fixture = PairingFixture::open().await;
+    timeout(Duration::from_secs(90), async {
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await
+            .unwrap();
+        fixture.wait_for_joiner_ready().await;
+        fixture.joiner.shutdown_network().await;
+        let device = |value: &serde_json::Value| {
+            value["account"]["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|device| device["deviceId"] == approved.paired_device_id)
+                .cloned()
+                .unwrap()
+        };
+
+        let network = fixture.owner.network.lock().await;
+        let (response, follow_up) = timeout(
+            SHORT_WAIT,
+            fixture.owner.remove_devices(vec![(
+                approved.paired_device_id.clone(),
+                approved.paired_device_generation,
+            )]),
+        )
+        .await
+        .expect("the removal must not wait on the network")
+        .unwrap();
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["removed"], 1);
+        assert_eq!(value["pending"], 0);
+        assert_eq!(value["incomplete"], false);
+        let removed = device(&value["snapshot"]);
+        assert_eq!(
+            removed["status"], "revoked",
+            "durable before the call returned"
+        );
+        assert_eq!(removed["removal"], "publishing");
+        drop(network);
+
+        let revision = timeout(COMMAND_WAIT, fixture.owner.finish_device_removal(follow_up))
+            .await
+            .expect("the background part finishes once the network is free");
+        assert!(revision > response.revision());
+        let snapshot = serde_json::to_value(fixture.owner.snapshot().unwrap()).unwrap();
+        let removed = device(&snapshot);
+        assert_eq!(removed["status"], "revoked");
+        assert!(removed["removal"].is_null());
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("a device removal must not hang");
+}
+
+/// #180: when friends must re-sync before the removal is signed, the call still returns at once
+/// with the removal pending, but the root opens before it returns, while the person acts, never
+/// later in the background. A follow-up dropped without running locks it again and signs
+/// nothing; one that runs signs with it and locks it.
+#[tokio::test]
+async fn a_pending_removal_unlocks_the_root_up_front_and_locks_it_on_every_exit() {
+    use std::sync::atomic::Ordering;
+    let fixture = PairingFixture::open().await;
+    timeout(Duration::from_secs(120), async {
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await
+            .unwrap();
+        fixture.wait_for_joiner_ready().await;
+        fixture.joiner.shutdown_network().await;
+        let target = vec![(
+            approved.paired_device_id.clone(),
+            approved.paired_device_generation,
+        )];
+        let device = |value: &serde_json::Value| {
+            value["account"]["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|device| device["deviceId"] == approved.paired_device_id)
+                .cloned()
+                .unwrap()
+        };
+        // A friendship that rests on the removed device: its re-sync comes first.
+        *fixture.owner.removal_resync_override.lock().unwrap() =
+            Some(vec![hub_core::ids::AccountId::from_bytes([7; 32])]);
+
+        let (response, follow_up) =
+            timeout(SHORT_WAIT, fixture.owner.remove_devices(target.clone()))
+                .await
+                .expect("a pending removal returns at once")
+                .unwrap();
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["removed"], 0);
+        assert_eq!(value["pending"], 1);
+        assert_eq!(device(&value["snapshot"])["removal"], "removing");
+        let locked = follow_up
+            .held_root()
+            .expect("the root is unlocked before the call returns");
+        assert!(!locked.load(Ordering::Acquire));
+        drop(follow_up);
+        assert!(
+            locked.load(Ordering::Acquire),
+            "a dropped follow-up locks the root"
+        );
+        let snapshot = serde_json::to_value(fixture.owner.snapshot().unwrap()).unwrap();
+        assert_eq!(device(&snapshot)["status"], "active", "nothing was signed");
+
+        let (_, follow_up) = fixture.owner.remove_devices(target).await.unwrap();
+        let locked = follow_up.held_root().unwrap();
+        timeout(COMMAND_WAIT, fixture.owner.finish_device_removal(follow_up))
+            .await
+            .expect("the background removal finishes");
+        assert!(locked.load(Ordering::Acquire), "signing locks the root");
+        let snapshot = serde_json::to_value(fixture.owner.snapshot().unwrap()).unwrap();
+        assert_eq!(device(&snapshot)["status"], "revoked");
+        assert!(device(&snapshot)["removal"].is_null());
+        *fixture.owner.removal_resync_override.lock().unwrap() = None;
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("a pending device removal must not hang");
+}
+
 #[tokio::test]
 async fn stale_device_revoke_result_does_not_publish_state() {
     let fixture = PairingFixture::open().await;

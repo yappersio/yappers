@@ -486,6 +486,18 @@ const COMMAND_CHANNEL_CAPACITY: usize = 8;
 /// to the handshake's own Hello lifetime (`session.rs`'s
 /// `SCOPED_SESSION_HELLO_TTL_MS`, also 20 s).
 const SCOPED_SESSION_ESTABLISH_DEADLINE: Duration = Duration::from_secs(20);
+/// How long a person pressing "Add friend" on a member's profile waits for
+/// a session with that member ([`ScopedRoomSessionClient::request_member_invite`])
+/// before hearing the member is unreachable. A live peer answers a dial in
+/// well under a second; the dial itself, or a background attempt it joined,
+/// keeps running to [`SCOPED_SESSION_ESTABLISH_DEADLINE`], so a press after
+/// the member came back finds the session.
+pub(crate) const MEMBER_INVITE_DIAL_DEADLINE: Duration = Duration::from_secs(3);
+/// How long that same person waits, once the session is live, for the
+/// member's device to answer the ask for its friend invite: it answers from
+/// its own state alone, so a live peer takes well under a second. With
+/// [`MEMBER_INVITE_DIAL_DEADLINE`], the press is answered within 8 s.
+pub(crate) const MEMBER_INVITE_ASK_DEADLINE: Duration = Duration::from_secs(5);
 /// 6e E2: the most sessions one join-link redemption opens: the first, and
 /// one more for each `WorkRequired` answer, whose work it solves between.
 const JOIN_LINK_WORK_TRIES: usize = 3;
@@ -1675,18 +1687,27 @@ impl ScopedRoomSessionClient {
     /// none is live ([`Self::ensure_session_with`]) -- and answers the
     /// canonical bytes of the HubCard it hands out, unchecked. The member's
     /// own device decides (`super::sync`'s module doc, "Member invite
-    /// requests"). The session is held as a service demand across the dial
-    /// and the ask, as an attachment fetch holds it
-    /// ([`Self::acquire_service_demand`]); the wait for the answer is bounded
-    /// by [`sync::SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`] and runs on the
-    /// loop's `permit_request_tasks`, as a permit request's does.
+    /// requests"). A person is waiting, so the wait for a session -- a new
+    /// dial or a background attempt already in flight -- is bounded by
+    /// [`MEMBER_INVITE_DIAL_DEADLINE`], not the attempt's own deadline:
+    /// [`sync::ScopedMemberInviteError::NoLiveSession`] once it passes. The
+    /// session is held as a service demand across the dial and the ask, as an
+    /// attachment fetch holds it ([`Self::acquire_service_demand`]); the wait
+    /// for the answer is bounded by [`MEMBER_INVITE_ASK_DEADLINE`]
+    /// ([`sync::ScopedMemberInviteError::TimedOut`] once it passes) and runs
+    /// on the loop's `permit_request_tasks`, as a permit request's does.
     pub(crate) async fn request_member_invite(
         &self,
         room_id: RoomId,
         peer_account_id: AccountId,
     ) -> Result<RoomScopedMemberInviteCard, sync::ScopedMemberInviteError> {
         let _service = self.acquire_service_demand(room_id, peer_account_id).await;
-        if !self.ensure_session_with(room_id, peer_account_id).await {
+        let session = tokio::time::timeout(
+            MEMBER_INVITE_DIAL_DEADLINE,
+            self.ensure_session_with(room_id, peer_account_id),
+        )
+        .await;
+        if !matches!(session, Ok(true)) {
             return Err(sync::ScopedMemberInviteError::NoLiveSession);
         }
         let (reply, reply_rx) = oneshot::channel();
@@ -4059,7 +4080,8 @@ async fn run(
                                 let requester = entry.handle.member_invite_requester();
                                 permit_request_tasks.spawn(async move {
                                     let _lease = lease;
-                                    let _ = reply.send(requester.request().await);
+                                    let _ = reply
+                                        .send(requester.request(MEMBER_INVITE_ASK_DEADLINE).await);
                                 });
                             }
                             None => {
@@ -4552,7 +4574,9 @@ impl PrivateChannelCover {
 /// ADR 0055 plan slice S37c: keeps the local account's Space directory as
 /// `device` (`ScopedRoomUseCases::reconcile_space_directory`), the members
 /// each Space's `recent` sessions were with preferred for its hints. A
-/// failure is logged, and the next membership change tries again.
+/// failure is logged, and the next membership change tries again. 0.0.1 test
+/// #185: first signs every leave of `rooms` that waited for the Space's state
+/// (`ScopedRoomUseCases::complete_pending_leaves`), so the directory reads it.
 fn reconcile_directory(
     app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
@@ -4564,6 +4588,8 @@ fn reconcile_directory(
     let Some(now_ms) = current_time_ms() else {
         return;
     };
+    app.scoped_rooms()
+        .complete_pending_leaves(device, now_ms, rooms);
     let recent_peers = |room_id: RoomId| {
         let first = (room_id, SessionPeer::Member(AccountId::from_bytes([0; 32])));
         let last = (

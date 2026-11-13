@@ -661,3 +661,33 @@ fn group_checkpoint_reconstruction_keeps_identity_slots_description_and_cap() {
     );
     assert_eq!(restored.state().first_difference(&complete.state()), None);
 }
+
+/// #223: shape validation lets an empty `SPACE_UPDATED` name through, as it unnames a group
+/// (b802d1f66). A peer-signed one for a Space is refused by both reducers; a group takes it.
+#[test]
+fn empty_name_space_update_is_refused_for_a_space_and_unnames_a_group() {
+    use hub_core::room_scoped_control::RoomSpaceUpdatedAction;
+    let unname = RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
+        version: WireVersion::new(),
+        name: Some(RoomName::new(String::new()).unwrap()),
+        description: None,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let cast = cast();
+    let mut space = Story::new(&cast, 830, member_bits());
+    space.tick();
+    let refused = space.space_record(0, &unname, vec![space.genesis]);
+    let result = assert_group_parity(&space, &[(refused, Class::NotAdmitted)]);
+    assert_eq!(
+        verdict(&result, refused),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::InvalidPayload
+        ))
+    );
+    let mut group = Story::new_group(&cast, 831);
+    group.tick();
+    let unnamed = group.space_record(0, &unname, vec![group.genesis]);
+    let result = assert_group_parity(&group, &[(unnamed, Class::Effective)]);
+    assert_eq!(result.state().name().map(|name| name.as_str()), Some(""));
+}

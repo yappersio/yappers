@@ -17,6 +17,17 @@ fn secret(value: &str) -> Option<Zeroizing<String>> {
     Some(Zeroizing::new(value.to_owned()))
 }
 
+/// A host with no prompt of its own: only the app password or a platform prompt opens.
+async fn unavailable() -> HostConfirmation {
+    HostConfirmation::Unavailable
+}
+
+/// A password reveal asks the host for nothing.
+#[cfg(windows)]
+async fn never() -> HostConfirmation {
+    panic!("a password reveal asks the host for nothing")
+}
+
 fn account(words: &str) -> (tempfile::TempDir, HubApp) {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
@@ -31,7 +42,7 @@ async fn admin_reveals_exact_original_words_in_order_for_both_lengths() {
         let (_directory, app) = account(words);
         assert!(app.recovery_words_available());
         let revealed = app
-            .reveal_recovery_words(secret(PASSWORD), true, 1_000)
+            .reveal_recovery_words(secret(PASSWORD), 1_000, unavailable)
             .await
             .unwrap();
         let response: Vec<String> =
@@ -51,18 +62,18 @@ async fn wrong_or_missing_password_is_refused_even_with_an_open_cached_root() {
     let (_directory, app) = account(WORDS);
     assert!(!app.app_password_status().unwrap().keys_sealed());
     assert!(matches!(
-        app.reveal_recovery_words(None, true, 1_000).await,
+        app.reveal_recovery_words(None, 1_000, unavailable).await,
         Err(RecoveryWordsError::Password(
             AppPasswordError::CurrentRequired
         ))
     ));
     assert!(matches!(
-        app.reveal_recovery_words(secret("wrong password"), true, 1_000)
+        app.reveal_recovery_words(secret("wrong password"), 1_000, unavailable)
             .await,
         Err(RecoveryWordsError::Password(AppPasswordError::Wrong { .. }))
     ));
     assert!(matches!(
-        app.reveal_recovery_words(secret(PASSWORD), true, 1_001)
+        app.reveal_recovery_words(secret(PASSWORD), 1_001, unavailable)
             .await,
         Err(RecoveryWordsError::Password(
             AppPasswordError::Throttled { .. }
@@ -81,36 +92,47 @@ async fn corrupt_root_is_unavailable_and_metadata_query_does_not_unlock_it() {
     std::fs::write(root, b"corrupt root").unwrap();
     assert!(!app.recovery_words_available());
     assert!(matches!(
-        app.reveal_recovery_words(secret(PASSWORD), true, 1_000)
+        app.reveal_recovery_words(secret(PASSWORD), 1_000, unavailable)
             .await,
         Err(RecoveryWordsError::RootUnavailable)
     ));
 }
 
+/// M1: without an app password only the host's own confirmation opens the words: a declined
+/// or missing host prompt refuses, whatever the webview sent. Once a password is set, the
+/// password path opens them and no host prompt is asked for.
 #[cfg(windows)]
 #[tokio::test]
-async fn platform_root_requires_confirmation_when_no_password_is_set() {
+async fn platform_root_reveals_only_on_the_hosts_own_confirmation() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     app.create_seeded_account_fixture(WORDS, InitialVaultProtector::WindowsUser)
         .unwrap();
     assert!(app.recovery_words_available());
     assert!(matches!(
-        app.reveal_recovery_words(None, false, 1_000).await,
+        app.reveal_recovery_words(None, 1_000, || async { HostConfirmation::Declined })
+            .await,
         Err(RecoveryWordsError::ConfirmationRequired)
     ));
-    let revealed = app.reveal_recovery_words(None, true, 1_000).await.unwrap();
+    assert!(matches!(
+        app.reveal_recovery_words(None, 1_000, unavailable).await,
+        Err(RecoveryWordsError::PasswordRequired)
+    ));
+    let revealed = app
+        .reveal_recovery_words(None, 1_000, || async { HostConfirmation::Confirmed })
+        .await
+        .unwrap();
     assert!(revealed.0.as_str() == WORDS);
     app.set_app_password(None, VaultPassword::new(PASSWORD), 2_000)
         .await
         .unwrap();
     assert!(matches!(
-        app.reveal_recovery_words(secret("wrong"), true, 3_000)
+        app.reveal_recovery_words(secret("wrong"), 3_000, never)
             .await,
         Err(RecoveryWordsError::Password(AppPasswordError::Wrong { .. }))
     ));
     assert!(
-        app.reveal_recovery_words(secret(PASSWORD), true, 4_000)
+        app.reveal_recovery_words(secret(PASSWORD), 4_000, never)
             .await
             .unwrap()
             .0
@@ -145,12 +167,12 @@ async fn recovery_words_never_appear_in_captured_tracing_even_when_debugged() {
     async {
         let (_directory, app) = account(WORDS);
         let words = app
-            .reveal_recovery_words(secret(PASSWORD), true, 1_000)
+            .reveal_recovery_words(secret(PASSWORD), 1_000, unavailable)
             .await
             .unwrap();
         tracing::debug!(?words, "recovery response redaction check");
         let _ = app
-            .reveal_recovery_words(secret("wrong"), true, 2_000)
+            .reveal_recovery_words(secret("wrong"), 2_000, unavailable)
             .await;
     }
     .with_subscriber(subscriber)

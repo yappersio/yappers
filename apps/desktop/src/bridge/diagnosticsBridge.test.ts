@@ -92,9 +92,22 @@ function networkDiagnostic(overrides: Record<string, unknown> = {}) {
     lastRefreshFailure: null,
     lifecycle: { capacity: 32, dropped: 0, firstAmbiguous: null, events: [EVENT] },
     friendPacketRejections: [{ failureFamily: "sender_authority" }],
+    attachmentTransfers: [TRANSFER],
     ...overrides,
   };
 }
+
+const TRANSFER = {
+  bytes: 4_000_000,
+  elapsedMs: 2_000,
+  bytesPerSecond: 2_000_000,
+  ranges: 16,
+  holders: 1,
+  transport: "relay",
+  rttMs: 40,
+  meanRangeMs: 125,
+  complete: true,
+};
 
 const SYNC_REPORT = {
   routesConsidered: 3,
@@ -183,8 +196,11 @@ describe("getNetworkDiagnostic", () => {
       lastRefreshFailure: null,
       lifecycle: { capacity: 32, dropped: 0, firstAmbiguous: null, events: [EVENT] },
       friendPacketRejections: ["sender_authority"],
+      attachmentTransfers: [TRANSFER],
     });
     expect(invoke).toHaveBeenCalledWith("get_network_diagnostic");
+    vi.mocked(invoke).mockResolvedValue(networkDiagnostic({ attachmentTransfers: undefined }));
+    await expect(getNetworkDiagnostic()).resolves.toMatchObject({ attachmentTransfers: [] });
   });
 
   it("reads a delivery pass whose backoff and failure keys the backend left out as none", async () => {
@@ -246,6 +262,8 @@ describe("getNetworkDiagnostic", () => {
     ],
     ["a delivery pass with a non-numeric count", { delivery: { ...DELIVERY, delivered: "1" } }],
     ["a rejection without its family", { friendPacketRejections: [{}] }],
+    ["a transfer without its byte count", { attachmentTransfers: [{ ...TRANSFER, bytes: undefined }] }],
+    ["a transfer whose transport is not a code", { attachmentTransfers: [{ ...TRANSFER, transport: "via relay" }] }],
   ])("rejects %s", async (_, overrides) => {
     vi.mocked(invoke).mockResolvedValue(networkDiagnostic(overrides));
     await expect(getNetworkDiagnostic()).rejects.toThrow();

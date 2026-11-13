@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use super::dispatch::validate_payload;
+use super::error::ErrorCode;
 use super::error::ErrorReply;
 use super::error::UNSUPPORTED;
 use super::ids::CopyId;
@@ -20,7 +21,10 @@ use super::work::WorkPurpose;
 use crate::codec::CanonicalBytes;
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, OpaqueExtensions, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalBody, CanonicalWireError, OpaqueExtensions, UnknownPart, decode_canonical_body,
+        encode_canonical_body, encode_canonical_body_preserving_unknown,
+    },
     wire::Ed25519Signature,
 };
 
@@ -230,4 +234,64 @@ fn all_eighteen_reply_payloads_and_error_round_trip_through_dispatch() {
             ext: ext(),
         },
     );
+}
+
+#[test]
+fn an_unknown_pending_entry_keeps_its_page_known_but_a_malformed_entry_does_not() {
+    let copy = super::operation_tests::copy(1);
+    let mut entry = PendingEntry {
+        seq: 1,
+        header: copy.header.clone(),
+        ext: ext(),
+    };
+    entry.ext.unknown.push(3, vec![9]);
+    let entry = CanonicalBytes::from_bytes_preserving_unknown(
+        encode_canonical_body_preserving_unknown(&entry).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        PendingEntry::inspect(&entry).unwrap(),
+        (
+            1,
+            CopyId::from_bytes([1; 32]),
+            Some(UnknownPart::CriticalField(3))
+        )
+    );
+    let mut bytes = encode_canonical_body(&PendingReply {
+        items: BoundedVec::new(vec![entry]).unwrap(),
+        next_after: 1,
+        more: false,
+        ext: ext(),
+    })
+    .unwrap();
+    assert!(validate_payload(FrameKind::PENDING_REPLY, &bytes).is_ok());
+    // The entry's region claims two value bytes but holds one: truncation, not unknown.
+    let at = bytes.len() - 6;
+    assert_eq!(bytes[at..at + 4], [3, 3, 1, 9]);
+    bytes[at + 2] = 2;
+    assert!(matches!(
+        validate_payload(FrameKind::PENDING_REPLY, &bytes),
+        Err(error) if !matches!(error, CanonicalWireError::Unknown(_))
+    ));
+}
+
+#[test]
+fn an_unknown_error_code_with_a_retry_hint_is_a_refusal_and_without_one_stays_unknown() {
+    let future = ErrorCode::from_code(99).unwrap();
+    let reply = |retry_after_ms| ErrorReply {
+        code: future,
+        retry_after_ms,
+        current_revision: 0,
+        unsupported_kind: FrameKind::NONE,
+        ext: ext(),
+    };
+    let bytes = encode_canonical_body(&reply(5000)).unwrap();
+    assert!(validate_payload(FrameKind::ERROR, &bytes).is_ok());
+    let decoded: ErrorReply = decode_canonical_body(&bytes).unwrap();
+    assert_eq!((decoded.code, decoded.retry_after_ms), (future, 5000));
+    let bytes = encode_canonical_body_preserving_unknown(&reply(0)).unwrap();
+    assert!(matches!(
+        validate_payload(FrameKind::ERROR, &bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
+    ));
 }

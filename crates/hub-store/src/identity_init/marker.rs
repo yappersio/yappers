@@ -23,6 +23,8 @@ pub(super) const MARKER_FILE: &str = "identity.current";
 const MARKER_TEMP_FILE: &str = "identity.current.tmp";
 const MARKER_MAGIC: &[u8; 8] = b"HUBIDENT";
 const MAX_MARKER_BYTES: usize = 512;
+/// The marker's format version, written first in its body.
+const MARKER_VERSION: u16 = 2;
 /// The store health entry a restored identity's failed history audit is noted under.
 const RESTORED_HISTORY_TABLE: &str = "local_identity";
 
@@ -431,7 +433,7 @@ struct MarkerWire {
 
 fn encode(identity: &LocalIdentity) -> StoreResult<Vec<u8>> {
     let wire = MarkerWire {
-        version: 2,
+        version: MARKER_VERSION,
         kind: identity.kind as u8,
         account_id: identity.account_id,
         device_id: identity.device_id,
@@ -460,6 +462,13 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
         ));
     }
     let body = &encoded[MARKER_MAGIC.len()..];
+    // The leading version is the marker's reader level: a newer app's marker is good data this
+    // build cannot read, never a damaged one.
+    let (version, _) = postcard::take_from_bytes::<u16>(body)
+        .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;
+    if version > MARKER_VERSION {
+        return Err(StoreError::NeedsNewerApp("the local identity marker"));
+    }
     let (wire, trailing) = postcard::take_from_bytes::<MarkerWire>(body)
         .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;
     let kind = match wire.kind {
@@ -472,7 +481,7 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
             ));
         }
     };
-    if wire.version != 2 || wire.device_generation == 0 || !trailing.is_empty() {
+    if wire.version != MARKER_VERSION || wire.device_generation == 0 || !trailing.is_empty() {
         return Err(StoreError::IdentityInitCorrupt(
             "invalid local identity marker fields",
         ));

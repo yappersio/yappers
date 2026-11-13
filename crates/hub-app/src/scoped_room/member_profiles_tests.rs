@@ -1437,7 +1437,7 @@ async fn a_member_hands_its_friend_invite_only_while_spaces_may_send() {
         fresh_join(&network, &owner, &joiner, room_id, &ticket, (84, 85)).await;
     let requester = joiner_session.member_invite_requester();
     let bytes = requester
-        .request()
+        .request(Duration::from_secs(15))
         .await
         .expect("the owner's device hands out its invite");
     let discovery =
@@ -1455,16 +1455,18 @@ async fn a_member_hands_its_friend_invite_only_while_spaces_may_send() {
         .set_friend_request_sources(code_only)
         .expect("keep the setting");
     assert_eq!(
-        requester.request().await,
+        requester.request(Duration::from_secs(15)).await,
         Err(sync::ScopedMemberInviteError::Refused),
         "code only hands a member no invite"
     );
     let now_ms = system_now_ms();
     assert!(
-        owner
-            .app
-            .scoped_rooms()
-            .shares_space_with(owner_id, joiner_id, now_ms),
+        owner.app.scoped_rooms().shares_space_with_room(
+            owner_id,
+            joiner_id,
+            &BTreeSet::new(),
+            now_ms
+        ),
         "the joiner is a co-member"
     );
     assert_eq!(code_only.verdict(true, 0), SourceVerdict::Refuse);

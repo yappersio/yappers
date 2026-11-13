@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalWireError, WireBody, encode_canonical_body},
+    codec::{CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::{
@@ -117,6 +117,15 @@ pub struct PayloadDescriptor {
 
 impl PacketAad {
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
+        if !self.kind.is_known() {
+            return Err(PacketShapeError::Unknown(self.kind.code()));
+        }
+        if !self.payload_class.is_known() {
+            return Err(PacketShapeError::Unknown(self.payload_class.code()));
+        }
+        if let Some(id) = self.key_wrap_suite.unknown_id() {
+            return Err(PacketShapeError::Unknown(id));
+        }
         if self.from_device_generation == 0 {
             return Err(PacketShapeError::InvalidSenderDeviceGeneration);
         }
@@ -283,6 +292,9 @@ fn slot_selector(slot: &RecipientKeySlot) -> (DeviceId, u32, EncryptionKeyId) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PacketShapeError {
+    /// The packet names a kind, payload class or key-wrap suite this build does not know.
+    #[error("packet names code {0} this build does not know")]
+    Unknown(u16),
     #[error("sender device generation must be at least one")]
     InvalidSenderDeviceGeneration,
     #[error("packet sequence must be at least one")]
@@ -305,39 +317,53 @@ pub enum PacketShapeError {
     IdentifierEncodingFailed,
 }
 
+/// A packet body's shape error, or the code it names that this build does not know.
+fn packet_shape_error(error: PacketShapeError, invalid: &'static str) -> CanonicalShapeError {
+    match error {
+        PacketShapeError::Unknown(code) => CanonicalShapeError::unknown(code),
+        _ => CanonicalShapeError::new(invalid),
+    }
+}
+
 canonical_body!(
     PacketAad,
     "packet-aad-v1",
     PACKET_BODY_BYTES,
-    PacketAad::validate_shape;
+    PacketAad::validate_shape => |error| packet_shape_error(error, "invalid packet-aad-v1");
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     KeySlotAad,
     "key-slot-aad-v1",
     PACKET_BODY_BYTES,
-    KeySlotAad::validate_shape;
+    KeySlotAad::validate_shape => |error| packet_shape_error(error, "invalid key-slot-aad-v1");
     nested = |value: &KeySlotAad| crate::codec::validate_nested_body(&value.packet_aad)
 );
 canonical_body!(
     PacketIdBody,
     "packet-id-body-v1",
     PACKET_BODY_BYTES,
-    PacketIdBody::validate_shape;
+    PacketIdBody::validate_shape => |error| packet_shape_error(error, "invalid packet-id-body-v1");
     nested = |value: &PacketIdBody| crate::codec::validate_nested_body(&value.packet_aad)
 );
 canonical_body!(
     PacketSignable,
     "packet-signable-v1",
     PACKET_BODY_BYTES,
-    PacketSignable::validate_integrity;
+    PacketSignable::validate_integrity => |error| packet_shape_error(
+        error,
+        "invalid packet-signable-v1"
+    );
     nested = |value: &PacketSignable| crate::codec::validate_nested_body(&value.packet_id_body)
 );
 canonical_body!(
     PacketEnvelope,
     "packet-envelope-v1",
     PACKET_BODY_BYTES,
-    PacketEnvelope::validate_integrity;
+    PacketEnvelope::validate_integrity => |error| packet_shape_error(
+        error,
+        "invalid packet-envelope-v1"
+    );
     nested = |value: &PacketEnvelope| crate::codec::validate_nested_region(&value.aad_ext, crate::limits::SMALL_EXTENSION_BYTES, "packet-aad-v1")
 );
 canonical_body!(

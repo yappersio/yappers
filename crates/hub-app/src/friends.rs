@@ -150,7 +150,7 @@ impl HubApp {
             .current(peer_account)?
             .filter(|stored| stored.cards().contains(card))
             .ok_or(ImportHubCardError::ManifestResolutionRequired)?;
-        let verified = verify_hub_card(card, stored.manifest())?;
+        let verified = verify_hub_card(card, &stored)?;
         Ok(ImportedHubCard::new(
             verified,
             HubCardPutOutcome::AlreadyPresent,
@@ -231,14 +231,15 @@ pub(crate) fn validate_import(
         .ok_or(ImportHubCardError::ManifestResolutionRequired)?;
     let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())?;
     let manifest = proof.manifest.decode()?;
-    let verified = verify_hub_card(card, &manifest)?;
     let governance = proof.governance_operations.into_inner();
 
+    // M-07: the proof's manifest is only its author's claim until the catalogue validates it.
     let mut catalog = ManifestCatalog::new();
     catalog.validate_and_insert(&manifest, &governance)?;
     let validated = catalog
         .validated_manifest(manifest.manifest_id)
         .ok_or(ImportHubCardError::ManifestNotValidated)?;
+    let verified = verify_hub_card(card, &validated)?;
     Ok((validated, verified, governance))
 }
 
@@ -259,12 +260,11 @@ fn validate_local_bootstrap_import(
     if complete.reduction().governance_heads != loaded.frontier {
         return Err(ImportHubCardError::LocalAuthorityMismatch);
     }
-    let manifest = complete
+    let authority = complete
         .authority_snapshot()
-        .map_err(|_| ImportHubCardError::LocalAuthorityMismatch)?
-        .manifest()
-        .clone();
-    let verified = verify_hub_card(card, &manifest)?;
+        .map_err(|_| ImportHubCardError::LocalAuthorityMismatch)?;
+    let manifest = authority.manifest().clone();
+    let verified = verify_hub_card(card, &authority)?;
     let mut catalog = ManifestCatalog::new();
     catalog.validate_and_insert(&manifest, &loaded.operations)?;
     let validated = catalog

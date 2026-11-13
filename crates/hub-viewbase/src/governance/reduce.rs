@@ -135,6 +135,7 @@ fn project_reduction(
         rejected: state.rejected,
         governance_heads: state.governance_heads,
         devices: state.devices,
+        void_activations: state.void_activations,
         manifest,
     })
 }

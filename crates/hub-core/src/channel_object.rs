@@ -2,10 +2,13 @@
 //! No publication, reference, key-possession or authority proof is established here.
 
 use crate::codec::canonical_body;
-use crate::wire::closed_u16_registry;
+use crate::wire::open_u16_registry;
 use crate::{
-    codec::{CanonicalWireError, encode_canonical_body},
-    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentDescriptorBinding},
+    codec::{CanonicalShapeError, CanonicalWireError, encode_canonical_body},
+    content::{
+        CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentDescriptorBinding,
+        ContentShapeError,
+    },
     domains::IdentifierDomain,
     ids::{
         AccountId, ChannelObjectCommitmentDigest, ContentId, DeviceId, RoomChannelId, RoomId,
@@ -42,16 +45,16 @@ impl RoomScopedMessageIdBody {
     }
 }
 
-closed_u16_registry!(
+open_u16_registry!(
     /// Code 4, the lane reaction's object retired by #51 (reactions are
-    /// latest-state records now), is reserved.
+    /// latest-state records now), is reserved. Open: a newer author's kind
+    /// decodes, and the identity naming it is unknown to this build.
     ChannelObjectKind {
         CHANNEL_METADATA = 1,
         MESSAGE_REVISION = 2,
         ATTACHMENT = 3,
     }
     reserved [4]
-    error: ChannelObjectShapeError = |_| ChannelObjectShapeError::UnknownKind
 );
 
 /// Entirely available before encryption: no ciphertext or publication hash.
@@ -68,6 +71,9 @@ pub struct ChannelObjectIdentity {
 }
 impl ChannelObjectIdentity {
     pub fn validate_shape(&self) -> Result<(), ChannelObjectShapeError> {
+        if !self.kind.is_known() {
+            return Err(ChannelObjectShapeError::Unknown(self.kind.code()));
+        }
         self.scope
             .validate_shape()
             .map_err(|_| ChannelObjectShapeError::InvalidIdentity)?;
@@ -117,9 +123,10 @@ pub struct ChannelObjectCommitment {
 impl ChannelObjectCommitment {
     pub fn validate_shape(&self) -> Result<(), ChannelObjectShapeError> {
         self.identity.validate_shape()?;
-        self.binding
-            .validate_shape()
-            .map_err(|_| ChannelObjectShapeError::InvalidBinding)?;
+        self.binding.validate_shape().map_err(|error| match error {
+            ContentShapeError::Unknown(code) => ChannelObjectShapeError::Unknown(code),
+            _ => ChannelObjectShapeError::InvalidBinding,
+        })?;
         let identity_bytes = encode_canonical_body(&self.identity)
             .map_err(|_| ChannelObjectShapeError::InvalidIdentity)?;
         let minimum =
@@ -175,21 +182,39 @@ canonical_body!(
     ChannelObjectIdentity,
     "channel-object-identity-v1",
     CHANNEL_OBJECT_IDENTITY_BYTES,
-    ChannelObjectIdentity::validate_shape
+    ChannelObjectIdentity::validate_shape => |error| error.into_canonical(
+        "invalid channel-object-identity-v1"
+    )
 );
 canonical_body!(
     ChannelObjectCommitment,
     "channel-object-commitment-v1",
     CHANNEL_OBJECT_COMMITMENT_BYTES,
-    ChannelObjectCommitment::validate_shape
+    ChannelObjectCommitment::validate_shape => |error| error.into_canonical(
+        "invalid channel-object-commitment-v1"
+    )
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ChannelObjectShapeError {
-    #[error("unknown channel object kind")]
-    UnknownKind,
+    /// The object names a kind, or its binding a content kind or suite, this build does not
+    /// know.
+    #[error("channel object names code {0} this build does not know")]
+    Unknown(u16),
     #[error("invalid channel object identity or creator scope")]
     InvalidIdentity,
     #[error("invalid immutable channel object ciphertext binding")]
     InvalidBinding,
+}
+
+impl ChannelObjectShapeError {
+    /// This error at a canonical boundary: an unknown code stays unknown, anything else is
+    /// `invalid`.
+    #[must_use]
+    pub const fn into_canonical(self, invalid: &'static str) -> CanonicalShapeError {
+        match self {
+            Self::Unknown(code) => CanonicalShapeError::unknown(code),
+            _ => CanonicalShapeError::new(invalid),
+        }
+    }
 }

@@ -319,16 +319,13 @@ impl DesktopState {
     }
 
     /// Sends a DM saying `text` to `peer_account_id` (test round 1, T20),
-    /// answering the DM delivered as `reply_to` when given: a plain DM goes
-    /// out exactly as `send_packet` sends one under `text/plain`, a reply as
-    /// `hub_core::direct_message::DirectMessageReply`. A reply to a DM of
+    /// answering the DM delivered as `reply_to` when given, as one
+    /// `hub_core::direct_message::DirectMessage`. A reply to a DM of
     /// another conversation is `direct_message_reply_outside_conversation`;
     /// one too long is `packet_payload_too_large`.
     ///
     /// FE-02: `request_id`, when given, names the send request of this
-    /// device's user that the DM commits; see `send_packet_for_request`. A
-    /// text-only DM's draft is exactly what the composer would hand
-    /// `send_packet`.
+    /// device's user that the DM commits; see `send_packet_for_request`.
     pub async fn send_direct_message_for_request(
         &self,
         peer_account_id: String,

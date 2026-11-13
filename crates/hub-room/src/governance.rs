@@ -96,14 +96,11 @@
 //! for the content judge the ownership counts as an Admin appointment the
 //! transfer removed. A denial of an owner it faces -- the owner of the
 //! latest link it had seen, or of a later link whose frontier does not hold
-//! it, so a lagging chain's kick of the new owner meets the owner too --
-//! unless the denial races the handover: it had not seen the incarnation
-//! the transfer names, is signed no later than it and not by the
-//! transfer's author, whose ownership the transfer takes. Such a denial
-//! races that join as any join, and, the transfer resting on the join,
-//! cuts the transfer (see Cuts and ranking); any other denial concurrent
-//! with the transfer is kept from the join, so no later-signed denial and
-//! no denial by the ex-owner voids a handover; a
+//! it, so a lagging chain's kick of the new owner meets the owner too (ADR
+//! 0055 owner decision 91). No denial races a handover: by causal facts a
+//! lagging or backdated denial is one concurrent with it, so every denial
+//! concurrent with the transfer is kept from the join it rests on and none
+//! voids a handover; a
 //! leave, only the owner it had seen, since a leave racing a transfer to its
 //! author voids the transfer -- and a role assigned to the owner the assignment had seen through its read of
 //! `OWNER`, have no effect; Admin appointments and removals and the Space's
@@ -112,10 +109,10 @@
 //! An acceptance also rests on its invite's issuer's right to invite (plan
 //! slice S39): the invite's named sources are judged again at the
 //! acceptance, so a loss taking `invite` from the issuer in the
-//! acceptance's causal past, or concurrent with it and signed no later,
-//! leaves it without effect; one whose frontier holds the acceptance, or a
-//! concurrent one signed after it -- a lagging device's leave or kick --
-//! keeps it. The owner's invite loses effect only through a transfer of its
+//! acceptance's causal past leaves it without effect; one whose frontier
+//! holds the acceptance, or one concurrent with it however either is dated
+//! -- a lagging device's leave or kick -- keeps it (ADR 0055 decision 92 as
+//! amended 2026-11-12). The owner's invite loses effect only through a transfer of its
 //! ownership, when the old owner's member standing lacks `invite`.
 //!
 //! # Cuts and ranking
@@ -589,6 +586,33 @@ impl GovernanceEvaluator {
     pub fn ancestry_walk_visits(&self) -> u64 {
         self.graph
             .ancestry_walk_visits
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every judgment of a record since this evaluator was built.
+    pub fn judgments(&self) -> u64 {
+        self.graph
+            .judgments
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every pair of losses the cut graph checked for a cut since this
+    /// evaluator was built.
+    pub fn cut_checks(&self) -> u64 {
+        self.cuts.checks
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every causal test of one record against another since this evaluator
+    /// was built.
+    pub fn causal_tests(&self) -> u64 {
+        self.graph
+            .causal_tests
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -1071,6 +1095,10 @@ impl GovernanceEvaluator {
             }
             let (verdict, summary, reads) = {
                 let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
+                #[cfg(test)]
+                self.graph
+                    .judgments
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let verdict = ctx.judge(node);
                 let summary = if self.graph.nodes[node].is_present() {
                     ctx.member_summary(node, &verdict).ok()

@@ -42,9 +42,9 @@ pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROW
 pub use model::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
     ArchivedMessageBody, AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
-    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchiveHistoryPage,
+    MessageArchiveInsertOutcome, MessageArchivePage, MessageArchiveRepository,
+    MessageArchiveStoreError, MessageArchiveUsage,
 };
 
 #[cfg(test)]

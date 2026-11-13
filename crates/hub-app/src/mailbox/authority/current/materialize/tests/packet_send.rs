@@ -30,12 +30,18 @@ fn compose(
             created_at_ms: 3000,
             expires_at_ms: Some(500_000),
             kind: PacketKind::GENERIC,
-            content_type: ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                .unwrap(),
+            content_type: ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        b"frozen with published authority",
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "frozen with published authority",
+            None,
+        )
+        .unwrap(),
         &mut Entropy(145),
     )
     .unwrap();

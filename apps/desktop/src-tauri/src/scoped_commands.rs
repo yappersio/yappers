@@ -11,12 +11,13 @@ use crate::state::ScopedSpacesDashboardResponse;
 use crate::state::{
     DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
-    ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMessagePageResponse,
-    ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
-    ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
-    ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
-    ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
+    ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse,
+    ScopedMessagePageResponse, ScopedMessageReactorsResponse, ScopedMessageSentResponse,
+    ScopedMessagesAroundResponse, ScopedOperationResponse, ScopedOperationsResponse,
+    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse,
+    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse,
+    ScopedSyncingSpaceLeaveResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -51,13 +52,13 @@ pub async fn scoped_retry_syncing_space(
         .map_err(Into::into)
 }
 
-/// 0.0.1 test #75: removes a Space this device is still fetching from the
-/// account's Spaces.
+/// 0.0.1 tests #75 and #185: leaves a Space this device is still fetching,
+/// at once or once its state arrives.
 #[tauri::command]
 pub async fn scoped_remove_syncing_space(
     space_id: String,
     state: State<'_, DesktopState>,
-) -> Result<(), CommandError> {
+) -> Result<ScopedSyncingSpaceLeaveResponse, CommandError> {
     state
         .scoped_remove_syncing_space(space_id)
         .await
@@ -221,6 +222,18 @@ pub async fn scoped_mark_channel_read(
 ) -> Result<ScopedMarkChannelReadResponse, CommandError> {
     state
         .scoped_mark_channel_read(space_id, channel_id, operation_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// #217: marks every channel of a Space read through its newest held message.
+#[tauri::command]
+pub async fn scoped_mark_space_read(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedMarkSpaceReadResponse, CommandError> {
+    state
+        .scoped_mark_space_read(space_id)
         .await
         .map_err(Into::into)
 }

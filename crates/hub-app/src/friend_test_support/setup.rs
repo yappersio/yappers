@@ -301,7 +301,7 @@ pub fn install_peer_card(
         operations.to_vec(),
     )
     .unwrap();
-    let verified = hub_crypto::verify_hub_card(card, closure.manifest()).unwrap();
+    let verified = hub_crypto::verify_hub_card(card, &closure).unwrap();
     app.store()
         .hub_cards()
         .put_bootstrap_contact_validated(local, &closure, &verified)

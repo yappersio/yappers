@@ -86,7 +86,7 @@ impl HubApp {
             return Err(AcceptedContactHubCardAdoptionError::AuthorityMismatch);
         }
         let verified =
-            verify_hub_card(card, manifest).map_err(HubCardBootstrapImportError::crypto)?;
+            verify_hub_card(card, &authority).map_err(HubCardBootstrapImportError::crypto)?;
         if pending {
             // Cache verified routing material without granting accepted-contact authority.
             let closure =
@@ -386,8 +386,8 @@ impl HubApp {
         if card.unsigned.inline_manifest_proof.is_some() {
             return Err(HubCardBootstrapImportError::InlineProofPresent);
         }
-        let verified = verify_hub_card(card, governance.manifest())
-            .map_err(HubCardBootstrapImportError::crypto)?;
+        let verified =
+            verify_hub_card(card, governance).map_err(HubCardBootstrapImportError::crypto)?;
         let prepared = self
             .store()
             .hub_cards()
@@ -465,7 +465,7 @@ fn validate_verified_bootstrap(
     {
         return Err(HubCardBootstrapImportError::AuthorityMismatch);
     }
-    let verified = verify_hub_card(card, manifest).map_err(HubCardBootstrapImportError::crypto)?;
+    // M-07: the manifest is checked against its governance before it vouches for the card.
     let mut catalog = ManifestCatalog::new();
     catalog
         .validate_and_insert(manifest, governance)
@@ -473,6 +473,8 @@ fn validate_verified_bootstrap(
     let validated: ValidatedManifest = catalog
         .validated_manifest(manifest.manifest_id)
         .ok_or(HubCardBootstrapImportError::AuthorityMismatch)?;
+    let verified =
+        verify_hub_card(card, &validated).map_err(HubCardBootstrapImportError::crypto)?;
     Ok((verified, validated))
 }
 

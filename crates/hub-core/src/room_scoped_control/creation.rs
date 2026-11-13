@@ -367,8 +367,8 @@ impl RoomChannelPlacementSetAction {
 /// (`hub_crypto::derive_channel_epoch_key_commitment`: BLAKE3 derive-key
 /// `hub.channel-epoch-key-commitment.v1` over the epoch id and the key), so a
 /// reader keeps a sealed key only when it matches. Its context checker binds
-/// it to the exact issuer and, when a previous epoch is named, checks that
-/// the named epoch strictly increases.
+/// it to the exact issuer and checks that the epoch steps by exactly one: 1
+/// for an initial one, one above the named previous epoch otherwise.
 ///
 /// P-KEY-BUNDLE: an epoch of a Space's everyone-readable channels names the
 /// Space's key line ([`derive_space_key_line_id`]) where an epoch of one

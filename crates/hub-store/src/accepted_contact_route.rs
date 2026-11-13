@@ -6,7 +6,7 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId},
     manifest::{DeviceManifest, DeviceRouteEnvelope},
 };
-use hub_crypto::verify_hub_card;
+use hub_crypto::check_hub_card;
 use hub_viewbase::{GovernanceAuthoritySnapshot, validate_complete_governance};
 use redb::ReadableDatabase;
 
@@ -100,7 +100,7 @@ impl PreparedAcceptedContactRouteAuthority {
         {
             return Err(AcceptedContactRouteAuthorityError::InvalidPrepared);
         }
-        verify_hub_card(&self.card, self.authority.manifest())?;
+        check_hub_card(&self.card, self.authority.manifest())?;
         Ok(())
     }
 }
@@ -212,7 +212,7 @@ fn prepare_current_in_read(
     {
         return Err(AcceptedContactRouteAuthorityError::AuthorityMismatch);
     }
-    verify_hub_card(required_card, authority.manifest())?;
+    check_hub_card(required_card, authority.manifest())?;
     let stable = authority
         .manifest()
         .id_body

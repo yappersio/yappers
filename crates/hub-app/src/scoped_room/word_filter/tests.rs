@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use hub_core::room_scoped_control::{RoomWordFilterAction, RoomWordFilterPresetList};
 
 use super::{
-    matcher::{FilterTerm, Matcher, masked},
+    matcher::{FilterTerm, Matcher},
     normalize::{Normalized, entry_form},
     presets,
 };
@@ -31,7 +31,7 @@ fn term(text: &str, prefix: bool) -> FilterTerm<'_> {
 fn mask(terms: Vec<FilterTerm<'_>>, text: &str) -> String {
     let found = Matcher::build(terms).find(&Normalized::of(text));
     let ranges: Vec<(usize, usize)> = found.iter().map(|hit| (hit.start, hit.end)).collect();
-    masked(text, &ranges)
+    super::super::text_refs::compose(text, &ranges, &[]).0
 }
 
 #[test]
@@ -154,6 +154,8 @@ fn matches_map_back_through_folded_and_stripped_characters() {
     // back to its one character.
     assert_eq!(mask(vec![term("iki", false)], "\u{130}K\u{130}!"), "***!");
     // Overlapping and touching ranges merge into one mask.
+    let masked =
+        |text, ranges: &[(usize, usize)]| super::super::text_refs::compose(text, ranges, &[]).0;
     assert_eq!(masked("abcdef", &[(1, 3), (2, 4), (5, 6)]), "a***e***");
     assert_eq!(masked("abcdef", &[(0, 2), (2, 3)]), "***def");
 }

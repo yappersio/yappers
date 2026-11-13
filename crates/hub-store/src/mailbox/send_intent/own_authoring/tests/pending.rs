@@ -20,9 +20,9 @@ fn source(f: &Fixture) -> DmSiblingCarrierIntent {
             DeliveryId::from_bytes([225; 16]),
             1,
             1000,
-            crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
         ),
-        b"deferred source",
+        &hub_core::direct_message::DirectMessage::encode_text("deferred source", None).unwrap(),
         &mut Entropy(225),
     )
     .unwrap();
@@ -32,7 +32,7 @@ fn source(f: &Fixture) -> DmSiblingCarrierIntent {
         f.local.account(),
         LocalMessageDirection::Outgoing,
         &packet,
-        b"deferred source",
+        &hub_core::direct_message::DirectMessage::encode_text("deferred source", None).unwrap(),
         1000,
         &mut Entropy(226),
     )

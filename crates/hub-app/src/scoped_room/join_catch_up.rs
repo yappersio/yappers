@@ -451,6 +451,10 @@ struct Pulled {
     authors_asked: usize,
     /// For this attempt's resolution only; kept after admission only for a member.
     fetched: BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
+    /// #210: the held authority of each author an operation of which did not verify under it,
+    /// whose current authority is asked of the peer once per attempt and adopted only as an
+    /// extension of this one ([`AcceptedRoomAccountAuthority::extended_by`]).
+    stale: BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
 }
 
 type Held<'a> = dyn Fn(RoomOperationId) -> Result<bool, ScopedJoinError> + 'a;
@@ -584,6 +588,7 @@ async fn pull<'a>(
     // The one resolver of this catch-up, the handshake's held authority included; it never
     // reads the pending buffer.
     let scoped = app.scoped_rooms().for_catch_up(held_authority.clone());
+    let local_account = crate::run_store_work(|| app.scoped_rooms().local_account_id())?;
     // Blind, every id is looked up as in a Space this device does not know, and none is held.
     let held = |id: RoomOperationId| -> Result<bool, ScopedJoinError> {
         let found = store
@@ -766,7 +771,25 @@ async fn pull<'a>(
                             continue;
                         };
                         if !verifies(space, &op, &authority) {
-                            return Ok((Some(Stop::Refuse("unverified_operation")), unknown));
+                            // #210: an author whose held authority predates a device it added
+                            // may have moved on: its current authority is asked of the peer once,
+                            // and the operation waits for it. An authority this attempt already
+                            // fetched, or the local account's own, is final.
+                            if author == local_account || pulled.fetched.contains_key(&author) {
+                                return Ok((Some(Stop::Refuse("unverified_operation")), unknown));
+                            }
+                            if let btree_map::Entry::Vacant(entry) = pulled.stale.entry(author) {
+                                entry.insert(Arc::clone(&authority));
+                                if !pulled.waiting.contains_key(&author)
+                                    && !pulled.requests.contains_key(&author)
+                                {
+                                    unknown.push(author);
+                                }
+                            }
+                            pulled.waiting.entry(author).or_default().push(op);
+                            pulled.waiting_ids.insert(id);
+                            pulled.missing.remove(&id);
+                            continue;
                         }
                         if current(author) && !is_invite(&op) {
                             (kept, unlocked) = (true, true);
@@ -820,6 +843,21 @@ async fn pull<'a>(
                 let Some(authority) = assembled else {
                     pulled.requests.insert(account_id, pending);
                     continue;
+                };
+                // #210: a refresh of a held authority is adopted only as its extension: the
+                // peer's answer adds root-signed governance of the same account and never
+                // takes a removal or a manifest away.
+                let authority = match pulled.stale.get(&account_id) {
+                    Some(held) => match held.extended_by(&authority) {
+                        Ok(extended) => extended,
+                        // An answer that does not extend the held authority gives up this
+                        // author's operations for the attempt, not the whole pull.
+                        Err(_) => {
+                            pulled.give_up(account_id);
+                            continue;
+                        }
+                    },
+                    None => authority,
                 };
                 let authority = Arc::new(authority);
                 pulled.fetched.insert(account_id, Arc::clone(&authority));

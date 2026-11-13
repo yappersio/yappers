@@ -395,29 +395,41 @@ fn rotated_from(
     }
 }
 
+/// Deep audit 2026-11-12, M4: an epoch steps by exactly one -- one above the
+/// previous epoch it names, 1 when it names none -- so no announcement jumps,
+/// to `u32::MAX` least of all, past which no rotation could follow.
 #[test]
-fn epoch_announcement_rejects_non_increasing_epoch() {
+fn epoch_announcement_steps_by_exactly_one() {
     let previous_body = epoch_id_body(5, 1);
     let previous_id = derive_channel_key_epoch_id(&previous_body).unwrap();
 
-    let equal = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 5));
-    assert!(matches!(
-        validate_channel_key_epoch_context(&equal, Some(&previous_body)),
-        Err(ChannelKeyEpochContextError::NonIncreasingEpoch)
-    ));
+    for epoch in [5, 3, 7, u32::MAX] {
+        let skipped =
+            epoch_announcement_operation(&rotated_from(previous_body, previous_id, epoch));
+        assert!(
+            matches!(
+                validate_channel_key_epoch_context(&skipped, Some(&previous_body)),
+                Err(ChannelKeyEpochContextError::EpochNotNext)
+            ),
+            "epoch {epoch} after 5"
+        );
+    }
 
-    let smaller = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 3));
-    assert!(matches!(
-        validate_channel_key_epoch_context(&smaller, Some(&previous_body)),
-        Err(ChannelKeyEpochContextError::NonIncreasingEpoch)
-    ));
+    let next = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 6));
+    validate_channel_key_epoch_context(&next, Some(&previous_body)).unwrap();
 
-    let greater = epoch_announcement_operation(&rotated_from(previous_body, previous_id, 6));
-    validate_channel_key_epoch_context(&greater, Some(&previous_body)).unwrap();
+    // The last possible epoch has no successor.
+    let last_body = epoch_id_body(u32::MAX, 1);
+    let last_id = derive_channel_key_epoch_id(&last_body).unwrap();
+    let after_last = epoch_announcement_operation(&rotated_from(last_body, last_id, u32::MAX));
+    assert!(matches!(
+        validate_channel_key_epoch_context(&after_last, Some(&last_body)),
+        Err(ChannelKeyEpochContextError::EpochNotNext)
+    ));
 
     // Named but not supplied for comparison.
     assert!(matches!(
-        validate_channel_key_epoch_context(&greater, None),
+        validate_channel_key_epoch_context(&next, None),
         Err(ChannelKeyEpochContextError::MissingPreviousEpoch)
     ));
 
@@ -425,20 +437,28 @@ fn epoch_announcement_rejects_non_increasing_epoch() {
     let mut unrelated_previous = previous_body;
     unrelated_previous.nonce = [123; 32];
     assert!(matches!(
-        validate_channel_key_epoch_context(&greater, Some(&unrelated_previous)),
+        validate_channel_key_epoch_context(&next, Some(&unrelated_previous)),
         Err(ChannelKeyEpochContextError::BindingMismatch)
     ));
 
-    // INITIAL never compares, regardless of what is supplied.
-    let initial = epoch_announcement_operation(&ChannelKeyEpochAnnouncementAction {
-        version: WireVersion::new(),
-        epoch: epoch_id_body(1, 1),
-        reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [13; 32],
-        ext: Default::default(),
-    });
-    validate_channel_key_epoch_context(&initial, Some(&previous_body)).unwrap();
+    // INITIAL compares with nothing supplied and is epoch 1.
+    let initial = |epoch: u32| {
+        epoch_announcement_operation(&ChannelKeyEpochAnnouncementAction {
+            version: WireVersion::new(),
+            epoch: epoch_id_body(epoch, 1),
+            reason: ChannelKeyEpochReasonKind::INITIAL,
+            previous_epoch_id: None,
+            key_commitment: [13; 32],
+            ext: Default::default(),
+        })
+    };
+    validate_channel_key_epoch_context(&initial(1), Some(&previous_body)).unwrap();
+    for epoch in [2, u32::MAX] {
+        assert!(matches!(
+            validate_channel_key_epoch_context(&initial(epoch), None),
+            Err(ChannelKeyEpochContextError::EpochNotNext)
+        ));
+    }
 }
 
 fn compact_aad(generation: u32) -> CompactKeyGrantAad {

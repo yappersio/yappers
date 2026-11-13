@@ -289,6 +289,31 @@ export async function scopedCancelAttachmentWait(
   });
 }
 
+/**
+ * Tries a file waiting for a holder (`waiting`) again now, as a download the person asked for
+ * (#212): it resumes from the bytes already here and reads `wait.retrying` while it runs.
+ * Resolves whether it was waiting.
+ */
+export async function scopedRetryAttachmentWait(
+  spaceId: string,
+  channelId: string,
+  originOperationId: string,
+): Promise<boolean> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(originOperationId, "originOperationId");
+  return invoke<unknown>("scoped_retry_attachment_wait", {
+    spaceId,
+    channelId,
+    originOperationId,
+  }).then((value) => {
+    const response = record(value, "Scoped retry attachment wait response");
+    exactKeys(response, ["retried"], "Scoped retry attachment wait response");
+    assertBoolean(response.retried, "Scoped retry attachment wait response retried");
+    return response.retried;
+  });
+}
+
 /** `null` means the user cancelled the native folder picker -- mirroring legacy `exportSpaceAttachment`'s own `cancelled` flag, but as `Option<T>` on the Rust side here instead of a boolean field (see `scoped_export_attachment`'s own Tauri wrapper doc in `scoped_attachment_commands.rs`). */
 export async function scopedExportAttachment(
   spaceId: string,

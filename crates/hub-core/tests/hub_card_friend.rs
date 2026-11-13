@@ -8,17 +8,17 @@ use hub_core::{
     audio::AUDIO_OFFER_CONTENT_TYPE,
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, UnknownPart, decode_canonical_body,
         decode_wire_frame, encode_wire_frame,
     },
     friend::{
-        FRIEND_DECISION_CONTENT_TYPE, FriendCarrierError, FriendDecisionBody, FriendPacketBody,
-        FriendRequestBody,
+        FRIEND_DECISION_CONTENT_TYPE, FriendCarrierError, FriendDecisionBody,
+        FriendDecisionPayload, FriendPacketBody, FriendPayloadError, FriendRequestBody,
     },
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
-        AccountId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId, IrohEndpointId,
-        ManifestAuthorityEvidenceSetHash, ManifestId,
+        AccountId, DeliveryId, DeviceId, EncryptionKeyId, FriendRequestId, GovernanceOpId,
+        IrohEndpointId, ManifestAuthorityEvidenceSetHash, ManifestId,
     },
     limits::{ABSOLUTE_FRAME_BODY_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES},
     manifest::{
@@ -32,10 +32,12 @@ use hub_core::{
     },
     message::MessageType,
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
+    relationship_proof::RelationshipLaneProofCarrier,
     sender_authority::{ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactSubject},
     wire::{
-        ContentType, Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
-        PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext, X25519PublicKey,
+        ContentType, Ed25519PublicKey, Ed25519Signature, FriendDecisionKind, HpkeEncapsulation,
+        KeyWrapSuite, PacketKind, PacketNonce, PayloadClass, RelationshipLaneProofKind,
+        WireVersion, WrappedKeyCiphertext, X25519PublicKey,
     },
 };
 
@@ -453,4 +455,108 @@ fn friend_profile_fields_enforce_exact_byte_limits() {
     assert!(BoundedString::<128>::new("x".repeat(129)).is_err());
     assert!(BoundedBytes::<65_536>::new(vec![0; 65_536]).is_ok());
     assert!(BoundedBytes::<65_536>::new(vec![0; 65_537]).is_err());
+}
+
+/// The canonical bytes of a body whose empty extension region ends it, encoded without
+/// validation so they can name a code this build does not know.
+fn unvalidated_with_absent_region<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    let mut bytes = postcard::to_allocvec(value).unwrap();
+    assert_eq!(
+        bytes.pop(),
+        Some(0),
+        "an empty region encodes as one zero byte"
+    );
+    bytes
+}
+
+fn unknown_kind(error: Result<impl std::fmt::Debug, CanonicalWireError>) -> u16 {
+    match error {
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) => code,
+        other => panic!("expected an unknown kind, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_packet_naming_a_newer_kind_class_or_suite_decodes_as_unknown() {
+    let card = hub_card();
+    let known = friend_packet(&card, PacketKind::GENERIC);
+    let decode = |packet: &PacketEnvelope| {
+        decode_canonical_body::<PacketEnvelope>(&postcard::to_allocvec(packet).unwrap())
+    };
+    decode(&known).unwrap();
+
+    let mut kind = known.clone();
+    kind.kind = PacketKind::from_code(9).unwrap();
+    assert_eq!(unknown_kind(decode(&kind)), 9);
+
+    let mut class = known.clone();
+    class.payload_class = PayloadClass::from_code(8).unwrap();
+    assert_eq!(unknown_kind(decode(&class)), 8);
+
+    let mut suite = known.clone();
+    suite.key_wrap_suite = postcard::from_bytes(&[0x20, 0x02, 0x03]).unwrap();
+    assert_eq!(unknown_kind(decode(&suite)), 2);
+
+    // The retired packet kind never decodes, and a known packet with a broken shape stays
+    // malformed.
+    assert!(postcard::from_bytes::<PacketKind>(&[2]).is_err());
+    let mut zero_sequence = known.clone();
+    zero_sequence.packet_seq = 0;
+    assert!(matches!(
+        decode(&zero_sequence),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+
+    // A friend carrier holding such a packet is unknown alike, not an invalid packet.
+    let carrier = FriendPacketBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        authority: authority(&kind),
+        packet: kind,
+    };
+    assert_eq!(
+        carrier.validate_shape(),
+        Err(FriendCarrierError::Unknown(9))
+    );
+    assert_eq!(
+        unknown_kind(decode_canonical_body::<FriendPacketBody>(
+            &unvalidated_with_absent_region(&carrier)
+        )),
+        9
+    );
+}
+
+#[test]
+fn a_friend_decision_naming_a_newer_kind_decodes_as_unknown() {
+    let payload = FriendDecisionPayload {
+        version: WireVersion::new(),
+        request_id: FriendRequestId::from_bytes([40; 16]),
+        decision_kind: FriendDecisionKind::from_code(9).unwrap(),
+        proof: RelationshipLaneProofCarrier {
+            version: WireVersion::new(),
+            proof_kind: RelationshipLaneProofKind::ACTIVE,
+            active: None,
+            frozen: None,
+        },
+        return_hub_card: hub_card(),
+        ext: Default::default(),
+    };
+    assert_eq!(
+        unknown_kind(decode_canonical_body::<FriendDecisionPayload>(
+            &unvalidated_with_absent_region(&payload)
+        )),
+        9
+    );
+
+    // A known kind is never read from an unknown one, and its broken proof stays malformed.
+    let mut removed = payload;
+    removed.decision_kind = FriendDecisionKind::REMOVED;
+    assert_eq!(
+        removed.validate_shape(),
+        Err(FriendPayloadError::InvalidProof)
+    );
+    assert!(matches!(
+        decode_canonical_body::<FriendDecisionPayload>(&unvalidated_with_absent_region(&removed)),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
 }

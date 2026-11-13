@@ -17,10 +17,16 @@
 //! - **Last active** is this device's own, and it is now. Nothing the desktop can read observes
 //!   another device's activity, so that is unknown (`null`).
 //!
+//! - **Removal** (#180) is where a removal this machine started stands while it runs in the
+//!   background: waiting for friends' re-syncs before it signs, publishing after it signed, or
+//!   failed. It lives in memory only; a restart forgets it, and the device then shows as the
+//!   account's records say.
+//!
 //! The book is a convenience, never fatal: a file that does not read or parse is logged and
 //! taken as empty, and a write that fails is logged and kept for this run.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock, PoisonError},
 };
@@ -110,6 +116,29 @@ pub(crate) struct DeviceDetails {
     pub(crate) unused: bool,
     /// #34: another device not seen for 30 days: this device stops dialing it.
     pub(crate) inactive: bool,
+    /// #180: where a removal this machine started stands, while it runs.
+    pub(crate) removal: Option<DeviceRemoval>,
+}
+
+/// #180: a device removal running in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceRemoval {
+    /// Friendships resting on the device re-sync first; the removal is not signed yet.
+    Removing,
+    /// The removal is signed and durable here; the account network is publishing it.
+    Publishing,
+    /// The removal could not be signed; the device stays on the account.
+    Failed,
+}
+
+impl DeviceRemoval {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Removing => "removing",
+            Self::Publishing => "publishing",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 /// This machine's record of the account's devices (see the module doc), held by
@@ -117,6 +146,7 @@ pub(crate) struct DeviceDetails {
 pub(crate) struct DeviceBook {
     path: PathBuf,
     stored: Mutex<StoredDeviceBook>,
+    removals: Mutex<BTreeMap<(String, u32), DeviceRemoval>>,
 }
 
 impl DeviceBook {
@@ -143,7 +173,28 @@ impl DeviceBook {
         Self {
             path,
             stored: Mutex::new(stored),
+            removals: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// #180: marks where the removal of each of `devices` stands; `None` clears it.
+    pub(crate) fn set_removal(&self, devices: &[(String, u32)], removal: Option<DeviceRemoval>) {
+        let mut removals = self.removals.lock().unwrap_or_else(PoisonError::into_inner);
+        for device in devices {
+            match removal {
+                Some(removal) => removals.insert(device.clone(), removal),
+                None => removals.remove(device),
+            };
+        }
+    }
+
+    /// #180: where the removal of a device stands, while one runs or after it failed.
+    pub(crate) fn removal(&self, device_id: &str, device_generation: u32) -> Option<DeviceRemoval> {
+        self.removals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(device_id.to_owned(), device_generation))
+            .copied()
     }
 
     /// Records that this machine saw the device join the account at `at_ms`. The first record of a
@@ -198,6 +249,7 @@ impl DeviceBook {
         if !is_local {
             return DeviceDetails {
                 added_at_ms,
+                removal: self.removal(device_id, device_generation),
                 ..DeviceDetails::default()
             };
         }

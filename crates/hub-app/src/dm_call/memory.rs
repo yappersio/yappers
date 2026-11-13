@@ -5,7 +5,10 @@
 
 use std::sync::{Arc, Mutex, Weak};
 
-use hub_core::ids::{AccountId, AudioSessionId, DeviceId};
+use hub_core::{
+    ids::{AccountId, AudioSessionId, DeviceId},
+    ring_holds::RingHolds,
+};
 use hub_net::live_audio::CallSignal;
 use tokio::sync::{Notify, mpsc};
 
@@ -47,6 +50,9 @@ impl MemoryRing {
 #[derive(Default)]
 pub(crate) struct MemoryNetwork {
     devices: Mutex<Vec<MemoryDevice>>,
+    /// F4: each device's latest ring-holds record, as the account-core sync carries it to
+    /// its siblings.
+    ring_holds: Mutex<Vec<(AccountId, DeviceId, RingHolds)>>,
 }
 
 struct MemoryDevice {
@@ -128,6 +134,21 @@ impl MemoryNetwork {
         held
     }
 
+    /// F4: `device` of `account` signs `holds` as its latest ring-holds record.
+    pub(crate) fn publish_ring_holds(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        holds: RingHolds,
+    ) {
+        let mut records = self
+            .ring_holds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        records.retain(|(account, device, _)| (*account, *device) != (account_id, device_id));
+        records.push((account_id, device_id, holds));
+    }
+
     fn devices(&self) -> std::sync::MutexGuard<'_, Vec<MemoryDevice>> {
         self.devices
             .lock()
@@ -148,6 +169,23 @@ impl MemoryTransport {
     }
     pub(super) const fn account_id(&self) -> AccountId {
         self.account_id
+    }
+
+    pub(super) fn publish_ring_holds(&self, holds: RingHolds) {
+        self.network
+            .publish_ring_holds(self.account_id, self.device_id, holds);
+    }
+
+    /// When the latest hold of `caller` by another device of this account ends.
+    pub(super) fn sibling_ring_hold(&self, caller: AccountId, now_ms: u64) -> Option<u64> {
+        self.network
+            .ring_holds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(account, device, _)| *account == self.account_id && *device != self.device_id)
+            .filter_map(|(_, _, holds)| holds.hold(caller, now_ms))
+            .max()
     }
 
     /// Every device of `peer_account_id`, online or not.

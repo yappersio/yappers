@@ -1,6 +1,6 @@
 //! Public Space-avatar references and branding identities.
 
-use crate::wire::closed_u16_registry;
+use crate::wire::open_u16_registry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -15,13 +15,14 @@ use crate::{
 
 const ROOM_BRANDING_ID_CONTEXT: &str = "hub.room-branding-id.v1";
 
-closed_u16_registry!(
+open_u16_registry!(
+    /// A Space avatar's image format. Open: a newer author's format decodes, and the reference
+    /// naming it is unknown to this build.
     RoomAvatarMediaType {
         PNG = 1,
         JPEG = 2,
         WEBP = 3,
     }
-    error: RoomMetadataShapeError = |_| RoomMetadataShapeError::UnknownAvatarMediaType
 );
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +38,11 @@ pub struct RoomAvatarContentRef {
 
 impl RoomAvatarContentRef {
     pub fn validate_shape(&self) -> Result<(), RoomMetadataShapeError> {
+        if !self.media_type.is_known() {
+            return Err(RoomMetadataShapeError::UnknownAvatarMediaType(
+                self.media_type.code(),
+            ));
+        }
         if self.branding_id.as_bytes() == &[0; RoomBrandingId::BYTE_LEN] {
             return Err(RoomMetadataShapeError::ZeroBrandingId);
         }
@@ -76,15 +82,19 @@ impl CanonicalBody for RoomAvatarContentRef {
     const MAX_BODY_BYTES: usize = ROOM_METADATA_ACTION_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        RoomAvatarContentRef::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid room avatar content reference"))
+        RoomAvatarContentRef::validate_shape(self).map_err(|error| match error {
+            RoomMetadataShapeError::UnknownAvatarMediaType(code) => {
+                CanonicalShapeError::unknown(code)
+            }
+            _ => CanonicalShapeError::new("invalid room avatar content reference"),
+        })
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RoomMetadataShapeError {
-    #[error("room avatar media type is unknown")]
-    UnknownAvatarMediaType,
+    #[error("room avatar media type {0} is unknown to this build")]
+    UnknownAvatarMediaType(u16),
     #[error("room branding id must not be zero")]
     ZeroBrandingId,
     #[error("room branding blob hash must not be zero")]

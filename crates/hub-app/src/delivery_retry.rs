@@ -5,6 +5,7 @@ mod error;
 mod mailbox;
 mod policy;
 pub(crate) mod recipient_devices;
+pub(crate) mod unreachable_devices;
 pub(crate) use destination::*;
 pub use diagnostics::*;
 pub use error::*;
@@ -120,6 +121,7 @@ pub struct DeliveryRetry<'app> {
 type DirectSendHook = Arc<
     dyn Fn(
             IrohEndpointAddr,
+            &hub_core::packet::PacketEnvelope,
         ) -> std::pin::Pin<
             Box<
                 dyn std::future::Future<
@@ -172,22 +174,29 @@ type DirectDial<'attempt> = Pin<Box<dyn Future<Output = DirectDialOutput> + Send
 type DirectDialOutput =
     Result<Result<Option<hub_net::FriendReceipt>, DirectSendFailure>, DeliveryRetryError>;
 
+/// A dial of a fan-out and the endpoint id of the device it dials.
+struct QueuedDial<'attempt> {
+    endpoint: [u8; 32],
+    dial: DirectDial<'attempt>,
+}
+
 struct DirectFanOut<'attempt> {
     endpoint: &'attempt IrohEndpoint,
     local_device: &'attempt DeviceKeyBundle,
-    envelope: &'attempt hub_core::packet::PacketEnvelope,
+    mailbox: Option<&'attempt DeliveryMailboxTarget>,
+    envelope: Arc<hub_core::packet::PacketEnvelope>,
     snapshot: DeliverySnapshot,
     exact_lane: Option<ExactDeliveryLane>,
     now_ms: u64,
 }
 
-enum DirectFanOutExit {
-    Finished(Box<DirectFanOutOutcome>),
+enum DirectFanOutExit<'attempt> {
+    Finished(Box<DirectFanOutOutcome<'attempt>>),
     RelationshipClosed { attempted: bool },
     DeliveryChanged,
 }
 
-struct DirectFanOutOutcome {
+struct DirectFanOutOutcome<'attempt> {
     attempted: bool,
     delivered: bool,
     /// Some dial reached a device of the peer, or failed for a reason other
@@ -197,10 +206,110 @@ struct DirectFanOutOutcome {
     exact_failure: Option<ExactDeliveryFailure>,
     /// The pending delivery as the last undelivered result found it.
     latest: Option<hub_store::OutboxDelivery>,
-    /// The recipient devices whose receipt settled the delivery.
-    answered: Vec<(DeviceId, u32)>,
     /// The mailbox copy the attempt started alongside its dials, once it settled.
     hedged: Option<HedgedCopy>,
+    /// What a delivered attempt still owes the devices without a receipt ([`FanOutTail`]).
+    tail: Option<FanOutTail<'attempt>>,
+}
+
+/// Report A (2026-11-12): what a fan-out still owes once its first receipt delivered the
+/// packet. The other dials may answer within [`DIRECT_RECEIPT_GRACE`], then one mailbox copy
+/// serves the slot devices without a receipt (P-MULTI-DEVICE-DM D1.3). It runs beside the
+/// route's next deliveries, never ahead of them: one offline device of a friend held each
+/// message of a burst for the whole grace. Losing it loses no copy: the receipt that delivered
+/// the packet left the mailbox send intent owing it, and that soft work outlives this process.
+struct FanOutTail<'attempt> {
+    dials: VecDeque<QueuedDial<'attempt>>,
+    /// A mailbox copy already under way when the first receipt came.
+    hedge: Option<MailboxHedge<'attempt>>,
+    /// The attempt's mailbox copy already settled.
+    copied: bool,
+    answered: Vec<(DeviceId, u32)>,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    envelope: Arc<hub_core::packet::PacketEnvelope>,
+    endpoint: &'attempt IrohEndpoint,
+    mailbox: Option<&'attempt DeliveryMailboxTarget>,
+    now_ms: u64,
+}
+
+impl FanOutTail<'_> {
+    /// `None` when nothing is left: no dial waits and no device lacks its copy.
+    fn needed(self) -> Option<Self> {
+        (!self.dials.is_empty()
+            || self.hedge.is_some()
+            || (!self.copied && leaves_unanswered_devices(&self.envelope, &self.answered)))
+        .then_some(self)
+    }
+}
+
+type TailWork<'attempt> = Pin<Box<dyn Future<Output = DeliveryRetryReport> + Send + 'attempt>>;
+
+/// The [`FanOutTail`]s of one route flush, with the mailbox copies those that ended made. Each
+/// is bounded by the grace and the mailbox's deadline. Dropping them stops their dials and
+/// copies; the mailbox send intents keep the copies owed.
+#[must_use]
+#[derive(Default)]
+pub(crate) struct FanOutTails<'attempt> {
+    pending: Vec<TailWork<'attempt>>,
+    settled: DeliveryRetryReport,
+}
+
+impl<'attempt> FanOutTails<'attempt> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn push(&mut self, tail: TailWork<'attempt>) {
+        self.pending.push(tail);
+    }
+
+    /// Polls every tail once, keeping the copies of those that ended; ready once none is left.
+    fn poll_pending(&mut self, context: &mut std::task::Context<'_>) -> Poll<()> {
+        let Self { pending, settled } = self;
+        pending.retain_mut(|tail| match tail.as_mut().poll(context) {
+            Poll::Ready(copies) => {
+                absorb_tail_copies(settled, copies);
+                false
+            }
+            Poll::Pending => true,
+        });
+        if pending.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+
+    /// Runs `work` with the tails running alongside it.
+    async fn drive<Work: Future>(&mut self, work: Work) -> Work::Output {
+        let mut work = std::pin::pin!(work);
+        std::future::poll_fn(|context| {
+            let _ = self.poll_pending(context);
+            work.as_mut().poll(context)
+        })
+        .await
+    }
+
+    /// Takes over `other`'s tails, as the retry runtime keeps a route's tails across flushes.
+    #[cfg(test)]
+    fn adopt(&mut self, other: Self) {
+        self.pending.extend(other.pending);
+        absorb_tail_copies(&mut self.settled, other.settled);
+    }
+
+    /// Runs every tail to its end; the mailbox copies they made.
+    pub(crate) async fn finish(mut self) -> DeliveryRetryReport {
+        std::future::poll_fn(|context| self.poll_pending(context)).await;
+        self.settled
+    }
+}
+
+/// Adds the mailbox copies of finished tails to a flush's report.
+fn absorb_tail_copies(report: &mut DeliveryRetryReport, tails: DeliveryRetryReport) {
+    report.mailbox_acknowledged = report
+        .mailbox_acknowledged
+        .saturating_add(tails.mailbox_acknowledged);
+    report.mailbox_failed = report.mailbox_failed.saturating_add(tails.mailbox_failed);
 }
 
 /// One mailbox maintenance within [`FAILOVER_MAILBOX_TIMEOUT`].
@@ -222,17 +331,9 @@ struct HedgedCopy {
 }
 
 enum FanOutEvent {
-    Dial(Option<Box<DirectDialOutput>>),
+    Dial(Option<Box<([u8; 32], DirectDialOutput)>>),
     HedgeStarted,
     HedgeSettled(MailboxAttempt),
-}
-
-/// Resolves when `sleep` does; never without one.
-async fn elapsed(sleep: Option<&mut Pin<Box<tokio::time::Sleep>>>) {
-    match sleep {
-        Some(sleep) => sleep.as_mut().await,
-        None => std::future::pending().await,
-    }
 }
 
 /// The hedge's next step: its start, then its settled copy; never without one.
@@ -282,9 +383,12 @@ fn count_mailbox_copy(report: &mut DeliveryRetryReport, copied: &MailboxAttempt)
     }
 }
 
-/// The next finished dial among the first `DIRECT_FAN_OUT_IN_FLIGHT` queued ones. A dial
-/// further back is not polled yet, so neither its transport nor its timeout has started.
-async fn next_direct_result(dials: &mut VecDeque<DirectDial<'_>>) -> Option<DirectDialOutput> {
+/// The next finished dial among the first `DIRECT_FAN_OUT_IN_FLIGHT` queued ones, with the
+/// endpoint id it dialed. A dial further back is not polled yet, so neither its transport nor
+/// its timeout has started.
+async fn next_direct_result(
+    dials: &mut VecDeque<QueuedDial<'_>>,
+) -> Option<([u8; 32], DirectDialOutput)> {
     if dials.is_empty() {
         return None;
     }
@@ -293,14 +397,14 @@ async fn next_direct_result(dials: &mut VecDeque<DirectDial<'_>>) -> Option<Dire
             .iter_mut()
             .take(DIRECT_FAN_OUT_IN_FLIGHT)
             .enumerate()
-            .find_map(|(index, dial)| match dial.as_mut().poll(context) {
-                Poll::Ready(output) => Some((index, output)),
+            .find_map(|(index, queued)| match queued.dial.as_mut().poll(context) {
+                Poll::Ready(output) => Some((index, queued.endpoint, output)),
                 Poll::Pending => None,
             });
         match ready {
-            Some((index, output)) => {
+            Some((index, endpoint, output)) => {
                 dials.remove(index);
-                Poll::Ready(Some(output))
+                Poll::Ready(Some((endpoint, output)))
             }
             None => Poll::Pending,
         }
@@ -543,12 +647,52 @@ impl<'app> DeliveryRetry<'app> {
         .await
     }
 
+    /// Runs `batch` and then what its delivered fan-outs still owe ([`FanOutTail`]), whose
+    /// mailbox copies the report counts.
     pub(crate) async fn flush_route_configured(
         &self,
         endpoint: &IrohEndpoint,
         target: DeliveryRetryTarget<'_>,
         refresh: Option<&DeliveryManifestRefreshContext>,
         batch: DeliveryRetryBatch,
+    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        let (result, tails) = self
+            .flush_route_detaching(endpoint, target, refresh, batch)
+            .await;
+        let copies = tails.finish().await;
+        result.map(|mut report| {
+            absorb_tail_copies(&mut report, copies);
+            report
+        })
+    }
+
+    /// Runs `batch`, returning once its own deliveries are done (Report A): what its delivered
+    /// fan-outs still owe comes back as [`FanOutTails`] for the caller to run, beside the
+    /// route's next flush. Within the batch they run beside its later deliveries.
+    pub(crate) async fn flush_route_detaching<'attempt>(
+        &'attempt self,
+        endpoint: &'attempt IrohEndpoint,
+        target: DeliveryRetryTarget<'attempt>,
+        refresh: Option<&'attempt DeliveryManifestRefreshContext>,
+        batch: DeliveryRetryBatch,
+    ) -> (
+        Result<DeliveryRetryReport, DeliveryRetryError>,
+        FanOutTails<'attempt>,
+    ) {
+        let mut tails = FanOutTails::default();
+        let result = self
+            .flush_route_batch(endpoint, target, refresh, batch, &mut tails)
+            .await;
+        (result, tails)
+    }
+
+    async fn flush_route_batch<'attempt>(
+        &'attempt self,
+        endpoint: &'attempt IrohEndpoint,
+        target: DeliveryRetryTarget<'attempt>,
+        refresh: Option<&'attempt DeliveryManifestRefreshContext>,
+        batch: DeliveryRetryBatch,
+        tails: &mut FanOutTails<'attempt>,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
         let DeliveryRetryBatch {
             now_ms,
@@ -595,6 +739,7 @@ impl<'app> DeliveryRetry<'app> {
             // One delivery that fails never fails the route's sweep: it is deferred by its own
             // backoff and the next one goes (an exact retry still reports its error).
             let deferred_before = report.deferred;
+            let mut detached = None;
             let attempt = async {
                 let lock = self
                     .app
@@ -775,7 +920,7 @@ impl<'app> DeliveryRetry<'app> {
                     }
                 }
 
-                let mut envelope = delivery.envelope.clone();
+                let mut envelope = Arc::new(delivery.envelope.clone());
                 if !matches!(
                     envelope.kind,
                     PacketKind::FRIEND_DECISION | PacketKind::GENERIC
@@ -816,11 +961,12 @@ impl<'app> DeliveryRetry<'app> {
                         recipient_devices::has_live_link(endpoint, direct_destination.id).await;
                     (vec![direct_destination.clone()], live_link)
                 };
+                let direct_candidates = self.app.unreachable_devices.dialable(direct_candidates);
 
                 let hedge = self.mailbox_hedge(
                     endpoint,
                     mailbox,
-                    &delivery,
+                    Arc::clone(&envelope),
                     now_ms,
                     &direct_candidates,
                     live_link,
@@ -830,7 +976,8 @@ impl<'app> DeliveryRetry<'app> {
                         DirectFanOut {
                             endpoint,
                             local_device,
-                            envelope: &envelope,
+                            mailbox,
+                            envelope: Arc::clone(&envelope),
                             snapshot,
                             exact_lane,
                             now_ms,
@@ -854,20 +1001,10 @@ impl<'app> DeliveryRetry<'app> {
                         now_ms,
                         fan_out.diagnostic_outcome,
                     );
-                    match hedged {
-                        Some(hedged) => count_mailbox_copy(&mut report, &hedged.copied),
-                        None => {
-                            self.copy_for_unanswered_devices(
-                                endpoint,
-                                mailbox,
-                                &delivery,
-                                &fan_out.answered,
-                                now_ms,
-                                &mut report,
-                            )
-                            .await;
-                        }
+                    if let Some(hedged) = hedged {
+                        count_mailbox_copy(&mut report, &hedged.copied);
                     }
+                    detached = fan_out.tail;
                     return Ok(DeliveryFlow::Next);
                 }
                 let mut diagnostic_outcome = fan_out.diagnostic_outcome;
@@ -971,7 +1108,7 @@ impl<'app> DeliveryRetry<'app> {
                                     return Ok(DeliveryFlow::Next);
                                 }
                                 snapshot = DeliverySnapshot::new(&delivery);
-                                envelope = delivery.envelope.clone();
+                                envelope = Arc::new(delivery.envelope.clone());
                                 match self.validate_final_friend_packet_content(&envelope) {
                                     Ok(()) => {}
                                     Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
@@ -992,10 +1129,11 @@ impl<'app> DeliveryRetry<'app> {
                                         destination,
                                     )
                                     .await?;
+                                let candidates = self.app.unreachable_devices.dialable(candidates);
                                 let hedge = self.mailbox_hedge(
                                     endpoint,
                                     mailbox,
-                                    &delivery,
+                                    Arc::clone(&envelope),
                                     now_ms,
                                     &candidates,
                                     live_link,
@@ -1005,7 +1143,8 @@ impl<'app> DeliveryRetry<'app> {
                                         DirectFanOut {
                                             endpoint,
                                             local_device,
-                                            envelope: &envelope,
+                                            mailbox,
+                                            envelope: Arc::clone(&envelope),
                                             snapshot,
                                             exact_lane,
                                             now_ms,
@@ -1031,22 +1170,10 @@ impl<'app> DeliveryRetry<'app> {
                                         now_ms,
                                         fan_out.diagnostic_outcome,
                                     );
-                                    match hedged {
-                                        Some(hedged) => {
-                                            count_mailbox_copy(&mut report, &hedged.copied);
-                                        }
-                                        None => {
-                                            self.copy_for_unanswered_devices(
-                                                endpoint,
-                                                mailbox,
-                                                &delivery,
-                                                &fan_out.answered,
-                                                now_ms,
-                                                &mut report,
-                                            )
-                                            .await;
-                                        }
+                                    if let Some(hedged) = hedged {
+                                        count_mailbox_copy(&mut report, &hedged.copied);
                                     }
+                                    detached = fan_out.tail;
                                     return Ok(DeliveryFlow::Next);
                                 }
                                 if fan_out.attempted {
@@ -1068,16 +1195,18 @@ impl<'app> DeliveryRetry<'app> {
                     Err(error) => return Err(error),
                 }
                 // A copy the attempt already started alongside its dials is this attempt's one.
-                let copied =
-                    match hedged.take() {
-                        Some(HedgedCopy { copied }) => copied,
-                        None => {
-                            run_bounded_mailbox_work(self.maintain_mailbox_after_direct(
-                                endpoint, mailbox, &delivery, now_ms,
-                            ))
-                            .await
-                        }
-                    };
+                let copied = match hedged.take() {
+                    Some(HedgedCopy { copied }) => copied,
+                    None => {
+                        run_bounded_mailbox_work(self.maintain_mailbox_after_direct(
+                            endpoint,
+                            mailbox,
+                            &delivery.envelope,
+                            now_ms,
+                        ))
+                        .await
+                    }
+                };
                 let mailbox_result = match copied {
                     Ok(result) => result,
                     Err(_) => Ok(MailboxMaintenance::Failed),
@@ -1143,8 +1272,12 @@ impl<'app> DeliveryRetry<'app> {
                     return Ok(DeliveryFlow::Stop);
                 }
                 Ok::<_, DeliveryRetryError>(DeliveryFlow::Next)
+            };
+            // Report A: the batch's earlier delivered fan-outs finish beside this delivery.
+            let attempt = tails.drive(attempt).await;
+            if let Some(tail) = detached.take() {
+                tails.push(Box::pin(self.finish_fan_out_tail(tail)));
             }
-            .await;
             // A delivery this attempt deferred tells the runtime when its retry is due.
             if attempt.is_ok() && report.deferred > deferred_before {
                 self.note_next_retry(&mut report, delivery_id)?;
@@ -1257,7 +1390,7 @@ impl<'app> DeliveryRetry<'app> {
         &'attempt self,
         endpoint: &'attempt IrohEndpoint,
         mailbox: Option<&'attempt DeliveryMailboxTarget>,
-        delivery: &'attempt hub_store::OutboxDelivery,
+        envelope: Arc<hub_core::packet::PacketEnvelope>,
         now_ms: u64,
         candidates: &[IrohEndpointAddr],
         live_link: bool,
@@ -1267,10 +1400,10 @@ impl<'app> DeliveryRetry<'app> {
         }
         #[cfg(test)]
         let live_link = self.live_link_hook.unwrap_or(live_link);
-        if crate::message_history::is_direct_message_packet(&delivery.envelope) {
+        if crate::message_history::is_direct_message_packet(&envelope) {
             tracing::info!(
-                delivery = %crate::latency_trace::Short(delivery.envelope.delivery_id.as_bytes()),
-                revision = delivery.envelope.delivery_revision,
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                revision = envelope.delivery_revision,
                 live_link,
                 "dm mailbox hedge: armed"
             );
@@ -1292,7 +1425,7 @@ impl<'app> DeliveryRetry<'app> {
             // Bounded from its first poll, after any hedge delay, not from now.
             work: Box::pin(async move {
                 run_bounded_mailbox_work(
-                    self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
+                    self.maintain_mailbox_after_direct(endpoint, mailbox, &envelope, now_ms),
                 )
                 .await
             }),
@@ -1305,7 +1438,7 @@ impl<'app> DeliveryRetry<'app> {
         lock: &tokio::sync::Mutex<()>,
         snapshot: DeliverySnapshot,
         copied: MailboxAttempt,
-        outcome: &mut DirectFanOutOutcome,
+        outcome: &mut DirectFanOutOutcome<'_>,
     ) -> Result<(), DeliveryRetryError> {
         let _guard = lock.lock().await;
         outcome.latest = self.current_if_exact(snapshot)?;
@@ -1315,19 +1448,21 @@ impl<'app> DeliveryRetry<'app> {
 
     /// D1 of P-MULTI-DEVICE-DM: dials every candidate at once, at most
     /// `DIRECT_FAN_OUT_IN_FLIGHT` in flight. Each device answers with its own receipt; the
-    /// first valid one delivers, and the others may still answer within
-    /// `DIRECT_RECEIPT_GRACE`. Every dial stays bound to exact current authority in
-    /// `send_direct`, so an unreachable device never blocks a reachable one. The `hedge`
-    /// copy runs alongside the dials ([`MailboxHedge`]).
-    async fn direct_fan_out(
-        &self,
-        attempt: DirectFanOut<'_>,
+    /// first valid one delivers, and the attempt ends there: the other dials, which may still
+    /// answer within `DIRECT_RECEIPT_GRACE`, and the copy for the devices without a receipt
+    /// come back as its [`FanOutTail`]. Every dial stays bound to exact current authority in
+    /// `send_direct`, so an unreachable device never blocks a reachable one. The `hedge` copy
+    /// runs alongside the dials ([`MailboxHedge`]).
+    async fn direct_fan_out<'attempt>(
+        &'attempt self,
+        attempt: DirectFanOut<'attempt>,
         candidates: Vec<IrohEndpointAddr>,
-        mut hedge: Option<MailboxHedge<'_>>,
-    ) -> Result<DirectFanOutExit, DeliveryRetryError> {
+        mut hedge: Option<MailboxHedge<'attempt>>,
+    ) -> Result<DirectFanOutExit<'attempt>, DeliveryRetryError> {
         let DirectFanOut {
             endpoint,
             local_device,
+            mailbox,
             envelope,
             snapshot,
             exact_lane,
@@ -1338,21 +1473,26 @@ impl<'app> DeliveryRetry<'app> {
             .delivery_lock(snapshot.delivery_id)
             .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
         // An async block starts its transport and its timeout only when first polled.
-        let mut dials: VecDeque<DirectDial<'_>> = candidates
+        let mut dials: VecDeque<QueuedDial<'attempt>> = candidates
             .into_iter()
             .map(|candidate| {
-                let dial: DirectDial<'_> = Box::pin(async move {
+                let dialed = *candidate.id.as_bytes();
+                let envelope = Arc::clone(&envelope);
+                let dial: DirectDial<'attempt> = Box::pin(async move {
                     tokio::time::timeout(
                         DIRECT_FAILOVER_CANDIDATE_TIMEOUT,
                         self.run_packet_network_attempt(
-                            envelope,
-                            self.send_direct(endpoint, candidate, local_device, envelope),
+                            &envelope,
+                            self.send_direct(endpoint, candidate, local_device, &envelope),
                         ),
                     )
                     .await
                     .unwrap_or(Ok(Err(DirectSendFailure::Deadline)))
                 });
-                dial
+                QueuedDial {
+                    endpoint: dialed,
+                    dial,
+                }
             })
             .collect();
         let mut outcome = DirectFanOutOutcome {
@@ -1362,22 +1502,20 @@ impl<'app> DeliveryRetry<'app> {
             diagnostic_outcome: LocalDiagnosticOutcome::TransportError,
             exact_failure: None,
             latest: None,
-            answered: Vec::new(),
             hedged: None,
+            tail: None,
         };
-        let mut grace: Option<Pin<Box<tokio::time::Sleep>>> = None;
         loop {
             // A dial's result goes first: its receipt holds back a copy due at the same time.
             let event = tokio::select! {
                 biased;
                 next = next_direct_result(&mut dials) => FanOutEvent::Dial(next.map(Box::new)),
-                () = elapsed(grace.as_mut()) => FanOutEvent::Dial(None),
                 event = hedge_step(hedge.as_mut()) => event,
             };
             let next = match event {
                 FanOutEvent::Dial(next) => next.map(|output| *output),
                 FanOutEvent::HedgeStarted => {
-                    if crate::message_history::is_direct_message_packet(envelope) {
+                    if crate::message_history::is_direct_message_packet(&envelope) {
                         tracing::info!(
                             delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
                             revision = envelope.delivery_revision,
@@ -1393,18 +1531,16 @@ impl<'app> DeliveryRetry<'app> {
                     continue;
                 }
             };
-            let Some(direct_attempt) = next else {
+            let Some((dialed, direct_attempt)) = next else {
                 break;
             };
             let Some(direct_attempt) = Self::finish_network_attempt(direct_attempt)? else {
-                if outcome.delivered {
-                    break;
-                }
                 return Ok(DirectFanOutExit::RelationshipClosed {
                     attempted: outcome.attempted,
                 });
             };
             outcome.attempted = true;
+            self.note_dial_result(dialed, &direct_attempt);
             outcome.reached |= match &direct_attempt {
                 Ok(_) => true,
                 Err(error) => !error.is_unreachable(),
@@ -1414,17 +1550,6 @@ impl<'app> DeliveryRetry<'app> {
                 Err(error) => (None, exact_lane.map(|lane| error.diagnostic(lane))),
             };
             let guard = lock.lock().await;
-            if outcome.delivered {
-                // Another device of the recipient account: the store keeps the first
-                // receipt archived and settles this one as already delivered.
-                if let Some(receipt) = receipt.as_ref()
-                    && self.apply_direct_receipt(Some(receipt), now_ms).0
-                {
-                    outcome.answered.push(receipt_device(receipt));
-                }
-                drop(guard);
-                continue;
-            }
             let Some(current) = self.current_if_exact(snapshot)? else {
                 return Ok(DirectFanOutExit::DeliveryChanged);
             };
@@ -1438,21 +1563,27 @@ impl<'app> DeliveryRetry<'app> {
                 transport_failure,
                 receipt_failure,
             );
+            drop(guard);
             if delivered && let Some(receipt) = receipt.as_ref() {
                 outcome.delivered = true;
-                outcome.answered.push(receipt_device(receipt));
-                grace = Some(Box::pin(tokio::time::sleep(DIRECT_RECEIPT_GRACE)));
-                // The peer holds the packet: a copy not started yet stays unstarted.
-                if hedge.as_ref().is_some_and(|hedge| hedge.start.is_some()) {
-                    hedge = None;
+                outcome.tail = FanOutTail {
+                    dials,
+                    // The peer holds the packet: a copy not started yet stays unstarted.
+                    hedge: hedge.filter(|hedge| hedge.start.is_none()),
+                    copied: outcome.hedged.is_some(),
+                    answered: vec![receipt_device(receipt)],
+                    lock,
+                    envelope,
+                    endpoint,
+                    mailbox,
+                    now_ms,
                 }
+                .needed();
+                return Ok(DirectFanOutExit::Finished(Box::new(outcome)));
             }
-            drop(guard);
         }
-        // A copy under way finishes, unless every slot device answered meanwhile.
-        if let Some(hedge) = hedge.filter(|hedge| hedge.start.is_none())
-            && (!outcome.delivered || leaves_unanswered_devices(envelope, &outcome.answered))
-        {
+        // No receipt: a copy under way finishes.
+        if let Some(hedge) = hedge.filter(|hedge| hedge.start.is_none()) {
             let copied = hedge.work.await;
             self.settle_hedged_copy(&lock, snapshot, copied, &mut outcome)
                 .await?;
@@ -1460,12 +1591,110 @@ impl<'app> DeliveryRetry<'app> {
         Ok(DirectFanOutExit::Finished(Box::new(outcome)))
     }
 
+    /// Runs what a delivered fan-out still owes ([`FanOutTail`]): its other dials until they
+    /// end or the grace does, each further receipt settling as already delivered, then one
+    /// mailbox copy when some slot device gave none. The mailbox copies it made.
+    async fn finish_fan_out_tail<'attempt>(
+        &'attempt self,
+        tail: FanOutTail<'attempt>,
+    ) -> DeliveryRetryReport {
+        let FanOutTail {
+            mut dials,
+            mut hedge,
+            mut copied,
+            mut answered,
+            lock,
+            envelope,
+            endpoint,
+            mailbox,
+            now_ms,
+        } = tail;
+        let mut report = DeliveryRetryReport::default();
+        let mut grace = Box::pin(tokio::time::sleep(DIRECT_RECEIPT_GRACE));
+        loop {
+            let event = tokio::select! {
+                biased;
+                next = next_direct_result(&mut dials) => FanOutEvent::Dial(next.map(Box::new)),
+                () = grace.as_mut() => FanOutEvent::Dial(None),
+                event = hedge_step(hedge.as_mut()) => event,
+            };
+            let (dialed, output) = match event {
+                FanOutEvent::Dial(Some(next)) => *next,
+                FanOutEvent::Dial(None) => break,
+                FanOutEvent::HedgeStarted => continue,
+                FanOutEvent::HedgeSettled(settled) => {
+                    hedge = None;
+                    copied = true;
+                    count_mailbox_copy(&mut report, &settled);
+                    continue;
+                }
+            };
+            let result = match Self::finish_network_attempt(output) {
+                Ok(Some(result)) => result,
+                // A closed relationship ends the dials; the copy below is refused as stale.
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::debug!(
+                        ?error,
+                        "delivery retry: a later dial of a delivered packet failed"
+                    );
+                    continue;
+                }
+            };
+            self.note_dial_result(dialed, &result);
+            if let Ok(Some(receipt)) = &result {
+                let _guard = lock.lock().await;
+                // Another device of the recipient account: the store keeps the first
+                // receipt archived and settles this one as already delivered.
+                if self.apply_direct_receipt(Some(receipt), now_ms).0 {
+                    answered.push(receipt_device(receipt));
+                }
+            }
+        }
+        // A dial still silent when the grace ended reached no device in time: until its wait
+        // ends, its device gets each packet by the mailbox copy, not by a dial of its own.
+        for silent in dials.iter().take(DIRECT_FAN_OUT_IN_FLIGHT) {
+            self.app
+                .unreachable_devices
+                .note_unreachable(silent.endpoint);
+        }
+        drop(dials);
+        if leaves_unanswered_devices(&envelope, &answered) {
+            if let Some(hedge) = hedge {
+                // The copy under way serves the devices without a receipt.
+                count_mailbox_copy(&mut report, &hedge.work.await);
+            } else if !copied {
+                let copied = run_bounded_mailbox_work(
+                    self.maintain_mailbox_after_direct(endpoint, mailbox, &envelope, now_ms),
+                )
+                .await;
+                count_mailbox_copy(&mut report, &copied);
+            }
+        }
+        report
+    }
+
+    /// Notes whether one dial reached its device ([`unreachable_devices`]).
+    fn note_dial_result(
+        &self,
+        dialed: [u8; 32],
+        result: &Result<Option<hub_net::FriendReceipt>, DirectSendFailure>,
+    ) {
+        match result {
+            Ok(_) => self.app.unreachable_devices.note_reachable(&dialed),
+            Err(error) if error.is_unreachable() => {
+                self.app.unreachable_devices.note_unreachable(dialed);
+            }
+            Err(_) => {}
+        }
+    }
+
     /// Records how a fan-out ended; `None` ends this delivery's attempt.
-    fn record_fan_out_exit(
+    fn record_fan_out_exit<'attempt>(
         report: &mut DeliveryRetryReport,
         exact_lane: Option<ExactDeliveryLane>,
-        exit: DirectFanOutExit,
-    ) -> Option<DirectFanOutOutcome> {
+        exit: DirectFanOutExit<'attempt>,
+    ) -> Option<DirectFanOutOutcome<'attempt>> {
         match exit {
             DirectFanOutExit::Finished(outcome) => {
                 if outcome.attempted {
@@ -1492,29 +1721,6 @@ impl<'app> DeliveryRetry<'app> {
                 None
             }
         }
-    }
-
-    /// D1.3 of P-MULTI-DEVICE-DM: a direct delivery that left a slot device of the packet
-    /// without a receipt (offline, unreachable or silent through the grace) leaves one
-    /// mailbox copy for it in the same attempt. The outbox is Delivered by now, so the copy
-    /// is neither recorded nor retried; the mailbox keeps it until every slot device acked.
-    async fn copy_for_unanswered_devices(
-        &self,
-        endpoint: &IrohEndpoint,
-        mailbox: Option<&DeliveryMailboxTarget>,
-        delivery: &hub_store::OutboxDelivery,
-        answered: &[(DeviceId, u32)],
-        now_ms: u64,
-        report: &mut DeliveryRetryReport,
-    ) {
-        if !leaves_unanswered_devices(&delivery.envelope, answered) {
-            return;
-        }
-        let copied = run_bounded_mailbox_work(
-            self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
-        )
-        .await;
-        count_mailbox_copy(report, &copied);
     }
 
     fn contact_is_accepted(
@@ -1638,7 +1844,7 @@ impl<'app> DeliveryRetry<'app> {
     ) -> Result<Option<hub_net::FriendReceipt>, DirectSendFailure> {
         #[cfg(test)]
         if let Some(hook) = &self.direct_send_hook {
-            return hook(destination).await;
+            return hook(destination, envelope).await;
         }
         if envelope.kind == PacketKind::GENERIC {
             let current = recipient_devices::current_manifest(
@@ -1758,10 +1964,12 @@ impl<'app> DeliveryRetry<'app> {
 
     #[cfg(test)]
     fn successful_direct_send_hook(receipt: hub_net::FriendReceipt) -> DirectSendHook {
-        Arc::new(move |_: IrohEndpointAddr| {
-            let receipt = receipt.clone();
-            Box::pin(async move { Ok(Some(receipt)) })
-        })
+        Arc::new(
+            move |_: IrohEndpointAddr, _: &hub_core::packet::PacketEnvelope| {
+                let receipt = receipt.clone();
+                Box::pin(async move { Ok(Some(receipt)) })
+            },
+        )
     }
 
     fn apply_direct_receipt(
@@ -1842,14 +2050,14 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         endpoint: &IrohEndpoint,
         mailbox: Option<&DeliveryMailboxTarget>,
-        delivery: &hub_store::OutboxDelivery,
+        envelope: &hub_core::packet::PacketEnvelope,
         now_ms: u64,
     ) -> Result<MailboxMaintenance, DeliveryRetryError> {
         let Some(mailbox) = mailbox else {
             return Ok(MailboxMaintenance::NotDue);
         };
         let current = mailbox.for_current_peer(self.app)?;
-        self.maintain_mailbox_copy(endpoint, &current, &delivery.envelope, now_ms)
+        self.maintain_mailbox_copy(endpoint, &current, envelope, now_ms)
             .await
             .inspect_err(|error| tracing::debug!(?error, "mailbox copy remains pending"))
     }
@@ -1971,13 +2179,15 @@ fn direct_diagnostic_protocol(kind: PacketKind) -> Option<LocalDiagnosticProtoco
 
 /// Whether `peer_account` is an accepted contact by the current account view, rebuilt when the
 /// stored one is stale (R-SYNC-5): a stale checkpoint must not read as a closed relationship.
-fn contact_is_accepted(
+/// A relationship publication in flight refuses that rebuild until it publishes its own view;
+/// the read waits for it to settle and reads again (#181: three retries failed at once on it).
+pub(crate) fn contact_is_accepted(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<bool, DeliveryRetryError> {
     let checkpoint = app
-        .current_account_view(local_account)
+        .behind_relationship_publications(local_account, || app.current_account_view(local_account))
         .map_err(|error| DeliveryRetryError::RebuildAccountView(Box::new(error)))?;
     let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
     Ok(contacts
@@ -2195,38 +2405,44 @@ mod tests {
 
     fn stalled_send_hook(entered: oneshot::Sender<()>, release: Arc<Semaphore>) -> DirectSendHook {
         let entered = Arc::new(Mutex::new(Some(entered)));
-        Arc::new(move |_: hub_net::IrohEndpointAddr| {
-            let entered = Arc::clone(&entered);
-            let release = Arc::clone(&release);
-            Box::pin(async move {
-                let entered = entered.lock().unwrap().take();
-                if let Some(entered) = entered {
-                    let _ = entered.send(());
-                }
-                release.acquire().await.unwrap().forget();
-                Ok(None)
-            })
-        })
+        Arc::new(
+            move |_: hub_net::IrohEndpointAddr, _: &hub_core::packet::PacketEnvelope| {
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                Box::pin(async move {
+                    let entered = entered.lock().unwrap().take();
+                    if let Some(entered) = entered {
+                        let _ = entered.send(());
+                    }
+                    release.acquire().await.unwrap().forget();
+                    Ok(None)
+                })
+            },
+        )
     }
 
     fn counting_send_hook(count: Arc<AtomicUsize>) -> DirectSendHook {
-        Arc::new(move |_: hub_net::IrohEndpointAddr| {
-            let count = Arc::clone(&count);
-            Box::pin(async move {
-                count.fetch_add(1, Ordering::Relaxed);
-                Ok(None)
-            })
-        })
+        Arc::new(
+            move |_: hub_net::IrohEndpointAddr, _: &hub_core::packet::PacketEnvelope| {
+                let count = Arc::clone(&count);
+                Box::pin(async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Ok(None)
+                })
+            },
+        )
     }
 
     fn friend_packet_timeout_hook() -> DirectSendHook {
-        Arc::new(|_: hub_net::IrohEndpointAddr| {
-            Box::pin(async {
-                Err(DirectSendFailure::FriendPacket(Box::new(
-                    hub_net::FriendPacketClientError::Timeout,
-                )))
-            })
-        })
+        Arc::new(
+            |_: hub_net::IrohEndpointAddr, _: &hub_core::packet::PacketEnvelope| {
+                Box::pin(async {
+                    Err(DirectSendFailure::FriendPacket(Box::new(
+                        hub_net::FriendPacketClientError::Timeout,
+                    )))
+                })
+            },
+        )
     }
 
     async fn flush_with_hook(
@@ -2415,15 +2631,17 @@ mod tests {
         let (release_tx, release_rx) = oneshot::channel::<()>();
         let entered = Arc::new(Mutex::new(Some(entered_tx)));
         let release = Arc::new(Mutex::new(Some(release_rx)));
-        let hook: DirectSendHook = Arc::new(move |_: hub_net::IrohEndpointAddr| {
-            let entered = entered.lock().unwrap().take().unwrap();
-            let release = release.lock().unwrap().take().unwrap();
-            Box::pin(async move {
-                let _ = entered.send(());
-                let _ = release.await;
-                Ok(None)
-            })
-        });
+        let hook: DirectSendHook = Arc::new(
+            move |_: hub_net::IrohEndpointAddr, _: &hub_core::packet::PacketEnvelope| {
+                let entered = entered.lock().unwrap().take().unwrap();
+                let release = release.lock().unwrap().take().unwrap();
+                Box::pin(async move {
+                    let _ = entered.send(());
+                    let _ = release.await;
+                    Ok(None)
+                })
+            },
+        );
         let flush = tokio::spawn(flush_with_hook(
             Arc::clone(&fixture),
             endpoint.clone(),
@@ -2613,7 +2831,7 @@ mod tests {
             .delivery_retry()
             .with_direct_send_hook(Arc::new({
                 let sends = Arc::clone(&sends);
-                move |_| {
+                move |_, _: &hub_core::packet::PacketEnvelope| {
                     sends.fetch_add(1, Ordering::Relaxed);
                     Box::pin(async {
                         Err(DirectSendFailure::FriendPacket(Box::new(

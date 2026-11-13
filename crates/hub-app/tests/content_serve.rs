@@ -237,6 +237,116 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
     runtime.shutdown().await;
 }
 
+/// P6-S2: the provider serves single-blob GETs only. A push (which would
+/// write to the store), a GetMany and an observe are refused on the wire with
+/// a permission reset, and the pushed blob never reaches the provider's store.
+#[tokio::test]
+async fn blob_provider_refuses_push_get_many_and_observe_and_stores_nothing() {
+    use iroh::endpoint::{ReadError, ReadToEndError};
+    use iroh_blobs::protocol::{
+        ChunkRangesSeq, ERR_PERMISSION, GetManyRequest, ObserveRequest, PushRequest, Request,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(&root.path().join("app"))).unwrap());
+    let (account_id, provider_device) = initialize_serving_account(&app);
+    let provider_store = FilesystemBlobStore::load(root.path().join("provider"))
+        .await
+        .unwrap();
+    let (_signals_tx, signals_rx) = tokio::sync::watch::channel(SIGNALS);
+    let runtime = ContentServePolicyRuntime::spawn(
+        Arc::clone(&app),
+        account_id,
+        Arc::clone(&provider_device),
+        hub_core::ids::IrohEndpointId::from_bytes(
+            *SecretKey::from_bytes(&[0xc5; 32]).public().as_bytes(),
+        ),
+        provider_store.clone(),
+        signals_rx,
+    );
+    let provider_endpoint =
+        EndpointConfig::new(SecretKey::from_bytes(&[0xc5; 32]), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let router = HubRouterBuilder::new(provider_endpoint)
+        .accept_blob_protocol(provider_store.protocol_with_managed_admission(runtime.events()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let provider_addr = dialable_addr(router.endpoint()).await;
+    let client_endpoint =
+        EndpointConfig::new(SecretKey::from_bytes(&[0xc6; 32]), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let connection = client_endpoint
+        .connect(provider_addr, iroh_blobs::ALPN)
+        .await
+        .unwrap();
+
+    let pushed = b"bytes a peer tries to push into the provider's store";
+    let pushed_hash = iroh_blobs::Hash::new(pushed);
+    let refused = |result: Result<Vec<u8>, ReadToEndError>| {
+        matches!(
+            result,
+            Err(ReadToEndError::Read(ReadError::Reset(code))) if code == ERR_PERMISSION
+        )
+    };
+
+    // Push: the request type, the length-prefixed request, then data the
+    // provider must never take.
+    let request =
+        postcard::to_stdvec(&PushRequest::new(pushed_hash, ChunkRangesSeq::root())).unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    send.write_all(&[8, u8::try_from(request.len()).unwrap()])
+        .await
+        .unwrap();
+    send.write_all(&request).await.unwrap();
+    let _ = send.write_all(&(pushed.len() as u64).to_le_bytes()).await;
+    let _ = send.write_all(pushed).await;
+    let _ = send.finish();
+    let answer = tokio::time::timeout(TEST_TIMEOUT, recv.read_to_end(1024))
+        .await
+        .expect("the push is answered");
+    assert!(refused(answer.clone()), "push answered {answer:?}");
+
+    for request in [
+        Request::GetMany(GetManyRequest::new(
+            vec![pushed_hash],
+            ChunkRangesSeq::root(),
+        )),
+        Request::Observe(ObserveRequest::new(pushed_hash)),
+    ] {
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(&postcard::to_stdvec(&request).unwrap())
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        let answer = tokio::time::timeout(TEST_TIMEOUT, recv.read_to_end(1024))
+            .await
+            .expect("the request is answered");
+        assert!(refused(answer.clone()), "{request:?} answered {answer:?}");
+    }
+
+    assert_eq!(
+        provider_store
+            .ciphertext_status(hub_core::ids::CiphertextBlobHash::from_bytes(
+                *pushed_hash.as_bytes()
+            ))
+            .await
+            .unwrap(),
+        hub_net::CiphertextBlobStatus::Missing,
+        "a refused push wrote to the store"
+    );
+
+    connection.close(0u8.into(), b"done");
+    client_endpoint.close().await;
+    router.shutdown().await.unwrap();
+    runtime.shutdown().await;
+    provider_store.shutdown().await.unwrap();
+}
+
 async fn import(
     store: &FilesystemBlobStore,
     root: &Path,

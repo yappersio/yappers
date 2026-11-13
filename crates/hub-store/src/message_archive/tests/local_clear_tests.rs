@@ -27,7 +27,7 @@ fn large_clear_is_bounded_allows_other_writers_and_resumes_after_restart() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"history",
+            &text_body("history"),
             10_000,
         )
         .unwrap();
@@ -89,7 +89,7 @@ fn large_clear_is_bounded_allows_other_writers_and_resumes_after_restart() {
         account,
         LocalMessageDirection::Outgoing,
         &fresh,
-        b"after clear",
+        &text_body("after clear"),
         20_001,
     )
     .unwrap();
@@ -144,8 +144,8 @@ fn large_clear_is_bounded_allows_other_writers_and_resumes_after_restart() {
                     delivery_id: old.delivery_id,
                     packet_id: old.packet_id,
                     created_at_ms: old.created_at_ms,
-                    content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                    body: b"history",
+                    content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &text_body("history"),
                 },
                 2_000_000,
                 &mut TestEntropy(90)

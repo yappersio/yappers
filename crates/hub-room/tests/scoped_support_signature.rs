@@ -370,3 +370,141 @@ fn a_removed_device_never_fixes_a_past() {
         Err(ScopedSupportSignatureError::DevicePastFixOfActiveDevice)
     );
 }
+
+/// The authority a member held before the account added its second device: the first alone.
+fn first_device_authority(f: &Fixture, room: RoomId) -> AcceptedRoomAccountAuthority {
+    let first: Vec<GovernanceEnvelope> = f
+        .operations
+        .iter()
+        .filter(|op| op.unsigned.id_body.parents.as_slice().is_empty())
+        .cloned()
+        .collect();
+    AcceptedRoomAccountAuthority::new(
+        room,
+        f.root.account_id(),
+        ManifestAuthorityCommitment::from_manifest_and_envelopes(&f.historical, &first).unwrap(),
+        first,
+        vec![],
+    )
+    .unwrap()
+}
+
+fn judged(
+    op: &SignedRoomScopedOperation,
+    authority: &AcceptedRoomAccountAuthority,
+) -> Result<(), ScopedSupportSignatureError> {
+    verify_scoped_support_signature(&record(op), op, authority)?;
+    verify_signed_before_device_removal(op, authority)
+}
+
+/// #210: a member holding the account's authority from before it added a device and removed
+/// the first adopts the relayed current one as an extension: the new device's operations
+/// verify, the removed device's past stays valid, its future is refused, and a device never in
+/// the chain is refused.
+#[test]
+fn a_held_authority_adopts_the_accounts_new_device_and_keeps_the_removed_devices_past() {
+    let f = Fixture::removed_at(5_000);
+    let held = first_device_authority(&f, ROOM);
+    let relayed = f.authority(ROOM, false);
+    let new_device = f.operation_at(&device(6, 1), f.current.manifest_id, 9_000);
+    assert!(matches!(
+        judged(&new_device, &held),
+        Err(ScopedSupportSignatureError::MissingManifest { .. })
+    ));
+
+    let adopted = held.extended_by(&relayed).unwrap();
+    assert!(adopted.extends(&held) && adopted.extends(&relayed));
+    assert!(relayed.extends(&held) && !held.extends(&relayed));
+    assert_eq!(adopted.current_manifest(), &f.current);
+    judged(&new_device, &adopted).unwrap();
+    let past = f.operation_at(&f.first, f.historical.manifest_id, 4_999);
+    judged(&past, &adopted).unwrap();
+    let future = f.operation_at(&f.first, f.historical.manifest_id, 5_000);
+    assert_eq!(
+        judged(&future, &adopted),
+        Err(ScopedSupportSignatureError::SignedAfterDeviceRemoval)
+    );
+    let stranger = f.operation_at(&device(7, 1), f.current.manifest_id, 9_000);
+    assert_eq!(
+        judged(&stranger, &adopted),
+        Err(ScopedSupportSignatureError::DeviceNotInManifest)
+    );
+}
+
+/// #210: a relayed authority older than the held one -- before the removal -- changes nothing:
+/// the removal stays and the removed device's future is still refused.
+#[test]
+fn an_older_relayed_authority_never_downgrades_the_held_one() {
+    let f = Fixture::removed_at(5_000);
+    let held = f.authority(ROOM, true);
+    let older = first_device_authority(&f, ROOM);
+    assert!(!older.extends(&held));
+    let kept = held.extended_by(&older).unwrap();
+    assert!(kept.extends(&held));
+    assert_eq!(kept.device_removed_at(f.first.device_id(), 1), Some(5_000));
+    let future = f.operation_at(&f.first, f.historical.manifest_id, 5_000);
+    assert_eq!(
+        judged(&future, &kept),
+        Err(ScopedSupportSignatureError::SignedAfterDeviceRemoval)
+    );
+}
+
+/// #210: no authority of another account root, or of another room, is ever adopted, and a
+/// closure of another root never passes as the account's.
+#[test]
+fn an_authority_of_another_root_is_never_adopted() {
+    let f = Fixture::removed_at(5_000);
+    let held = first_device_authority(&f, ROOM);
+    let other_root = AccountMnemonic::import(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    )
+    .unwrap()
+    .derive_root_signing_key()
+    .unwrap();
+    let genesis = other_root
+        .authorize_device(
+            &device(6, 1),
+            IrohEndpointId::from_bytes([2; 32]),
+            GovernanceRefs::new(vec![]).unwrap(),
+            0,
+        )
+        .unwrap();
+    let operations = vec![genesis];
+    let manifest = validate_complete_governance(other_root.account_id(), &operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let commitment =
+        ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &operations).unwrap();
+    let other = AcceptedRoomAccountAuthority::new(
+        ROOM,
+        other_root.account_id(),
+        commitment.clone(),
+        operations.clone(),
+        vec![],
+    )
+    .unwrap();
+    assert!(!other.extends(&held));
+    assert_eq!(
+        held.extended_by(&other).unwrap_err(),
+        hub_room::RoomAccountAuthorityError::AccountMismatch
+    );
+    assert!(
+        AcceptedRoomAccountAuthority::new(
+            ROOM,
+            f.root.account_id(),
+            commitment,
+            operations,
+            vec![]
+        )
+        .is_err()
+    );
+    let elsewhere = f.authority(RoomId::from_bytes([9; 32]), false);
+    assert!(!elsewhere.extends(&held));
+    assert_eq!(
+        held.extended_by(&elsewhere).unwrap_err(),
+        hub_room::RoomAccountAuthorityError::AccountMismatch
+    );
+}

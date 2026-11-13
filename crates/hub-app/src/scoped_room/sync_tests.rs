@@ -114,6 +114,10 @@ use super::{
     delivery, governance, scoped_session_accept, scoped_session_initiate, sync,
 };
 
+// P6-S1: permit authorization and request rate, on this file's helpers.
+#[path = "attachment_permit_tests.rs"]
+mod attachment_permit_tests;
+
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One locally created account plus its data directory, closed over its own
@@ -1613,7 +1617,7 @@ const S26_BURST_MESSAGES: usize = ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH;
 /// reproduction needs. Mirrors `real_iroh_tests.rs`'s own
 /// `flow_control_message_text`.
 fn s26_burst_message_text(prefix: &str, index: usize) -> String {
-    super::test_support::text_of_bytes(&format!("{prefix}{index:04}-"), CHANNEL_MESSAGE_TEXT_BYTES)
+    super::test_support::largest_text(&format!("{prefix}{index:04}-"))
 }
 
 /// Every message `account` currently sees in `channel_id`, oldest first --
@@ -2161,6 +2165,7 @@ async fn live_edit_and_delete_reach_connected_peer() {
             channel_id,
             keep.operation_id,
             "kept",
+            &[],
             2_600,
         )
         .expect("owner edits its own message");

@@ -983,7 +983,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
             ),
         })
         .unwrap();
-    hub_crypto::verify_hub_card(&local_card, manifest).unwrap();
+    hub_crypto::verify_hub_card(&local_card, &hub_crypto::TestValidatedManifest(manifest)).unwrap();
     // Enqueue real packets with deliberately earlier delivery identifiers; no index-row injection.
     struct LowIds(u16, u8);
     impl EntropySource for LowIds {

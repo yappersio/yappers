@@ -207,6 +207,15 @@ pub trait ScopedDialer: Send + Sync {
         remote: IrohEndpointAddr,
         alpn: &'a [u8],
     ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>>;
+
+    /// M-06: whether `remote`, as a stranger's link names it, may be dialed with nobody
+    /// asking ([`crate::may_dial_unasked`]): every direct address public and every relay one
+    /// of the build's own. A dialer bound to an endpoint widens that to the relays its user
+    /// chose.
+    fn may_dial_unasked(&self, remote: &IrohEndpointAddr) -> bool {
+        let bundled = crate::relays::default_relay_map();
+        crate::may_dial_unasked(remote, |relay| bundled.contains(relay))
+    }
 }
 
 /// Accepts inbound [`ScopedLink`]s.
@@ -247,6 +256,11 @@ impl ScopedDialer for IrohScopedDialer {
                 crate::peer_protocol::connect_alpn(&self.endpoint, remote, alpn).await?;
             Ok(Arc::new(IrohScopedLink { connection }) as Arc<dyn ScopedLink>)
         })
+    }
+
+    fn may_dial_unasked(&self, remote: &IrohEndpointAddr) -> bool {
+        let local = self.endpoint.id();
+        crate::may_dial_unasked(remote, |relay| crate::relays::is_chosen_relay(local, relay))
     }
 }
 

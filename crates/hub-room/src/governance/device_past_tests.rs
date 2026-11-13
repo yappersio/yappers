@@ -244,6 +244,42 @@ fn a_record_dated_before_its_parent_is_refused() {
     );
 }
 
+/// R4 against a pruned parent (deep audit 2026-11-12, lead at the R4 gate;
+/// ADR 0062 residual risk 8): a device that pruned the parent to its stub
+/// refuses the backdated record as one that kept the parent does, since the
+/// stub keeps the parent's signed time.
+#[test]
+fn a_record_dated_before_its_pruned_parent_is_refused_alike() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 76, member_bits());
+    let genesis = story.genesis;
+    story.builder.step = 2_000_000;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    story.builder.step = 1;
+    let backdated = story.invite(1, THIRD, vec![invite]);
+    let inputs = story.inputs();
+    let mut full = GovernanceEvaluator::new(story.room(), NOW_MS);
+    full.insert(inputs.clone());
+    let refused = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+        ScopedRejectReason::ClockBeforeParent,
+    ));
+    assert_eq!(verdict(&full, backdated), refused);
+    let stub = full.stub(invite).expect("the invite is present");
+    assert_eq!(
+        crate::GovernanceStub::from_bytes(&stub.to_bytes()),
+        Some(stub.clone())
+    );
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([(invite, stub)]));
+    pruned.insert(
+        inputs
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != invite)
+            .collect(),
+    );
+    assert_eq!(verdict(&pruned, backdated), refused);
+}
+
 /// H4: a device whose clock steps back never wedges its own chain: its previous record is no
 /// parent R4 judges.
 #[test]

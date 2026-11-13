@@ -32,6 +32,7 @@ export type ScopedErrorCode =
   | "scoped_not_found"
   | "scoped_rejected"
   | "scoped_space_full"
+  | "scoped_join_requests_full"
   | "scoped_network_unavailable"
   | "scoped_storage_unavailable"
   | "scoped_audio_unavailable"

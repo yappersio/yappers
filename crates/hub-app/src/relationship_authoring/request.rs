@@ -42,7 +42,10 @@ impl FriendRequestAuthoring<'_> {
         )
     }
 
-    /// Carries replaceable live work while preserving every immutable signed R byte.
+    /// Carries replaceable live work while preserving every immutable signed R byte. A new
+    /// request takes the id `work` was solved for (L-05); a pending request sent again as it
+    /// is keeps its own id, and work solved for another id is left off here: the sender
+    /// solves it again for the kept id (F9, `send_friend_request_on_endpoint`).
     ///
     /// `renew` is the person sending the request again (test 0.0.1 #62): a pending request of
     /// this device is then withdrawn and a new one made, so a friend who ignored the old one
@@ -59,7 +62,7 @@ impl FriendRequestAuthoring<'_> {
         local_hub_card: &HubCard,
         peer_hub_card: &HubCard,
         display_name: FriendDisplayName,
-        work: Option<RequestWork>,
+        work: Option<crate::FriendRequestWork>,
         renew: bool,
         created_at_ms: u64,
         entropy: &mut E,
@@ -68,7 +71,7 @@ impl FriendRequestAuthoring<'_> {
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         validate_local_device(&local, device)?;
         let account = local.manifest.id_body.account_id;
-        let verified = verify_hub_card(local_hub_card, &local.manifest)?;
+        let verified = verify_hub_card(local_hub_card, &local)?;
         if verified.card().unsigned.account_id != account {
             return Err(AcceptFriendRequestError::LocalHubCardMismatch);
         }
@@ -193,11 +196,16 @@ impl FriendRequestAuthoring<'_> {
         };
         let request_id = if let Some(id) = request_id {
             id
+        } else if let Some(work) = work {
+            work.request_id
         } else {
             let mut id = [0; 16];
             entropy.fill(&mut id)?;
             id
         };
+        let work = work
+            .filter(|work| work.request_id == request_id)
+            .map(|work| work.work);
         let mut retries = 2;
         let authored = loop {
             let result = (|| -> Result<_, AcceptFriendRequestError> {

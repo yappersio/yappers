@@ -53,6 +53,9 @@ const COOLDOWN: Duration = Duration::from_secs(2);
 const PROVEN_BOUND: usize = 16_384;
 /// How many whole proofs one candidate gets while only plain admissions race them.
 const CANDIDATE_ATTEMPTS: usize = 3;
+/// The least time between two holder wakes of one mirrored Space: a busy Space's members
+/// coming and going never make its waiting files fetch more often than this.
+const HOLDER_WAKE_INTERVAL: Duration = Duration::from_secs(30);
 pub(super) struct MirrorJobControl {
     pub(super) cancelled: Arc<AtomicBool>,
     /// Cancelled with `cancelled`, for the job's awaits: a mirror fetch in flight.
@@ -133,6 +136,12 @@ struct Book {
     /// The Spaces whose mirror the user freed: turning off removes their mirror custody
     /// rather than keeping it under normal eviction, until none is left.
     release: BTreeSet<RoomId>,
+    /// Mirrored Spaces where a holder came back since the fetcher last looked: their files
+    /// waiting for a retry are due at once (test 0.0.1 #211).
+    holders_back: BTreeSet<RoomId>,
+    /// When each mirrored Space's holder wake last counted, at most one per
+    /// [`HOLDER_WAKE_INTERVAL`].
+    holder_wakes: BTreeMap<RoomId, Instant>,
     #[cfg(test)]
     pause: Option<Arc<MirrorRuntimePause>>,
 }
@@ -375,6 +384,37 @@ impl CachedMirrorBook {
         } else {
             book.at_limit.remove(&room)
         }
+    }
+    /// A holder came back in `room` -- a Space session with a member started, a member came
+    /// online or announced a file: when this device mirrors it, the files its mirror waits to
+    /// fetch are due at once and the Space is passed again, at most once per
+    /// [`HOLDER_WAKE_INTERVAL`]. A few set reads, never a walk of the Space.
+    pub(super) fn holder_back(&self, room: RoomId) {
+        let now = Instant::now();
+        {
+            let mut book = self.state();
+            if !book.configured.contains(&room)
+                || book
+                    .holder_wakes
+                    .get(&room)
+                    .is_some_and(|at| now.saturating_duration_since(*at) < HOLDER_WAKE_INTERVAL)
+            {
+                return;
+            }
+            let Book {
+                configured,
+                holder_wakes,
+                ..
+            } = &mut *book;
+            holder_wakes.retain(|held, _| configured.contains(held));
+            holder_wakes.insert(room, now);
+            book.holders_back.insert(room);
+        }
+        self.changed(Some(room));
+    }
+    /// The mirrored Spaces where a holder came back since the last call.
+    pub(super) fn take_holders_back(&self) -> BTreeSet<RoomId> {
+        std::mem::take(&mut self.state().holders_back)
     }
     /// Notes that turning `room`'s mirror off frees what it holds (see [`Book::release`]).
     pub(super) fn release(&self, room: RoomId) {
@@ -966,6 +1006,38 @@ async fn run_pass(
     // So does every skip while governance waits for its clock: a verdict may change with the
     // clock alone, no store write moving the custody stamp.
     let mut gap = future_dated;
+    // M10: references added at or before the resumed cursor since its prefix was proven are
+    // judged first; nothing else before the cursor changed.
+    let mut at_limit = false;
+    if !progress.rejudge.is_empty() {
+        custody_current(&app, room, pass.epoch, &pass.source)?;
+        for added in &progress.rejudge {
+            let Some(&(_, channel)) = topics.iter().find(|(topic, _)| *topic == added.topic())
+            else {
+                continue;
+            };
+            match keep_candidates(
+                &inputs,
+                proven,
+                files.as_deref_mut(),
+                pulse,
+                channel,
+                &[added.candidate()],
+            )
+            .await?
+            {
+                Walked::On { gaps } => gap |= gaps,
+                // At its limit the pass ends guarded where its resumed prefix stands.
+                Walked::AtLimit => {
+                    gap = true;
+                    at_limit = true;
+                    break;
+                }
+                Walked::Stop => return Ok(None),
+            }
+        }
+    }
+    let topics = if at_limit { Vec::new() } else { topics };
     // At its storage limit the walk stops where it is and the pass finishes guarded, like any
     // gap: the next pass resumes at the proven prefix, at most a page before the file that did
     // not fit, rather than walking the whole Space again.
@@ -993,87 +1065,22 @@ async fn run_pass(
                 .cached_mirrors()
                 .page_reads
                 .fetch_add(1, Ordering::Relaxed);
-            let mut missing = Vec::new();
-            for candidate in &page.candidates {
-                if pass.control.cancelled.load(Ordering::Acquire) {
-                    return Ok(None);
+            match keep_candidates(
+                &inputs,
+                proven,
+                files.as_deref_mut(),
+                pulse,
+                channel,
+                &page.candidates,
+            )
+            .await?
+            {
+                Walked::On { gaps } => gap |= gaps,
+                Walked::AtLimit => {
+                    gap = true;
+                    break 'walk;
                 }
-                #[cfg(test)]
-                {
-                    let delay = *app
-                        .scoped_room_runtime
-                        .cached_mirrors()
-                        .step_delay
-                        .lock()
-                        .unwrap();
-                    if let Some(delay) = delay {
-                        tokio::time::sleep(delay).await;
-                    }
-                }
-                match keep_retrying(&inputs, proven, channel, *candidate, false).await? {
-                    Kept::Skip => {}
-                    Kept::Held { content, promoted } => {
-                        if let Some(files) = files.as_deref_mut() {
-                            files.settled(room, content);
-                        }
-                        if promoted {
-                            pulse.held_changed(&app);
-                        }
-                    }
-                    Kept::Missing {
-                        created_at_ms,
-                        binding,
-                    } => {
-                        // Without a fetcher nothing brings these bytes in this pass.
-                        gap |= files.is_none();
-                        missing.push((created_at_ms, *candidate, binding));
-                    }
-                    Kept::Stop => return Ok(None),
-                    Kept::Gap => gap = true,
-                }
-            }
-            if let Some(files) = files.as_deref_mut() {
-                // Newest first; each file fetched is kept as mirror custody at once.
-                missing.sort_by(|a, b| b.0.cmp(&a.0));
-                for (_, candidate, binding) in missing {
-                    let request = MirrorFileRequest {
-                        room_id: room,
-                        channel_id: channel,
-                        create_operation_id: candidate.create_operation_id,
-                        origin_operation_id: candidate.origin_operation_id,
-                        content_id: binding.content_id,
-                        ciphertext_blob_hash: CiphertextBlobHash::from_bytes(
-                            *binding.blob.as_bytes(),
-                        ),
-                        ciphertext_bytes: binding.exact_bytes,
-                    };
-                    // Only bytes this fetch brought in hand their copy owner to the mirror; a
-                    // file a download got first keeps the download's.
-                    let acquired = match files.fetch(&app, request, &pass.control.stop).await {
-                        Fetched::Got { acquired } => acquired,
-                        Fetched::Skipped => {
-                            // Waiting for a retry or for disk: a later pass walks to it again.
-                            gap = true;
-                            continue;
-                        }
-                        Fetched::AtLimit => {
-                            gap = true;
-                            break 'walk;
-                        }
-                        Fetched::Stop => return Ok(None),
-                    };
-                    match keep_retrying(&inputs, proven, channel, candidate, acquired).await? {
-                        Kept::Held { content, promoted } => {
-                            files.settled(room, content);
-                            if promoted {
-                                pulse.held_changed(&app);
-                            }
-                        }
-                        Kept::Stop => return Ok(None),
-                        // Fetched yet not keepable now: the next pass looks again.
-                        Kept::Skip | Kept::Missing { .. } | Kept::Gap => gap = true,
-                    }
-                }
+                Walked::Stop => return Ok(None),
             }
             let next = page
                 .resume_after
@@ -1191,6 +1198,110 @@ enum Kept {
 /// inputs, or its end, stops the attempts and returns the last outcome. Once the attempts run
 /// out, a refused promotion or an unprovable candidate is a [`Kept::Gap`] and the walk goes on;
 /// a racing source still ends the pass, which resumes at its proven prefix.
+/// How [`keep_candidates`] left a run of candidates.
+enum Walked {
+    /// Done with them; `gaps` when a readable file among them is left unheld.
+    On { gaps: bool },
+    /// The Space's storage limit leaves no room for the next file.
+    AtLimit,
+    /// Cancelled, or a candidate's custody moved: the pass ends.
+    Stop,
+}
+
+/// Keeps each of `candidates`, references of `channel`, as mirror custody: one already held
+/// is kept, and one whose bytes are not here is fetched first (newest first), then kept.
+async fn keep_candidates(
+    inputs: &PassInputs<'_>,
+    proven: &mut Proven,
+    mut files: Option<&mut MirrorFetcher>,
+    pulse: &mut StatusPulse,
+    channel: RoomChannelId,
+    candidates: &[ScopedAttachmentReferenceCandidate],
+) -> Result<Walked, PassError> {
+    let (app, pass) = (inputs.app, inputs.pass);
+    let room = pass.room;
+    let mut gaps = false;
+    let mut missing = Vec::new();
+    for candidate in candidates {
+        if pass.control.cancelled.load(Ordering::Acquire) {
+            return Ok(Walked::Stop);
+        }
+        #[cfg(test)]
+        {
+            let delay = *app
+                .scoped_room_runtime
+                .cached_mirrors()
+                .step_delay
+                .lock()
+                .unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
+        match keep_retrying(inputs, proven, channel, *candidate, false).await? {
+            Kept::Skip => {}
+            Kept::Held { content, promoted } => {
+                if let Some(files) = files.as_deref_mut() {
+                    files.settled(room, content);
+                }
+                if promoted {
+                    pulse.held_changed(app);
+                }
+            }
+            Kept::Missing {
+                created_at_ms,
+                binding,
+            } => {
+                // Without a fetcher nothing brings these bytes in this pass.
+                gaps |= files.is_none();
+                missing.push((created_at_ms, *candidate, binding));
+            }
+            Kept::Stop => return Ok(Walked::Stop),
+            Kept::Gap => gaps = true,
+        }
+    }
+    let Some(files) = files else {
+        return Ok(Walked::On { gaps });
+    };
+    // Newest first; each file fetched is kept as mirror custody at once.
+    missing.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, candidate, binding) in missing {
+        let request = MirrorFileRequest {
+            room_id: room,
+            channel_id: channel,
+            create_operation_id: candidate.create_operation_id,
+            origin_operation_id: candidate.origin_operation_id,
+            content_id: binding.content_id,
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes(*binding.blob.as_bytes()),
+            ciphertext_bytes: binding.exact_bytes,
+        };
+        // Only bytes this fetch brought in hand their copy owner to the mirror; a file a
+        // download got first keeps the download's.
+        let acquired = match files.fetch(app, request, &pass.control.stop).await {
+            Fetched::Got { acquired } => acquired,
+            Fetched::Skipped => {
+                // Waiting for a retry or for disk: a later pass walks to it again.
+                gaps = true;
+                continue;
+            }
+            Fetched::AtLimit => return Ok(Walked::AtLimit),
+            Fetched::Stop => return Ok(Walked::Stop),
+        };
+        match keep_retrying(inputs, proven, channel, candidate, acquired).await? {
+            Kept::Held { content, promoted } => {
+                files.settled(room, content);
+                if promoted {
+                    pulse.held_changed(app);
+                }
+            }
+            Kept::Stop => return Ok(Walked::Stop),
+            // Fetched yet not keepable now: the next pass looks again.
+            Kept::Skip | Kept::Missing { .. } | Kept::Gap => gaps = true,
+        }
+    }
+    Ok(Walked::On { gaps })
+}
+
 async fn keep_retrying(
     inputs: &PassInputs<'_>,
     proven: &mut Proven,
@@ -1510,8 +1621,10 @@ async fn keep_candidate(
 async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
     // Exact selected-row/fence parity is NOT a complete content/decrypt
     // projection witness. An absent derived ref cannot authorize retirement.
-    // Until that witness exists, preserve enabled prior-good interests;
-    // explicit OFF remains local policy and follows the guarded path below.
+    // Until that witness exists, preserve enabled prior-good interests here: a
+    // file whose reference is gone leaves them through its P6-S4 release row
+    // (`attachment_release`, M11). Explicit OFF remains local policy and
+    // follows the guarded path below.
     if pass.state.is_some() {
         return;
     }

@@ -26,8 +26,8 @@ messages for you while you are offline. Your friends keep reaching you whatever 
   databases and operating system. Protected record/control growth refuses below that reserve, even if startup succeeds.
   The relay stores nothing.
 - Traffic: text costs little. Calls and files between devices that cannot connect directly
-  pass through the relay. The configured limit is 1 MiB/s received from each client connection,
-  with a 4 MiB burst; it does not cap the server's total egress.
+  pass through the relay. The configured limit is 2 MiB/s received from each client connection,
+  with an 8 MiB burst; it does not cap the server's total egress.
 - Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
   server. Without one the installer uses a free `sslip.io` name made from the server's IPv4
   address, such as `203-0-113-7.sslip.io`. sslip.io is a public DNS service that answers such
@@ -294,8 +294,8 @@ Uninstall removes the Yappers resync timer/service and leaves the system NTP ser
 
 ## Relay resource limits (iroh-relay 1.3.0)
 
-Both generated relay configurations use `[limits.client.rx]`: at most 1 MiB/s
-received from each client connection, with a 4 MiB burst. These are the real
+Both generated relay configurations use `[limits.client.rx]`: at most 2 MiB/s
+received from each client connection, with an 8 MiB burst. These are the real
 `Limits.client_rx` / `ClientRateLimit` fields in the pinned crate's
 `src/server.rs`, mapped from the CLI's `PerClientRateLimitConfig.rx` in `src/main.rs`.
 The HTTP/WebSocket accept path wraps each connection in `RateLimited`.

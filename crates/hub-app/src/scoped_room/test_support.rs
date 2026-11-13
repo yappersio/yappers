@@ -48,6 +48,18 @@ pub(crate) fn blocked_accounts_for_tests(app: &HubApp) -> BTreeSet<AccountId> {
     }
 }
 
+/// `prefix` padded with four-byte characters to the most characters a message
+/// text holds ([`hub_core::limits::MESSAGE_TEXT_CHARS`]): the largest text a
+/// message may carry after that prefix. With an ASCII prefix it falls short
+/// of `CHANNEL_MESSAGE_TEXT_BYTES` by three bytes a prefix character, since
+/// the byte bound holds 4,000 four-byte characters exactly.
+pub(crate) fn largest_text(prefix: &str) -> String {
+    let mut text = prefix.to_owned();
+    let rest = hub_core::limits::MESSAGE_TEXT_CHARS.saturating_sub(prefix.chars().count());
+    text.extend(std::iter::repeat_n('\u{1f600}', rest));
+    text
+}
+
 /// `prefix` padded to exactly `bytes` UTF-8 bytes with four-byte characters,
 /// then ASCII for the rest: a message text at a byte bound that stays within
 /// [`hub_core::limits::MESSAGE_TEXT_CHARS`] characters, as `"x".repeat(bytes)`

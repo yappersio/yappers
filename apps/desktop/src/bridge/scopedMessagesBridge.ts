@@ -71,6 +71,12 @@ export interface ScopedMarkChannelReadResponse {
   channelId: string;
 }
 
+/** #217: the channels a Space-wide mark-read marked; each reads zero unread now. */
+export interface ScopedMarkSpaceReadResponse {
+  spaceId: string;
+  channelIds: string[];
+}
+
 /** Who reacted to a message with one emoji: account ids, at most the limit asked for. */
 export interface ScopedMessageReactorsResponse {
   accountIds: string[];
@@ -131,6 +137,19 @@ function parseScopedMarkChannelReadResponse(value: unknown): ScopedMarkChannelRe
   assertScopedId(response.spaceId, "spaceId");
   assertScopedId(response.channelId, "channelId");
   return { spaceId: response.spaceId, channelId: response.channelId };
+}
+
+function parseScopedMarkSpaceReadResponse(value: unknown): ScopedMarkSpaceReadResponse {
+  const response = record(value, "Scoped mark space read response");
+  exactKeys(response, ["spaceId", "channelIds"], "Scoped mark space read response");
+  assertScopedId(response.spaceId, "spaceId");
+  const channelIds = array(response.channelIds, "Scoped mark space read channelIds").map(
+    (channelId) => {
+      assertScopedId(channelId, "channelId");
+      return channelId;
+    },
+  );
+  return { spaceId: response.spaceId, channelIds };
 }
 
 function parseScopedMessageReactorsResponse(value: unknown): ScopedMessageReactorsResponse {
@@ -267,6 +286,14 @@ export async function scopedMarkChannelRead(
     channelId,
     operationId,
   }).then(parseScopedMarkChannelReadResponse);
+}
+
+/** #217: "Mark all as read" for a whole Space, in one backend write. */
+export async function scopedMarkSpaceRead(spaceId: string): Promise<ScopedMarkSpaceReadResponse> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_mark_space_read", { spaceId }).then(
+    parseScopedMarkSpaceReadResponse,
+  );
 }
 
 /** Adds (`present`) or withdraws the local account's reaction with `emoji` to a message. */

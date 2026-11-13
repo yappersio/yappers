@@ -80,7 +80,7 @@ use crate::{
     channel_object::ChannelObjectCommitment,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        WireBody, encode_canonical_body, extensions, private,
+        UnknownPart, WireBody, encode_canonical_body, extensions, private,
     },
     content::{CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_CIPHERTEXT_BYTES},
     governance::GovernanceEnvelope,
@@ -120,7 +120,7 @@ use crate::{
     },
     room_member_profile_card::RoomMemberProfileCard,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
     room_scoped_reaction::{ROOM_SCOPED_REACTION_STATE_BYTES, RoomScopedReactionState},
     room_scoped_support_fetch::{
         RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
@@ -209,6 +209,22 @@ fn validate_gossip_announcements(
     Ok(())
 }
 
+/// An operation a frame carries must pass integrity. One naming a scope or grant kind this build
+/// does not know is unknown, never malformed (P-FORWARD-COMPAT D3): `malformed` is the error of
+/// any other failure.
+fn validate_operation_entry(
+    operation: &SignedRoomScopedOperation,
+    malformed: RoomScopedSessionShapeError,
+) -> Result<(), RoomScopedSessionShapeError> {
+    match operation.validate_integrity() {
+        Ok(()) => Ok(()),
+        Err(RoomScopedOperationShapeError::UnknownKind(code)) => Err(
+            RoomScopedSessionShapeError::UnknownOperation(UnknownPart::Kind(code)),
+        ),
+        Err(_) => Err(malformed),
+    }
+}
+
 /// Every pushed operation must pass integrity and belong to `topic`.
 fn validate_gossip_push_entries(
     topic: &RoomScopeId,
@@ -220,9 +236,7 @@ fn validate_gossip_push_entries(
     for entry in entries {
         validate_gossip_round(entry.round)?;
         let operation = &entry.operation;
-        operation
-            .validate_integrity()
-            .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+        validate_operation_entry(operation, RoomScopedSessionShapeError::InvalidOperation)?;
         let operation_topic = derive_room_scoped_gossip_topic(&operation.unsigned.id_body.scope)
             .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
         if operation_topic != Some(*topic) {
@@ -554,6 +568,9 @@ impl CanonicalBody for RoomScopedFrame {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomScopedFrame::validate_shape(self).map_err(|error| match error {
             RoomScopedSessionShapeError::UnknownFrameKind(tag) => CanonicalShapeError::unknown(tag),
+            RoomScopedSessionShapeError::UnknownOperation(part) => {
+                CanonicalShapeError::from_unknown(part)
+            }
             _ => CanonicalShapeError::new("invalid room scoped frame"),
         })
     }
@@ -729,6 +746,9 @@ pub enum RoomScopedSessionShapeError {
     InvalidUnsupportedKind,
     #[error("room scoped frame kind {0} is unknown to this build")]
     UnknownFrameKind(u16),
+    /// P-FORWARD-COMPAT: an operation the frame carries names a kind this build does not know.
+    #[error("room scoped frame carries an operation unknown to this build: {0:?}")]
+    UnknownOperation(UnknownPart),
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }
@@ -983,6 +1003,275 @@ mod pending_since_tests {
     }
 }
 
+#[cfg(test)]
+mod tolerant_frame_tests {
+    //! P-FORWARD-COMPAT: a frame carrying an operation this build does not know keeps the ones it
+    //! knows and names the others; malformed frames stay refused.
+
+    use super::*;
+    use crate::{
+        codec::{decode_canonical_body, encode_canonical_body_preserving_unknown},
+        domains::IdentifierDomain,
+        ids::ChainRef,
+        room_scoped_operation::{RoomScopedGrantKind, RoomScopedOperationIdBody},
+    };
+
+    fn vector(name: &str) -> Vec<u8> {
+        let hex = include_str!("../../../testdata/wire-v1/channel-publication-vectors.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .unwrap();
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// A validly shaped writer-lane operation; its signature is never checked here.
+    fn known() -> SignedRoomScopedOperation {
+        SignedRoomScopedOperation {
+            version: WireVersion::new(),
+            unsigned: decode_canonical_body(&vector("create.unsigned")).unwrap(),
+            device_signature: Ed25519Signature::from_bytes([1; 64]),
+        }
+    }
+
+    /// `known()` with its id body changed by `change`, carrying the id of what it became.
+    fn changed(change: impl FnOnce(&mut RoomScopedOperationIdBody)) -> SignedRoomScopedOperation {
+        let mut operation = known();
+        change(&mut operation.unsigned.id_body);
+        let id_body = &operation.unsigned.id_body;
+        let id_body = encode_canonical_body_preserving_unknown(id_body).unwrap();
+        operation.unsigned.operation_id = RoomOperationId::from_bytes(blake3::derive_key(
+            IdentifierDomain::RoomScopedOperation.as_str(),
+            &id_body,
+        ));
+        operation
+    }
+
+    /// A newer build's operation: a critical extension field this build does not know.
+    fn critical_field() -> SignedRoomScopedOperation {
+        changed(|body| body.ext.unknown.push(7, vec![1]))
+    }
+
+    /// A newer build's operation: a scope kind this build does not know.
+    fn unknown_scope_kind() -> SignedRoomScopedOperation {
+        changed(|body| body.scope.kind = RoomScopeKind::from_code(99).unwrap())
+    }
+
+    fn frame(kind: RoomScopedFrameKind) -> Vec<u8> {
+        encode_canonical_body_preserving_unknown(&RoomScopedFrame {
+            version: WireVersion::new(),
+            kind,
+        })
+        .unwrap()
+    }
+
+    /// The bytes of a frame the encoder refuses to write, in canonical form: Postcard's, less the
+    /// trailing zero of an empty final region when `region_last` says the frame ends in one.
+    fn raw_frame(kind: RoomScopedFrameKind, region_last: bool) -> Vec<u8> {
+        let mut bytes = postcard::to_allocvec(&RoomScopedFrame {
+            version: WireVersion::new(),
+            kind,
+        })
+        .unwrap();
+        if region_last {
+            assert_eq!(bytes.pop(), Some(0));
+        }
+        bytes
+    }
+
+    fn ops_push(ops: Vec<SignedRoomScopedOperation>) -> RoomScopedFrameKind {
+        RoomScopedFrameKind::OpsPush {
+            ops: RoomScopedOpsList::new(ops).unwrap(),
+            objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+            ext: OpsPushExt::default(),
+        }
+    }
+
+    fn topic() -> RoomScopeId {
+        derive_room_scoped_gossip_topic(&known().unsigned.id_body.scope)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn gossip_push(operations: Vec<SignedRoomScopedOperation>) -> RoomScopedFrameKind {
+        let entries = operations
+            .into_iter()
+            .map(|operation| RoomScopedGossipPushEntry {
+                round: 1,
+                operation,
+            })
+            .collect();
+        RoomScopedFrameKind::GossipPush {
+            topic: topic(),
+            entries: RoomScopedGossipPushEntries::new(entries).unwrap(),
+            objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+        }
+    }
+
+    fn id(operation: &SignedRoomScopedOperation) -> RoomOperationId {
+        operation.unsigned.operation_id
+    }
+
+    #[test]
+    fn an_ops_push_keeps_the_operations_it_knows_and_names_the_others() {
+        let bytes = frame(ops_push(vec![
+            known(),
+            critical_field(),
+            unknown_scope_kind(),
+        ]));
+        assert!(matches!(
+            decode_canonical_body::<RoomScopedFrame>(&bytes),
+            Err(CanonicalWireError::Unknown(_))
+        ));
+        let read = decode_room_scoped_frame(&bytes).unwrap();
+        assert_eq!(
+            read.frame.unwrap().kind,
+            ops_push(vec![known()]),
+            "the known operation is kept"
+        );
+        assert_eq!(
+            read.not_understood,
+            vec![id(&critical_field()), id(&unknown_scope_kind())]
+        );
+        // A frame of known operations alone reads as it is.
+        let read = decode_room_scoped_frame(&frame(ops_push(vec![known()]))).unwrap();
+        assert_eq!(read.frame.unwrap().kind, ops_push(vec![known()]));
+        assert!(read.not_understood.is_empty());
+    }
+
+    #[test]
+    fn a_gossip_push_of_unknown_operations_alone_keeps_nothing() {
+        let read =
+            decode_room_scoped_frame(&frame(gossip_push(vec![known(), unknown_scope_kind()])))
+                .unwrap();
+        assert_eq!(read.frame.unwrap().kind, gossip_push(vec![known()]));
+        assert_eq!(read.not_understood, vec![id(&unknown_scope_kind())]);
+        let read = decode_room_scoped_frame(&frame(gossip_push(vec![critical_field()]))).unwrap();
+        assert_eq!(read.frame, None);
+        assert_eq!(read.not_understood, vec![id(&critical_field())]);
+        let read =
+            decode_room_scoped_frame(&frame(RoomScopedFrameKind::JoinAccepted(critical_field())))
+                .unwrap();
+        assert_eq!(read.frame, None);
+        assert_eq!(read.not_understood, vec![id(&critical_field())]);
+    }
+
+    /// A page leaves out the unknown operation, what follows it on its chain and the floor of
+    /// what it left out, and keeps its cursor, so the next page goes on past them.
+    #[test]
+    fn a_history_page_leaves_out_an_unknown_operation_and_its_chain_after_it() {
+        let after = changed(|body| body.created_at_ms += 1);
+        let other_chain = changed(|body| body.author_device_id = DeviceId::from_bytes([0x77; 32]));
+        let next = Some((2, id(&other_chain)));
+        let page = |operations: Vec<SignedRoomScopedOperation>, floors| {
+            RoomScopedFrameKind::HistoryPage(RoomScopedHistoryPage {
+                topic: topic(),
+                operations: RoomScopedOpsList::new(operations).unwrap(),
+                objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+                next,
+                floors: BoundedVec::new(floors).unwrap(),
+                ext: RoomScopedHistoryExt {
+                    request_nonce: Some([0x71; 16]),
+                    ..Default::default()
+                },
+            })
+        };
+        let floor = RoomScopedHistoryFloor {
+            chain: ChainRef::from_bytes([5; 32]),
+            seq: 1,
+            operation_id: id(&after),
+        };
+        let bytes = frame(page(
+            vec![
+                known(),
+                critical_field(),
+                after.clone(),
+                other_chain.clone(),
+            ],
+            vec![floor],
+        ));
+        let read = decode_room_scoped_frame(&bytes).unwrap();
+        assert_eq!(
+            read.frame.unwrap().kind,
+            page(vec![known(), other_chain], vec![])
+        );
+        assert_eq!(read.not_understood, vec![id(&critical_field())]);
+    }
+
+    #[test]
+    fn malformed_frames_stay_refused_beside_unknown_operations() {
+        let refused = |bytes: &[u8]| {
+            let error = decode_room_scoped_frame(bytes).unwrap_err();
+            assert!(
+                !matches!(error, CanonicalWireError::Unknown(_)),
+                "{error:?}"
+            );
+        };
+        // An unknown operation whose id is not its own.
+        let mut forged = critical_field();
+        forged.unsigned.operation_id = id(&known());
+        refused(&raw_frame(ops_push(vec![known(), forged]), true));
+        // A malformed known operation beside an unknown one.
+        let mut broken = known();
+        broken.unsigned.operation_id = RoomOperationId::from_bytes([9; 32]);
+        refused(&raw_frame(ops_push(vec![broken, critical_field()]), true));
+        // Truncated, and with trailing bytes.
+        let bytes = frame(ops_push(vec![known(), critical_field()]));
+        refused(&bytes[..bytes.len() - 1]);
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        refused(&trailing);
+        // A zero topic, though every operation is left out.
+        let mut zero_topic = gossip_push(vec![critical_field()]);
+        if let RoomScopedFrameKind::GossipPush { topic, .. } = &mut zero_topic {
+            *topic = RoomScopeId::from_bytes([0; 32]);
+        }
+        refused(&raw_frame(zero_topic, false));
+    }
+
+    /// An unknown part of the frame's own -- here a critical field of its region -- leaves the
+    /// whole frame unknown, whatever it carries.
+    #[test]
+    fn a_frame_of_its_own_unknown_stays_unknown_whole() {
+        let mut ext = OpsPushExt::default();
+        ext.unknown.push(9, vec![]);
+        let bytes = frame(RoomScopedFrameKind::OpsPush {
+            ops: RoomScopedOpsList::new(vec![known(), critical_field()]).unwrap(),
+            objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+            ext,
+        });
+        assert!(matches!(
+            decode_room_scoped_frame(&bytes),
+            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(9)))
+        ));
+    }
+
+    #[test]
+    fn unknown_scope_and_grant_kinds_decode_as_unknown() {
+        let operation = unknown_scope_kind();
+        assert_eq!(
+            operation.unknown_part().unwrap(),
+            Some(UnknownPart::Kind(99))
+        );
+        let bytes = encode_canonical_body_preserving_unknown(&operation).unwrap();
+        assert!(matches!(
+            decode_canonical_body::<SignedRoomScopedOperation>(&bytes),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
+        ));
+        let grant = changed(|body| {
+            body.authority.authorizing_grant.kind = RoomScopedGrantKind::from_code(98).unwrap();
+        });
+        assert_eq!(grant.unknown_part().unwrap(), Some(UnknownPart::Kind(98)));
+        assert_eq!(known().unknown_part().unwrap(), None);
+        assert_eq!(
+            critical_field().unknown_part().unwrap(),
+            Some(UnknownPart::CriticalField(7))
+        );
+    }
+}
+
 impl RoomScopedAuthorityResponsePage {
     pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
@@ -1095,3 +1384,5 @@ pub use payloads::*;
 mod frames;
 pub use frames::*;
 mod frame_codec;
+mod tolerant;
+pub use tolerant::*;

@@ -97,10 +97,17 @@ async fn stage(
         .unwrap()
         .is_some_and(|event| !event.handled)
 }
-fn work(sender: AccountId, recipient: AccountId, marker: u8) -> RequestWork {
+/// When `accounts`' request was made; its marker-made copies keep it.
+const CREATED_AT: u64 = 1_000;
+/// The days a receiver lets a request made at [`CREATED_AT`] name (L-05): its own and the next
+/// (none before day 0).
+const DAYS: [u64; 2] = [CREATED_AT, CREATED_AT + 86_400_000];
+
+/// Work for the request `request` (the marker [`body`] gives its id) from `sender`.
+fn work(sender: AccountId, recipient: AccountId, request: u8, marker: u8) -> RequestWork {
     solve_work(
         WorkParams::STANDARD,
-        &friend_request_work_challenge(sender, recipient),
+        &friend_request_work_challenge(sender, recipient, &[request; 16], CREATED_AT),
         BITS,
         &mut Entropy(marker),
         &AtomicBool::new(false),
@@ -114,11 +121,17 @@ async fn work_must_meet_the_current_level_and_bind_the_exact_recipient() {
     let (sender, receiver, original) = accounts();
     receiver.app.note_friend_request_work_published(BITS, 0);
     assert!(!stage(&receiver, &sender, body(&sender, &original, 61, None), late).await);
-    let challenge = friend_request_work_challenge(sender.id, receiver.id);
     let mut evaluator = WorkEvaluator::new(WorkParams::STANDARD).unwrap();
+    let mut weak_for = |request: u8, work: &RequestWork| {
+        DAYS.iter().all(|at| {
+            let challenge =
+                friend_request_work_challenge(sender.id, receiver.id, &[request; 16], *at);
+            evaluator.work_bits(&challenge, work).unwrap() < u32::from(BITS)
+        })
+    };
     let weak = (0..=255)
         .map(|byte| RequestWork { nonce: [byte; 16] })
-        .find(|work| evaluator.work_bits(&challenge, work).unwrap() < u32::from(BITS))
+        .find(|work| weak_for(62, work))
         .unwrap();
     assert!(
         !stage(
@@ -130,14 +143,28 @@ async fn work_must_meet_the_current_level_and_bind_the_exact_recipient() {
         .await
     );
     let other = (1..=32)
-        .map(|marker| work(sender.id, AccountId::from_bytes([0x5a; 32]), marker))
-        .find(|proof| evaluator.work_bits(&challenge, proof).unwrap() < u32::from(BITS))
+        .map(|marker| work(sender.id, AccountId::from_bytes([0x5a; 32]), 63, marker))
+        .find(|proof| weak_for(63, proof))
         .unwrap();
     assert!(
         !stage(
             &receiver,
             &sender,
             body(&sender, &original, 63, Some(other)),
+            late
+        )
+        .await
+    );
+    // L-05: work done for another request of the same sender is refused.
+    let another_request = (1..=32)
+        .map(|marker| work(sender.id, receiver.id, 70, marker))
+        .find(|proof| weak_for(64, proof))
+        .unwrap();
+    assert!(
+        !stage(
+            &receiver,
+            &sender,
+            body(&sender, &original, 64, Some(another_request)),
             late
         )
         .await
@@ -150,7 +177,7 @@ async fn work_must_meet_the_current_level_and_bind_the_exact_recipient() {
                 &sender,
                 &original,
                 64,
-                Some(work(sender.id, receiver.id, 9))
+                Some(work(sender.id, receiver.id, 64, 9))
             ),
             late
         )
@@ -240,7 +267,7 @@ async fn fresh_outer_work_can_resume_the_same_policy_rejected_signed_request() {
         &sender,
         &original,
         77,
-        Some(work(sender.id, receiver.id, 78)),
+        Some(work(sender.id, receiver.id, 77, 78)),
     );
     assert_eq!(plain.request.as_bytes(), proven.request.as_bytes());
     assert!(!stage(&receiver, &sender, plain, late).await);

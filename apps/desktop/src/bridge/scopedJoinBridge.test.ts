@@ -197,26 +197,38 @@ describe("scopedPendingJoinRequests", () => {
       note: null,
       requestedAtMs: 1_737_000_000_001,
     };
-    vi.mocked(invoke).mockResolvedValue({ requests: [withName, withoutName] });
+    vi.mocked(invoke).mockResolvedValue({
+      requests: [withName, withoutName],
+      refusedCount: 3,
+      lastRefusedAtMs: 1_737_000_000_002,
+    });
     const response = await scopedPendingJoinRequests(SPACE_ID);
     expect(invoke).toHaveBeenCalledWith("scoped_pending_join_requests", { spaceId: SPACE_ID });
-    expect(response).toEqual({ requests: [withName, withoutName] });
+    expect(response).toEqual({
+      requests: [withName, withoutName],
+      refusedCount: 3,
+      lastRefusedAtMs: 1_737_000_000_002,
+    });
   });
 
   it("accepts an empty-string display name (the backend never normalises it to null)", async () => {
     vi.mocked(invoke).mockResolvedValue({
       requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: "", note: null, requestedAtMs: 1 }],
+      refusedCount: 0,
+      lastRefusedAtMs: null,
     });
     await expect(scopedPendingJoinRequests(SPACE_ID)).resolves.toBeTruthy();
   });
 
   it.each([
-    ["extra request key", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: null, requestedAtMs: 1, extra: true }] }],
-    ["missing note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, requestedAtMs: 1 }] }],
-    ["non-string note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: 7, requestedAtMs: 1 }] }],
-    ["bad linkOperationId", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: "short", displayName: null, note: null, requestedAtMs: 1 }] }],
-    ["bad requesterAccountId", { requests: [{ requesterAccountId: "short", linkOperationId: null, displayName: null, note: null, requestedAtMs: 1 }] }],
-    ["negative requestedAtMs", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: null, requestedAtMs: -1 }] }],
+    ["extra request key", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: null, requestedAtMs: 1, extra: true }], refusedCount: 0, lastRefusedAtMs: null }],
+    ["missing note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, requestedAtMs: 1 }], refusedCount: 0, lastRefusedAtMs: null }],
+    ["non-string note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: 7, requestedAtMs: 1 }], refusedCount: 0, lastRefusedAtMs: null }],
+    ["bad linkOperationId", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: "short", displayName: null, note: null, requestedAtMs: 1 }], refusedCount: 0, lastRefusedAtMs: null }],
+    ["bad requesterAccountId", { requests: [{ requesterAccountId: "short", linkOperationId: null, displayName: null, note: null, requestedAtMs: 1 }], refusedCount: 0, lastRefusedAtMs: null }],
+    ["negative requestedAtMs", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: null, requestedAtMs: -1 }], refusedCount: 0, lastRefusedAtMs: null }],
+    ["missing refusedCount", { requests: [], lastRefusedAtMs: null }],
+    ["negative refusedCount", { requests: [], refusedCount: -1, lastRefusedAtMs: null }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedPendingJoinRequests(SPACE_ID)).rejects.toThrow();

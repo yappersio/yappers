@@ -129,3 +129,20 @@ fn open_rejects_wrong_owner_and_unsorted_heads() {
     open.advertised_heads = SyncHeads::new(vec![[6; 32], [5; 32]]).unwrap();
     assert!(encode_canonical_body(&open).is_err());
 }
+
+#[test]
+fn a_newer_error_code_decodes_for_the_generic_remote_error() {
+    // An error code a newer peer adds still ends the session as an error, never a malformed
+    // record; the reader maps a code it does not know to its generic remote error.
+    let error = SyncSessionError {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        error_code: DeviceSyncErrorCode::from_code(99).unwrap(),
+        detail: SyncErrorDetail::new("newer refusal".to_owned()).unwrap(),
+    };
+    let bytes = encode_canonical_body(&error).unwrap();
+    let decoded = decode_canonical_body::<SyncSessionError>(&bytes).unwrap();
+    assert!(!decoded.error_code.is_known());
+    assert_eq!(decoded, error);
+    assert!(decode_canonical_body::<SyncSessionError>(&bytes[..bytes.len() - 1]).is_err());
+}

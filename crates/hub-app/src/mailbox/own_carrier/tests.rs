@@ -57,7 +57,11 @@ fn current_authoring_adapter_freezes_an_author_excluded_carrier_in_the_original_
             peer,
             expected_frontier: sender.id_body.governance_heads.as_slice(),
             local_device: &f.local.device,
-            plaintext: b"adapter source",
+            plaintext: &hub_core::direct_message::DirectMessage::encode_text(
+                "adapter source",
+                None,
+            )
+            .unwrap(),
             admitted_at_ms: 1000,
             completes: None,
             carry_to_siblings: true,
@@ -80,14 +84,15 @@ fn current_authoring_adapter_freezes_an_author_excluded_carrier_in_the_original_
                     expires_at_ms: None,
                     kind: PacketKind::GENERIC,
                     content_type: ContentType::new(
-                        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned(),
+                        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
                     )
                     .unwrap(),
                     schema_version: 1,
                     payload_class: PayloadClass::INLINE,
                 },
                 allocation.nonce,
-                b"adapter source",
+                &hub_core::direct_message::DirectMessage::encode_text("adapter source", None)
+                    .unwrap(),
                 entropy,
             )?;
             Ok((packet, b"sealed source".to_vec()))

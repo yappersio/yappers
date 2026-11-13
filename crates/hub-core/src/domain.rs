@@ -138,12 +138,23 @@ pub struct DeviceFeatures {
     pub ext: DeviceFeaturesExt,
 }
 
+extensions! {
+    pub struct SpaceDirectoryJoinedExt {
+        /// The `SPACE_DIRECTORY_LEFT` record of this incarnation this joined
+        /// record lists it again over: an explicit rejoin of a Space the
+        /// directory hid while its governance still held the account a member
+        /// (deep audit 2026-11-12, H1). Old readers ignore it.
+        2 => relists_left: OperationId,
+    }
+}
+
 /// One Space membership incarnation of the owning account, recorded in its
 /// account core so every device of the account learns its Spaces (ADR 0055
 /// plan slice S37a, owner decision 61). Navigation data only: the Space's
 /// own operations remain the only membership authority. The directory folds
 /// as a set of joined incarnations minus left ones, so the record carries no
-/// causal parents.
+/// causal parents; one naming a left record in `ext.relists_left` lists its
+/// incarnation again over that record and every earlier one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceDirectoryJoined {
     pub version: WireVersion,
@@ -154,12 +165,13 @@ pub struct SpaceDirectoryJoined {
     /// Up to four members' device endpoints known when this was authored,
     /// for a device that holds no state of the Space yet. Hints only.
     pub bootstrap: SpaceDirectoryBootstrap,
-    pub ext: OpaqueExtensions,
+    pub ext: SpaceDirectoryJoinedExt,
 }
 
 /// Ends one incarnation a `SPACE_DIRECTORY_JOINED` record named. A later
-/// `SPACE_DIRECTORY_JOINED` for the same incarnation never revives it; a
-/// rejoin is a new incarnation.
+/// `SPACE_DIRECTORY_JOINED` for the same incarnation revives it only when it
+/// names this record, or a later left one of it, in `ext.relists_left`; a
+/// rejoin is otherwise a new incarnation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceDirectoryLeft {
     pub version: WireVersion,
@@ -247,6 +259,8 @@ impl AccountOperationPayload {
             decode_canonical_body::<crate::sibling_wake::SiblingWakeState>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::DEVICE_FEATURES {
             decode_canonical_body::<DeviceFeatures>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::RING_HOLDS {
+            decode_canonical_body::<crate::ring_holds::RingHolds>(bytes).map(|_| ())
         } else {
             return Err(CanonicalShapeError::unknown(self.operation_kind.code()));
         };
@@ -337,7 +351,12 @@ impl CanonicalBody for SpaceDirectoryJoined {
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if !space_directory_selectors_are_valid(self.room_id, self.membership_operation_id) {
+        if !space_directory_selectors_are_valid(self.room_id, self.membership_operation_id)
+            || self
+                .ext
+                .relists_left
+                .is_some_and(|left| left.as_bytes() == &[0; 32])
+        {
             return Err(CanonicalShapeError::new(
                 "space directory selectors must be nonzero",
             ));

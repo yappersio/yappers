@@ -114,10 +114,14 @@ impl RelationshipEventIdBody {
             let body = decode_selected::<RelationshipRequestWithdrawn>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)?;
             self.validate_parent_reference(body.requested_event_id)
-        } else {
+        } else if self.event_kind == RelationshipEventKind::CONTACT_REMOVED {
             let body = decode_selected::<RelationshipContactRemoved>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)?;
             self.validate_parent_reference(body.accepted_event_id)
+        } else {
+            // A kind this build does not know (P-FORWARD-COMPAT): the signed event stays a lane
+            // link, counted and chained, whose opaque body has no effect here.
+            Ok(())
         }
     }
 

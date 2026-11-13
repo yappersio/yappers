@@ -13,24 +13,34 @@
 //! the account and the display name its owner signed, or the Space), and a
 //! request or join by code names what the preview showed: a code that by
 //! then stands for another account or Space is refused
-//! `code_target_changed`, and nothing is sent.
+//! `code_target_changed`, and nothing is sent. Report B: a friend code's
+//! preview is kept for [`FRIEND_CODE_PREVIEW_TTL`] ([`FriendCodePreviews`]),
+//! so a request by that code naming the account the preview showed sends
+//! without a second lookup; any other request by code looks it up again.
 //!
 //! Like `scoped_redeem_invite_link`, no method holds `self.operations`
 //! across a network call, and none holds the `network` lock across the
 //! registry's round trips (R-DESK-2): it takes the short-code client under
 //! that lock and publishes or resolves after releasing it.
 
-use std::sync::Arc;
+use std::{
+    future::Future,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use hub_app::{
     AccountShortCodeClient, AccountShortCodeError, ResolvedShortCode, ShortCodeUseError,
     SpaceShortCode,
 };
 use hub_core::{
-    friend_invite::FriendInvite, ids::RoomId, limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+    friend_invite::FriendInvite,
+    ids::{AccountId, RoomId},
+    limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
 };
 use hub_crypto::PermanentCode;
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use crate::network::DesktopShortCodeNetworkError;
 
@@ -112,6 +122,83 @@ pub enum ResolvedShortCodeResponse {
     SpaceJoin { space_id: String },
 }
 
+/// Report B: how long a friend code's preview stands in for a fresh lookup
+/// when the request by that code is sent. Long enough to read the preview
+/// and press Send; short enough that a code rotated since is looked up anew.
+const FRIEND_CODE_PREVIEW_TTL: Duration = Duration::from_secs(120);
+
+/// Report B: the friend code the last preview resolved, as typed (trimmed),
+/// with the account it stood for and what it resolved to (`T`: the friend
+/// invite and the work its owner asks). Only the latest preview is kept.
+pub(super) struct FriendCodePreviews<T> {
+    last: Option<FriendCodePreview<T>>,
+}
+
+struct FriendCodePreview<T> {
+    code: Zeroizing<String>,
+    account: AccountId,
+    resolved: T,
+    at: Instant,
+}
+
+impl<T> Default for FriendCodePreviews<T> {
+    fn default() -> Self {
+        Self { last: None }
+    }
+}
+
+impl<T: Clone> FriendCodePreviews<T> {
+    /// Keeps `resolved`, what `code` stood for at `now`: the account
+    /// `account`.
+    fn remember(&mut self, code: &str, account: AccountId, resolved: T, now: Instant) {
+        self.last = Some(FriendCodePreview {
+            code: Zeroizing::new(code.trim().to_owned()),
+            account,
+            resolved,
+            at: now,
+        });
+    }
+
+    /// What the latest preview resolved `code` to, while it is younger than
+    /// [`FRIEND_CODE_PREVIEW_TTL`] and stood for `expected`; `None` sends the
+    /// caller back to the registry.
+    fn reuse(&self, code: &str, expected: AccountId, now: Instant) -> Option<T> {
+        self.last
+            .as_ref()
+            .filter(|preview| {
+                preview.code.as_str() == code.trim()
+                    && preview.account == expected
+                    && now.saturating_duration_since(preview.at) < FRIEND_CODE_PREVIEW_TTL
+            })
+            .map(|preview| preview.resolved.clone())
+    }
+}
+
+/// Report B: what a request by `code` sends to, which must be `expected`,
+/// the account its preview showed: the preview's own resolution while
+/// `previews` still holds it, else `resolve`'s fresh one -- refused
+/// `code_target_changed` when that names another account.
+async fn previewed_or_resolved<T: Clone>(
+    previews: &Mutex<FriendCodePreviews<T>>,
+    code: &str,
+    expected: AccountId,
+    now: Instant,
+    resolve: impl Future<Output = Result<(AccountId, T), DesktopStateError>>,
+) -> Result<T, DesktopStateError> {
+    let previewed = previews
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .reuse(code, expected, now);
+    if let Some(resolved) = previewed {
+        return Ok(resolved);
+    }
+    let (account, resolved) = resolve.await?;
+    if account != expected {
+        return Err(DesktopStateError::CodeTargetChanged);
+    }
+    Ok(resolved)
+}
+
 fn space_short_code_dto(code: SpaceShortCode) -> SpaceShortCodeDto {
     SpaceShortCodeDto {
         code: code.code.encode(),
@@ -148,6 +235,12 @@ fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateErro
             AccountShortCodeError::MemberHasNoFriendCode => {
                 DesktopStateError::MemberFriendCodeUnavailable
             }
+            AccountShortCodeError::MemberUnreachable => DesktopStateError::MemberUnreachable,
+            AccountShortCodeError::MemberInviteTimedOut => DesktopStateError::MemberInviteTimedOut,
+            AccountShortCodeError::MemberRefusesRequests => {
+                DesktopStateError::MemberRefusesFriendRequests
+            }
+            AccountShortCodeError::MemberInviteBusy => DesktopStateError::MemberInviteBusy,
             AccountShortCodeError::NewcomerProbation => DesktopStateError::FriendRequestOnProbation,
         },
     }
@@ -378,8 +471,8 @@ impl DesktopState {
     }
 
     /// Stops sharing the Space code `code` and retires it: once the
-    /// retirement is written (at once while the network runs, else at the
-    /// republisher's next pass) the code reads as not found.
+    /// retirement is written (started at once while the network runs, else at
+    /// the republisher's next pass) the code reads as not found.
     pub async fn revoke_space_short_code(
         &self,
         code: String,
@@ -394,9 +487,12 @@ impl DesktopState {
         Ok(RevokeSpaceShortCodeResponse { revoked })
     }
 
-    /// Writes the retirement of the Space codes just forgotten, through the
-    /// running network; without it the republisher writes them at its next
-    /// pass.
+    /// Starts writing the retirement of the Space codes just forgotten,
+    /// through the running network; without it the republisher writes them
+    /// at its next pass. The caller does not wait for it: a relay that rate
+    /// limits the write keeps it in line for minutes
+    /// (`hub_net::short_code_registry::RATE_LIMIT_PATIENCE`), and a cancelled
+    /// invite or a revoked code must not hold its command that long.
     pub(super) async fn retire_forgotten_codes(&self) {
         let Ok(client) = self.short_code_client().await else {
             return;
@@ -404,9 +500,11 @@ impl DesktopState {
         let Ok(now) = now_ms() else {
             return;
         };
-        if let Err(error) = client.retire_pending(now).await {
-            tracing::warn!(?error, "short codes: forgotten codes were not retired yet");
-        }
+        tokio::spawn(async move {
+            if let Err(error) = client.retire_pending(now).await {
+                tracing::warn!(?error, "short codes: forgotten codes were not retired yet");
+            }
+        });
     }
 
     async fn resolve_code(&self, code: &str) -> Result<ResolvedShortCode, DesktopStateError> {
@@ -427,11 +525,18 @@ impl DesktopState {
             ResolvedShortCode::FriendInvite {
                 invite,
                 display_name,
-                ..
-            } => ResolvedShortCodeResponse::Friend {
-                account_id: encode_id(friend_invite_account(&invite)?.as_bytes()),
-                display_name,
-            },
+                request_work_bits,
+            } => {
+                let account = friend_invite_account(&invite)?;
+                self.friend_code_previews
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remember(&code, account, (invite, request_work_bits), Instant::now());
+                ResolvedShortCodeResponse::Friend {
+                    account_id: encode_id(account.as_bytes()),
+                    display_name,
+                }
+            }
             ResolvedShortCode::SpaceInvite { link_text } => {
                 ResolvedShortCodeResponse::SpaceInvite {
                     space_id: encode_id(room_of_link(&link_text)?.as_bytes()),
@@ -446,8 +551,10 @@ impl DesktopState {
     /// Sends a friend request to the account whose friend code `code` names
     /// -- a short or a permanent one -- as its friend invite would, once the
     /// code still stands for `expected_account_id`, the account its preview
-    /// showed. Refused `code_wrong_kind` for a Space code and
-    /// `code_target_changed` for another account.
+    /// showed: the preview's own resolution while it is kept
+    /// ([`FriendCodePreviews`]), else a fresh lookup. Refused
+    /// `code_wrong_kind` for a Space code and `code_target_changed` for
+    /// another account.
     pub async fn request_friend_by_code(
         &self,
         code: String,
@@ -456,17 +563,24 @@ impl DesktopState {
     ) -> Result<FriendControlResponse, DesktopStateError> {
         let display_name = parse_friend_display_name(display_name)?;
         let expected = parse_scoped_account_id(&expected_account_id)?;
-        let ResolvedShortCode::FriendInvite {
-            invite,
-            request_work_bits,
-            ..
-        } = self.resolve_code(&code).await?
-        else {
-            return Err(DesktopStateError::CodeWrongKind);
-        };
-        if friend_invite_account(&invite)? != expected {
-            return Err(DesktopStateError::CodeTargetChanged);
-        }
+        let (invite, request_work_bits) = previewed_or_resolved(
+            &self.friend_code_previews,
+            &code,
+            expected,
+            Instant::now(),
+            async {
+                let ResolvedShortCode::FriendInvite {
+                    invite,
+                    request_work_bits,
+                    ..
+                } = self.resolve_code(&code).await?
+                else {
+                    return Err(DesktopStateError::CodeWrongKind);
+                };
+                Ok((friend_invite_account(&invite)?, (invite, request_work_bits)))
+            },
+        )
+        .await?;
         self.request_friend_with_invite(invite, display_name, request_work_bits)
             .await
     }
@@ -474,8 +588,12 @@ impl DesktopState {
     /// Sends a friend request to `account_id`, a member of `space_id`,
     /// through the friend invite the member's device hands out over the
     /// Space session (R-FRIEND-1); the receiver counts it as a request from a
-    /// Space it shares. Refused `member_friend_code_unavailable` when the
-    /// member's device hands out none or cannot be reached.
+    /// Space it shares. Refused `member_unreachable`,
+    /// `member_invite_timeout`, `member_friend_requests_refused`,
+    /// `member_invite_busy` or `member_friend_code_unavailable` by what kept
+    /// the member's invite away. The response's `delivery_path` tells a
+    /// request that reached the member or its mailbox from one still queued
+    /// on this device (`deferred`, `direct_only`, `retry_later`).
     pub async fn request_friend_from_space(
         &self,
         space_id: String,
@@ -540,6 +658,125 @@ fn room_of_link(link_text: &str) -> Result<RoomId, DesktopStateError> {
     Ok(hub_app::ScopedJoinLink::parse(link_text)
         .map_err(|_| DesktopStateError::ShortCodeFailed)?
         .room_id())
+}
+
+#[cfg(test)]
+mod member_and_preview_tests {
+    use super::*;
+
+    fn ipc_code(error: AccountShortCodeError) -> String {
+        let error = crate::commands::CommandError::from(map_short_code_client_error(error));
+        serde_json::to_value(error).unwrap()["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Report B: each reason a member's friend invite stays away reaches
+    /// the webview as its own code, never one catch-all.
+    #[test]
+    fn each_member_invite_failure_has_its_own_ipc_code() {
+        let codes = [
+            AccountShortCodeError::MemberUnreachable,
+            AccountShortCodeError::MemberInviteTimedOut,
+            AccountShortCodeError::MemberRefusesRequests,
+            AccountShortCodeError::MemberInviteBusy,
+            AccountShortCodeError::MemberHasNoFriendCode,
+        ]
+        .map(ipc_code);
+        assert_eq!(
+            codes,
+            [
+                "member_unreachable",
+                "member_invite_timeout",
+                "member_friend_requests_refused",
+                "member_invite_busy",
+                "member_friend_code_unavailable",
+            ]
+        );
+    }
+
+    fn account(byte: u8) -> AccountId {
+        AccountId::from_bytes([byte; 32])
+    }
+
+    /// A resolver that counts its lookups and answers `account`.
+    async fn lookup(
+        lookups: &std::sync::atomic::AtomicUsize,
+        account: AccountId,
+    ) -> Result<(AccountId, u8), DesktopStateError> {
+        lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((account, 7))
+    }
+
+    /// Report B: Send after a preview takes the preview's resolution, with
+    /// no second lookup, for the code as typed (spaces around it aside).
+    #[tokio::test]
+    async fn a_request_after_its_preview_does_not_look_the_code_up_again() {
+        let previews = Mutex::new(FriendCodePreviews::default());
+        let lookups = std::sync::atomic::AtomicUsize::new(0);
+        let now = Instant::now();
+        previews
+            .lock()
+            .unwrap()
+            .remember("4XH2K-9MQ7R", account(1), 3_u8, now);
+        let sent = previewed_or_resolved(
+            &previews,
+            " 4XH2K-9MQ7R ",
+            account(1),
+            now + Duration::from_secs(30),
+            lookup(&lookups, account(1)),
+        )
+        .await;
+        assert_eq!(sent.unwrap(), 3);
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Report B: the preview stands in only for the account it showed and
+    /// only for [`FRIEND_CODE_PREVIEW_TTL`]; every other request looks the
+    /// code up again, and a code that now names another account is still
+    /// refused `code_target_changed`.
+    #[tokio::test]
+    async fn a_request_the_preview_does_not_cover_looks_up_and_keeps_the_target_check() {
+        let previews = Mutex::new(FriendCodePreviews::default());
+        let lookups = std::sync::atomic::AtomicUsize::new(0);
+        let now = Instant::now();
+        previews
+            .lock()
+            .unwrap()
+            .remember("4XH2K-9MQ7R", account(1), 3_u8, now);
+        // Another expected account than the preview showed: looked up.
+        let other = previewed_or_resolved(
+            &previews,
+            "4XH2K-9MQ7R",
+            account(2),
+            now,
+            lookup(&lookups, account(1)),
+        )
+        .await;
+        assert!(matches!(other, Err(DesktopStateError::CodeTargetChanged)));
+        // An expired preview whose code now names another account: refused.
+        let expired = previewed_or_resolved(
+            &previews,
+            "4XH2K-9MQ7R",
+            account(1),
+            now + FRIEND_CODE_PREVIEW_TTL,
+            lookup(&lookups, account(2)),
+        )
+        .await;
+        assert!(matches!(expired, Err(DesktopStateError::CodeTargetChanged)));
+        // Another code: looked up, sent when it still names the account.
+        let fresh = previewed_or_resolved(
+            &previews,
+            "7RQM9-K2HX4",
+            account(1),
+            now,
+            lookup(&lookups, account(1)),
+        )
+        .await;
+        assert_eq!(fresh.unwrap(), 7);
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
 }
 
 #[cfg(all(test, windows))]

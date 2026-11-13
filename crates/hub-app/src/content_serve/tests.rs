@@ -106,6 +106,7 @@ async fn slow_policy_throttles_do_not_block_direct_serves_or_provider_shutdown()
         allowed_signals(),
         receiver,
         cancel.child_token(),
+        Transfers::default(),
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
     messages
@@ -326,6 +327,7 @@ async fn a_running_transfer_is_answered_while_another_admission_waits_on_the_sto
         allowed_signals(),
         receiver,
         cancel.child_token(),
+        Transfers::default(),
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
     messages
@@ -1884,6 +1886,7 @@ async fn admit_get(
     admit_get_with_dm(
         app,
         None,
+        &Transfers::default(),
         blobs,
         signals,
         active_policy_serves,
@@ -1891,4 +1894,446 @@ async fn admit_get(
         request,
     )
     .await
+}
+
+// -----------------------------------------------------------------
+// P6-S2: admitted-transfer caps and the throttle fast path.
+// -----------------------------------------------------------------
+
+fn transfer_slot(book: &Transfers, endpoint: u8, account: u8) -> TransferSlot {
+    let mut slot = book
+        .reserve(IrohEndpointId::from_bytes([endpoint; 32]))
+        .unwrap_or_else(|reason| panic!("endpoint {endpoint} refused: {reason:?}"));
+    slot.bind_account(AccountId::from_bytes([account; 32]))
+        .unwrap_or_else(|reason| panic!("account {account} refused: {reason:?}"));
+    slot
+}
+
+fn transfer_total(book: &Transfers) -> usize {
+    book.counts().total
+}
+
+/// One endpoint holds 8 transfers, one account 12 over two endpoints; once 24
+/// run, another account adds at most 4; a dropped slot is free again.
+#[test]
+fn endpoints_and_accounts_hold_at_most_their_share_of_running_transfers() {
+    let book = Transfers::default();
+    let mut account_a = (0..MAX_ENDPOINT_TRANSFERS)
+        .map(|_| transfer_slot(&book, 1, 0xa1))
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        book.reserve(IrohEndpointId::from_bytes([1; 32])),
+        Err(AbortReason::RateLimited)
+    ));
+    // The account's second device adds up to the account's share.
+    for _ in MAX_ENDPOINT_TRANSFERS..MAX_ACCOUNT_TRANSFERS {
+        account_a.push(transfer_slot(&book, 2, 0xa1));
+    }
+    let mut over = book.reserve(IrohEndpointId::from_bytes([2; 32])).unwrap();
+    assert_eq!(
+        over.bind_account(AccountId::from_bytes([0xa1; 32])),
+        Err(AbortReason::RateLimited)
+    );
+    drop(over);
+    assert_eq!(transfer_total(&book), usize::from(MAX_ACCOUNT_TRANSFERS));
+
+    // A second account fills up to the pressure line.
+    let mut account_b = (0..MAX_ENDPOINT_TRANSFERS)
+        .map(|_| transfer_slot(&book, 3, 0xb1))
+        .collect::<Vec<_>>();
+    for _ in MAX_ENDPOINT_TRANSFERS..MAX_ACCOUNT_TRANSFERS {
+        account_b.push(transfer_slot(&book, 4, 0xb1));
+    }
+    assert_eq!(transfer_total(&book), TRANSFER_PRESSURE);
+    // Under pressure a further account keeps 4, not 12.
+    let mut account_c = (0..MAX_ACCOUNT_TRANSFERS_UNDER_PRESSURE)
+        .map(|_| transfer_slot(&book, 5, 0xc1))
+        .collect::<Vec<_>>();
+    let mut over = book.reserve(IrohEndpointId::from_bytes([5; 32])).unwrap();
+    assert_eq!(
+        over.bind_account(AccountId::from_bytes([0xc1; 32])),
+        Err(AbortReason::RateLimited)
+    );
+    drop(over);
+    // A slot that comes back is that account's again.
+    account_c.pop();
+    account_c.push(transfer_slot(&book, 5, 0xc1));
+    // Every slot taken: even a fresh endpoint waits.
+    let mut rest = Vec::new();
+    while transfer_total(&book) < hub_net::MAX_CONCURRENT_BLOB_STREAMS {
+        let account = 0xd0 + u8::try_from(rest.len()).unwrap();
+        rest.push(
+            book.reserve(IrohEndpointId::from_bytes([account; 32]))
+                .unwrap(),
+        );
+    }
+    assert!(matches!(
+        book.reserve(IrohEndpointId::from_bytes([0xee; 32])),
+        Err(AbortReason::RateLimited)
+    ));
+    drop((account_a, account_b, account_c, rest));
+    let counts = book.counts();
+    assert_eq!(counts.total, 0);
+    assert!(counts.endpoints.is_empty() && counts.accounts.is_empty());
+}
+
+/// The endpoint and global caps are checked before a Space GET's permit is
+/// spent: a GET over them is refused and its permit admits the next one.
+#[tokio::test]
+async fn a_get_over_its_endpoints_share_is_refused_before_its_permit_is_spent() {
+    let fixture = setup_scoped_attachment_fixture().await;
+    let endpoint_id = fixture.endpoint_id();
+    let book = Transfers::default();
+    let mut held = (0..MAX_ENDPOINT_TRANSFERS)
+        .map(|_| book.reserve(endpoint_id).unwrap())
+        .collect::<Vec<_>>();
+    reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+    let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+    let signals = allowed_signals();
+    let admit = || {
+        admit_get_with_dm(
+            &fixture.app,
+            None,
+            &book,
+            &fixture.blobs,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(endpoint_id),
+            &request,
+        )
+    };
+    assert!(matches!(admit().await, Err(AbortReason::RateLimited)));
+    assert_eq!(transfer_total(&book), usize::from(MAX_ENDPOINT_TRANSFERS));
+    held.pop();
+    let admission = admit()
+        .await
+        .expect("the permit the refused GET carried is still unspent");
+    assert_eq!(transfer_total(&book), usize::from(MAX_ENDPOINT_TRANSFERS));
+    admission.release(&fixture.app).await;
+    assert_eq!(
+        transfer_total(&book),
+        usize::from(MAX_ENDPOINT_TRANSFERS) - 1
+    );
+    drop(held);
+}
+
+/// A member holding its eight streams does not stop another member's GET.
+#[tokio::test]
+async fn a_member_holding_its_streams_leaves_room_for_another_members_get() {
+    let fixture = setup_scoped_attachment_fixture().await;
+    let member = admit_member(&fixture);
+    let book = Transfers::default();
+    let held = (0..MAX_ENDPOINT_TRANSFERS)
+        .map(|_| {
+            let mut slot = book.reserve(member.endpoint_id).unwrap();
+            slot.bind_account(member.account_id).unwrap();
+            slot
+        })
+        .collect::<Vec<_>>();
+    reserve_fixture_permit(&fixture, member.account_id, member.endpoint_id);
+    let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+    let refused = admit_get_with_dm(
+        &fixture.app,
+        None,
+        &book,
+        &fixture.blobs,
+        &allowed_signals(),
+        Arc::new(AtomicU16::new(0)),
+        Some(member.endpoint_id),
+        &request,
+    )
+    .await;
+    assert!(matches!(refused, Err(AbortReason::RateLimited)));
+    let endpoint_id = fixture.endpoint_id();
+    reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+    let admitted = admit_get_with_dm(
+        &fixture.app,
+        None,
+        &book,
+        &fixture.blobs,
+        &allowed_signals(),
+        Arc::new(AtomicU16::new(0)),
+        Some(endpoint_id),
+        &request,
+    )
+    .await
+    .expect("another member's GET is admitted");
+    assert_eq!(
+        book.counts().accounts.get(&fixture.account_id).copied(),
+        Some(1)
+    );
+    admitted.release(&fixture.app).await;
+    drop(held);
+}
+
+async fn wait_for_transfers(book: &Transfers, total: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while transfer_total(book) != total {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {total} running transfers"));
+}
+
+async fn send_throttle(
+    messages: &tokio::sync::mpsc::Sender<ProviderMessage>,
+    request_id: u64,
+) -> Result<(), AbortReason> {
+    use iroh_blobs::provider::events::Throttle;
+    let (reply, received) = tokio::sync::oneshot::channel();
+    messages
+        .send(ProviderMessage::Throttle(
+            (
+                Throttle {
+                    connection_id: 1,
+                    request_id,
+                    size: 16 * 1024,
+                },
+                reply,
+            )
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), received)
+        .await
+        .expect("the throttle is answered")
+        .unwrap()
+}
+
+fn transfer_stats() -> Box<iroh_blobs::provider::TransferStats> {
+    Box::new(iroh_blobs::provider::TransferStats {
+        payload_bytes_sent: 0,
+        other_bytes_sent: 0,
+        other_bytes_read: 0,
+        duration: Duration::ZERO,
+    })
+}
+
+/// Through the provider loop: a transfer's slot comes back when it completes,
+/// aborts, or loses its authority; a throttle that is not due is answered
+/// without a check task over 1,000 chunk groups, and the first due one
+/// refuses a requester revoked meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transfer_slots_come_back_and_throttles_check_only_when_due() {
+    use iroh_blobs::provider::events::{ClientConnected, TransferAborted, TransferCompleted};
+
+    let fixture = setup_scoped_attachment_fixture().await;
+    let member = admit_member(&fixture);
+    let peer = iroh::EndpointId::from_bytes(member.endpoint_id.as_bytes()).unwrap();
+    let (messages, receiver) = tokio::sync::mpsc::channel(EVENT_CAPACITY);
+    let cancel = CancellationToken::new();
+    let book = Transfers::default();
+    let dm_context = DmServeContext::install(
+        Arc::clone(&fixture.app),
+        fixture.account_id,
+        fixture
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        fixture.endpoint_id(),
+    );
+    let runtime = tokio::spawn(run(
+        Arc::clone(&fixture.app),
+        fixture.account_id,
+        dm_context,
+        fixture.blobs.clone(),
+        allowed_signals(),
+        receiver,
+        cancel.child_token(),
+        Arc::clone(&book),
+    ));
+    let (reply, received) = tokio::sync::oneshot::channel();
+    messages
+        .send(ProviderMessage::ClientConnected(
+            (
+                ClientConnected {
+                    connection_id: 1,
+                    endpoint_id: Some(peer),
+                },
+                reply,
+            )
+                .into(),
+        ))
+        .await
+        .unwrap();
+    received.await.unwrap().unwrap();
+    let prompt = Duration::from_secs(5);
+
+    // Completes.
+    reserve_fixture_permit(&fixture, member.account_id, member.endpoint_id);
+    let (admitted, updates) = send_get(&messages, &fixture, 1).await;
+    tokio::time::timeout(prompt, admitted)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    wait_for_transfers(&book, 1).await;
+    updates
+        .send(RequestUpdate::Completed(TransferCompleted {
+            stats: transfer_stats(),
+        }))
+        .await
+        .unwrap();
+    wait_for_transfers(&book, 0).await;
+
+    // Aborts.
+    reserve_fixture_permit(&fixture, member.account_id, member.endpoint_id);
+    let (admitted, updates) = send_get(&messages, &fixture, 2).await;
+    tokio::time::timeout(prompt, admitted)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    wait_for_transfers(&book, 1).await;
+    updates
+        .send(RequestUpdate::Aborted(TransferAborted {
+            stats: transfer_stats(),
+        }))
+        .await
+        .unwrap();
+    wait_for_transfers(&book, 0).await;
+
+    // Loses its authority.
+    reserve_fixture_permit(&fixture, member.account_id, member.endpoint_id);
+    let (admitted, updates) = send_get(&messages, &fixture, 3).await;
+    tokio::time::timeout(prompt, admitted)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let admitted_at = std::time::Instant::now();
+    wait_for_transfers(&book, 1).await;
+    for _ in 0..1_000 {
+        assert_eq!(send_throttle(&messages, 3).await, Ok(()));
+    }
+    assert!(
+        admitted_at.elapsed() < SCOPED_REVALIDATE_INTERVAL,
+        "the throttles must run before a check falls due"
+    );
+    assert_eq!(
+        book.throttle_checks.load(Ordering::Relaxed),
+        0,
+        "a throttle that is not due ran a check task"
+    );
+    revoke_member_endpoint(&fixture, &member);
+    tokio::time::sleep(SCOPED_REVALIDATE_INTERVAL.saturating_sub(admitted_at.elapsed())).await;
+    assert_eq!(
+        send_throttle(&messages, 3).await,
+        Err(AbortReason::Permission),
+        "the first due throttle refuses the revoked requester"
+    );
+    assert_eq!(book.throttle_checks.load(Ordering::Relaxed), 1);
+    // The refused throttle aborts the upstream transfer.
+    updates
+        .send(RequestUpdate::Aborted(TransferAborted {
+            stats: transfer_stats(),
+        }))
+        .await
+        .unwrap();
+    wait_for_transfers(&book, 0).await;
+
+    cancel.cancel();
+    tokio::time::timeout(prompt, runtime)
+        .await
+        .expect("the provider stops promptly")
+        .unwrap();
+}
+
+/// Push, GetMany and observe requests are refused outright, never by a
+/// dropped answer channel.
+#[tokio::test]
+async fn push_get_many_and_observe_requests_are_refused() {
+    use iroh_blobs::protocol::{GetManyRequest, ObserveRequest, PushRequest};
+    use iroh_blobs::provider::events::RequestReceived;
+
+    let fixture = setup_scoped_attachment_fixture().await;
+    let (messages, receiver) = tokio::sync::mpsc::channel(EVENT_CAPACITY);
+    let cancel = CancellationToken::new();
+    let dm_context = DmServeContext::install(
+        Arc::clone(&fixture.app),
+        fixture.account_id,
+        fixture
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        fixture.endpoint_id(),
+    );
+    let runtime = tokio::spawn(run(
+        Arc::clone(&fixture.app),
+        fixture.account_id,
+        dm_context,
+        fixture.blobs.clone(),
+        allowed_signals(),
+        receiver,
+        cancel.child_token(),
+        Transfers::default(),
+    ));
+    let hash = iroh_blobs::Hash::from_bytes([0x42; 32]);
+    let ranges = iroh_blobs::protocol::ChunkRangesSeq::root();
+    let mut answers = Vec::new();
+    let mut updates = Vec::new();
+    for request_id in 1..=3_u64 {
+        let (reply, received) = tokio::sync::oneshot::channel();
+        let (update, update_receiver) = tokio::sync::mpsc::channel(4);
+        let message = match request_id {
+            1 => ProviderMessage::PushRequestReceived(
+                (
+                    RequestReceived {
+                        connection_id: 1,
+                        request_id,
+                        request: PushRequest::new(hash, ranges.clone()),
+                    },
+                    reply,
+                    update_receiver,
+                )
+                    .into(),
+            ),
+            2 => ProviderMessage::GetManyRequestReceived(
+                (
+                    RequestReceived {
+                        connection_id: 1,
+                        request_id,
+                        request: GetManyRequest::new(vec![hash], ranges.clone()),
+                    },
+                    reply,
+                    update_receiver,
+                )
+                    .into(),
+            ),
+            _ => ProviderMessage::ObserveRequestReceived(
+                (
+                    RequestReceived {
+                        connection_id: 1,
+                        request_id,
+                        request: ObserveRequest::new(hash),
+                    },
+                    reply,
+                    update_receiver,
+                )
+                    .into(),
+            ),
+        };
+        messages.send(message).await.unwrap();
+        answers.push(received);
+        updates.push(update);
+    }
+    for answer in answers {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), answer)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(AbortReason::Permission)
+        );
+    }
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), runtime)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(updates);
 }

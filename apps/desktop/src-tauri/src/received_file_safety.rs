@@ -100,6 +100,49 @@ pub(crate) fn remove_mobile_import(file: &Path) {
     }
 }
 
+/// The deadhand wipe's share of the mobile caches: the opened-document copies and the
+/// export handoffs live outside the data folder, so the wipe deletes them here. Best effort; a
+/// wipe begun runs it again at the next start.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn wipe_mobile_caches(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let mut folders = Vec::new();
+    if let Ok(cache) = app.path().app_cache_dir() {
+        folders.push(cache.join("mobile-imports"));
+        folders.push(cache.join("mobile-exports"));
+    }
+    // The account backup handoff sits in the external cache (`mobile_backup_export_destination`).
+    #[cfg(target_os = "android")]
+    if let Ok(cache) = app.path().cache_dir() {
+        folders.push(cache.join("mobile-exports"));
+    }
+    if let Err(error) = remove_cache_folders(&folders) {
+        tracing::warn!(%error, "the deadhand wipe left a mobile cache behind");
+    }
+}
+
+/// Deletes each of these literal paths: a folder with all it holds, a symlink or a file by
+/// itself (a link is never followed). Goes on past a failure and reports the first one.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn remove_cache_folders(folders: &[PathBuf]) -> io::Result<()> {
+    let mut failure = None;
+    for folder in folders {
+        let removed = match std::fs::symlink_metadata(folder) {
+            Ok(metadata) if metadata.file_type().is_dir() => std::fs::remove_dir_all(folder),
+            Ok(_) => std::fs::remove_file(folder),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 pub(crate) fn record_saved_attachment(
     account: AccountId,
     destination: &Path,
@@ -599,6 +642,36 @@ fn protect_platform(_staging: &Path, _destination: &Path) -> io::Result<()> {
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wipe_removes_the_mobile_caches_and_only_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let imports = directory.path().join("mobile-imports");
+        let exports = directory.path().join("mobile-exports");
+        std::fs::create_dir_all(imports.join("0123456789abcdef0123456789abcdef")).unwrap();
+        std::fs::write(
+            imports
+                .join("0123456789abcdef0123456789abcdef")
+                .join("doc.pdf"),
+            b"opened",
+        )
+        .unwrap();
+        std::fs::create_dir_all(&exports).unwrap();
+        std::fs::write(exports.join("photo.jpg"), b"exported").unwrap();
+        let kept = directory.path().join("webview");
+        std::fs::create_dir_all(&kept).unwrap();
+
+        remove_cache_folders(&[
+            imports.clone(),
+            exports.clone(),
+            directory.path().join("missing"),
+        ])
+        .unwrap();
+
+        assert!(!imports.exists());
+        assert!(!exports.exists());
+        assert!(kept.exists());
+    }
 
     #[test]
     fn protected_files_keep_their_mark_when_the_process_outlives_the_sta_calls() {

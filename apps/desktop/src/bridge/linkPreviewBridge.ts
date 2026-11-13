@@ -9,8 +9,11 @@ import { BridgeValidationError } from "./commandErrors";
 // `open` with its details; `alreadyMember`, with them when this device holds
 // the Space; `expired`, `revoked`, `notForYou` (an invite for another
 // account), `invalid` (no link, no code standing for one, or a Space or
-// invite its device does not know) and `unreachable` (nobody answered, or the
-// network is down). `hintedName` is the Space name the link's device signed
+// invite its device does not know), `unreachable` (nobody answered, or the
+// network is down), `needsUpdate` (the link's device runs a build without
+// previews) and `needsClick` (M-06: the link names a private address or a
+// relay the user did not choose, so a preview nobody asked for dialed nothing;
+// call again with `userAsked` once the user clicks "Load preview"). `hintedName` is the Space name the link's device signed
 // into the link, there to show while the details are not known. It rejects
 // only with the codes any command can (no ready account, no clock).
 // Repeated previews are cheap: the backend keeps an answer for 30 s (5 s for
@@ -45,6 +48,7 @@ export const SCOPED_JOIN_PREVIEW_STATUSES = [
   "invalid",
   "unreachable",
   "needsUpdate",
+  "needsClick",
 ] as const;
 
 export type ScopedJoinPreviewStatus = (typeof SCOPED_JOIN_PREVIEW_STATUSES)[number];
@@ -219,10 +223,20 @@ function parseLinkImage(value: unknown): LinkImage {
   return { contentType, bytes: value.slice(1 + typeLength) };
 }
 
-/** Previews an invite link, a join link or a Space code, as typed (see the top of this file). */
-export async function scopedPreviewJoin(linkOrCode: string): Promise<ScopedJoinPreview> {
+/**
+ * Previews an invite link, a join link or a Space code, as typed (see the top of this file).
+ * `userAsked` is true only for a preview the user asked for (a "Load preview" click on a
+ * `needsClick` card); a card showing itself leaves it false.
+ */
+export async function scopedPreviewJoin(
+  linkOrCode: string,
+  userAsked = false,
+): Promise<ScopedJoinPreview> {
   if (typeof linkOrCode !== "string") throw new BridgeValidationError("linkOrCode is invalid");
-  return invoke<unknown>("scoped_preview_join", { linkOrCode }).then(parseScopedJoinPreview);
+  if (typeof userAsked !== "boolean") throw new BridgeValidationError("userAsked is invalid");
+  return invoke<unknown>("scoped_preview_join", { linkOrCode, userAsked }).then(
+    parseScopedJoinPreview,
+  );
 }
 
 /**

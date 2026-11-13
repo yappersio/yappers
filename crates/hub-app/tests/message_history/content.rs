@@ -4,9 +4,9 @@ use super::*;
 #[tokio::test]
 async fn delete_draft_cancels_own_pending_dm_only() {
     let fixture = Fixture::new().await;
-    fixture.send_outgoing(b"pending outgoing", 2_800, 100);
+    fixture.send_outgoing("pending outgoing", 2_800, 100);
     fixture
-        .receive_incoming(b"received incoming", 41, 2_900)
+        .receive_incoming("received incoming", 41, 2_900)
         .await;
     let local = fixture.local_account_id();
     let peer = fixture.peer_account_id();
@@ -18,7 +18,7 @@ async fn delete_draft_cancels_own_pending_dm_only() {
         .unwrap();
     let outgoing = pending
         .iter()
-        .find(|delivery| delivery.envelope.content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE)
+        .find(|delivery| delivery.envelope.content_type.as_str() == DIRECT_MESSAGE_CONTENT_TYPE)
         .unwrap()
         .envelope
         .delivery_id;
@@ -68,9 +68,7 @@ async fn delete_draft_cancels_own_pending_dm_only() {
 async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
     let fixture = Fixture::new().await;
     let lunch = DeliveryId::from_bytes([61; 16]);
-    fixture
-        .receive_incoming(b"lunch?\nat noon", 61, 2_800)
-        .await;
+    fixture.receive_incoming("lunch?\nat noon", 61, 2_800).await;
     let draft = fixture
         .app
         .message_history()
@@ -81,10 +79,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
             Some(lunch),
         )
         .unwrap();
-    assert_eq!(
-        draft.content_type.as_str(),
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE
-    );
+    assert_eq!(draft.content_type.as_str(), DIRECT_MESSAGE_CONTENT_TYPE);
     fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 2_900, 140);
 
     let messages = conversation(&fixture);
@@ -106,7 +101,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
     fixture
         .receive_from(
             &fixture.peer,
-            DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+            DIRECT_MESSAGE_CONTENT_TYPE,
             &reply_body(on_my_way, "see you"),
             62,
             3_000,
@@ -115,7 +110,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
     fixture
         .receive_from(
             &fixture.peer,
-            DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+            DIRECT_MESSAGE_CONTENT_TYPE,
             &reply_body(DeliveryId::from_bytes([0x77; 16]), "about that"),
             63,
             3_100,
@@ -145,7 +140,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
 }
 
 #[tokio::test]
-async fn direct_message_frames_plain_text_unchanged_and_refuses_another_conversation() {
+async fn direct_message_frames_plain_text_without_a_reply_and_refuses_another_conversation() {
     let fixture = Fixture::new().await;
     let history = fixture.app.message_history();
     let plain = history
@@ -156,8 +151,11 @@ async fn direct_message_frames_plain_text_unchanged_and_refuses_another_conversa
             None,
         )
         .unwrap();
-    assert_eq!(plain.content_type.as_str(), MESSAGE_ARCHIVE_CONTENT_TYPE);
-    assert_eq!(plain.payload, b"plain");
+    assert_eq!(plain.content_type.as_str(), DIRECT_MESSAGE_CONTENT_TYPE);
+    assert_eq!(
+        plain.payload,
+        DirectMessage::encode_text("plain", None).unwrap()
+    );
 
     let other = content_friend::establish_accepted_peer_account_with(
         &fixture.app,
@@ -168,7 +166,13 @@ async fn direct_message_frames_plain_text_unchanged_and_refuses_another_conversa
     )
     .await;
     fixture
-        .receive_from(&other, MESSAGE_ARCHIVE_CONTENT_TYPE, b"away", 71, 2_800)
+        .receive_from(
+            &other,
+            DIRECT_MESSAGE_CONTENT_TYPE,
+            &DirectMessage::encode_text("away", None).unwrap(),
+            71,
+            2_800,
+        )
         .await;
     assert!(matches!(
         history.direct_message(

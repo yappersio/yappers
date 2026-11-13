@@ -1604,6 +1604,7 @@ fn peer_governance_failure_detail(error: &PeerGovernanceError) -> &'static str {
             Refresh::MissingTarget => "refresh_missing_target",
             Refresh::TargetManifestMismatch => "refresh_target_manifest_mismatch",
             Refresh::InvalidEvidence => "refresh_invalid_evidence",
+            Refresh::NeedsNewerApp => "refresh_needs_newer_app",
             Refresh::ConflictingEvidence => "refresh_conflicting_evidence",
             Refresh::PageIndexExhausted => "refresh_page_index_exhausted",
             Refresh::ManifestCatalog(_) => "refresh_manifest_catalog",

@@ -352,3 +352,68 @@ fn targeted_invites_continue_after_the_last_examined_record_across_scan_budgets(
     assert_eq!(ids, expected, "every invite is reached");
     assert!(pages >= 2);
 }
+
+/// Security hunt 2026-11-12, #10: the sweep's look cancels exactly the
+/// expired open invites its own device issued, with a signed cancellation
+/// each, once they are past expiry by the allowed clock skew; leaves the
+/// unexpired, a sibling's and other accounts' ones alone; returns when the
+/// earliest invite ahead is due, and authors nothing more when run again
+/// (adversarial review 2026-11-12, G6: one cancellation per invite, by its
+/// issuing device, and a margin for clock skew).
+#[test]
+fn expired_own_invites_are_cancelled_and_nothing_else() {
+    use hub_core::limits::ALLOWED_CLOCK_SKEW_MS as SKEW;
+    let owner = TestAccount::create("h10-expiry-owner");
+    let member = TestAccount::create("h10-expiry-member");
+    let (room, _) = room_with_member(&owner, &member, &[]);
+    invite_role(&owner, &member, room, "Inviters", 1_500);
+    let by_member = issue(&member, room, stranger(0x71), 1_600);
+    import_scope(&member, &owner, room, authoring::space_scope(room));
+    let expiring = issue(&owner, room, stranger(0x72), 1_700);
+    let (rows, _) = sent(&owner, room, NOW);
+    let expiry = find(&rows, expiring).unwrap().expires_at_ms;
+    let lasting = issue(&owner, room, stranger(0x73), expiry - 1_000);
+    let lasting_expiry = find(&sent(&owner, room, expiry - 900).0, lasting)
+        .unwrap()
+        .expires_at_ms;
+
+    let rooms = owner.app.scoped_rooms();
+    let state = governance::state(&owner.app, room).unwrap();
+    assert!(state.invite(by_member).unwrap().expires_at_ms <= expiry);
+    drop(state);
+    // At its expiry an invite is not due yet: the invitee's clock may lag.
+    let before = snapshot(&owner);
+    let ahead = rooms
+        .cancel_expired_own_invites(owner.device(), room, expiry)
+        .unwrap();
+    assert_eq!(ahead, Some(expiry + SKEW));
+    assert_eq!(before, snapshot(&owner), "nothing is due at the expiry");
+    // A sibling device of the account cancels none of this device's invites.
+    let sibling = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+    let ahead = rooms
+        .cancel_expired_own_invites(&sibling, room, expiry + SKEW)
+        .unwrap();
+    assert_eq!(ahead, None);
+    assert_eq!(before, snapshot(&owner), "a sibling cancels nothing");
+
+    let ahead = rooms
+        .cancel_expired_own_invites(owner.device(), room, expiry + SKEW)
+        .unwrap();
+    assert_eq!(ahead, Some(lasting_expiry + SKEW));
+    let state = governance::state(&owner.app, room).unwrap();
+    assert!(state.invite(expiring).unwrap().cancelled);
+    assert!(!state.invite(lasting).unwrap().cancelled);
+    assert!(
+        !state.invite(by_member).unwrap().cancelled,
+        "another account's invite is not this device's to cancel"
+    );
+    let (rows, _) = sent(&owner, room, expiry + SKEW);
+    assert_eq!(find(&rows, expiring).unwrap().lifecycle, "revoked");
+
+    let before = snapshot(&owner);
+    let again = rooms
+        .cancel_expired_own_invites(owner.device(), room, expiry + SKEW + 10)
+        .unwrap();
+    assert_eq!(again, Some(lasting_expiry + SKEW));
+    assert_eq!(before, snapshot(&owner), "a second look authors nothing");
+}

@@ -15,6 +15,7 @@ use hub_core::relationship_smt::RelationshipLaneFreezeOpening;
 pub(super) fn restore(
     input: &RelationshipPairInput<'_>,
     events: &mut BTreeMap<RelationshipEventId, IndexedEvent>,
+    unknown: &UnknownLinks,
     steps: &mut usize,
 ) -> Result<(), RelationshipPairReduceError> {
     let mut acceptances = BTreeMap::<_, Vec<_>>::new();
@@ -40,7 +41,7 @@ pub(super) fn restore(
             };
             let authorized = event.accepted.event_account == history.node.peer_account
                 && event.accepted.request_id == history.node.request_id
-                && preserves(history, *id, event, events, steps)?;
+                && preserves(history, *id, event, Lane { events, unknown }, steps)?;
             if let Some(event) = events.get_mut(id) {
                 event.request_authorized = authorized;
             }
@@ -84,11 +85,11 @@ fn preserves(
     history: &HistoricalRequest,
     id: RelationshipEventId,
     acceptance: &IndexedEvent,
-    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    lane: Lane<'_>,
     steps: &mut usize,
 ) -> Result<bool, RelationshipPairReduceError> {
     for freeze in &history.freezes {
-        let proven = match proves(history, id, acceptance, events, steps, freeze)? {
+        let proven = match proves(history, id, acceptance, lane, steps, freeze)? {
             Some(proven) => proven,
             // A restatement supplies the cutoff only where the freeze's own opening is missing.
             None => {
@@ -98,7 +99,7 @@ fn preserves(
                     .iter()
                     .filter(|restatement| restatement.restates.contains(&freeze.governance_op_id))
                 {
-                    restated = proves(history, id, acceptance, events, steps, &restatement.freeze)?;
+                    restated = proves(history, id, acceptance, lane, steps, &restatement.freeze)?;
                     if restated.is_some() {
                         break;
                     }
@@ -119,7 +120,7 @@ fn proves(
     history: &HistoricalRequest,
     id: RelationshipEventId,
     acceptance: &IndexedEvent,
-    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    lane: Lane<'_>,
     steps: &mut usize,
     removal: &crate::governance::FreezeConstraint,
 ) -> Result<Option<bool>, RelationshipPairReduceError> {
@@ -139,7 +140,7 @@ fn proves(
             || !opening
                 .verify_membership_for_root(removal.relationship_lane_map_root)
                 .unwrap_or(false)
-            || !in_prefix(id, opening, events, steps)?
+            || !in_prefix(id, opening, lane, steps)?
             || found
         {
             return Ok(Some(false));
@@ -149,17 +150,31 @@ fn proves(
     Ok(found.then_some(true))
 }
 
+/// Every lane position the pair holds: its events, and the links of kinds it does not know.
+#[derive(Clone, Copy)]
+struct Lane<'a> {
+    events: &'a BTreeMap<RelationshipEventId, IndexedEvent>,
+    unknown: &'a UnknownLinks,
+}
+
+impl Lane<'_> {
+    /// The `(lane_seq, previous_event_id)` of a held lane event.
+    fn position(self, id: RelationshipEventId) -> Option<(u16, Option<RelationshipEventId>)> {
+        self.events
+            .get(&id)
+            .and_then(|event| event.lane)
+            .or_else(|| self.unknown.get(&id).copied())
+    }
+}
+
 fn in_prefix(
     id: RelationshipEventId,
     opening: &RelationshipLaneFreezeOpening,
-    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    lane: Lane<'_>,
     steps: &mut usize,
 ) -> Result<bool, RelationshipPairReduceError> {
     let head = &opening.lane_head;
-    let Some(event) = events.get(&head.event_id) else {
-        return Ok(false);
-    };
-    if event.lane.map(|lane| lane.0) != Some(head.lane_seq) {
+    if lane.position(head.event_id).map(|position| position.0) != Some(head.lane_seq) {
         return Ok(false);
     }
     let mut current = Some(head.event_id);
@@ -171,10 +186,7 @@ fn in_prefix(
         if next == id {
             return Ok(true);
         }
-        current = events
-            .get(&next)
-            .and_then(|event| event.lane)
-            .and_then(|lane| lane.1);
+        current = lane.position(next).and_then(|position| position.1);
     }
     Ok(false)
 }

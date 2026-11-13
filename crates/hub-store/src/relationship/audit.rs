@@ -136,6 +136,7 @@ pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
         RelationshipStoreError::PublicationCasConflict => {
             "relationship publication candidate changed"
         }
+        RelationshipStoreError::PeerHeld => "relationship peer is held",
         RelationshipStoreError::InvalidPageRequest => {
             "relationship publication page request is invalid"
         }
@@ -241,9 +242,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                 "relationship lane index marker is not empty",
             ));
         }
-        let bytes = u64::try_from(value.value().len()).map_err(|_| {
-            RelationshipStoreError::Corrupt("relationship event byte count overflows")
-        })?;
+        let bytes = super::codec::stored_event_bytes(value.value())?;
         directory_event_count = directory_event_count
             .checked_add(1)
             .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;

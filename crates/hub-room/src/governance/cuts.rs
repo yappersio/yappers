@@ -16,6 +16,7 @@ use hub_core::{
 use super::{
     GovernanceVerdict,
     graph::{Graph, NodeId},
+    subject::{SubjectId, dominates},
 };
 use crate::ScopedRejectReason;
 
@@ -112,6 +113,64 @@ pub(super) struct Cuts {
     components: BTreeMap<usize, Vec<NodeId>>,
     suppressed: BTreeMap<NodeId, ScopedRejectReason>,
     next_component: usize,
+    /// Each source key to the losses that take it (see [`taken_keys`]).
+    takers: BTreeMap<SourceKey, BTreeSet<NodeId>>,
+    /// Each source key to the losses that stand on it (see [`offered_keys`]).
+    standers: BTreeMap<SourceKey, BTreeSet<NodeId>>,
+    /// Each loss's keys in `takers` and `standers`, to take it out again.
+    keys: BTreeMap<NodeId, (Vec<SourceKey>, Vec<SourceKey>)>,
+    /// Every pair of losses checked for a cut, for tests that bound the work.
+    #[cfg(test)]
+    pub(super) checks: u64,
+}
+
+/// What a loss takes, or a record stands on, as the index of the cut graph
+/// reads it (deep audit 2026-11-12, M13): a loss can cut a record only
+/// through a key the loss takes and the record stands on, so a new loss is
+/// checked against those losses only, not every loss.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SourceKey {
+    /// A record by this account.
+    Author(AccountId),
+    /// A record naming this record in its authority.
+    Names(RoomOperationId),
+    /// A record naming an assignment of this role in its authority.
+    RoleOf(RoomOperationId),
+}
+
+/// The keys the loss `taker` takes, a superset of what [`takes_source`]
+/// reads for it outside a channel's record.
+fn taken_keys(graph: &Graph, taker: NodeId) -> Vec<SourceKey> {
+    match &graph.nodes[taker].action {
+        Action::Denial(denial) => vec![SourceKey::Author(denial.subject_account_id)],
+        Action::RoleUnassigned(unassignment) => {
+            vec![SourceKey::Names(unassignment.assignment_operation_id)]
+        }
+        Action::AdminRemoved(removal) => vec![SourceKey::Names(removal.appointment_operation_id)],
+        Action::RoleDeleted(deletion) => vec![SourceKey::RoleOf(deletion.role_id)],
+        Action::RoleUpdated(update) => vec![SourceKey::RoleOf(update.role_id)],
+        Action::OwnershipTransferred(_) => vec![SourceKey::Author(graph.nodes[taker].author())],
+        Action::RevocationCutoff(cutoff) => vec![SourceKey::Author(cutoff.subject_account_id)],
+        _ => Vec::new(),
+    }
+}
+
+/// The keys the record `node` stands on: its author, each record its
+/// authority names, and the role of each assignment among them.
+fn offered_keys(graph: &Graph, node: NodeId) -> Vec<SourceKey> {
+    let record = &graph.nodes[node];
+    let mut keys = vec![SourceKey::Author(record.author())];
+    for named in record.header.authority.as_slice() {
+        keys.push(SourceKey::Names(*named));
+        if let Some(named) = graph.get(*named)
+            && let Action::RoleAssigned(assignment) = &graph.nodes[named].action
+        {
+            keys.push(SourceKey::RoleOf(assignment.role_id));
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    keys
 }
 
 impl Cuts {
@@ -169,11 +228,35 @@ impl Cuts {
             }));
         }
         self.losses.extend(new.iter().copied());
+        for node in &new {
+            let taken = taken_keys(graph, *node);
+            let offered = offered_keys(graph, *node);
+            for key in &taken {
+                self.takers.entry(*key).or_default().insert(*node);
+            }
+            for key in &offered {
+                self.standers.entry(*key).or_default().insert(*node);
+            }
+            self.keys.insert(*node, (taken, offered));
+        }
         for node in &touched {
-            let others: Vec<NodeId> = self.losses.iter().copied().collect();
+            // Only a loss standing on a key this one takes, or taking a key
+            // it stands on, can share an edge with it.
+            let (taken, offered) = self.keys.get(node).cloned().unwrap_or_default();
+            let mut others = BTreeSet::new();
+            for key in &taken {
+                others.extend(self.standers.get(key).into_iter().flatten().copied());
+            }
+            for key in &offered {
+                others.extend(self.takers.get(key).into_iter().flatten().copied());
+            }
             for other in others {
                 if other == *node || (touched.contains(&other) && other < *node) {
                     continue;
+                }
+                #[cfg(test)]
+                {
+                    self.checks += 1;
                 }
                 if cuts(graph, *node, other) {
                     self.connect(*node, other);
@@ -243,6 +326,18 @@ impl Cuts {
                 continue;
             }
             self.rankable.remove(node);
+            if let Some((taken, offered)) = self.keys.remove(node) {
+                for key in taken {
+                    if let Some(losses) = self.takers.get_mut(&key) {
+                        losses.remove(node);
+                    }
+                }
+                for key in offered {
+                    if let Some(losses) = self.standers.get_mut(&key) {
+                        losses.remove(node);
+                    }
+                }
+            }
             for cut in self.edges.remove(node).into_iter().flatten() {
                 if let Some(cutters) = self.reverse.get_mut(&cut) {
                     cutters.remove(node);
@@ -308,6 +403,16 @@ impl Cuts {
             .suppressed
             .iter()
             .filter_map(|(node, reason)| Some((new(node)?, *reason)))
+            .collect();
+        for index in [&mut self.takers, &mut self.standers] {
+            for losses in index.values_mut() {
+                *losses = set(losses);
+            }
+        }
+        self.keys = self
+            .keys
+            .iter()
+            .filter_map(|(node, keys)| Some((new(node)?, keys.clone())))
             .collect();
     }
 
@@ -473,43 +578,14 @@ fn cuts(graph: &Graph, cutter: NodeId, cut: NodeId) -> bool {
     !graph.contains(frontier, cut) && takes_source(graph, cutter, cut, false)
 }
 
-/// Whether the denial `denial` races the handover `transfer` makes (plan
-/// slice S38): it denies the transfer's new owner, had not seen the
-/// incarnation the transfer hands the Space over under, is signed no later
-/// than that incarnation's founding record -- as a loss taking an
-/// acceptance's invite must be (see `Ctx::takes_at`) -- and is not signed by
-/// the transfer's own author, whose ownership the transfer takes. Such a
-/// denial races the join the transfer rests on (see `Ctx::join_standing`):
-/// it cuts the transfer and does not meet its new owner. Any other denial
-/// of the new owner meets it, and never voids a handover it did not race.
-pub(super) fn races_handover(graph: &Graph, denial: NodeId, transfer: NodeId) -> bool {
-    let (from, to) = (&graph.nodes[denial], &graph.nodes[transfer]);
-    let (Action::Denial(denied), Action::OwnershipTransferred(handover)) =
-        (&from.action, &to.action)
-    else {
-        return false;
-    };
-    let (Some(membership), Some(frontier)) = (
-        graph.get(handover.new_owner_membership_operation_id),
-        from.frontier.as_ref(),
-    ) else {
-        return false;
-    };
-    denied.subject_account_id == handover.new_owner_account_id
-        && from.author() != to.author()
-        && !graph.contains(frontier, membership)
-        && from.body().created_at_ms <= graph.nodes[membership].body().created_at_ms
-}
-
 /// Whether the loss `taker` takes a source the record `cut` names: its
 /// author's incarnation, an assignment, appointment or role version, its
 /// author's device, its author's ownership -- but from another transfer of
 /// that ownership, which the conflict order decides instead (plan slice
 /// S38) -- or, only `through_record`, as a channel's record of it, an access
-/// grant. A denial of a transfer's new owner cuts the transfer only when it
-/// races the handover (see [`races_handover`]). Any other denial of the new
-/// owner is no cut: only one in the transfer's own causal past counts
-/// against it.
+/// grant. A denial of a transfer's new owner is no cut of the transfer: only
+/// one in the transfer's own causal past counts against it (ADR 0055 owner
+/// decision 91).
 fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool) -> bool {
     let record = &graph.nodes[cut];
     let body = record.body();
@@ -535,14 +611,37 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
             })
         })
     };
+    // The incarnation of `account` `cut` stands on, as `stands_on` reads it.
+    let incarnation_of = |account: AccountId| {
+        let first = graph.get(*authority.first()?)?;
+        let founding = match ownership_of(graph, first) {
+            Some((owner, membership)) if owner == account => graph.get(membership)?,
+            Some(_) => return None,
+            None => first,
+        };
+        let founds = match &graph.nodes[founding].action {
+            Action::SpaceCreated(created) => created.genesis.creator_account_id == account,
+            Action::TargetInviteAccepted(acceptance) => acceptance.target_account_id == account,
+            _ => false,
+        };
+        founds.then_some(founding)
+    };
     match &graph.nodes[taker].action {
+        // A kick or leave takes the incarnation it names and every other one
+        // not founded after it -- one its frontier holds (deep audit
+        // 2026-11-12, H1) or a concurrent one (`Ctx::concurrent_join`) -- as
+        // `Ctx::takers` reads it. So two denials cutting each other's authors
+        // through a concurrent incarnation form a component and are ranked,
+        // whichever arrives last (adversarial review 2026-11-12, G3).
         Action::Denial(denial) => {
             let subject = denial.subject_account_id;
-            let author_taken = subject == body.author_account_id
-                && denial
-                    .grant_operation_id
-                    .is_none_or(|membership| stands_on(subject, membership));
-            author_taken || races_handover(graph, taker, cut)
+            let taken = |incarnation: NodeId| {
+                !dominates(graph, incarnation, SubjectId::Member(subject), taker)
+            };
+            subject == body.author_account_id
+                && denial.grant_operation_id.is_none_or(|membership| {
+                    stands_on(subject, membership) || incarnation_of(subject).is_some_and(taken)
+                })
         }
         Action::RoleUnassigned(unassignment) => {
             authority.contains(&unassignment.assignment_operation_id)

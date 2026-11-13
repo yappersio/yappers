@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account_governance::{AccountGovernancePage, AccountGovernanceRequest},
     bounded::BoundedBytes,
-    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, encode_canonical_body},
     ids::PairingSessionId,
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     manifest_authority::ManifestAuthorityPage,
@@ -520,6 +520,16 @@ impl PairingBody {
         Ok(())
     }
 
+    /// [`Self::validate_shape`] at the canonical boundary, where a carrier kind this build does
+    /// not know is unknown, never malformed.
+    fn validate_canonical(&self) -> Result<(), CanonicalShapeError> {
+        if !self.control_kind.is_known() {
+            return Err(CanonicalShapeError::unknown(self.control_kind.code()));
+        }
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid pairing-body-v1"))
+    }
+
     pub fn validate_shape(&self) -> Result<(), ControlShapeError> {
         if self.schema_version != 1 {
             return Err(ControlShapeError::InvalidPairingSchema);
@@ -687,7 +697,7 @@ canonical_body!(
     PairingBody,
     "pairing-body-v1",
     DEVICE_SYNC_CONTROL_BODY_BYTES,
-    PairingBody::validate_shape;
+    PairingBody::validate_canonical => |error| error;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     wire = MessageType::Pairing
 );

@@ -12,6 +12,11 @@ fn a_clear_keeps_a_visible_slightly_future_dated_original_deleted_on_reimport() 
     let peer = AccountId::from_bytes([2; 32]);
     let now = 1_000_000;
     // Thirty seconds of ordinary clock skew, well within the five-minute visibility bound.
+    let body = hub_core::direct_message::DirectMessage::encode_text(
+        "visible message from a clock thirty seconds ahead",
+        None,
+    )
+    .unwrap();
     let original = || CopiedArchiveMessage {
         sibling_device_id: DeviceId::from_bytes([3; 32]),
         sibling_device_generation: 1,
@@ -20,8 +25,8 @@ fn a_clear_keeps_a_visible_slightly_future_dated_original_deleted_on_reimport() 
         delivery_id: DeliveryId::from_bytes([4; 16]),
         packet_id: PacketId::from_bytes([5; 32]),
         created_at_ms: now + 30_000,
-        content_type: "text/plain; charset=utf-8",
-        body: b"visible message from a clock thirty seconds ahead",
+        content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        body: &body,
     };
     assert!(matches!(
         store

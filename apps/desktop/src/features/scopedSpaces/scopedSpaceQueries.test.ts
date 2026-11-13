@@ -513,7 +513,7 @@ describe("fetchScopedJoinRequests", () => {
       note: null,
       requestedAtMs: 1_737_000_000_000,
     };
-    vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [request] });
+    vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [request], refusedCount: 0, lastRefusedAtMs: null });
     await fetchScopedJoinRequests(store, SPACE_ID);
     expect(store.getState().entries[scopedJoinRequestsKey(SPACE_ID)]).toMatchObject({
       kind: "joinRequests",

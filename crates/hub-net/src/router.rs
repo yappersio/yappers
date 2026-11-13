@@ -802,17 +802,21 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         if let Err(error) = &handled {
             // A failed handler used to end the connection by dropping it,
             // leaving the dialer an empty close; it now says it failed, and
-            // why at debug level.
+            // why at debug level. A peer that sent what this build does not
+            // know gets its own code: retrying cannot help until one side
+            // updates.
             tracing::debug!(
                 protocol = self.protocol.label(),
                 remote = %ended.remote_id().fmt_short(),
                 ?error,
                 "hub router: inbound handler failed"
             );
-            ended.close(
-                iroh::endpoint::VarInt::from_u32(INBOUND_ENDED_CLOSE_CODE),
-                b"inbound handler failed",
-            );
+            let (code, reason): (u32, &[u8]) = if peer_is_newer(error) {
+                (crate::PEER_UNSUPPORTED_CODE, b"unsupported by this build")
+            } else {
+                (INBOUND_ENDED_CLOSE_CODE, b"inbound handler failed")
+            };
+            ended.close(iroh::endpoint::VarInt::from_u32(code), reason);
         }
         handled
     }
@@ -824,6 +828,20 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         }
         self.inner.shutdown().await;
     }
+}
+
+/// Whether a handler failed because its peer sent a message, kind or critical
+/// field this build does not know.
+fn peer_is_newer(error: &iroh::protocol::AcceptError) -> bool {
+    let iroh::protocol::AcceptError::User { source, .. } = error else {
+        return false;
+    };
+    source
+        .downcast_ref::<crate::FrameIoError>()
+        .is_some_and(crate::FrameIoError::is_unknown_to_this_build)
+        || source
+            .downcast_ref::<hub_core::codec::CanonicalWireError>()
+            .is_some_and(|error| matches!(error, hub_core::codec::CanonicalWireError::Unknown(_)))
 }
 
 /// Handler contract exposing only resource-bounded Hub connections.

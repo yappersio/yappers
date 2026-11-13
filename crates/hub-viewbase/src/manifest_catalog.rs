@@ -133,6 +133,27 @@ impl ManifestAuthorityClosure for HistoricalClosureSource {
     }
 }
 
+/// M-07: the catalogue's validation settled this manifest.
+impl hub_crypto::GovernanceValidatedManifest for ValidatedManifest {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
+/// M-07: a trusted anchor is a manifest the catalogue already validated.
+impl hub_crypto::GovernanceValidatedManifest for TrustedManifestAnchor {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
+/// M-07: a historical manifest validated against its trusted anchor's closure.
+impl hub_crypto::GovernanceValidatedManifest for TrustedHistoricalManifest {
+    fn governance_validated_manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
 impl ValidatedManifest {
     #[must_use]
     pub fn manifest(&self) -> &DeviceManifest {

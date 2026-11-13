@@ -19,7 +19,7 @@ use hub_crypto::{
     RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_net::FriendControlBody;
-use hub_store::{InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery};
+use hub_store::{InitialIdentity, OutboxDelivery};
 use hub_viewbase::validate_complete_governance;
 use tempfile::TempDir;
 
@@ -146,8 +146,13 @@ fn exchange(from: &LocalAccount, to: &LocalAccount, at_ms: u64) -> OutboxDeliver
             Arc::clone(&from.device),
             from.authority.clone(),
             to.account_id,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            format!("message at {at_ms}").as_bytes(),
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                &format!("message at {at_ms}"),
+                None,
+            )
+            .unwrap(),
             at_ms,
             &mut PatternEntropy(u8::try_from(at_ms % 251).unwrap()),
         )

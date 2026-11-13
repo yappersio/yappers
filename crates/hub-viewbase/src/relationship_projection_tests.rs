@@ -26,8 +26,8 @@ use crate::{
         reduce_private_relationship_policies,
     },
     relationship_projection::{
-        DeniedRelationshipLane, RelationshipContactProjection, RelationshipContactProjectionInput,
-        project_relationship_contact,
+        DeniedRelationshipLane, IGNORE_COOLDOWN_MS, RelationshipContactProjection,
+        RelationshipContactProjectionInput, project_relationship_contact,
     },
     source::AcceptedSourceOperation,
 };
@@ -270,15 +270,77 @@ fn ignore_projects_ignored_but_concurrent_public_accept_wins() {
     );
 }
 
-/// Test 0.0.1 #62: a new request after an ignore shows as pending, not hidden behind the old
-/// ignored request; expiring the ignored request alone leaves no contact.
+/// US-05: a new request the peer made within 7 days of the ignore is filed silently with the
+/// ignored one -- the contact stays ignored, with no pending inbound request (no notification,
+/// no slot of the pending window) -- whichever order the two arrive in.
+#[test]
+fn an_ignored_accounts_new_request_stays_silent_for_7_days() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(peer, local, 1);
+    let ignore = ignore(local, peer, &first, 2);
+    // The ignore is signed at 2 ms.
+    let within = requested_at(peer, local, 3, 2 + IGNORE_COOLDOWN_MS - 1);
+    let pair = pair(local, peer, vec![], vec![first.clone(), within.clone()]);
+
+    let result = project(&pair, policies(local, peer, &[&ignore], &pair));
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactState::IGNORED);
+    assert_eq!(contact.request_id, Some(request_id(&first)));
+    assert!(!result.pending_inbound());
+
+    let after = requested_at(peer, local, 4, 2 + IGNORE_COOLDOWN_MS);
+    let pair = pair_with(local, peer, &[&first, &within, &after]);
+    let result = project(&pair, policies(local, peer, &[&ignore], &pair));
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING, "7 days on, it shows");
+    assert_eq!(contact.request_id, Some(request_id(&after)));
+    assert!(result.pending_inbound());
+}
+
+/// F1 (US-05): the stock "send again" withdraws the ignored request and makes a new one. The
+/// withdrawal closes the ignored request, but the ignore still holds: the new request made
+/// within 7 days stays silent.
+#[test]
+fn withdraw_and_send_again_during_the_hold_stays_silent() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(peer, local, 1);
+    let ignore = ignore(local, peer, &first, 2);
+    let withdrawal = withdrawn(peer, local, &first, 3);
+    let again = requested_at(peer, local, 4, 2 + IGNORE_COOLDOWN_MS - 1);
+    let pair = pair_with(local, peer, &[&first, &withdrawal, &again]);
+
+    let result = project(&pair, policies(local, peer, &[&ignore], &pair));
+    assert!(!result.pending_inbound());
+    assert_ne!(
+        result.contact().map(|contact| contact.state),
+        Some(ContactState::PENDING)
+    );
+}
+
+fn pair_with(
+    local: AccountId,
+    peer: AccountId,
+    requests: &[&crate::relationship_test_support::TestEvent],
+) -> RelationshipPairReduction {
+    pair(
+        local,
+        peer,
+        vec![],
+        requests.iter().map(|request| (*request).clone()).collect(),
+    )
+}
+
+/// Test 0.0.1 #62: a new request past the ignore's cooldown (US-05) shows as pending, not
+/// hidden behind the old ignored request; expiring the ignored request alone leaves no contact.
 #[test]
 fn a_new_request_after_an_ignore_shows_pending() {
     let local = account(1);
     let peer = account(2);
     let first = requested(peer, local, 1);
     let ignore = ignore(local, peer, &first, 2);
-    let second = requested(peer, local, 3);
+    let second = requested_at(peer, local, 3, 2 + IGNORE_COOLDOWN_MS);
     let pair = pair(local, peer, vec![], vec![first.clone(), second.clone()]);
 
     let result = project(&pair, policies(local, peer, &[&ignore], &pair));
@@ -704,8 +766,59 @@ fn pair(
 }
 
 use crate::relationship_test_support::{
-    accepted, account, direction, event_id, request_id, requested,
+    accepted, accepted_after, account, direction, event_id, removed, removed_after, request_id,
+    requested, requested_at, withdrawn,
 };
+
+/// The pair reduction and the projection share one definition of closed: a removal that rests
+/// on a refused revival is refused with it, yet still closes its own request in both.
+#[test]
+fn a_closure_refused_with_a_revival_still_closes_its_request_in_both() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(local, peer, 1);
+    let first_acceptance = accepted(peer, local, &first, 2);
+    let first_removal = removed(local, peer, &first_acceptance, 3);
+    let revival = accepted_after(peer, local, &first, &[&first_removal], 4);
+    let second = requested(local, peer, 5);
+    let second_acceptance = accepted(peer, local, &second, 6);
+    let second_removal = removed_after(peer, local, &second_acceptance, &[&revival], 7);
+    let pair = pair(
+        local,
+        peer,
+        vec![first, first_removal, second],
+        vec![
+            first_acceptance,
+            revival,
+            second_acceptance,
+            second_removal.clone(),
+        ],
+    );
+    assert!(pair.rejected_event(event_id(&second_removal)).is_some());
+    assert!(pair.contact().is_none());
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert!(projection.contact().is_none());
+}
+
+/// Finding #3: a removed friendship stays removed in the contact projection when the ex-friend
+/// signs a new acceptance of the old request on top of the removal.
+#[test]
+fn a_revived_acceptance_after_a_removal_projects_no_contact() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(local, peer, 1);
+    let acceptance = accepted(peer, local, &request, 2);
+    let removal = removed(local, peer, &acceptance, 3);
+    let revival = accepted_after(peer, local, &request, &[&removal], 4);
+    let pair = pair(
+        local,
+        peer,
+        vec![request, removal],
+        vec![acceptance, revival],
+    );
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert!(projection.contact().is_none());
+}
 
 #[test]
 fn an_outgoing_display_winner_cannot_hide_an_inbound_pending_slot() {

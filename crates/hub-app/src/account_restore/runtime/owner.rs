@@ -81,6 +81,8 @@ pub(super) async fn run(input: Input) {
     } = input;
     let router = Arc::new(Mutex::new(None::<hub_net::HubRouter>));
     let mut failures = 0_u32;
+    // #179: "Start empty" retries a waiting restore at once.
+    let mut start_empty = app.account_restore.start_empty.subscribe();
     while owned(&app, owner, &cancel) {
         let mut listened = false;
         let before = app
@@ -156,6 +158,7 @@ pub(super) async fn run(input: Input) {
                 tokio::select! {
                     _ = cancel.cancelled() => break,
                     _ = tokio::time::sleep(delay) => {}
+                    Ok(()) = start_empty.changed() => {}
                 }
             }
         }

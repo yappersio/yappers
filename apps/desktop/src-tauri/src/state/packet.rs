@@ -266,16 +266,6 @@ impl DesktopState {
         if payload.len() > INLINE_PLAINTEXT_PAYLOAD_BYTES {
             return Err(DesktopStateError::PacketPayloadTooLarge);
         }
-        // A new text DM is at most `MESSAGE_TEXT_CHARS` characters; a stored longer one still
-        // reads.
-        if content_type.as_str() == hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE
-            && std::str::from_utf8(&payload).is_ok_and(|text| {
-                hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)
-                    .is_err()
-            })
-        {
-            return Err(DesktopStateError::PacketPayloadTooLarge);
-        }
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }

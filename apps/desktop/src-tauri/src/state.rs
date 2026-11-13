@@ -148,7 +148,7 @@ mod device_cleanup;
 pub use connected_peers::ConnectedPeersResponse;
 pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;
-pub(crate) use device_book::{DeviceBook, DeviceDetails};
+pub(crate) use device_book::{DeviceBook, DeviceDetails, DeviceRemoval};
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{
@@ -238,7 +238,7 @@ pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
-    ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
+    ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
@@ -266,9 +266,10 @@ pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
     ScopedCancelInviteResponse, ScopedChannelType, ScopedCreateChannelResponse,
     ScopedCreateSpaceResponse, ScopedDeleteMessageResponse, ScopedInviteLinkResponse,
-    ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageReactorsResponse,
-    ScopedMessageSentResponse, ScopedMessagesAroundResponse, ScopedPinnedMessagesResponse,
-    ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
+    ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse, ScopedMessagePageResponse,
+    ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
+    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
+    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -358,6 +359,10 @@ pub struct DesktopState {
     network_generation: tokio::sync::broadcast::Sender<u64>,
     network_start_retry: tokio::sync::watch::Sender<Option<u64>>,
     friend_invite: Mutex<Option<String>>,
+    /// Report B: the latest friend code preview, which a request by that
+    /// code reuses (see `state/short_codes.rs`).
+    friend_code_previews:
+        Mutex<short_codes::FriendCodePreviews<(hub_core::friend_invite::FriendInvite, u8)>>,
     #[cfg(test)]
     friend_invite_publication_gates: AsyncMutex<FriendInvitePublicationTestGates>,
     #[cfg(test)]
@@ -370,6 +375,9 @@ pub struct DesktopState {
     contact_mutation_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     device_revoke_gates: AsyncMutex<NetworkOperationTestGates>,
+    /// #180: the friendships a device removal re-syncs first, named by a test.
+    #[cfg(test)]
+    removal_resync_override: std::sync::Mutex<Option<Vec<AccountId>>>,
     #[cfg(test)]
     joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
@@ -788,8 +796,19 @@ pub enum DesktopStateError {
     CodeTargetChanged,
     /// Plan slice FF1: this device shares as many Space codes as it may.
     SpaceCodesFull,
-    /// Plan slice FF1: the Space member shares no usable friend code.
+    /// Plan slice FF1: what the Space member's device handed out is no
+    /// usable friend invite.
     MemberFriendCodeUnavailable,
+    /// Report B: no session reached the Space member in time; it is most
+    /// likely offline.
+    MemberUnreachable,
+    /// Report B: the Space member's device did not answer in time.
+    MemberInviteTimedOut,
+    /// Report B: the Space member takes no friend requests from Space
+    /// members.
+    MemberRefusesFriendRequests,
+    /// Report B: an ask of the same member is still pending.
+    MemberInviteBusy,
     /// Backlog item 7h: a newcomer on probation in the Space sends no friend
     /// request from it to a member who is no friend.
     FriendRequestOnProbation,
@@ -1070,6 +1089,8 @@ pub enum DesktopOpenError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DesktopStartupFailure {
     SchemaResetRequired,
+    /// A newer app wrote the local data: it is good, and only updating the app opens it.
+    NewerAppRequired,
     /// A deadhand wipe could not finish before the store opens (test round 1,
     /// T44): nothing opens, and the next start tries again.
     WipeUnfinished,
@@ -1105,6 +1126,7 @@ impl DesktopStartupFailure {
     fn from_store_error(error: &StoreError) -> Self {
         match error.failure_kind() {
             StoreFailureKind::Schema => Self::SchemaResetRequired,
+            StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
             StoreFailureKind::Io => Self::StoreIo,
             StoreFailureKind::Corrupt => Self::StoreCorrupt,
             StoreFailureKind::Other => Self::StoreOpen,
@@ -1114,6 +1136,7 @@ impl DesktopStartupFailure {
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::SchemaResetRequired => "store_schema_reset_required",
+            Self::NewerAppRequired => "store_needs_newer_app",
             Self::WipeUnfinished => "deadhand_wipe_unfinished",
             Self::StoreIo => "store_io_failed",
             Self::StoreCorrupt => "store_corrupt",
@@ -1123,10 +1146,17 @@ impl DesktopStartupFailure {
     }
 
     /// Whether startup may offer to keep the data folder aside and recreate the store files.
+    /// A stuck pairing journal belongs to a device that is still joining an account and holds no
+    /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
+    /// Data a newer app wrote is never moved aside: updating the app opens it.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
-            Self::SchemaResetRequired | Self::StoreIo | Self::StoreCorrupt | Self::StoreOpen
+            Self::SchemaResetRequired
+                | Self::StoreIo
+                | Self::StoreCorrupt
+                | Self::PairingJournal
+                | Self::StoreOpen
         )
     }
 }
@@ -1565,6 +1595,7 @@ impl DesktopState {
             network_generation,
             network_start_retry: tokio::sync::watch::channel(None).0,
             friend_invite: Mutex::new(None),
+            friend_code_previews: Mutex::new(short_codes::FriendCodePreviews::default()),
             #[cfg(test)]
             friend_invite_publication_gates: AsyncMutex::new(
                 FriendInvitePublicationTestGates::default(),
@@ -1579,6 +1610,8 @@ impl DesktopState {
             contact_mutation_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             device_revoke_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            removal_resync_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             joiner_pairing_start_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
@@ -2870,8 +2903,12 @@ impl DesktopState {
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
         }
-        let qr = decode_pairing_qr(pairing_code.trim())
-            .map_err(|_| DesktopStateError::InvalidPairingCode)?;
+        let qr = decode_pairing_qr(pairing_code.trim()).map_err(|error| match error {
+            hub_core::pairing_code::PairingCodeError::Unsupported => {
+                DesktopStateError::CodeUnsupported
+            }
+            _ => DesktopStateError::InvalidPairingCode,
+        })?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("shutdown"));
         }

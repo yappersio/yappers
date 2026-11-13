@@ -5,8 +5,12 @@ fn park(f: &Fixture, id: u8) -> (PacketCase, crate::ParkedUnknown) {
     let case = PacketCase::new(
         f,
         id,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"a future decoder now understands this",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "a future decoder now understands this",
+            None,
+        )
+        .unwrap(),
     );
     // The initial reader models an older content registry; crypto/addressing is real.
     let prepared = f
