@@ -2139,8 +2139,6 @@ impl ScopedRoomUseCases {
         let operation_id = revocation.unsigned.operation_id;
         prefix.push(revocation);
 
-        let revoked = governance::state(&self.app, room_id)?;
-        let rotate = revoked.channel_access(account_id, channel_id).is_some();
         // ADR 0055 plan slice S18: a revocation changes who reads this
         // channel -- the channel list (`Space`) and this channel's own scope,
         // whose held-back content its records decide.
@@ -2148,7 +2146,6 @@ impl ScopedRoomUseCases {
             device,
             local_authority,
             prefix,
-            rotate,
             vec![
                 StateInvalidationScope::Space { room_id },
                 StateInvalidationScope::SpaceChannel {

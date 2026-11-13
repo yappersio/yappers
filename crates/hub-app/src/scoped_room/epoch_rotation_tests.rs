@@ -453,13 +453,14 @@ fn readable_texts(
         .collect()
 }
 
-/// A kick by the owner rotates, in the kick's own batch, every channel whose
-/// current epoch reached the kicked member -- the one it was granted when it
-/// joined and one granted to every member later -- and leaves alone the one
-/// it never held: each new epoch succeeds the replaced one, which stays
-/// resolvable, and is sealed to exactly the remaining members with access.
+/// A kick by the owner rotates nothing in its own batch; the owner's next
+/// send in each exposed channel rotates it -- the one the kicked member was
+/// granted when it joined and one granted to every member later -- and leaves
+/// alone the one it never held: each new epoch succeeds the replaced one,
+/// which stays resolvable, and is sealed to exactly the remaining members with
+/// access.
 #[test]
-fn kick_rotates_every_channel_the_kicked_member_could_read() {
+fn a_kick_rotates_at_the_kickers_next_send() {
     let owner = TestAccount::create("s32-kick-owner");
     let bob = TestAccount::create("s32-kick-bob");
     let carol = TestAccount::create("s32-kick-carol");
@@ -488,6 +489,14 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
+    assert_eq!(
+        current_epoch(&owner, room_id, general),
+        general_before,
+        "a kick rotates nothing by itself"
+    );
+    assert_eq!(current_epoch(&owner, room_id, random), random_before);
+    send(&owner, room_id, general, "after the kick", 2_010);
+    send(&owner, room_id, random, "after the kick", 2_020);
 
     let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
     for (channel_id, replaced) in [(general, general_before), (random, random_before)] {
@@ -503,59 +512,41 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
     );
 }
 
-/// Review finding 1: a kick whose rotations would take its loss batch past
-/// the bound -- here a test bound that holds the kick and its records alone -- commits the
-/// kick, counted before any key is sealed, and rotates every channel it
-/// left exposed in batches of their own, so it never fails with
-/// `LossBatchTooLarge` however many channels the Space has.
+/// A run of kicks carries no rotation; one send by the manager rotates the
+/// channel once for all of them.
 #[test]
-fn a_kick_past_the_batch_bound_rotates_its_channels_in_batches_of_their_own() {
-    let owner = TestAccount::create("rf1-bound-owner");
-    let bob = TestAccount::create("rf1-bound-bob");
-    let carol = TestAccount::create("rf1-bound-carol");
-    let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
-    let mut channels = vec![general];
-    for (index, name) in ["two", "three", "four"].into_iter().enumerate() {
-        let channel_id = owner
-            .app
-            .scoped_rooms()
-            .create_channel_with_access(owner.device(), room_id, name, &[], 1_500 + index as u64)
-            .expect("create a channel");
+fn five_kicks_in_a_row_share_one_rotation() {
+    let owner = TestAccount::create("s6-five-owner");
+    let victims: Vec<_> = (0..5)
+        .map(|index| TestAccount::create(&format!("s6-five-{index}")))
+        .collect();
+    let members: Vec<&TestAccount> = victims.iter().collect();
+    let (room_id, channel_id) = room_with_members(&owner, &members, 1_000);
+    let before = current_epoch(&owner, room_id, channel_id);
+    for (index, victim) in victims.iter().enumerate() {
         owner
             .app
             .scoped_rooms()
-            .grant_channel_access_to_members(
+            .kick_member(
                 owner.device(),
                 room_id,
-                channel_id,
-                1_600 + index as u64,
+                victim.account_id(),
+                2_000 + index as u64 * 10,
             )
-            .expect("grant the members the channel");
-        channels.push(channel_id);
+            .expect("the owner kicks a member");
     }
-    let before: Vec<_> = channels
-        .iter()
-        .map(|channel_id| current_epoch(&owner, room_id, *channel_id))
-        .collect();
-
-    // The kick and a record in each channel fit; no rotation does.
-    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(Some(1 + channels.len())));
-    let kicked =
-        owner
-            .app
-            .scoped_rooms()
-            .kick_member(owner.device(), room_id, bob.account_id(), 2_000);
-    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(None));
-    kicked.expect("the kick commits within its bound");
-
-    let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
-    for (channel_id, replaced) in channels.iter().zip(&before) {
-        let rotated = rotated_epoch(&owner, room_id, *channel_id, replaced);
-        let state = space_state(&owner, room_id);
-        assert!(!state.is_member(bob.account_id()));
-        assert_eq!(sealed_accounts(&owner, &state, rotated.epoch_id), remaining);
-        assert_eq!(refresh(&owner, &state, *channel_id), EpochRefresh::Fresh);
-    }
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        before,
+        "five kicks rotate nothing by themselves"
+    );
+    send(&owner, room_id, channel_id, "one rotation", 2_100);
+    let rotated = current_epoch(&owner, room_id, channel_id);
+    assert_eq!(
+        rotated.epoch,
+        before.epoch + 1,
+        "the five losses share one rotation"
+    );
 }
 
 /// The devices `account` counts as holding `epoch_id` in `state`.
@@ -703,6 +694,7 @@ fn holders_are_the_same_whatever_order_the_seals_arrive_in() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
+    send(&owner, room_id, general, "after the kick", 2_010);
     let space = authoring::space_scope(room_id);
     let channel = authoring::channel_scope(room_id, general);
     let lane = writer_lane(&owner, room_id, general, &owner);
@@ -752,9 +744,9 @@ fn remaining_members_read_messages_from_before_and_after_a_rotation() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 3_000)
         .expect("owner kicks bob");
+    let owner_after = send(&owner, room_id, channel_id, "owner after", 3_010);
     let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
     assert_ne!(rotated, replaced);
-    let owner_after = send(&owner, room_id, channel_id, "owner after", 3_010);
 
     // Carol receives the owner's lane before the kick and its rotation: the
     // message written after it rests on a lane anchor naming the kick
@@ -797,8 +789,14 @@ fn kicked_device_cannot_open_a_message_written_after_the_rotation() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 3_000)
         .expect("owner kicks bob");
-    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id).epoch_id,
+        replaced,
+        "a kick rotates nothing by itself"
+    );
     let after = send(&owner, room_id, channel_id, "after the kick", 3_010);
+    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    assert_ne!(rotated, replaced);
     assert_eq!(bound_epoch(&owner, room_id, channel_id, after), rotated);
 
     import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
@@ -906,10 +904,11 @@ fn message_written_under_the_old_epoch_during_a_rotation_stays_readable() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
-    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
-    // Written before carol hears of the kick or its rotation.
+    // Written before carol hears of the kick or the owner's rotation.
     let concurrent = send(&carol, room_id, channel_id, "carol concurrent", 2_005);
     let after = send(&owner, room_id, channel_id, "owner after", 2_010);
+    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    assert_ne!(rotated, replaced);
     assert_eq!(bound(&carol, concurrent), replaced);
     assert_eq!(bound(&owner, after), rotated);
 
@@ -951,8 +950,8 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
-    let rotated = current_epoch(&owner, room_id, channel_id);
     let unreachable = send(&owner, room_id, channel_id, "unreachable", 2_010);
+    let rotated = current_epoch(&owner, room_id, channel_id);
     let state = space_state(&owner, room_id);
     let owner_only = BTreeSet::from([owner.account_id()]);
     assert_eq!(
@@ -1602,11 +1601,12 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         denied_probe.next_due().is_none(),
         "denied request releases its timer and slot"
     );
+    send(&owner, room, channel, "after loss", 15_010);
     let after_loss = governance::state(&owner.app, room).unwrap();
     let rotated = after_loss.channel_key_epoch(channel).unwrap();
     assert_ne!(
         rotated.epoch_id, epoch,
-        "a bundle holder loss rekeys in the denial batch"
+        "a bundle holder loss rekeys on the next send"
     );
     assert!(
         !index::counted_key_holders(owner.app.store(), &after_loss, rotated.epoch_id)
@@ -1834,6 +1834,16 @@ fn ten_public_channels_share_ban_seals_and_keep_a_private_audience_separate() {
         rooms
             .ban_member(owner.device(), room, bob.account_id(), None, 2_000)
             .unwrap();
+        // A ban carries no rotation: the owner's sends make one per audience.
+        for (index, channel) in channels.iter().enumerate() {
+            send(
+                &owner,
+                room,
+                *channel,
+                "after the ban",
+                2_010 + index as u64,
+            );
+        }
         let after = space_state(&owner, room);
         let new_ids: Vec<_> = epochs(&after)
             .into_iter()
@@ -1889,9 +1899,14 @@ fn w5_authorized_channel_reload_needs_no_foreign_private_scope() {
         .revoke_channel_access(owner.device(), room, a, everyone, 1_200)
         .unwrap();
     assert!(space_state(&owner, room).is_private(a));
+    assert_eq!(
+        current_epoch(&owner, room, b).audience.unwrap().root_id,
+        old_b.audience.unwrap().root_id,
+        "a revoke rotates nothing by itself"
+    );
+    send(&owner, room, b, "after split", 1_210);
     let current_root = current_epoch(&owner, room, b).audience.unwrap();
     assert_ne!(current_root.root_id, old_b.audience.unwrap().root_id);
-    send(&owner, room, b, "after split", 1_210);
     for (from, to) in [(&owner, &late), (&late, &owner)] {
         to.app.scoped_rooms().register_account_authority(
             from.app

@@ -31,9 +31,9 @@
 //! channel, so its batch is the revocation alone (P-SPACE-AUTHZ slice AZ1,
 //! `hub_room::GovernanceState::unrecorded_losses_among`). A batch past
 //! `super::denial::MAX_LOSS_BATCH_OPERATIONS` is refused before anything is
-//! committed ([`ScopedRoomError::LossBatchTooLarge`]). On a device whose
-//! account holds `manage_channels` the same batch rotates every channel it
-//! reads that the loss leaves exposed (`super::epoch_rotation`): one a role
+//! committed ([`ScopedRoomError::LossBatchTooLarge`]). A loss carries no
+//! rotation: the send path and the sweep rotate every channel it leaves
+//! exposed (`super::epoch_rotation`, `super::sweep`): one a role
 //! grant gave the subject, and, for an Admin removal, every private channel
 //! the former Admin no longer reads.
 //!
@@ -170,7 +170,7 @@ impl ScopedRoomUseCases {
         if permissions.contains(state.everyone_permissions().standing) {
             self.author_role_operation(device, author, &control, now_ms)
         } else {
-            self.author_role_revocation(device, author, &state, &control, now_ms)
+            self.author_role_revocation(device, author, &control, now_ms)
         }
     }
 
@@ -250,7 +250,7 @@ impl ScopedRoomUseCases {
             channel_id,
         });
         if reduces || detach {
-            self.author_loss_batch(device, author, batch, false, invalidations, now_ms)?;
+            self.author_loss_batch(device, author, batch, invalidations, now_ms)?;
         } else {
             let mut authorities = BTreeMap::new();
             authorities.insert((room_id, account_id), author);
@@ -362,7 +362,7 @@ impl ScopedRoomUseCases {
             room_id,
             channel_id,
         });
-        self.author_loss_batch(device, author, batch, false, invalidations, now_ms)?;
+        self.author_loss_batch(device, author, batch, invalidations, now_ms)?;
         Ok(operation_id)
     }
 
@@ -418,7 +418,7 @@ impl ScopedRoomUseCases {
         };
         let control = RoomScopedControlAction::category_permission_override_set(&action)?;
         if reduces {
-            self.author_role_revocation(device, author, &state, &control.statement_free(), now_ms)
+            self.author_role_revocation(device, author, &control.statement_free(), now_ms)
         } else {
             self.author_role_operation(device, author, &control, now_ms)
         }
@@ -566,7 +566,7 @@ impl ScopedRoomUseCases {
         if permissions.contains(role.permissions) {
             self.author_role_operation(device, author, &control, now_ms)
         } else {
-            self.author_role_revocation(device, author, &state, &control, now_ms)
+            self.author_role_revocation(device, author, &control, now_ms)
         }
     }
 
@@ -593,7 +593,7 @@ impl ScopedRoomUseCases {
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_deleted(&action)?.statement_free();
-        self.author_role_revocation(device, author, &state, &control, now_ms)
+        self.author_role_revocation(device, author, &control, now_ms)
     }
 
     /// Assigns role `role_id` to `subject_account_id` (`ROLE_ASSIGNED`),
@@ -671,7 +671,6 @@ impl ScopedRoomUseCases {
         standing_role(&state, room_id, role_id)?;
         current_membership(&state, room_id, subject_account_id)?;
         require_grantable(&state, author_account_id, RoomPermissions::NONE)?;
-        let rotate = manages_channels(&state, author_account_id);
         require_role_subject(&state, author_account_id, subject_account_id)?;
         let assignments = state.role_assignments(subject_account_id, role_id);
         if assignments.is_empty() {
@@ -689,7 +688,7 @@ impl ScopedRoomUseCases {
             };
             controls.push(RoomScopedControlAction::role_unassigned(&action)?.statement_free());
         }
-        self.author_role_removals(device, author, &controls, rotate, now_ms)
+        self.author_role_removals(device, author, &controls, now_ms)
     }
 
     /// Appoints `subject_account_id` a system Admin (`ADMIN_APPOINTED`),
@@ -786,8 +785,7 @@ impl ScopedRoomUseCases {
             };
             controls.push(RoomScopedControlAction::admin_removed(&action)?.statement_free());
         }
-        let rotate = manages_channels(&state, author.account_id());
-        self.author_role_removals(device, author, &controls, rotate, now_ms)
+        self.author_role_removals(device, author, &controls, now_ms)
     }
 
     /// Hands the Space to `new_owner_account_id` (`OWNERSHIP_TRANSFERRED`,
@@ -876,7 +874,7 @@ impl ScopedRoomUseCases {
                 channel_id: *channel_id,
             }
         }));
-        self.author_loss_batch(device, author, batch, false, invalidations, now_ms)?;
+        self.author_loss_batch(device, author, batch, invalidations, now_ms)?;
         if introduce {
             self.app.scoped_room_runtime.introductions().request(
                 author_account_id,
@@ -1068,29 +1066,19 @@ impl ScopedRoomUseCases {
 
     /// [`Self::author_role_operation`] for a role deletion or an update
     /// dropping a bit of the mask: committed as a loss batch with its channel
-    /// records and, for a `manage_channels` holder, the rotations it leaves
-    /// due ([`Self::author_loss_batch`], see the module doc). Returns its
+    /// records ([`Self::author_loss_batch`], see the module doc). Returns its
     /// operation id.
     fn author_role_revocation(
         &self,
         device: &DeviceKeyBundle,
         author: Arc<AcceptedRoomAccountAuthority>,
-        state: &GovernanceState,
         control: &RoomScopedControlAction,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let revocation = self.sign_role_operation(device, &author, control, now_ms)?;
         let operation_id = revocation.unsigned.operation_id;
         let invalidations = role_invalidations(author.room_id());
-        let rotate = manages_channels(state, author.account_id());
-        self.author_loss_batch(
-            device,
-            author,
-            vec![revocation],
-            rotate,
-            invalidations,
-            now_ms,
-        )?;
+        self.author_loss_batch(device, author, vec![revocation], invalidations, now_ms)?;
         Ok(operation_id)
     }
 
@@ -1112,15 +1100,13 @@ impl ScopedRoomUseCases {
     /// Space-scope operation after the one before it, each refused unless the
     /// room's governance, already holding those before it, finds it effective,
     /// and commits them as one loss
-    /// batch with their channel records and, with `rotate`, the rotations
-    /// they leave due ([`Self::author_loss_batch`]). Returns their operation
-    /// ids in order.
+    /// batch with their channel records ([`Self::author_loss_batch`]). Returns
+    /// their operation ids in order.
     fn author_role_removals(
         &self,
         device: &DeviceKeyBundle,
         author: Arc<AcceptedRoomAccountAuthority>,
         controls: &[RoomScopedControlAction],
-        rotate: bool,
         now_ms: u64,
     ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
         let room_id = author.room_id();
@@ -1143,7 +1129,7 @@ impl ScopedRoomUseCases {
             .map(|operation| operation.unsigned.operation_id)
             .collect();
         let invalidations = role_invalidations(room_id);
-        self.author_loss_batch(device, author, operations, rotate, invalidations, now_ms)?;
+        self.author_loss_batch(device, author, operations, invalidations, now_ms)?;
         Ok(operation_ids)
     }
 }
@@ -1180,15 +1166,6 @@ fn gains_private_channel(
         && granted
             .channel_access(subject_account_id, channel_id)
             .is_some()
-}
-
-/// Whether `account_id` holds `manage_channels` in `state`: a loss it
-/// authors then rotates, in its own batch, every channel it reads that the
-/// loss leaves exposed (see the module doc).
-fn manages_channels(state: &GovernanceState, account_id: AccountId) -> bool {
-    state
-        .permission_of(account_id)
-        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
 }
 
 /// What a role or Admin change wakes (ADR 0055 plan slice S18): it changes
