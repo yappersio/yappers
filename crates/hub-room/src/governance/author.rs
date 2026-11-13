@@ -36,7 +36,7 @@ use super::{
     graph::{NodeId, Watch},
     input::governance_chain_ref,
     rules::Ctx,
-    subject::{SubjectId, written_clock},
+    subject::{SubjectId, is_checkpoint_subject, written_clock},
 };
 
 /// How many clock entries one header states at most, over all its writes
@@ -411,6 +411,11 @@ impl GovernanceEvaluator {
             let id = SubjectId::of(&subject);
             let heads = subject_heads(&ctx, id, &draft.scope, GOVERNANCE_NAMED_IDS);
             let clock = joined(&ctx, &heads, id, Some((own, draft.author_seq)));
+            let share = if is_checkpoint_subject(id, draft.scope.channel_id) {
+                1
+            } else {
+                share
+            };
             written.push(SubjectWrite {
                 subject,
                 supersedes: ids_of(&ctx, &heads),

@@ -473,9 +473,9 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
             }
             joined
         };
-        let clock_of = |entries: BTreeMap<ChainRef, u64>| SubjectClock {
+        let clock_of = |entries: BTreeMap<ChainRef, u64>, truncated: bool| SubjectClock {
             entries: BoundedVec::new(entries.into_iter().collect()).unwrap(),
-            truncated: false,
+            truncated,
         };
         let mut overflow = false;
         let mut writes = Vec::new();
@@ -486,11 +486,25 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
             supersedes.truncate(8);
             let mut clock = join(&supersedes, key);
             clock.insert(chain_ref_of(operation), body.author_seq);
+            let mut truncated = false;
+            if matches!(
+                key,
+                SubjectKey::SpaceField(SpaceField::Checkpoint)
+                    | SubjectKey::ChannelField {
+                        field: hub_core::room_scoped_governance::ChannelField::Checkpoint,
+                        ..
+                    }
+            ) {
+                let own = chain_ref_of(operation);
+                let before = clock.len();
+                clock.retain(|chain, _| *chain == own);
+                truncated = clock.len() < before;
+            }
             written.push((*key, clock.clone()));
             writes.push(SubjectWrite {
                 subject: *key,
                 supersedes: BoundedVec::new(supersedes).unwrap(),
-                clock: clock_of(clock),
+                clock: clock_of(clock, truncated),
             });
         }
         let mut reads = Vec::new();
@@ -502,7 +516,7 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
             reads.push(SubjectRead {
                 subject: key,
                 seen: BoundedVec::new(seen).unwrap(),
-                clock: clock_of(clock),
+                clock: clock_of(clock, false),
             });
         }
         if overflow {
@@ -5881,6 +5895,38 @@ fn checkpoint_control(
     .unwrap()
 }
 
+/// Signs `control` with the header `evaluator` drafts for it, as an honest
+/// author writes a checkpoint, and returns the signed record and its id.
+fn sign_drafted_checkpoint(
+    story: &mut Story<'_>,
+    evaluator: &GovernanceEvaluator,
+    author: usize,
+    control: &RoomScopedControlAction,
+    parents: Vec<RoomOperationId>,
+) -> (SignedRoomScopedOperation, RoomOperationId) {
+    let mut draft = story.builder.space_draft(control);
+    let action = control.decode().unwrap();
+    let key = &story.builder.cast[author];
+    let (seq, _) = story.next(author, &draft.scope);
+    let header = evaluator
+        .draft_header(&crate::GovernanceDraft {
+            scope: draft.scope,
+            author_account_id: key.account,
+            author_device_id: key.key.device_id(),
+            author_device_generation: key.key.generation(),
+            author_seq: seq,
+            action: &action,
+        })
+        .unwrap();
+    draft.payload = encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+        header,
+        action: control.clone(),
+    })
+    .unwrap();
+    let id = story.sign(author, draft, parents, None);
+    (story.history().last().unwrap().clone(), id)
+}
+
 #[test]
 fn ineffective_checkpoint_candidates_do_not_replay_history() {
     let cast = cast();
@@ -6059,6 +6105,140 @@ fn a_mismatching_checkpoint_keeps_its_authors_chain_usable() {
         GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
     );
     assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+}
+
+/// A checkpoint's subject clock holds exactly its own dot, even when another
+/// device's checkpoint wrote the subject before it.
+#[test]
+fn a_checkpoints_clock_holds_only_its_own_dot() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 189, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xd0;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    let mut evaluator = evaluate(&story.inputs());
+    let (first_operation, first) = sign_drafted_checkpoint(
+        &mut story,
+        &evaluator,
+        0,
+        &checkpoint_control(&digest, None),
+        vec![last],
+    );
+    evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(first_operation)).unwrap(),
+    ]);
+    assert_eq!(
+        evaluator.verdict(first),
+        Some(&GovernanceVerdict::Effective)
+    );
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xd1;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    let mut evaluator = evaluate(&story.inputs());
+    let (second_operation, second) = sign_drafted_checkpoint(
+        &mut story,
+        &evaluator,
+        1,
+        &checkpoint_control(&digest, Some(first)),
+        vec![last],
+    );
+    let record =
+        hub_core::room_scoped_governance::decode_governance_record(&second_operation).unwrap();
+    let write = record
+        .header
+        .writes
+        .as_slice()
+        .iter()
+        .find(|write| write.subject == SubjectKey::SpaceField(SpaceField::Checkpoint))
+        .unwrap();
+    let own = chain_ref_of(&second_operation);
+    let seq = second_operation.unsigned.id_body.author_seq;
+    assert_eq!(write.clock.entries.as_slice(), &[(own, seq)]);
+    evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(second_operation)).unwrap(),
+    ]);
+    assert_eq!(
+        evaluator.verdict(second),
+        Some(&GovernanceVerdict::Effective)
+    );
+}
+
+/// A checkpoint that states another chain in its own subject clock is
+/// refused: a checkpoint's clock no longer says what it had seen.
+#[test]
+fn a_checkpoint_stating_other_chains_in_its_clock_is_rejected() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 190, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xd2;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    let evaluator = evaluate(&story.inputs());
+    let control = checkpoint_control(&digest, None);
+    let mut draft = story.builder.space_draft(&control);
+    let action = control.decode().unwrap();
+    let key = &story.builder.cast[0];
+    let (seq, _) = story.next(0, &draft.scope);
+    let mut header = evaluator
+        .draft_header(&crate::GovernanceDraft {
+            scope: draft.scope,
+            author_account_id: key.account,
+            author_device_id: key.key.device_id(),
+            author_device_generation: key.key.generation(),
+            author_seq: seq,
+            action: &action,
+        })
+        .unwrap();
+    let mut writes = header.writes.clone().into_inner();
+    for write in &mut writes {
+        if write.subject == SubjectKey::SpaceField(SpaceField::Checkpoint) {
+            let mut entries = write.clock.entries.as_slice().to_vec();
+            entries.push((ChainRef::from_bytes([0xee; 32]), 1));
+            entries.sort_unstable();
+            *write = SubjectWrite {
+                subject: write.subject,
+                supersedes: write.supersedes.clone(),
+                clock: SubjectClock {
+                    entries: BoundedVec::new(entries).unwrap(),
+                    truncated: false,
+                },
+            };
+        }
+    }
+    header.writes = BoundedVec::new(writes).unwrap();
+    draft.payload = encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+        header,
+        action: control.clone(),
+    })
+    .unwrap();
+    let checkpoint = story.sign(0, draft, vec![last], None);
+    let operation = story.history().last().unwrap().clone();
+    let mut evaluator = evaluator;
+    evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+    ]);
+    assert_eq!(
+        evaluator.verdict(checkpoint),
+        Some(&GovernanceVerdict::Reject(
+            GovernanceRejectReason::InvalidClock
+        ))
+    );
 }
 
 /// P-SPACE-CHECKPOINTS sections 2 and 3: a checkpoint has effect only once

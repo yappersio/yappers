@@ -627,6 +627,11 @@ pub(super) fn check_clocks(
     let seq = record.seq();
     for write in record.header.writes.as_slice() {
         let subject = SubjectId::of(&write.subject);
+        if is_checkpoint_subject(subject, record.channel())
+            && write.clock.entries.as_slice() != [(own, seq)]
+        {
+            return Err(GovernanceRejectReason::InvalidClock);
+        }
         let Some(mut expected) = join(graph, write.supersedes.as_slice(), subject)? else {
             if write_clock_lacks_own(&write.clock, own, seq) {
                 return Err(GovernanceRejectReason::InvalidClock);
@@ -729,9 +734,13 @@ pub(super) fn dominates(graph: &Graph, node: NodeId, subject: SubjectId, other: 
     graph
         .causal_tests
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    node != other
-        && holds_dot(graph, node, subject, other)
-        && !holds_dot(graph, other, subject, node)
+    if node == other {
+        return false;
+    }
+    if is_checkpoint_subject(subject, graph.nodes[node].channel()) {
+        return graph.contains(graph.past_frontier(node), other);
+    }
+    holds_dot(graph, node, subject, other) && !holds_dot(graph, other, subject, node)
 }
 
 /// Whether `node`'s clock for `subject` holds `other`'s dot.
@@ -802,4 +811,9 @@ pub(super) fn checkpoint_subject(channel: Option<RoomChannelId>) -> SubjectKey {
         },
         None => SubjectKey::SpaceField(SpaceField::Checkpoint),
     }
+}
+
+/// Whether `subject` is the checkpoint subject of `channel`'s scope (the Space's for `None`).
+pub(super) fn is_checkpoint_subject(subject: SubjectId, channel: Option<RoomChannelId>) -> bool {
+    subject == SubjectId::of(&checkpoint_subject(channel))
 }
