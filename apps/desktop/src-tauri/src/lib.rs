@@ -453,6 +453,7 @@ pub fn run() {
             startup_recovery::retry_startup_open,
             startup_recovery::get_startup_phase,
             startup_recovery::move_data_aside_and_restart,
+            startup_recovery::reset_revoked_device,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,

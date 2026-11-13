@@ -62,6 +62,18 @@ impl DesktopState {
         self.device_revocation_at(context)
     }
 
+    /// Allows "Set up this device again" only while this exact device is revoked. The reset
+    /// moves the data folder aside; on a device that is still active it would throw away a
+    /// working account, so it is refused.
+    pub async fn confirm_revoked_device_reset(&self) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        let status = self.current_device_revocation().await?;
+        if !status.revoked {
+            return Err(DesktopStateError::DeviceNotRevoked);
+        }
+        Ok(())
+    }
+
     pub(super) fn device_revocation_at(
         &self,
         context: NetworkOperationContext,

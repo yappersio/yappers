@@ -249,6 +249,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "request_friend_by_code",
     "request_friend_from_space",
     "request_storage_compaction",
+    "reset_revoked_device",
     "resolve_private_report",
     "resolve_restore_account_backup_selection",
     "resolve_short_code",
