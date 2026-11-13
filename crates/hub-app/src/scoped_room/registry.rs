@@ -255,6 +255,63 @@ pub(super) struct AppliedPending {
 #[cfg(test)]
 const MAX_ADMITTED_STAMPS: usize = 65_536;
 
+/// B15: the opened channel epoch keys one runtime keeps.
+const CHANNEL_EPOCH_KEYS_KEPT: usize = 1_024;
+
+/// B15: this device's opened channel epoch keys, at most
+/// [`CHANNEL_EPOCH_KEYS_KEPT`], the least recently used leaving first.
+#[derive(Default)]
+pub(super) struct EpochKeyCache {
+    keys: BTreeMap<ChannelKeyEpochId, (Arc<ChannelEpochKey>, u64)>,
+    /// Every key's id by its last use, oldest first.
+    uses: BTreeMap<u64, ChannelKeyEpochId>,
+    next_use: u64,
+}
+
+impl EpochKeyCache {
+    /// The key of `epoch_id`, which counts as a use.
+    fn get(&mut self, epoch_id: ChannelKeyEpochId) -> Option<Arc<ChannelEpochKey>> {
+        let use_now = self.next_use;
+        let (key, last_use) = self.keys.get_mut(&epoch_id)?;
+        self.uses.remove(last_use);
+        *last_use = use_now;
+        self.uses.insert(use_now, epoch_id);
+        self.next_use += 1;
+        Some(Arc::clone(key))
+    }
+
+    /// Caches `key` for `epoch_id`, keeping one already cached, and returns
+    /// the shared handle; past [`CHANNEL_EPOCH_KEYS_KEPT`] the least recently
+    /// used goes.
+    fn insert(
+        &mut self,
+        epoch_id: ChannelKeyEpochId,
+        key: ChannelEpochKey,
+    ) -> Arc<ChannelEpochKey> {
+        if let Some(cached) = self.get(epoch_id) {
+            return cached;
+        }
+        let key = Arc::new(key);
+        self.keys
+            .insert(epoch_id, (Arc::clone(&key), self.next_use));
+        self.uses.insert(self.next_use, epoch_id);
+        self.next_use += 1;
+        while self.keys.len() > CHANNEL_EPOCH_KEYS_KEPT
+            && let Some((_, oldest)) = self.uses.pop_first()
+        {
+            self.keys.remove(&oldest);
+        }
+        key
+    }
+
+    /// Test-only: forgets every key.
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.keys.clear();
+        self.uses.clear();
+    }
+}
+
 /// Test-only (PB-A): when an admission's commit newly admitted each
 /// operation, on the tokio clock, with the order they came in.
 #[cfg(test)]
@@ -598,8 +655,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// deliberately exposes no way to duplicate or read out one's raw
     /// bytes), so entries are kept behind an `Arc`, the same "shared
     /// reference, rebuild only where required" shape `authorities` above
-    /// already uses for its own non-`Clone` secret-bearing value.
-    channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
+    /// already uses for its own non-`Clone` secret-bearing value. B15: at most
+    /// [`CHANNEL_EPOCH_KEYS_KEPT`], the least recently used leaving first; a
+    /// key not cached is opened again from this device's durable grant.
+    channel_epoch_keys: Mutex<EpochKeyCache>,
     audience_roots: Mutex<BTreeMap<[u8; 32], super::audience_keys::AudienceRoots>>,
     /// ADR 0055 plan slices S46f and S46a: the epochs none of whose
     /// counting grants to this device gave the announced key, until the
@@ -837,7 +896,7 @@ impl ScopedRoomRuntime {
             ("live_broadcast_rooms", len(&self.live, |map| map.len())),
             (
                 "channel_epoch_keys",
-                len(&self.channel_epoch_keys, |map| map.len()),
+                len(&self.channel_epoch_keys, |cache| cache.keys.len()),
             ),
             ("audience_roots", len(&self.audience_roots, |map| map.len())),
             (
@@ -2129,11 +2188,10 @@ impl ScopedRoomRuntime {
         &self,
         epoch_id: ChannelKeyEpochId,
     ) -> Option<Arc<ChannelEpochKey>> {
-        let cache = self
-            .channel_epoch_keys
+        self.channel_epoch_keys
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cache.get(&epoch_id).cloned()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(epoch_id)
     }
 
     #[cfg(test)]
@@ -2155,14 +2213,10 @@ impl ScopedRoomRuntime {
         epoch_id: ChannelKeyEpochId,
         key: ChannelEpochKey,
     ) -> Arc<ChannelEpochKey> {
-        let mut cache = self
-            .channel_epoch_keys
+        self.channel_epoch_keys
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cache
-            .entry(epoch_id)
-            .or_insert_with(|| Arc::new(key))
-            .clone()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(epoch_id, key)
     }
 
     /// ADR 0055 plan slice S46f: the epochs whose sealed grants all failed
@@ -2790,5 +2844,39 @@ mod own_read_ready_tests {
             !ScopedRoomRuntime::default().own_read_ready(account, last),
             "restart/app replacement must revalidate its own store"
         );
+    }
+}
+
+#[cfg(test)]
+mod epoch_key_cache_tests {
+    use hub_crypto::OsEntropy;
+
+    use super::*;
+
+    /// B15: the opened epoch keys stay at most [`CHANNEL_EPOCH_KEYS_KEPT`],
+    /// the least recently used leaving first, and a key cached twice keeps
+    /// its first handle.
+    #[test]
+    fn the_epoch_key_cache_keeps_its_most_recently_used() {
+        let mut cache = EpochKeyCache::default();
+        let id = |index: u32| {
+            let mut bytes = [0x4b; 32];
+            bytes[..4].copy_from_slice(&index.to_be_bytes());
+            ChannelKeyEpochId::from_bytes(bytes)
+        };
+        let key = || ChannelEpochKey::generate(&mut OsEntropy).expect("a key");
+        let first = cache.insert(id(0), key());
+        assert!(Arc::ptr_eq(&first, &cache.insert(id(0), key())));
+        let kept = u32::try_from(CHANNEL_EPOCH_KEYS_KEPT).unwrap();
+        for index in 1..kept {
+            cache.insert(id(index), key());
+        }
+        // Used again, the first is the most recent; the second is the oldest.
+        assert!(cache.get(id(0)).is_some());
+        cache.insert(id(kept), key());
+        assert_eq!(cache.keys.len(), CHANNEL_EPOCH_KEYS_KEPT);
+        assert_eq!(cache.uses.len(), CHANNEL_EPOCH_KEYS_KEPT);
+        assert!(cache.get(id(0)).is_some(), "the recently used stays");
+        assert!(cache.get(id(1)).is_none(), "the least recently used went");
     }
 }
