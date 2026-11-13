@@ -446,10 +446,11 @@ fn message_archive_keeps_a_reply_target_beside_plain_records() {
                 .get(record_key(account, archive_seq).as_slice())
                 .unwrap()
                 .unwrap();
-            [record.value()[0], record.value()[1]]
+            frame_and_flags(record.value())
         })
     };
-    assert_eq!(versions, [[0, 1], [0, 2]]);
+    // One record version; the flags byte says a reply follows.
+    assert_eq!(versions, [[0, 1, 0], [0, 1, 1]]);
 
     drop(store);
     let store = Store::open(Some(directory.path())).unwrap();
@@ -649,10 +650,11 @@ fn message_archive_seals_an_attachments_body_beside_its_reply_target() {
                 .get(record_key(account, archive_seq).as_slice())
                 .unwrap()
                 .unwrap();
-            [record.value()[0], record.value()[1]]
+            frame_and_flags(record.value())
         })
     };
-    assert_eq!(versions, [[0, 3], [0, 4]]);
+    // One record version; the flags byte says an attachments body, then also a reply.
+    assert_eq!(versions, [[0, 1, 2], [0, 1, 3]]);
 
     drop(store);
     let store = Store::open(Some(directory.path())).unwrap();
@@ -728,6 +730,57 @@ fn message_archive_refuses_malformed_attachments_bodies() {
         insert_files(&attachments_body(Some(files.delivery_id), "", 1)),
         Err(MessageArchiveStoreError::InvalidPlaintext)
     ));
+}
+
+/// A record row's frame version and flags byte, after checking its declared body length.
+fn frame_and_flags(row: &[u8]) -> [u8; 3] {
+    let declared = u32::from_be_bytes(row[2..6].try_into().unwrap()) as usize;
+    assert_eq!(
+        declared,
+        row.len() - 6,
+        "the frame declares the exact body length"
+    );
+    [row[0], row[1], row[6]]
+}
+
+/// An archive record with an unknown flag, or under another frame version, is refused.
+#[test]
+fn message_archive_record_refuses_unknown_flags_and_other_versions() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(23);
+    let account = test_account(23);
+    let peer = test_account(24);
+    let original = envelope(&device, account, peer, LocalMessageDirection::Incoming, 23);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &original,
+        b"hello",
+        5_000,
+    )
+    .unwrap();
+    let row = {
+        let read = store.database().begin_read().unwrap();
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS).unwrap();
+        records
+            .get(record_key(account, 1).as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec()
+    };
+    assert_eq!(frame_and_flags(&row), [0, 1, 0]);
+    assert!(super::codec::decode_record(account, 1, &row).is_ok());
+    let mut flagged = row.clone();
+    flagged[6] = 4;
+    assert!(super::codec::decode_record(account, 1, &flagged).is_err());
+    let mut newer = row.clone();
+    newer[1] = 2;
+    assert!(super::codec::decode_record(account, 1, &newer).is_err());
+    assert!(super::codec::decode_record(account, 1, &row[6..]).is_err());
 }
 
 fn attachments_envelope(

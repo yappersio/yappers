@@ -1083,6 +1083,8 @@ pub enum DesktopOpenError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DesktopStartupFailure {
     SchemaResetRequired,
+    /// A newer app wrote the local data: it is good, and only updating the app opens it.
+    NewerAppRequired,
     /// A deadhand wipe could not finish before the store opens (test round 1,
     /// T44): nothing opens, and the next start tries again.
     WipeUnfinished,
@@ -1118,6 +1120,7 @@ impl DesktopStartupFailure {
     fn from_store_error(error: &StoreError) -> Self {
         match error.failure_kind() {
             StoreFailureKind::Schema => Self::SchemaResetRequired,
+            StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
             StoreFailureKind::Io => Self::StoreIo,
             StoreFailureKind::Corrupt => Self::StoreCorrupt,
             StoreFailureKind::Other => Self::StoreOpen,
@@ -1127,6 +1130,7 @@ impl DesktopStartupFailure {
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::SchemaResetRequired => "store_schema_reset_required",
+            Self::NewerAppRequired => "store_needs_newer_app",
             Self::WipeUnfinished => "deadhand_wipe_unfinished",
             Self::StoreIo => "store_io_failed",
             Self::StoreCorrupt => "store_corrupt",
@@ -1138,6 +1142,7 @@ impl DesktopStartupFailure {
     /// Whether startup may offer to keep the data folder aside and recreate the store files.
     /// A stuck pairing journal belongs to a device that is still joining an account and holds no
     /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
+    /// Data a newer app wrote is never moved aside: updating the app opens it.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,

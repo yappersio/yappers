@@ -397,7 +397,7 @@ pub use relationship::{
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
-pub use schema_init::CURRENT_SCHEMA_VERSION;
+pub use schema_init::{CURRENT_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION};
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,
     ScopedAttachmentReferenceCursor, ScopedAttachmentReferencePage,

@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 242] = [
+const EXPECTED_TABLES: [&str; 239] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -81,11 +81,7 @@ const EXPECTED_TABLES: [&str; 242] = [
     "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",
-    "room_scoped_checkpoint_accepted",
-    "room_scoped_checkpoint_tips",
     "room_scoped_durable_operations",
-    "room_scoped_durable_documents",
-    "room_scoped_durable_document_index",
     "room_scoped_admission_scopes",
     "room_scoped_admission_objects",
     "room_scoped_read_markers",
@@ -306,11 +302,12 @@ const EXPECTED_TABLES: [&str; 242] = [
     "account_view_accepted_peers",
     "content_pin_reconciliation",
     "dm_file_references",
+    "contact_last_known_names",
 ];
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 136);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 137);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -362,14 +359,22 @@ fn assert_markers(data_dir: &std::path::Path) {
 
 /// A fresh store whose meta row is rewritten to `version`, with one opaque local diagnostic.
 fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database {
+    store_at_stamp(data_dir, version, version)
+}
+
+/// A fresh store stamped `version` with reader level `min_reader`, with one opaque local
+/// diagnostic.
+fn store_at_stamp(data_dir: &std::path::Path, version: u64, min_reader: u64) -> redb::Database {
     let path = Store::open(Some(data_dir)).unwrap().database_path();
     let database = redb::Database::open(path).unwrap();
     let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", version)
-        .unwrap();
+    {
+        let mut meta = write
+            .open_table(TableDefinition::<&str, u64>::new("meta"))
+            .unwrap();
+        meta.insert("schema_version", version).unwrap();
+        meta.insert("min_reader_level", min_reader).unwrap();
+    }
     write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
         .unwrap()
@@ -379,7 +384,7 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
     database
 }
 
-/// Every other marker, including 131, is refused before decoding account rows.
+/// Every older marker, including 131, is refused before decoding account rows.
 /// Repeated attempts leave the database and its identity/vault files unchanged.
 #[test]
 fn other_schema_version_is_refused_without_touching_the_store() {
@@ -392,8 +397,7 @@ fn other_schema_version_is_refused_without_touching_the_store() {
         129,
         130,
         131,
-        CURRENT_SCHEMA_VERSION + 1,
-        u64::MAX,
+        CURRENT_SCHEMA_VERSION - 1,
     ] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
@@ -413,6 +417,109 @@ fn other_schema_version_is_refused_without_touching_the_store() {
             assert_markers(temp.path());
         }
     }
+}
+
+/// A store a newer build stamped with a reader level above this build's version is good data
+/// this build cannot read: it is refused as "update the app", never as a schema to start fresh
+/// from; its stamp, tables and rows and the identity and vault files stay as they were.
+#[test]
+fn a_store_stamped_above_this_reader_asks_for_an_update_and_stays_untouched() {
+    for (version, min_reader) in [
+        (CURRENT_SCHEMA_VERSION + 1, CURRENT_SCHEMA_VERSION + 1),
+        (u64::MAX, CURRENT_SCHEMA_VERSION + 1),
+        (u64::MAX, u64::MAX),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        drop(store_at_stamp(temp.path(), version, min_reader));
+        write_markers(temp.path());
+        let before = schema_snapshot(temp.path());
+        for _ in 0..2 {
+            let error = Store::open(Some(temp.path())).err().unwrap();
+            assert!(
+                matches!(error, StoreError::NeedsNewerApp(_)),
+                "{version}/{min_reader}: {error:?}"
+            );
+            assert_eq!(
+                error.failure_kind(),
+                hub_store::StoreFailureKind::NeedsNewerApp
+            );
+            assert_markers(temp.path());
+            assert_eq!(schema_snapshot(temp.path()), before);
+        }
+        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+        let read = database.begin_read().unwrap();
+        let meta = read
+            .open_table(TableDefinition::<&str, u64>::new("meta"))
+            .unwrap();
+        assert_eq!(
+            meta.get("min_reader_level").unwrap().unwrap().value(),
+            min_reader
+        );
+    }
+}
+
+/// A newer build that only added to the format keeps the reader level: this build opens its
+/// store and leaves the newer stamp in place.
+#[test]
+fn a_newer_store_within_this_reader_level_opens_and_keeps_its_stamp() {
+    let temp = tempfile::tempdir().unwrap();
+    drop(store_at_stamp(
+        temp.path(),
+        CURRENT_SCHEMA_VERSION + 1,
+        CURRENT_SCHEMA_VERSION,
+    ));
+    for _ in 0..2 {
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION + 1);
+    }
+    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+    let read = database.begin_read().unwrap();
+    let meta = read
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap();
+    assert_eq!(
+        meta.get("min_reader_level").unwrap().unwrap().value(),
+        CURRENT_SCHEMA_VERSION
+    );
+}
+
+/// A fresh store stamps the reader level; a meta key this build does not know (one a newer build
+/// added) never refuses the store, and a store without the reader level is not this schema.
+#[test]
+fn the_reader_level_is_stamped_and_unknown_meta_keys_are_tolerated() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = Store::open(Some(temp.path())).unwrap().database_path();
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut meta = write
+            .open_table(TableDefinition::<&str, u64>::new("meta"))
+            .unwrap();
+        assert_eq!(
+            meta.get("min_reader_level").unwrap().unwrap().value(),
+            hub_store::MIN_READER_SCHEMA_VERSION
+        );
+        meta.insert("a_newer_builds_key", 7).unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .remove("min_reader_level")
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::MissingSchema)
+    ));
 }
 
 /// A store at this version that misses a table gains it empty, and a table this build does not

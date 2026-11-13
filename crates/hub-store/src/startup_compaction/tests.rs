@@ -167,23 +167,20 @@ fn a_store_under_the_threshold_does_not_compact() {
     assert_eq!(get(&store.database(), ATTEMPT), None);
 }
 
+/// Compaction times share the meta table with the schema stamp; neither they nor a key a newer
+/// build adds refuse a store, while a missing version still does.
 #[test]
-fn compaction_metadata_does_not_allow_unknown_keys_or_a_missing_schema() {
+fn meta_keys_beside_the_stamp_are_tolerated_and_a_missing_schema_is_not() {
     let (_directory, database) = fixture();
     put(&database, ATTEMPT, NOW);
+    put(&database, "unknown", 0);
     assert_eq!(
         crate::schema_init::read_version(&database).unwrap(),
         crate::Store::supported_schema_version()
     );
-    put(&database, "unknown", 0);
-    assert!(matches!(
-        crate::schema_init::read_version(&database),
-        Err(crate::StoreError::MissingSchema)
-    ));
     let write = database.begin_write().unwrap();
     {
         let mut meta = write.open_table(META).unwrap();
-        meta.remove("unknown").unwrap();
         meta.remove(crate::schema::SCHEMA_VERSION_KEY).unwrap();
     }
     write.commit().unwrap();

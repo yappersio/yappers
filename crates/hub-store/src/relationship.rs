@@ -2,7 +2,7 @@
 
 mod admission;
 mod audit;
-mod codec;
+pub(crate) mod codec;
 pub(crate) mod keys;
 mod publication;
 pub(crate) mod quarantine;

@@ -13,16 +13,8 @@ pub(crate) const MIRROR_ROOM_INTERESTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MIRROR_CONTENT_INTERESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mirror_content_interests");
 
-pub(crate) const ROOM_SCOPED_CHECKPOINT_ACCEPTED: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_checkpoint_accepted");
-pub(crate) const ROOM_SCOPED_CHECKPOINT_TIPS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_checkpoint_tips");
 pub(crate) const ROOM_SCOPED_DURABLE_OPERATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_durable_operations");
-pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_durable_documents");
-pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENT_INDEX: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_durable_document_index");
 pub(crate) const ROOM_SCOPED_ADMISSION_SCOPES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_scopes");
 pub(crate) const ROOM_SCOPED_ADMISSION_OBJECTS: TableDefinition<&[u8], &[u8]> =
@@ -472,13 +464,9 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
-    ROOM_SCOPED_DURABLE_DOCUMENTS,
-    ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
-    ROOM_SCOPED_CHECKPOINT_ACCEPTED,
-    ROOM_SCOPED_CHECKPOINT_TIPS,
     ROOM_SCOPED_ADMISSION_SCOPES,
     ROOM_SCOPED_ADMISSION_OBJECTS,
     MANIFEST_STATE,
@@ -560,6 +548,8 @@ pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
+/// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.
+pub(crate) const MIN_READER_KEY: &str = "min_reader_level";
 
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_backup_friends");
