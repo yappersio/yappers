@@ -252,7 +252,7 @@ impl DesktopState {
     ) -> Result<DeviceMessages, DesktopStateError> {
         let device_id = super::device::parse_device_id(device_id)?;
         let local_account = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
             };

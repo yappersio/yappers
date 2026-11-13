@@ -228,7 +228,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let _operations = if matches!(operation, ReportOperation::Write) {
-            Some(self.operations.lock().await)
+            Some(self.operations.write().await)
         } else {
             None
         };

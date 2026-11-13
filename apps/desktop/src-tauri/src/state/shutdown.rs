@@ -20,7 +20,7 @@ impl DesktopState {
         self.app.scoped_rooms().go_offline();
         self.app.close_content_operations();
         let shutdown_generation = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.shutting_down.store(true, Ordering::Release);
             self.begin_network_generation()
         };

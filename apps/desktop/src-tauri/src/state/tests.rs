@@ -1065,13 +1065,13 @@ async fn a_restart_retry_is_cancelled_by_a_new_generation_or_shutdown() {
                 }),
             );
             in_backoff.await.unwrap();
-            assert!(state.operations.try_lock().is_ok());
+            assert!(state.operations.try_write().is_ok());
             assert!(state.network.try_lock().is_ok());
             if shutdown {
                 assert!(state.shutdown_network().await.is_clean());
             } else {
                 // Supersede it even after its timer fires, while it waits for operations.
-                let operations = state.operations.lock().await;
+                let operations = state.operations.write().await;
                 tokio::time::sleep(Duration::from_millis(1100)).await;
                 let next = state.begin_network_generation();
                 drop(operations);
@@ -1983,7 +1983,7 @@ fn shutdown_interruption_does_not_mask_specific_failure() {
 async fn queued_joiner_pairing_cannot_start_after_shutdown_begins() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let start = state.prepare_joiner_pairing();
     let shutdown = state.shutdown_network();
     tokio::pin!(start);
@@ -2190,7 +2190,7 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
     .unwrap();
     let pairing_code = pending.pairing_code().to_owned();
 
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let approve = state.approve_pairing(pairing_code);
     tokio::pin!(approve);
     tokio::select! {
@@ -2258,7 +2258,7 @@ async fn scoped_invalidation_is_emitted_without_waiting_for_operations() {
     state.create_account().await.unwrap();
     let account_id = state.event_account_id().unwrap();
 
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let before = state.revision();
     let scoped = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -2346,7 +2346,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
         () = tokio::task::yield_now() => {}
     }
     assert!(
-        state.operations.try_lock().is_ok(),
+        state.operations.try_write().is_ok(),
         "route refresh held operation ownership while waiting"
     );
 

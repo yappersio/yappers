@@ -167,7 +167,7 @@ impl DesktopState {
     ) -> Result<ScopedSpaceMembersPageResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let after = after.as_deref().map(parse_scoped_account_id).transpose()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let page = self
             .app
@@ -201,7 +201,7 @@ impl DesktopState {
             .map(|account_id| parse_scoped_account_id(account_id))
             .collect::<Result<Vec<AccountId>, _>>()?;
         // Held as the page command holds it; bounded by the cap above, a point read per account.
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let members = self
             .app
@@ -230,7 +230,7 @@ impl DesktopState {
                     .map_err(|_| scoped_invalid_input())
             })
             .transpose()?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let page = self
             .app
@@ -315,7 +315,7 @@ impl DesktopState {
             .as_ref()
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()

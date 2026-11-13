@@ -118,7 +118,7 @@ async fn resource_preview_and_save_refuse_foreign_and_stale_bindings_before_muta
         }
     }
     let input = draft(&state).await;
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let mut waiting = std::pin::pin!(state.preview_content_resource_settings(input));
     assert!(std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx).is_pending())).await);
     state
@@ -238,7 +238,7 @@ async fn custody_passes_do_not_hold_the_operations_lock() {
             _ = pending.as_mut() => panic!("the command finished before its custody pass"),
         }
         assert!(
-            state.operations.try_lock().is_ok(),
+            state.operations.try_write().is_ok(),
             "the custody pass must not hold the operations lock"
         );
         *state.content_custody_gate.lock().unwrap() = None;

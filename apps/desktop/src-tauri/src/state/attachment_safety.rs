@@ -284,7 +284,7 @@ mod export_context_tests {
         {
             let _operation = first
                 .operations
-                .try_lock()
+                .try_write()
                 .expect("native picker must not hold operations");
             *first.account.lock().unwrap() = second_account;
         }
@@ -576,7 +576,7 @@ impl DesktopState {
         &self,
         context: &ReceivedAttachmentExportContext,
     ) -> Result<(), DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self.received_attachment_export_context_is_current(context) {
             Ok(())
         } else {

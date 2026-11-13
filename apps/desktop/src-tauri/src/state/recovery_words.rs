@@ -48,7 +48,7 @@ impl DesktopState {
                     CommandError::from(app_lock::map_app_password_error(error))
                 }
             })?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_app_unlocked().map_err(CommandError::from)?;
         if self.app_lock.locks() != locks {
             return Err(CommandError::from_code("app_locked"));

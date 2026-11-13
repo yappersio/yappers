@@ -131,7 +131,7 @@ impl DesktopState {
         choice: ConnectionPrivacy,
     ) -> Result<ConnectionPrivacyResponse, DesktopStateError> {
         let generation = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::ConnectionPrivacyUnavailable);
             }

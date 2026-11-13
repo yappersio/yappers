@@ -217,7 +217,7 @@ impl DesktopState {
     ) -> Result<ScopedSpaceRolesResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("space_roles");
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
         let roles = self

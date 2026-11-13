@@ -58,7 +58,7 @@ impl DesktopState {
         &self,
         account_id: String,
     ) -> Result<RestoreBackupBinding, Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let binding = self.current_restore_backup_binding()?;
         if encode_id(binding.account_id.as_bytes()) != account_id {
             return Err(error("account_export_stale"));
@@ -105,7 +105,7 @@ impl DesktopState {
         binding: RestoreBackupBinding,
         path: &Path,
     ) -> Result<RestoreBackupStageResponse, Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self.current_restore_backup_binding()? != binding {
             return Err(error("account_export_stale"));
         }
@@ -163,7 +163,7 @@ impl DesktopState {
         selection_id: String,
         use_older: bool,
     ) -> Result<Option<String>, Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let selected = {
             let mut registry = self
                 .restore_backup_selections

@@ -117,7 +117,7 @@ async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
         timeout(COMMAND_WAIT, retry_gate.wait_until_entered())
             .await
             .expect("delivery retry must reach its commit gate");
-        let retry_operation = pair.state_a.operations.lock().await;
+        let retry_operation = pair.state_a.operations.write().await;
         pair.state_a.begin_network_generation();
         let retry_revision = pair.state_a.revision();
         let retry_condition = pair.state_a.network_diagnostic_condition();
@@ -150,7 +150,7 @@ async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
         timeout(COMMAND_WAIT, cancel_gate.wait_until_entered())
             .await
             .expect("delivery cancel must reach its commit gate");
-        let cancel_operation = pair.state_a.operations.lock().await;
+        let cancel_operation = pair.state_a.operations.write().await;
         pair.state_a.begin_network_generation();
         let cancel_revision = pair.state_a.revision();
         let cancel_condition = pair.state_a.network_diagnostic_condition();
@@ -469,7 +469,7 @@ async fn stale_pairing_approval_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, gate.wait_until_entered())
             .await
             .expect("pairing approval must reach its commit gate");
-        let operation = fixture.owner.operations.lock().await;
+        let operation = fixture.owner.operations.write().await;
         fixture.owner.begin_network_generation();
         let revision = fixture.owner.revision();
         let condition = fixture.owner.network_diagnostic_condition();
@@ -598,7 +598,7 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, ignore_gate.wait_until_entered())
             .await
             .expect("contact ignore must reach its commit gate");
-        let ignore_operation = pair.state_b.operations.lock().await;
+        let ignore_operation = pair.state_b.operations.write().await;
         pair.state_b.begin_network_generation();
         let ignore_revision = pair.state_b.revision();
         let ignore_condition = pair.state_b.network_diagnostic_condition();
@@ -633,7 +633,7 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, block_gate.wait_until_entered())
             .await
             .expect("contact block must reach its commit gate");
-        let block_operation = pair.state_b.operations.lock().await;
+        let block_operation = pair.state_b.operations.write().await;
         pair.state_b.begin_network_generation();
         let block_revision = pair.state_b.revision();
         let block_condition = pair.state_b.network_diagnostic_condition();
@@ -867,7 +867,7 @@ async fn stale_device_revoke_result_does_not_publish_state() {
         timeout(COMMAND_WAIT, gate.wait_until_entered())
             .await
             .expect("device revoke must reach its commit gate");
-        let operation = fixture.owner.operations.lock().await;
+        let operation = fixture.owner.operations.write().await;
         fixture.owner.begin_network_generation();
         let revision = fixture.owner.revision();
         let condition = fixture.owner.network_diagnostic_condition();

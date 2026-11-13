@@ -31,7 +31,7 @@ pub(super) struct DeviceUnlockBinding {
 /// in declaration order), so the write commits under the lock that checked the binding.
 pub(super) struct BoundDevice<'a> {
     device: UnlockedLocalDevice,
-    _operation: tokio::sync::MutexGuard<'a, ()>,
+    _operation: tokio::sync::RwLockWriteGuard<'a, ()>,
 }
 
 impl std::ops::Deref for BoundDevice<'_> {
@@ -53,7 +53,7 @@ impl DesktopState {
         stale: impl FnOnce() -> DesktopStateError,
     ) -> Result<BoundDevice<'_>, DesktopStateError> {
         let (device, binding) = self.unlock_device_outside_operations(not_ready).await?;
-        let operation = self.operations.lock().await;
+        let operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             return Err(stale());
         }
@@ -79,7 +79,7 @@ impl DesktopState {
         &self,
         not_ready: DesktopStateError,
     ) -> Result<DeviceUnlockBinding, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let identity = match self.ready_account() {
             Ok(StartupAccount::Ready(identity)) => identity,
             Ok(_) => unreachable!("ready_account returned a non-ready account"),

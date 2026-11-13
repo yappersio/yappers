@@ -60,7 +60,7 @@ impl DesktopState {
             return None;
         }
         let generation = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if self.shutting_down.load(Ordering::Acquire) {
                 return None;
             }

@@ -357,7 +357,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(scoped_stale_binding());
         }
@@ -385,7 +385,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_current_binding(context, &input.binding)?;
         // A one-member page performs the existing current-member guard; then
         // the member needs the standing to mirror. Disabling stale consent
@@ -425,7 +425,7 @@ impl DesktopState {
     /// local member is current and may mirror the Space. A Space mirrored already keeps its
     /// limit. Whether every one is on and saved.
     pub(super) async fn restore_mirror_spaces(&self, rooms: Vec<RoomId>) -> bool {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let held = self.mirror_spaces.current();
         let scoped = self.app.scoped_rooms();
         let mut restored = true;
@@ -457,7 +457,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_current_binding(context, &input.binding)?;
         let saved = self.mirror_spaces.save_limit(room, input.limit_bytes)?;
         self.app
@@ -515,7 +515,7 @@ impl DesktopState {
         if revoked.is_empty() {
             return Vec::new();
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let Some(identity) = self.app.store().local_identity().ok().flatten() else {
             return Vec::new();
         };

@@ -276,7 +276,7 @@ impl DesktopState {
     pub async fn current_friend_short_code(
         &self,
     ) -> Result<CurrentFriendShortCodeResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let super::StartupAccount::Ready(identity) = self.ready_account()? else {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         };
@@ -293,7 +293,7 @@ impl DesktopState {
 
     /// Refuses unless an account is ready.
     async fn require_ready_account(&self) -> Result<(), DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account().map(|_| ())
     }
 

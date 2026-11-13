@@ -1241,7 +1241,7 @@ impl DesktopState {
     /// ADR 0055 plan slice S7b1a.
     pub async fn scoped_list_spaces(&self) -> Result<ScopedSpaceListResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("list_spaces");
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
         let rooms = self.app.scoped_rooms();
@@ -1276,7 +1276,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<(), DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -1369,7 +1369,7 @@ impl DesktopState {
     ) -> Result<ScopedSpaceChannelsResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("space_channels");
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
         let scoped = self.app.scoped_rooms();
@@ -1580,7 +1580,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         trace.unlocked();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -1745,7 +1745,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         trace.unlocked();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -1873,7 +1873,7 @@ impl DesktopState {
     ) -> Result<Option<String>, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -1895,7 +1895,7 @@ impl DesktopState {
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let operation_id = parse_scoped_operation_id(&operation_id)?;
         trace.operation(operation_id.as_bytes());
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
         self.app
@@ -1915,7 +1915,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedMarkSpaceReadResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let reads = self
             .app
@@ -1949,7 +1949,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let target_account_id = parse_scoped_account_id(&target_account_id)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
         }
         // SW-17: before any lock (see `open_network_content`).
@@ -2036,7 +2036,7 @@ impl DesktopState {
             .map(ScopedInviteLink::into_ticket)
             .map_err(map_scoped_invite_link_error)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
         }
         // SW-17: before any lock (see `open_network_content`).
