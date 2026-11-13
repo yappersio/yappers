@@ -1653,3 +1653,46 @@ async fn the_handler_ends_when_the_client_closes() {
     client.close().await;
     router.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn client_accepts_a_one_page_data_empty_reply() {
+    let server_key = SecretKey::from_bytes(&[201; 32]);
+    let client_key = SecretKey::from_bytes(&[202; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(OnePageService),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let request = request(&client_key, &server_key, 203);
+    let (authority, authority_page) = authority(&request);
+    let pages = DeviceCatalogClient::new()
+        .fetch(
+            &client,
+            router.endpoint().addr(),
+            &request,
+            &authority,
+            &[authority_page],
+        )
+        .await
+        .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].unsigned.complete);
+    assert!(pages[0].unsigned.entries.is_empty());
+    assert!(pages[0].unsigned.manifests.is_empty());
+    assert!(pages[0].unsigned.hub_cards.is_empty());
+    assert!(pages[0].unsigned.peer_governance_summaries.is_empty());
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}

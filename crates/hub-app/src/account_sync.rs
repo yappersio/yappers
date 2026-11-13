@@ -284,12 +284,30 @@ impl AccountSyncUseCases {
             .store()
             .account_views()
             .load_current_checkpoint(identity.account_id())?;
+        let local_id = crate::run_store_work(|| {
+            crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
+        })?;
+        let memo_key = (
+            identity.account_id(),
+            peer_device_id,
+            peer_device_generation,
+        );
+        let memo = self
+            .app
+            .catalog_memos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&memo_key);
+        let known = memo
+            .filter(|(_, local)| *local == local_id)
+            .map(|(remote, _)| remote);
         let (fetched, manifest_refreshed, authority) = self
             .fetch_sibling_catalog(
                 node,
                 &destination,
                 peer_device_id,
                 peer_device_generation,
+                known,
                 entropy,
             )
             .await?;
@@ -297,6 +315,54 @@ impl AccountSyncUseCases {
         let backup_changed = crate::run_store_work(|| {
             crate::device_catalog::adopt_catalog_backup_trust(&self.app, &fetched, &authority)
         })?;
+        // P-1: the sibling answered with this device's last known catalog id. Only the newest
+        // core session runs, for mailbox state; no catalog data is adopted or synced.
+        if fetched.unchanged() {
+            self.adopt_profile_cards(identity.account_id(), &fetched)?;
+            let (documents, core_document_id) = self
+                .sync_newest_core(
+                    node,
+                    destination.clone(),
+                    peer_device_id,
+                    peer_device_generation,
+                )
+                .await?;
+            // The memo stays only while the core session applied nothing.
+            if documents
+                .iter()
+                .all(|document| document.sync.applied_changes == 0)
+            {
+                let local_id = crate::run_store_work(|| {
+                    crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
+                })?;
+                let mut memos = self
+                    .app
+                    .catalog_memos
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&memo_key)
+                {
+                    memos.clear();
+                }
+                memos.insert(memo_key, (fetched.catalog_id(), local_id));
+            }
+            return Ok(AccountSyncReport {
+                account_id: identity.account_id(),
+                manifest_id: authority.manifest().manifest_id,
+                peer_device_id,
+                peer_device_generation,
+                catalog_id: fetched.catalog_id(),
+                manifest_refreshed,
+                refreshed_peer_governance: 0,
+                changed: backup_changed || !documents.is_empty(),
+                documents,
+                account_core_document_id: Some(core_document_id),
+                disposition: AccountSyncDisposition::DeferredToPeer,
+                skipped_contacts: 0,
+                superseded_contacts: 0,
+                last_contact_skip: None,
+            });
+        }
         let background_plan = if coordinate_background {
             self.classify_background_sync(&fetched)?
         } else {
@@ -312,7 +378,7 @@ impl AccountSyncUseCases {
             // Contact cards are catalog data, not a document delta: a deferred pass adopts them.
             self.adopt_profile_cards(identity.account_id(), &fetched)?;
             // Mailbox state can change without changing any document heads.
-            let (documents, core_document_id, _) = self
+            let (documents, core_document_id, skipped_documents) = self
                 .sync_documents(
                     node,
                     destination,
@@ -334,6 +400,21 @@ impl AccountSyncUseCases {
                 let _ = self
                     .app
                     .publish_state_invalidation(identity.account_id(), scopes);
+            }
+            if skipped_documents == 0 && adoption.skipped_contacts == 0 {
+                let local_id = crate::run_store_work(|| {
+                    crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
+                })?;
+                let mut memos = self
+                    .app
+                    .catalog_memos
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&memo_key)
+                {
+                    memos.clear();
+                }
+                memos.insert(memo_key, (fetched.catalog_id(), local_id));
             }
             return Ok(AccountSyncReport {
                 account_id: identity.account_id(),
@@ -486,6 +567,23 @@ impl AccountSyncUseCases {
         if let Some(detail) = peer_refresh_failure {
             return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
         }
+        if skipped_documents == 0
+            && adoption.skipped_contacts == 0
+            && peer_refresh_failure.is_none()
+        {
+            let local_id = crate::run_store_work(|| {
+                crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
+            })?;
+            let mut memos = self
+                .app
+                .catalog_memos
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&memo_key) {
+                memos.clear();
+            }
+            memos.insert(memo_key, (fetched.catalog_id(), local_id));
+        }
         let changed = pass_changed(
             initial_revision,
             self.app
@@ -522,12 +620,14 @@ impl AccountSyncUseCases {
     /// Catalog phase: the sibling's catalog under this device's current authority; a stream
     /// the sibling closed is read once more, then the own manifest is refreshed from the
     /// sibling and the catalog read again (whether it was is the second value).
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_sibling_catalog<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
         destination: &IrohEndpointAddr,
         peer_device_id: DeviceId,
         peer_device_generation: u32,
+        known: Option<hub_core::ids::CatalogId>,
         entropy: &mut E,
     ) -> Result<(FetchedDeviceCatalog, bool, crate::CurrentManifestAuthority), AccountSyncError>
     {
@@ -540,6 +640,7 @@ impl AccountSyncUseCases {
                 &authority,
                 peer_device_id,
                 peer_device_generation,
+                known,
                 entropy,
             )
             .await;
@@ -555,6 +656,7 @@ impl AccountSyncUseCases {
                     &authority,
                     peer_device_id,
                     peer_device_generation,
+                    known,
                     entropy,
                 )
                 .await
@@ -584,6 +686,7 @@ impl AccountSyncUseCases {
                         &authority,
                         peer_device_id,
                         peer_device_generation,
+                        known,
                         entropy,
                     )
                     .await?,
@@ -828,6 +931,35 @@ impl AccountSyncUseCases {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
         Ok((reports, core_document_id, skipped_documents))
+    }
+
+    /// The newest account-core session alone: mailbox state rides it even when no document
+    /// changed.
+    async fn sync_newest_core(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+    ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId), AccountSyncError> {
+        let account = node.identity().account_id();
+        let local_entries = self.local_catalog_entries(account)?;
+        let core = core_entries_newest_first(local_entries.values())
+            .into_iter()
+            .next()
+            .map(|(_, entry)| entry.clone())
+            .ok_or(AccountSyncError::AccountCoreMissing)?;
+        let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
+        let sync = self.sync_entry(node, target, account, &core).await?;
+        let documents = if sync.applied_changes > 0 || sync.mailbox_changed {
+            vec![AccountDocumentSyncReport {
+                document_id: core.document_id,
+                sync,
+            }]
+        } else {
+            Vec::new()
+        };
+        Ok((documents, core.document_id))
     }
 
     fn classify_background_sync(
@@ -1120,6 +1252,7 @@ impl AccountSyncUseCases {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_catalog<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
@@ -1127,6 +1260,7 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         peer_device_id: DeviceId,
         peer_device_generation: u32,
+        known_catalog_id: Option<hub_core::ids::CatalogId>,
         entropy: &mut E,
     ) -> Result<FetchedDeviceCatalog, AccountSyncError> {
         Ok(self
@@ -1139,7 +1273,7 @@ impl AccountSyncUseCases {
                 authority,
                 peer_device_id,
                 peer_device_generation,
-                None,
+                known_catalog_id,
                 entropy,
             )
             .await?)

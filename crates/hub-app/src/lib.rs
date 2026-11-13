@@ -698,6 +698,18 @@ pub struct HubApp {
             (hub_core::ids::CatalogId, u64),
         >,
     >,
+    /// Per sibling route: (the catalog id last verified from that sibling, this device's own
+    /// catalog id at the end of that pass). P-1.
+    #[expect(
+        clippy::type_complexity,
+        reason = "Each account/device generation owns its last verified remote and local catalog id."
+    )]
+    catalog_memos: Mutex<
+        BTreeMap<
+            (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
+            (hub_core::ids::CatalogId, hub_core::ids::CatalogId),
+        >,
+    >,
     /// Test round #32: answering an accepted friend's new request ([`friend_resync`]).
     friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
@@ -918,6 +930,7 @@ impl HubApp {
             relationship_publication_settlement: Default::default(),
             relationship_sync_failures: Default::default(),
             catalog_adoptions: Mutex::new(BTreeMap::new()),
+            catalog_memos: Mutex::new(BTreeMap::new()),
             unverified_copy_wake: Mutex::new(None),
             friend_resync: Default::default(),
             responder_work: Default::default(),

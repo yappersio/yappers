@@ -108,6 +108,15 @@ pub(crate) fn live_catalog_entries(
     Ok(retain_live(entries, &retired))
 }
 
+/// The catalog id this device's catalog pages carry, from the same parts a responder builds.
+pub(crate) fn local_catalog_id(
+    app: &HubApp,
+    account: AccountId,
+) -> Result<hub_core::ids::CatalogId, DeviceCatalogError> {
+    let checkpoint = current_checkpoint_or_rebuild(app, account)?;
+    Ok(catalog_parts(app, &checkpoint)?.catalog_id)
+}
+
 /// The account-core entries of `entries`, newest generation first.
 pub(crate) fn core_entries_newest_first<'entry>(
     entries: impl IntoIterator<Item = &'entry CatalogEntry>,
@@ -240,87 +249,39 @@ impl DeviceCatalogIngress {
             .governance()
             .persisted_frontier_token(unsigned.account_id)?;
         let checkpoint = self.authorize(peer, request, manifest_authority, authority_pages)?;
-        let (current_manifest, summaries) =
-            manifest_and_summaries_from_checkpoint(&self.app, &checkpoint)?;
-        let accepted_contacts = accepted_contacts(&checkpoint);
-        let mut entries = live_catalog_entries(&self.app, unsigned.account_id)?
-            .into_iter()
-            .map(|entry| {
-                Ok(CatalogEntry {
-                    version: WireVersion::new(),
-                    document_id: entry.document_id,
-                    descriptor: entry.descriptor,
-                    heads: SyncHeads::new(entry.heads)?,
-                })
-            })
-            .collect::<Result<Vec<_>, DeviceCatalogError>>()?;
-        // A third account-core generation waits only for its detach, unless this device writes
-        // to it; siblings never fetch it otherwise.
-        let target = self
-            .app
-            .account_core_target_generation(unsigned.account_id)?;
-        let synced_cores = synced_core_entries(&entries, target)
-            .into_iter()
-            .map(|entry| entry.document_id)
-            .collect::<BTreeSet<_>>();
-        entries
-            .retain(|entry| !is_account_core(entry) || synced_cores.contains(&entry.document_id));
-        if synced_cores.is_empty() {
-            let core = AccountDocumentDescriptor::account_core(unsigned.account_id)
-                .map_err(|_| DeviceCatalogError::InvalidAccountCore)?;
-            entries.push(CatalogEntry {
-                version: WireVersion::new(),
-                document_id: core.document_id,
-                descriptor: SyncDocumentDescriptor::account(core.body),
-                heads: SyncHeads::new(Vec::new())?,
-            });
-            entries.sort_by_key(|entry| entry.document_id);
-        }
-        let historical_manifests = load_historical_manifests(
-            &self.app,
-            unsigned.account_id,
-            current_manifest.manifest_id,
-        )?;
-        let pending = pending_inbound_contacts(&checkpoint);
-        let hub_cards = load_peer_hub_cards(
-            &self.app,
-            summaries.as_slice(),
-            &accepted_contacts,
-            &pending,
-        )?;
-        let catalog_body = CatalogIdBody {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            account_id: unsigned.account_id,
-            entries: BoundedVec::new(entries.clone())?,
-            manifest_refs: BoundedVec::new(
-                historical_manifests
-                    .iter()
-                    .map(|manifest| CatalogManifestRef {
-                        account_id: manifest.id_body.account_id,
-                        manifest_id: manifest.manifest_id,
-                    })
-                    .collect(),
-            )?,
-            hub_card_refs: BoundedVec::new(
-                hub_cards
-                    .iter()
-                    .map(derive_catalog_hub_card_ref)
-                    .collect::<Result<Vec<_>, _>>()?,
-            )?,
-            peer_governance_summaries: summaries.clone(),
+        let parts = catalog_parts(&self.app, &checkpoint)?;
+        // P-1: a requester that already holds this catalog id gets one data-empty page with that
+        // id; anything else gets the full catalog. The id is recomputed for every request.
+        let mut pages = if request.unsigned.known_catalog_id == Some(parts.catalog_id) {
+            let empty_summaries = BoundedVec::new(Vec::new())?;
+            vec![
+                make_catalog_page(
+                    request,
+                    &[],
+                    &[],
+                    &[],
+                    &empty_summaries,
+                    parts.catalog_id,
+                    parts.current_manifest.manifest_id,
+                    &self.local_device,
+                    0,
+                    true,
+                    MAX_CATALOG_SELECTED_BODY_BYTES,
+                )
+                .ok_or(DeviceCatalogError::InvalidPagination)?,
+            ]
+        } else {
+            build_catalog_pages(
+                request,
+                &parts.entries,
+                &parts.historical_manifests,
+                &parts.hub_cards,
+                &parts.summaries,
+                parts.catalog_id,
+                parts.current_manifest.manifest_id,
+                &self.local_device,
+            )?
         };
-        let catalog_id = derive_catalog_id(&catalog_body)?;
-        let mut pages = build_catalog_pages(
-            request,
-            &entries,
-            &historical_manifests,
-            &hub_cards,
-            &summaries,
-            catalog_id,
-            current_manifest.manifest_id,
-            &self.local_device,
-        )?;
         backup_trust::append_pages(
             &self.app,
             unsigned.account_id,
@@ -715,8 +676,6 @@ impl<'app> DeviceCatalogUseCases<'app> {
         if !pages.last().is_some_and(|page| page.unsigned.complete) {
             return Err(DeviceCatalogError::InvalidPagination);
         }
-        let response_summaries = assemble_catalog_peer_governance_summaries(account_id, &pages)
-            .map_err(|_| DeviceCatalogError::InvalidPagination)?;
         for page in &pages {
             if page.unsigned.responder_device_id != responder_device_id
                 || page.unsigned.responder_device_generation != responder_device_generation
@@ -729,6 +688,37 @@ impl<'app> DeviceCatalogUseCases<'app> {
             manifests.extend(page.unsigned.manifests.as_slice().iter().cloned());
             hub_cards.extend(page.unsigned.hub_cards.as_slice().iter().cloned());
         }
+        // P-1: when this device sent a known id and every page carries no data and that same
+        // id, the catalog is unchanged; a page with any data (or another id) is a full catalog.
+        if let Some(known) = request.unsigned.known_catalog_id {
+            let unchanged = pages.iter().all(|page| {
+                page.unsigned.catalog_id == known
+                    && page.unsigned.entries.is_empty()
+                    && page.unsigned.manifests.is_empty()
+                    && page.unsigned.hub_cards.is_empty()
+                    && page.unsigned.peer_governance_summaries.is_empty()
+            });
+            if unchanged {
+                ensure_governance_frontier(self.app, account_id, &before)?;
+                return Ok(FetchedDeviceCatalog {
+                    catalog_id: known,
+                    entries: Vec::new(),
+                    manifests: Vec::new(),
+                    hub_cards: Vec::new(),
+                    profile_cards: contact_profiles::decode_cards(profile_cards),
+                    peer_governance_summaries: Vec::new(),
+                    refresh_requirements: Vec::new(),
+                    evidence: PairingCatchUpEvidence {
+                        version: WireVersion::new(),
+                        request,
+                        pages,
+                    },
+                    unchanged: true,
+                });
+            }
+        }
+        let response_summaries = assemble_catalog_peer_governance_summaries(account_id, &pages)
+            .map_err(|_| DeviceCatalogError::InvalidPagination)?;
         let refresh_requirements = retain_remote_ahead(
             plan_refreshes(summaries.as_slice(), response_summaries.as_slice()),
             |peer_account, targets| {
@@ -786,6 +776,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
                 request,
                 pages,
             },
+            unchanged: false,
         })
     }
 
@@ -1014,9 +1005,17 @@ pub struct FetchedDeviceCatalog {
     peer_governance_summaries: Vec<PeerGovernanceSummary>,
     refresh_requirements: Vec<PeerGovernanceRefreshRequirement>,
     evidence: PairingCatchUpEvidence,
+    /// P-1: the responder answered the known catalog id with one data-empty page.
+    unchanged: bool,
 }
 
 impl FetchedDeviceCatalog {
+    /// P-1: the responder answered the known catalog id with one data-empty page.
+    #[must_use]
+    pub(crate) const fn unchanged(&self) -> bool {
+        self.unchanged
+    }
+
     #[must_use]
     pub fn profile_cards(&self) -> &[hub_core::profile_card::ProfileCard] {
         &self.profile_cards

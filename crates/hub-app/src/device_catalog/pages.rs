@@ -2,6 +2,91 @@
 
 use super::*;
 
+/// The parts one catalog id commits to, built from a checkpoint once for both the responder's
+/// pages and this device's own id (P-1).
+pub(super) struct CatalogParts {
+    pub(super) current_manifest: hub_core::manifest::DeviceManifest,
+    pub(super) entries: Vec<CatalogEntry>,
+    pub(super) historical_manifests: Vec<hub_core::manifest::DeviceManifest>,
+    pub(super) hub_cards: Vec<HubCard>,
+    pub(super) summaries: PeerGovernanceSummaries,
+    pub(super) catalog_id: hub_core::ids::CatalogId,
+}
+
+pub(super) fn catalog_parts(
+    app: &HubApp,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+) -> Result<CatalogParts, DeviceCatalogError> {
+    let account_id = checkpoint.account_id;
+    let (current_manifest, summaries) = manifest_and_summaries_from_checkpoint(app, checkpoint)?;
+    let accepted_contacts = accepted_contacts(checkpoint);
+    let mut entries = live_catalog_entries(app, account_id)?
+        .into_iter()
+        .map(|entry| {
+            Ok(CatalogEntry {
+                version: WireVersion::new(),
+                document_id: entry.document_id,
+                descriptor: entry.descriptor,
+                heads: SyncHeads::new(entry.heads)?,
+            })
+        })
+        .collect::<Result<Vec<_>, DeviceCatalogError>>()?;
+    // A third account-core generation waits only for its detach, unless this device writes
+    // to it; siblings never fetch it otherwise.
+    let target = app.account_core_target_generation(account_id)?;
+    let synced_cores = synced_core_entries(&entries, target)
+        .into_iter()
+        .map(|entry| entry.document_id)
+        .collect::<BTreeSet<_>>();
+    entries.retain(|entry| !is_account_core(entry) || synced_cores.contains(&entry.document_id));
+    if synced_cores.is_empty() {
+        let core = AccountDocumentDescriptor::account_core(account_id)
+            .map_err(|_| DeviceCatalogError::InvalidAccountCore)?;
+        entries.push(CatalogEntry {
+            version: WireVersion::new(),
+            document_id: core.document_id,
+            descriptor: SyncDocumentDescriptor::account(core.body),
+            heads: SyncHeads::new(Vec::new())?,
+        });
+        entries.sort_by_key(|entry| entry.document_id);
+    }
+    let historical_manifests =
+        load_historical_manifests(app, account_id, current_manifest.manifest_id)?;
+    let pending = pending_inbound_contacts(checkpoint);
+    let hub_cards = load_peer_hub_cards(app, summaries.as_slice(), &accepted_contacts, &pending)?;
+    let catalog_body = CatalogIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id,
+        entries: BoundedVec::new(entries.clone())?,
+        manifest_refs: BoundedVec::new(
+            historical_manifests
+                .iter()
+                .map(|manifest| CatalogManifestRef {
+                    account_id: manifest.id_body.account_id,
+                    manifest_id: manifest.manifest_id,
+                })
+                .collect(),
+        )?,
+        hub_card_refs: BoundedVec::new(
+            hub_cards
+                .iter()
+                .map(derive_catalog_hub_card_ref)
+                .collect::<Result<Vec<_>, _>>()?,
+        )?,
+        peer_governance_summaries: summaries.clone(),
+    };
+    let catalog_id = derive_catalog_id(&catalog_body)?;
+    Ok(CatalogParts {
+        current_manifest,
+        entries,
+        historical_manifests,
+        hub_cards,
+        summaries,
+        catalog_id,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_catalog_pages(
     request: &CatalogRequest,
