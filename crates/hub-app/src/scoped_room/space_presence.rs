@@ -1781,6 +1781,29 @@ impl ScopedSpacePresence {
         result
     }
 
+    /// What the book knows of each of `accounts` for a dialer: whether it is online
+    /// at `now_ms`, and its last seen. Accounts it knows nothing of are left out.
+    /// One bounded lookup per account, never a walk of the book.
+    pub(super) fn dial_hints(
+        &self,
+        room_id: RoomId,
+        accounts: &[AccountId],
+        now_ms: u64,
+    ) -> BTreeMap<AccountId, (bool, Option<u64>)> {
+        let book = self.state();
+        let Some(room) = book.rooms.get(&room_id) else {
+            return BTreeMap::new();
+        };
+        accounts
+            .iter()
+            .filter_map(|account_id| {
+                let online = room.online(*account_id, now_ms);
+                let last_seen = room.last_seen_ms(*account_id, now_ms);
+                (online || last_seen.is_some()).then_some((*account_id, (online, last_seen)))
+            })
+            .collect()
+    }
+
     /// Test-only: takes `states` in `room_id` at `now_ms`, as a session hands
     /// over states that passed validation.
     #[cfg(test)]
@@ -4959,6 +4982,28 @@ mod tests {
             second.iter().all(|state| state.unsigned.account_id > next),
             "no account is split"
         );
+    }
+
+    /// A dialer gets one bounded lookup per account: online, last seen, and
+    /// accounts the book knows nothing of are left out.
+    #[test]
+    fn dial_hints_name_online_and_last_seen_accounts_only() {
+        let presence = ScopedSpacePresence::default();
+        let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let offline = state(2, 1, 1, 1, PresenceFlags::OFFLINE, NOW);
+        let old = state(3, 1, 1, 1, PresenceFlags::OFFLINE, NOW - 60_000);
+        presence.admit(room(), vec![online, offline], vec![old], NOW + 1_000);
+
+        let hints = presence.dial_hints(
+            room(),
+            &[account(1), account(2), account(3), account(4)],
+            NOW + 2_000,
+        );
+        assert!(hints[&account(1)].0, "a held online state is online");
+        assert!(!hints[&account(2)].0, "an offline state is not online");
+        assert_eq!(hints[&account(2)].1, Some(NOW));
+        assert_eq!(hints[&account(3)].1, Some(NOW - 60_000));
+        assert!(!hints.contains_key(&account(4)));
     }
 
     /// P-PRESENCE-SCALE D1 (replaces the old full-snapshot answer for a
