@@ -132,13 +132,15 @@ export function InlineAttachmentBody({ source, kind, preview, requested, playabl
         <div data-scope="inline-attachment" data-part="placeholder"
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-placeholder"
         >
-          <span data-scope="inline-attachment" data-part="play"
-            className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-play"
-          >
-            <HubIconButton label={messages.viewer.player.play} size="lg" disabled={!playable || requested}
-              aria-busy={requested || undefined}
-              icon={requested ? <HubSpinner size={20} /> : <Play aria-hidden="true" />} onClick={onPlay} />
-          </span>
+          {playable && (
+            <span data-scope="inline-attachment" data-part="play"
+              className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-play"
+            >
+              <HubIconButton label={messages.viewer.player.play} size="lg" disabled={requested}
+                aria-busy={requested || undefined}
+                icon={requested ? <HubSpinner size={20} /> : <Play aria-hidden="true" />} onClick={onPlay} />
+            </span>
+          )}
         </div>
       ))}
       <div data-scope="inline-attachment" data-part="band"
@@ -370,15 +372,17 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
     const lead = (
       <>
         <audio ref={audio} src={audioUrl} preload="metadata" />
-        <HubIconButton label={sound.playing ? player.pause : player.play} size="md" disabled={!playable || busy}
-          aria-busy={busy || undefined}
-          icon={busy ? <HubSpinner size={16} /> : sound.playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-          onClick={() => {
-            const element = audio.current;
-            if (audioUrl === undefined || element === null) play();
-            else if (element.paused || element.ended) void element.play().catch(() => undefined);
-            else element.pause();
-          }} />
+        {playable ? (
+          <HubIconButton label={sound.playing ? player.pause : player.play} size="md" disabled={busy}
+            aria-busy={busy || undefined}
+            icon={busy ? <HubSpinner size={16} /> : sound.playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+            onClick={() => {
+              const element = audio.current;
+              if (audioUrl === undefined || element === null) play();
+              else if (element.paused || element.ended) void element.play().catch(() => undefined);
+              else element.pause();
+            }} />
+        ) : <FileTypeIcon icon="audio" />}
       </>
     );
     const detail = (

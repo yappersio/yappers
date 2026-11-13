@@ -94,6 +94,28 @@ export function messageHandlers(context) {
   const { state } = context;
   let picks = 0;
 
+  // #212: a capture may start one attachment in a holder wait (`?attachmentWait=paused|retrying`
+  // with `?attachmentFile=`), so the card's paused and retrying states can be shot.
+  const waitParams = new URLSearchParams(window.location.search);
+  const waitMode = waitParams.get("attachmentWait");
+  const waitFile = waitParams.get("attachmentFile");
+  if ((waitMode === "paused" || waitMode === "retrying") && waitFile !== null) {
+    for (const space of state.spaces) {
+      for (const channel of space.channels) {
+        for (const message of channel.messages ?? []) {
+          if (message.content?.kind !== "available") continue;
+          const attachment = message.content.attachments.find((row) => row.fileName === waitFile);
+          if (attachment === undefined) continue;
+          attachment.state = "waiting";
+          attachment.wait = {
+            receivedBytes: Math.floor(attachment.ciphertextBytes * 0.35),
+            retrying: waitMode === "retrying",
+          };
+        }
+      }
+    }
+  }
+
   /** A text channel the local account reads, in a Space it is a member of. */
   function readableTextChannel(args) {
     const space = context.memberSpace(args.spaceId);
@@ -672,6 +694,24 @@ export function messageHandlers(context) {
     scoped_cancel_attachment_fetch(args) {
       readableTextChannel(args);
       return { cancelled: false };
+    },
+    // #212: a file waiting for a holder is tried again now; it reads `wait.retrying` while it runs.
+    scoped_retry_attachment_wait(args) {
+      const { space, channel } = readableTextChannel(args);
+      for (const message of channel.messages) {
+        if (message.content.kind !== "available") continue;
+        const attachment = message.content.attachments.find(
+          (candidate) => candidate.originOperationId === args.originOperationId,
+        );
+        if (attachment === undefined) continue;
+        if (attachment.state !== "waiting" || attachment.wait === null || attachment.wait === undefined) {
+          return { retried: false };
+        }
+        attachment.wait = { ...attachment.wait, retrying: true };
+        context.invalidate(scope.channel(space.spaceId, channel.channelId));
+        return { retried: true };
+      }
+      return { retried: false };
     },
     scoped_export_attachment(args) {
       const { attachment } = findAttachment(args);

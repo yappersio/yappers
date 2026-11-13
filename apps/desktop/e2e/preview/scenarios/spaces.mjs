@@ -124,6 +124,44 @@ export const SPACES_SCENARIOS = [
     ],
   },
   {
+    id: "attachment-wait-paused",
+    world: "message-body",
+    params: { attachmentWait: "paused", attachmentFile: "ferry-timetable-2026.pdf" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf")' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "attachment-wait-retrying",
+    world: "message-body",
+    params: { attachmentWait: "retrying", attachmentFile: "ferry-timetable-2026.pdf" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf")' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "attachment-wait-retried",
+    world: "message-body",
+    params: { attachmentWait: "paused", attachmentFile: "ferry-timetable-2026.pdf" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf")' },
+      { kind: "click-target", selector: '[data-scope="space-attachment"]:has-text("ferry-timetable-2026.pdf") [data-scope="button"]' },
+      { kind: "wait-for", selector: '[data-scope="space-attachment"][data-attachment-retrying]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "attachment-wait-audio",
+    world: "message-body",
+    params: { attachmentWait: "paused", attachmentFile: "ferry-horn.mp3" },
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="space-attachment"]:has-text("ferry-horn.mp3")' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
     id: "spaces-text-shared",
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
