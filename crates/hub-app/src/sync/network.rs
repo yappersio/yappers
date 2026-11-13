@@ -1333,6 +1333,17 @@ impl ConnectionInvalidation {
         if self.applied_changes == 0 {
             return Ok(());
         }
+        for peer in &self.relationship_peers {
+            if let Err(error) =
+                crate::relationship_publication::reconcile_peer_retirement(app, account_id, *peer)
+            {
+                tracing::warn!(
+                    ?error,
+                    peer = ?peer,
+                    "account sync: a re-friended peer's retirement was not reconciled"
+                );
+            }
+        }
         let rebuilt = app.rebuild_account_view(account_id)?;
         let baseline = SyncInvalidationBaseline {
             applied_document: DeviceSyncAppliedDocument::Relationship,

@@ -524,7 +524,7 @@ fn staged_growth_admission(
 /// A normal peer event pays one derived flag lookup. Full trusted evidence is
 /// needed only for a genuinely retired peer whose new public heads supersede
 /// its old retirement; unrelated peers never trigger a history reduction.
-fn reconcile_peer_retirement(
+pub(crate) fn reconcile_peer_retirement(
     app: &crate::HubApp,
     account: AccountId,
     peer: AccountId,
@@ -1094,3 +1094,14 @@ fn transient_io_error(error: &std::io::Error) -> bool {
 #[cfg(test)]
 #[path = "relationship_publication/recovery_tests.rs"]
 mod recovery_tests;
+
+#[cfg(test)]
+mod re_friend_tests {
+    #[test]
+    fn a_live_peer_needs_no_retirement_repair() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        let account = fixture.local.account_id();
+        let peer = fixture.peer.account_id();
+        super::reconcile_peer_retirement(&fixture.app, account, peer).unwrap();
+    }
+}

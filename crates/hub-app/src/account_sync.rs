@@ -906,6 +906,7 @@ impl AccountSyncUseCases {
                 continue;
             }
             progress.tick();
+            let peer = descriptor.id_body.peer_account;
             let sync = match self
                 .client
                 .sync_managed_relationship_document(
@@ -920,6 +921,21 @@ impl AccountSyncUseCases {
             {
                 Ok(sync) => {
                     failures.succeeded(key);
+                    if sync.applied_changes > 0 {
+                        let reconciled = crate::run_store_work(|| {
+                            crate::relationship_publication::reconcile_peer_retirement(
+                                &self.app,
+                                identity.account_id(),
+                                peer,
+                            )
+                        });
+                        if let Err(error) = reconciled {
+                            tracing::warn!(
+                                ?error,
+                                "account sync: a re-friended peer's retirement was not reconciled"
+                            );
+                        }
+                    }
                     sync
                 }
                 // A new contact's lane: the sibling holds no authority for that contact yet,
