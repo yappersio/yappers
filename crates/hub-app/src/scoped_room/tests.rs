@@ -2805,6 +2805,112 @@ fn governance_heads_past_the_bound_are_refused_alone() {
     assert!(heads.len() <= BOUND, "{heads:?}");
 }
 
+/// S3: a Space scope with 40 heads is still written in: the next record
+/// names the 32 smallest heads, so 8 old heads remain beside the new one.
+#[test]
+fn a_scope_with_forty_heads_is_written_in_and_loses_heads() {
+    const JOINERS: usize = 40;
+    let owner = TestAccount::create("s3-forty-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let mut members = Vec::with_capacity(JOINERS);
+    for index in 0..JOINERS {
+        members.push(TestAccount::create(&format!("s3-forty-{index}")));
+    }
+    let mut tickets = Vec::with_capacity(JOINERS);
+    for member in &members {
+        let member_account = member.account_id();
+        owner.app.scoped_rooms().register_account_authority(
+            member
+                .app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
+        );
+        tickets.push(
+            owner
+                .app
+                .scoped_rooms()
+                .invite(owner.device(), room_id, member_account, 2_000)
+                .unwrap(),
+        );
+    }
+    // Every acceptance sees the same completed invite batch as its heads.
+    let snapshot = space_ops(&owner.app, room_id);
+    let owner_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let mut acceptances = Vec::with_capacity(JOINERS);
+    for (member, ticket) in members.iter().zip(&tickets) {
+        member
+            .app
+            .scoped_rooms()
+            .register_account_authority(owner_authority.clone());
+        let report = member
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, snapshot.clone(), Vec::new())
+            .unwrap();
+        assert!(report.rejected.is_empty(), "{report:?}");
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(member.device(), ticket, 2_010)
+            .unwrap();
+        acceptances.push(
+            member
+                .app
+                .scoped_rooms()
+                .accept_join(member.device(), ticket, request, 2_020)
+                .unwrap(),
+        );
+    }
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, acceptances, Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    let space =
+        hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room_id)).unwrap();
+    let generation = authoring::genesis_generation_id(space).unwrap();
+    let heads = owner
+        .app
+        .store()
+        .room_scoped_heads(space, generation)
+        .unwrap();
+    assert_eq!(heads.len(), JOINERS, "{heads:?}");
+
+    let renamed = owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room_id, "Renamed", 3_000)
+        .unwrap();
+    let renamed = owner
+        .app
+        .store()
+        .room_scoped_durable_operation(space, renamed)
+        .unwrap()
+        .expect("the rename is stored");
+    assert_eq!(
+        renamed.unsigned.id_body.causal_parents.as_slice().len(),
+        hub_core::limits::ROOM_OPERATION_CAUSAL_PARENTS
+    );
+    let heads = owner
+        .app
+        .store()
+        .room_scoped_heads(space, generation)
+        .unwrap();
+    assert_eq!(heads.len(), JOINERS - 32 + 1, "{heads:?}");
+}
+
 /// B4: a received role record publishes the Space's roles scope. S1: until
 /// the desktop consumes that part, the whole Space is published beside it.
 #[test]

@@ -671,9 +671,8 @@ struct Bounds {
 // Setup: accounts and the Space, in-process (copied from b1).
 // ---------------------------------------------------------------------
 
-/// How many members join at once: every acceptance of one group names the
-/// same last invite, so the Space's heads grow to one group's size, which
-/// must stay within the causal parents an operation may name (32).
+/// How many members join at once. Not a limit: a scope with more heads than
+/// an operation may name (32) is written in by naming the 32 smallest.
 const JOIN_GROUP: usize = 30;
 
 /// Operations one import hands admission at once, within its pending bound
