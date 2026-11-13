@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hub_core::time::unix_now_ms_saturating;
@@ -113,8 +113,9 @@ impl DeviceSyncHandler {
                     &descriptor,
                 )?)
             } else {
-                if invalidation.baseline.is_none() {
-                    invalidation.baseline = Some(SyncInvalidationBaseline::capture(
+                let entry = invalidation.accounts.entry(account_id).or_default();
+                if entry.baseline.is_none() {
+                    entry.baseline = Some(SyncInvalidationBaseline::capture(
                         self.app.as_ref(),
                         &descriptor,
                     )?);
@@ -222,12 +223,11 @@ impl DeviceSyncHandler {
                 None => {
                     // The connection's single rebuild and publication wait for its end.
                     publish_mailbox_changes(self.app.as_ref(), account_id, report);
-                    invalidation.account_id = Some(account_id);
-                    invalidation.applied_changes = invalidation
-                        .applied_changes
-                        .saturating_add(report.applied_changes);
+                    let entry = invalidation.accounts.entry(account_id).or_default();
+                    entry.applied_changes =
+                        entry.applied_changes.saturating_add(report.applied_changes);
                     if let Some(peer) = relationship_peer {
-                        invalidation.relationship_peers.insert(peer);
+                        entry.relationship_peers.insert(peer);
                     }
                     if result.is_ok() {
                         session.finish_mailbox().await?;
@@ -1315,50 +1315,72 @@ struct SyncInvalidationBaseline {
 }
 
 /// What one sibling connection's relationship and other non-core sessions changed, so the
-/// view is rebuilt and its invalidations published once when the connection ends (P-3).
+/// view is rebuilt and its invalidations published once when the connection ends (P-3). One
+/// connection may carry sessions for more than one local account.
 #[derive(Default)]
 struct ConnectionInvalidation {
+    accounts: BTreeMap<AccountId, AccountInvalidation>,
+}
+
+#[derive(Default)]
+struct AccountInvalidation {
     baseline: Option<SyncInvalidationBaseline>,
     relationship_peers: BTreeSet<AccountId>,
     applied_changes: u32,
-    account_id: Option<AccountId>,
 }
 
 impl ConnectionInvalidation {
-    /// Rebuilds the view once and publishes what this connection's non-core sessions changed.
+    /// Rebuilds each account's view once and publishes what this connection's non-core
+    /// sessions changed, trying every account and returning the first error.
     fn finish(&mut self, app: &HubApp) -> Result<(), DeviceSyncNetworkError> {
-        let Some(account_id) = self.account_id else {
-            return Ok(());
-        };
-        if self.applied_changes == 0 {
-            return Ok(());
-        }
-        for peer in &self.relationship_peers {
+        let mut first_error = None;
+        for (account_id, account) in &mut self.accounts {
+            if account.applied_changes == 0 {
+                continue;
+            }
+            for peer in &account.relationship_peers {
+                if let Err(error) = crate::relationship_publication::reconcile_peer_retirement(
+                    app,
+                    *account_id,
+                    *peer,
+                ) {
+                    tracing::warn!(
+                        ?error,
+                        peer = ?peer,
+                        "account sync: a re-friended peer's retirement was not reconciled"
+                    );
+                }
+            }
+            let rebuilt = match app.rebuild_account_view(*account_id) {
+                Ok(rebuilt) => rebuilt,
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error.into());
+                    }
+                    continue;
+                }
+            };
+            let baseline = SyncInvalidationBaseline {
+                applied_document: DeviceSyncAppliedDocument::Relationship,
+                checkpoint: account
+                    .baseline
+                    .take()
+                    .and_then(|baseline| baseline.checkpoint),
+                directory: None,
+            };
+            let peers: Vec<_> = account.relationship_peers.iter().copied().collect();
+            let mut report = DeviceSyncReport {
+                applied_changes: account.applied_changes,
+                ..DeviceSyncReport::default()
+            };
             if let Err(error) =
-                crate::relationship_publication::reconcile_peer_retirement(app, account_id, *peer)
+                baseline.finalize(app, *account_id, Some(rebuilt), &peers, &mut report)
+                && first_error.is_none()
             {
-                tracing::warn!(
-                    ?error,
-                    peer = ?peer,
-                    "account sync: a re-friended peer's retirement was not reconciled"
-                );
+                first_error = Some(error);
             }
         }
-        let rebuilt = app.rebuild_account_view(account_id)?;
-        let baseline = SyncInvalidationBaseline {
-            applied_document: DeviceSyncAppliedDocument::Relationship,
-            checkpoint: self
-                .baseline
-                .take()
-                .and_then(|baseline| baseline.checkpoint),
-            directory: None,
-        };
-        let peers: Vec<_> = self.relationship_peers.iter().copied().collect();
-        let mut report = DeviceSyncReport {
-            applied_changes: self.applied_changes,
-            ..DeviceSyncReport::default()
-        };
-        baseline.finalize(app, account_id, Some(rebuilt), &peers, &mut report)
+        first_error.map_or(Ok(()), Err)
     }
 }
 
