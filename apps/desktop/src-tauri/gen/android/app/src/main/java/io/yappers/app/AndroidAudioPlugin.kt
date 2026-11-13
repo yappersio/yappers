@@ -173,6 +173,8 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
       routing.begin(sessionKey, kind)
       if(kind!="microphone_test" && !serviceActive){
         if(!(foreground || LockedCallActivity.holdsAnsweredCall()) || serviceInvoke!=null){releaseFocus();result(invoke,"device_unavailable");return}
+        // H5: with notifications off the service cannot show its notice; refuse before starting it.
+        if(!AndroidVoiceService.noticeAllowed(activity)){releaseFocus();publish();result(invoke,"permission_denied");return}
         serviceInvoke=invoke
         activity.startForegroundService(Intent(activity,AndroidVoiceService::class.java).putExtra("sessionKey",sessionKey).putExtra("kind",kind).putExtra("muted",muted))
         serviceOwned=true
