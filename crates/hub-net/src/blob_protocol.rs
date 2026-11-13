@@ -1,4 +1,7 @@
+use iroh::endpoint::{PathList, VarInt};
+use iroh_blobs::protocol::ERR_LIMIT;
 use iroh_blobs::util::{AsyncWriteSendStream, AsyncWriteSendStreamExtra};
+use n0_future::StreamExt;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -11,9 +14,12 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::io::AsyncWrite;
+use tokio::{
+    io::AsyncWrite,
+    time::{Instant, Sleep},
+};
 
-use crate::resources::{SourceAddressBudget, selected_transport};
+use crate::resources::{HubTransportPath, SourceAddressBudget, selected_transport};
 
 use iroh_blobs::provider::{
     StreamPair,
@@ -21,11 +27,34 @@ use iroh_blobs::provider::{
     handle_stream,
 };
 
-pub(crate) const MAX_CONCURRENT_BLOB_STREAMS: usize = 32;
+/// The most admitted blob transfers one provider runs at once, every peer together.
+pub const MAX_CONCURRENT_BLOB_STREAMS: usize = 32;
 pub(crate) const MAX_CONCURRENT_BLOB_CONNECTIONS: usize = 64;
 const MAX_BLOB_STREAMS_PER_CONNECTION: usize = 8;
 const BLOB_CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_BLOB_STREAM_DURATION: Duration = Duration::from_secs(15 * 60);
+/// What a blob connection buffers unread once accepted: a provider only reads
+/// requests (a Space GET intent is about 2.2 KiB), so the endpoint's 16 MiB is
+/// cut down. The window advertised in the handshake stays usable once (QUIC
+/// shrinks by debt), so this bounds the steady state, not the first burst.
+const BLOB_CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 256 * 1024;
+/// An admitted stream whose write has waited this long without the peer taking
+/// a byte is reset: the peer stopped reading.
+const BLOB_STREAM_WRITE_STALL: Duration = Duration::from_secs(15);
+/// The window the minimum rate is judged over.
+const BLOB_STREAM_RATE_WINDOW: Duration = Duration::from_secs(10);
+/// The slowest a peer may take an admitted stream, judged per window.
+const BLOB_STREAM_MIN_RATE_BYTES_PER_SECOND: u64 = 16 * 1024;
+/// Windows in a row that may fail the minimum rate before the stream is reset.
+const BLOB_STREAM_FAILED_WINDOWS: u8 = 3;
+/// The relay's per-client receive limit (`deploy/selfhost/relay-node.sh`,
+/// `limits.client.rx`): what this device can send through its relay at all.
+const RELAY_CLIENT_BYTES_PER_SECOND: u64 = 2 * 1024 * 1024;
+/// Serving on a relayed path takes at most 70 % of the relay budget, so the
+/// device's own messages and voice keep room (coordinator decision,
+/// 2026-11-12).
+const RELAYED_SERVE_BYTES_PER_SECOND: u64 = RELAY_CLIENT_BYTES_PER_SECOND * 7 / 10;
+/// What relayed serving may send at once before the pace applies.
+const RELAYED_SERVE_BURST_BYTES: u64 = 256 * 1024;
 const BLOB_EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 const BLOB_PREAUTH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BLOB_PREAUTH_STREAMS: usize = 16;
@@ -87,6 +116,187 @@ impl TransferAdmission {
     }
 }
 
+/// How long and how slowly an admitted blob stream may go before it is reset,
+/// and how fast a relayed path is served. Production uses
+/// [`BlobStreamLimits::DEFAULT`]; tests shorten them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlobStreamLimits {
+    /// A write pending this long without a byte taken resets the stream.
+    pub write_stall: Duration,
+    /// The window the minimum rate is judged over.
+    pub rate_window: Duration,
+    /// A window fails when the peer held the writer back at least half of it
+    /// and fewer than this many bytes moved.
+    pub min_window_bytes: u64,
+    /// Failed windows in a row that reset the stream.
+    pub failed_windows: u8,
+    /// The pace of all serving on relayed paths together.
+    pub relayed_bytes_per_second: u64,
+    /// What relayed serving may send at once before the pace applies.
+    pub relayed_burst_bytes: u64,
+    /// Serve every connection as if its selected path were a relay (tests).
+    pub assume_relayed: bool,
+}
+
+impl BlobStreamLimits {
+    pub const DEFAULT: Self = Self {
+        write_stall: BLOB_STREAM_WRITE_STALL,
+        rate_window: BLOB_STREAM_RATE_WINDOW,
+        min_window_bytes: BLOB_STREAM_MIN_RATE_BYTES_PER_SECOND * BLOB_STREAM_RATE_WINDOW.as_secs(),
+        failed_windows: BLOB_STREAM_FAILED_WINDOWS,
+        relayed_bytes_per_second: RELAYED_SERVE_BYTES_PER_SECOND,
+        relayed_burst_bytes: RELAYED_SERVE_BURST_BYTES,
+        assume_relayed: false,
+    };
+}
+
+/// One admitted stream's progress as its peer allows it: the time a write
+/// waited on the peer and the bytes the peer took, per window. Time the
+/// provider holds the stream back itself (relay pacing, the throttle hook, a
+/// store read) is never a pending write, so it never counts against the peer.
+struct StreamFlow {
+    limits: BlobStreamLimits,
+    window_start: Instant,
+    window_bytes: u64,
+    window_blocked: Duration,
+    /// Since when the current write has waited on the peer, uncut by windows.
+    stalled_since: Option<Instant>,
+    /// Since when the current wait is not yet charged to `window_blocked`.
+    blocked_mark: Option<Instant>,
+    failed_in_a_row: u8,
+}
+
+impl StreamFlow {
+    fn new(limits: BlobStreamLimits, now: Instant) -> Self {
+        Self {
+            limits,
+            window_start: now,
+            window_bytes: 0,
+            window_blocked: Duration::ZERO,
+            stalled_since: None,
+            blocked_mark: None,
+            failed_in_a_row: 0,
+        }
+    }
+
+    /// Judges every window that ended by `now`.
+    fn close_windows(&mut self, now: Instant) {
+        let window = self.limits.rate_window;
+        while now >= self.window_start + window {
+            let end = self.window_start + window;
+            if let Some(mark) = self.blocked_mark {
+                self.window_blocked += end.saturating_duration_since(mark);
+                self.blocked_mark = Some(end);
+            }
+            let failed = self.window_blocked * 2 >= window
+                && self.window_bytes < self.limits.min_window_bytes;
+            self.failed_in_a_row = if failed {
+                self.failed_in_a_row.saturating_add(1)
+            } else {
+                0
+            };
+            self.window_start = end;
+            self.window_bytes = 0;
+            self.window_blocked = Duration::ZERO;
+            if self.blocked_mark.is_none() && now >= self.window_start + window {
+                // Idle windows (the provider held the stream back) fail
+                // nothing: skip them in one step.
+                let idle = now.duration_since(self.window_start).as_nanos() / window.as_nanos();
+                self.window_start += window * u32::try_from(idle).unwrap_or(u32::MAX);
+                self.failed_in_a_row = 0;
+            }
+        }
+    }
+
+    /// The peer took `bytes` at `now`.
+    fn accepted(&mut self, now: Instant, bytes: usize) {
+        self.close_windows(now);
+        if let Some(mark) = self.blocked_mark.take() {
+            self.window_blocked += now.saturating_duration_since(mark);
+        }
+        self.stalled_since = None;
+        self.window_bytes = self.window_bytes.saturating_add(bytes as u64);
+    }
+
+    /// A write waits on the peer from `now`.
+    fn blocked(&mut self, now: Instant) {
+        self.close_windows(now);
+        if self.stalled_since.is_none() {
+            self.stalled_since = Some(now);
+            self.blocked_mark = Some(now);
+        }
+    }
+
+    /// Whether the peer broke a limit by `now`.
+    fn violated(&mut self, now: Instant) -> bool {
+        self.close_windows(now);
+        self.failed_in_a_row >= self.limits.failed_windows
+            || self.stalled_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= self.limits.write_stall
+            })
+    }
+
+    /// When a waiting write must be judged again: the stall limit or the end
+    /// of the window, whichever is first.
+    fn next_check(&self) -> Instant {
+        let window_end = self.window_start + self.limits.rate_window;
+        self.stalled_since.map_or(window_end, |since| {
+            (since + self.limits.write_stall).min(window_end)
+        })
+    }
+}
+
+/// The pace of all serving on relayed paths together: a GCRA cursor, the time
+/// by which every charged byte is paid for.
+struct RelayPacer {
+    bytes_per_second: u64,
+    burst: Duration,
+    paid_until: Mutex<Option<Instant>>,
+}
+
+impl RelayPacer {
+    fn new(limits: BlobStreamLimits) -> Self {
+        let bytes_per_second = limits.relayed_bytes_per_second.max(1);
+        Self {
+            bytes_per_second,
+            burst: Self::cost(limits.relayed_burst_bytes, bytes_per_second),
+            paid_until: Mutex::new(None),
+        }
+    }
+
+    fn cost(bytes: u64, bytes_per_second: u64) -> Duration {
+        let nanos = u128::from(bytes) * 1_000_000_000 / u128::from(bytes_per_second);
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    }
+
+    /// Charges `bytes` sent at `now`; `Some` is when the next send may go.
+    fn charge(&self, now: Instant, bytes: usize) -> Option<Instant> {
+        let mut paid_until = self
+            .paid_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let paid = paid_until.map_or(now, |paid| paid.max(now))
+            + Self::cost(bytes as u64, self.bytes_per_second);
+        *paid_until = Some(paid);
+        let next = paid.checked_sub(self.burst)?;
+        (next > now).then_some(next)
+    }
+}
+
+/// Whether a connection's selected path is a relay, kept current by a watcher
+/// on its path list.
+#[derive(Default)]
+struct ConnectionPath {
+    relayed: AtomicBool,
+}
+
+fn relayed_path(paths: &PathList<'_>) -> bool {
+    paths
+        .iter()
+        .find(|path| path.is_selected())
+        .is_some_and(|path| path.is_relay())
+}
+
 type SharedAdmission = Arc<tokio::sync::Mutex<TransferAdmission>>;
 struct AdmittedReader {
     inner: iroh::endpoint::RecvStream,
@@ -133,6 +343,16 @@ struct AdmittedWriter {
     pending: std::sync::Mutex<Option<Pin<Box<dyn Future<Output = io::Result<()>> + Send>>>>,
     admitted: Arc<AtomicBool>,
     ready: bool,
+    limits: BlobStreamLimits,
+    /// Set at the first write after admission: the peer's progress against
+    /// the stream limits.
+    flow: Option<StreamFlow>,
+    path: Arc<ConnectionPath>,
+    pacer: Arc<RelayPacer>,
+    /// The relay pace's wait before the next write, held by the provider.
+    pace: Option<Pin<Box<Sleep>>>,
+    /// Wakes a write waiting on the peer when a limit is due.
+    limit_check: Option<Pin<Box<Sleep>>>,
 }
 impl AdmittedWriter {
     fn poll_admit(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -163,6 +383,72 @@ impl AdmittedWriter {
             }
         }
     }
+
+    /// Resets the stream of a peer that broke a stream limit, with
+    /// `ERR_LIMIT`: dropping a QUIC send stream would only finish it.
+    fn limit_broken(&mut self) -> io::Error {
+        let _ = self.inner.reset(ERR_LIMIT);
+        self.limit_check = None;
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "blob stream reader stalled or too slow",
+        )
+    }
+
+    fn poll_limited_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        if let Some(pace) = &mut self.pace {
+            std::task::ready!(pace.as_mut().poll(cx));
+            self.pace = None;
+        }
+        let now = Instant::now();
+        let limits = self.limits;
+        let flow = self
+            .flow
+            .get_or_insert_with(|| StreamFlow::new(limits, now));
+        if flow.violated(now) {
+            return Poll::Ready(Err(self.limit_broken()));
+        }
+        match AsyncWrite::poll_write(Pin::new(&mut self.inner), cx, buf) {
+            Poll::Ready(Ok(written)) => {
+                if let Some(flow) = &mut self.flow {
+                    flow.accepted(now, written);
+                }
+                self.limit_check = None;
+                if self.limits.assume_relayed || self.path.relayed.load(Ordering::Relaxed) {
+                    self.pace = self
+                        .pacer
+                        .charge(now, written)
+                        .map(|next| Box::pin(tokio::time::sleep_until(next)));
+                }
+                Poll::Ready(Ok(written))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => {
+                let Some(flow) = &mut self.flow else {
+                    return Poll::Pending;
+                };
+                flow.blocked(now);
+                loop {
+                    let Some(flow) = &mut self.flow else {
+                        return Poll::Pending;
+                    };
+                    if flow.violated(Instant::now()) {
+                        return Poll::Ready(Err(self.limit_broken()));
+                    }
+                    let next = flow.next_check();
+                    let check = self
+                        .limit_check
+                        .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(next)));
+                    if check.deadline() != next {
+                        check.as_mut().reset(next);
+                    }
+                    if check.as_mut().poll(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                }
+            }
+        }
+    }
 }
 impl Drop for AdmittedWriter {
     fn drop(&mut self) {
@@ -179,7 +465,7 @@ impl AsyncWrite for AdmittedWriter {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         std::task::ready!(self.poll_admit(cx))?;
-        AsyncWrite::poll_write(Pin::new(&mut self.inner), cx, buf)
+        self.poll_limited_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         std::task::ready!(self.poll_admit(cx))?;
@@ -216,6 +502,8 @@ pub struct BlobProtocol {
     sources: Arc<Mutex<BTreeMap<iroh::EndpointId, Weak<SourceBudget>>>>,
     address_connections: Arc<SourceAddressBudget>,
     address_preauth: Arc<SourceAddressBudget>,
+    limits: BlobStreamLimits,
+    relay_pacer: Arc<RelayPacer>,
 }
 
 impl BlobProtocol {
@@ -244,7 +532,25 @@ impl BlobProtocol {
                 MAX_BLOB_PREAUTH_RELAYED,
                 usize::MAX,
             ),
+            limits: BlobStreamLimits::DEFAULT,
+            relay_pacer: Arc::new(RelayPacer::new(BlobStreamLimits::DEFAULT)),
         }
+    }
+
+    /// The same handler under other stream limits (tests shorten them).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_stream_limits(mut self, limits: BlobStreamLimits) -> Self {
+        self.limits = limits;
+        self.relay_pacer = Arc::new(RelayPacer::new(limits));
+        self
+    }
+
+    /// Admitted-transfer slots free right now, every peer together.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn available_transfer_slots(&self) -> usize {
+        self.stream_capacity.available_permits()
     }
 }
 
@@ -259,6 +565,7 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
         &self,
         connection: iroh::endpoint::Connection,
     ) -> Result<(), iroh::protocol::AcceptError> {
+        connection.set_receive_window(VarInt::from_u32(BLOB_CONNECTION_RECEIVE_WINDOW_BYTES));
         let Ok(_connection_capacity) = Arc::clone(&self.connection_capacity).try_acquire_owned()
         else {
             connection.close(1_u8.into(), b"blob connection capacity");
@@ -317,6 +624,22 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
                 return Ok(());
             }
         }
+        let path = Arc::new(ConnectionPath {
+            relayed: AtomicBool::new(
+                selected_transport(&connection).path == HubTransportPath::Relay,
+            ),
+        });
+        let watched = connection.clone();
+        let watched_path = Arc::clone(&path);
+        let path_watch = tokio::spawn(async move {
+            // Ends when the connection closes.
+            let mut snapshots = watched.paths_stream();
+            while let Some(paths) = snapshots.next().await {
+                watched_path
+                    .relayed
+                    .store(relayed_path(&paths), Ordering::Relaxed);
+            }
+        });
         let mut streams = tokio::task::JoinSet::new();
         loop {
             if streams.len() >= MAX_BLOB_STREAMS_PER_CONNECTION {
@@ -370,6 +693,12 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
                 pending: std::sync::Mutex::new(None),
                 admitted: admitted_flag,
                 ready: false,
+                limits: self.limits,
+                flow: None,
+                path: Arc::clone(&path),
+                pacer: Arc::clone(&self.relay_pacer),
+                pace: None,
+                limit_check: None,
             });
             let reader = AdmittedReader {
                 inner: reader,
@@ -389,13 +718,16 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
                             drop(preauth);
                             drop(source);
                             drop(address);
-                            let _ = tokio::time::timeout(MAX_BLOB_STREAM_DURATION, handler).await;
+                            // No time limit: the writer's stall and rate limits end
+                            // a stream whose peer stops taking it.
+                            let _ = handler.await;
                         }
                     }
                 }
             });
         }
         while streams.join_next().await.is_some() {}
+        path_watch.abort();
         let _ = tokio::time::timeout(
             BLOB_EVENT_TIMEOUT,
             self.events
@@ -418,6 +750,89 @@ mod tests {
         AbortReason, ConnectMode, EventMask, ProviderMessage, RequestMode, ThrottleMode,
     };
     use std::{collections::BTreeMap, net::IpAddr};
+
+    fn short_limits() -> BlobStreamLimits {
+        BlobStreamLimits {
+            write_stall: Duration::from_secs(15),
+            rate_window: Duration::from_secs(10),
+            min_window_bytes: 160 * 1024,
+            failed_windows: 3,
+            ..BlobStreamLimits::DEFAULT
+        }
+    }
+
+    #[test]
+    fn the_default_limits_are_the_plan_numbers() {
+        let limits = BlobStreamLimits::DEFAULT;
+        assert_eq!(limits.write_stall, Duration::from_secs(15));
+        assert_eq!(limits.rate_window, Duration::from_secs(10));
+        assert_eq!(limits.min_window_bytes, 160 * 1024);
+        assert_eq!(limits.failed_windows, 3);
+        assert_eq!(limits.relayed_bytes_per_second, 2 * 1024 * 1024 * 7 / 10);
+    }
+
+    #[test]
+    fn a_stream_fails_only_windows_the_peer_held_it_back_and_moved_little() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut flow = StreamFlow::new(short_limits(), start);
+        // Blocked the whole time, a little taken every 10 s: three failed
+        // windows in a row break the limit, the stall limit never fires.
+        for window in 0..3_u32 {
+            let opened = start + second * (10 * window);
+            flow.blocked(opened);
+            flow.accepted(opened + second * 9, 1024);
+            flow.blocked(opened + second * 9);
+            assert!(!flow.violated(opened + second * 9));
+        }
+        assert!(flow.violated(start + second * 30));
+
+        // The same trickle while the provider itself waits (no pending write)
+        // fails nothing.
+        let mut paced = StreamFlow::new(short_limits(), start);
+        for tick in 0..60_u32 {
+            paced.accepted(start + second * tick, 1024);
+        }
+        assert!(!paced.violated(start + second * 60));
+
+        // Enough bytes in a blocked window keeps the streak at zero.
+        let mut quick = StreamFlow::new(short_limits(), start);
+        for window in 0..5_u32 {
+            let opened = start + second * (10 * window);
+            quick.blocked(opened);
+            quick.accepted(opened + second * 9, 200 * 1024);
+        }
+        assert!(!quick.violated(start + second * 50));
+    }
+
+    #[test]
+    fn a_write_pending_past_the_stall_limit_breaks_it() {
+        let start = Instant::now();
+        let mut flow = StreamFlow::new(short_limits(), start);
+        flow.blocked(start);
+        assert_eq!(flow.next_check(), start + Duration::from_secs(10));
+        assert!(!flow.violated(start + Duration::from_secs(14)));
+        assert!(flow.violated(start + Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn relayed_serving_is_paced_after_its_burst() {
+        let pacer = RelayPacer::new(BlobStreamLimits {
+            relayed_bytes_per_second: 1024 * 1024,
+            relayed_burst_bytes: 256 * 1024,
+            ..BlobStreamLimits::DEFAULT
+        });
+        let now = Instant::now();
+        assert_eq!(
+            pacer.charge(now, 256 * 1024),
+            None,
+            "the burst goes at once"
+        );
+        let next = pacer
+            .charge(now, 1024 * 1024)
+            .expect("paced past the burst");
+        assert_eq!(next, now + Duration::from_secs(1));
+    }
 
     #[test]
     fn one_address_or_all_relayed_sources_leave_pre_auth_streams_for_others() {

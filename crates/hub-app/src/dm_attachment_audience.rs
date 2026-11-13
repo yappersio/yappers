@@ -664,6 +664,20 @@ impl DmTransferAuthority {
         *previous = confirmed;
         true
     }
+    /// Whether [`Self::revalidate_if_due`] has anything to check: the last
+    /// confirmation is [`RECHECK_INTERVAL`] old, state was invalidated since,
+    /// or this context was replaced. In-memory reads only, no store access.
+    pub(crate) fn due(&self) -> bool {
+        if !self.context.is_current() {
+            return true;
+        }
+        let Ok(previous) = self.confirmed.lock() else {
+            return true;
+        };
+        previous.at.elapsed() >= RECHECK_INTERVAL
+            || previous.epoch.is_none()
+            || previous.epoch != self.context.app.state_invalidations.current_sequence()
+    }
     pub(crate) fn revalidate_if_due(&self, app: &Arc<HubApp>) -> bool {
         if !Arc::ptr_eq(app, &self.context.app) || !self.context.is_current() || !self.source_live()
         {
