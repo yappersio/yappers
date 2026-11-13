@@ -110,23 +110,40 @@ impl hub_net::ContentPinMutationObserver for PinObserver {
 pub(crate) fn observe_pin_changes(app: &Arc<HubApp>, blobs: &FilesystemBlobStore) {
     blobs.observe_content_pin_mutations(Arc::new(PinObserver(Arc::downgrade(app))));
 }
-/// D8: one turn of the DM pin repair scan at start, bounded like every other page. Returns
-/// whether another page remains.
-async fn repair_dm_pins_once(app: &Arc<HubApp>) -> Result<bool, ContentPinReconciliationError> {
+/// D8: requests the durable DM pin repair marker once, at start. Returns the local account
+/// whose pages remain, or `None` when there is no identity.
+async fn request_dm_pin_repair_at_start(
+    app: &Arc<HubApp>,
+) -> Result<Option<hub_core::ids::AccountId>, ContentPinReconciliationError> {
     let Some(identity) = app
         .store()
         .local_identity()
         .map_err(|_| ContentPinReconciliationError::Worker)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
+    let account = identity.account_id();
     let app = Arc::clone(app);
     tokio::task::spawn_blocking(move || {
         app.store()
             .content_pins()
-            .request_dm_pin_repair(identity.account_id())
-            .map_err(|_| ContentPinReconciliationError::Worker)?;
-        crate::dm_pin_reconciliation::repair_page(&app, identity.account_id())
+            .request_dm_pin_repair(account)
+            .map_err(|_| ContentPinReconciliationError::Worker)
+    })
+    .await
+    .map_err(|_| ContentPinReconciliationError::Worker)??;
+    Ok(Some(account))
+}
+
+/// One bounded DM pin repair page. It never requests the repair marker again; that would make
+/// every page claim another one and the scan could never report done.
+async fn repair_dm_pins_page(
+    app: &Arc<HubApp>,
+    account: hub_core::ids::AccountId,
+) -> Result<bool, ContentPinReconciliationError> {
+    let app = Arc::clone(app);
+    tokio::task::spawn_blocking(move || {
+        crate::dm_pin_reconciliation::repair_page(&app, account)
             .map_err(|_| ContentPinReconciliationError::Worker)
     })
     .await
@@ -157,7 +174,13 @@ impl ContentPinReconciliationRuntime {
         let worker_degraded = Arc::clone(&degraded);
         let join = tokio::spawn(async move {
             let mut state = worker::PageState::default();
-            let mut dm_repair_pending = true;
+            let mut dm_repair_account = match request_dm_pin_repair_at_start(&app).await {
+                Ok(account) => account,
+                Err(error) => {
+                    tracing::warn!(?error, "DM pin repair scan deferred");
+                    None
+                }
+            };
             let mut departed_rooms_at = tokio::time::Instant::now();
             let mut last_publish = tokio::time::Instant::now();
             let mut changed = false;
@@ -181,21 +204,22 @@ impl ContentPinReconciliationRuntime {
                     departed_rooms_at = tokio::time::Instant::now()
                         + crate::departed_rooms::DEPARTED_ROOM_CHECK_INTERVAL;
                 }
-                // D8: one bounded repair scan per start queues a crash's unpinned DM files for
-                // reclamation, independent of whether the network (and its maintenance
-                // runtime) starts.
-                if dm_repair_pending {
-                    match repair_dm_pins_once(&app).await {
-                        Ok(more) => dm_repair_pending = more,
+                // D8: one bounded repair page per turn, so content reconciliation always runs
+                // too. The request above already named the durable repair marker once.
+                if let Some(account) = dm_repair_account {
+                    match repair_dm_pins_page(&app, account).await {
+                        Ok(more) => {
+                            if !more {
+                                dm_repair_account = None;
+                            }
+                        }
                         Err(error) => {
                             tracing::warn!(?error, "DM pin repair scan deferred");
-                            dm_repair_pending = false;
+                            dm_repair_account = None;
                         }
                     }
-                    if dm_repair_pending {
-                        continue;
-                    }
                 }
+                let dm_repair_more = dm_repair_account.is_some();
                 let result = async {
                     let _owner = app.content_reconciliation_owner.lock().await;
                     let now = hub_core::time::unix_now_ms()
@@ -243,7 +267,7 @@ impl ContentPinReconciliationRuntime {
                     changed = false;
                     last_publish = tokio::time::Instant::now();
                 }
-                let delay = if more && !pause {
+                let delay = if (more || dm_repair_more) && !pause {
                     std::time::Duration::from_millis(1)
                 } else {
                     std::time::Duration::from_secs(1)
@@ -773,6 +797,34 @@ mod tests {
                 Err(ContentPinReconciliationError::PinnedBlobIncomplete(id)) if id == content_id
             ));
         }
+    }
+
+    /// F1: the repair marker is requested once, every page makes progress, and the scan ends
+    /// instead of re-requesting the marker and keeping the worker in `continue` forever.
+    #[tokio::test]
+    async fn the_dm_pin_repair_ends_and_reconciliation_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("f1-dm-repair-ends");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let account = request_dm_pin_repair_at_start(&app)
+            .await
+            .unwrap()
+            .expect("a created account has an identity");
+
+        let mut pages = 0_u32;
+        loop {
+            pages += 1;
+            assert!(pages < 1_000, "the repair scan must end");
+            if !repair_dm_pins_page(&app, account).await.unwrap() {
+                break;
+            }
+        }
+        assert!(
+            !repair_dm_pins_page(&app, account).await.unwrap(),
+            "no page requests the repair marker again"
+        );
     }
 }
 
