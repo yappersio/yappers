@@ -1,5 +1,6 @@
 //! iOS voice-processing I/O. The Objective-C half owns AVAudioSession and AudioUnit;
 //! callbacks exchange bounded PCM with the existing Rust media worker.
+use hub_core::sync::LockExt;
 use std::{
     ffi::c_void,
     ptr::NonNull,
@@ -294,9 +295,7 @@ impl Drop for IosNativeStreams {
     fn drop(&mut self) {
         // The command handler reads the native handle while holding this lock.
         // Close under the same lock so a route query cannot race disposal.
-        let mut lock = active()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut lock = active().lock_unpoisoned();
         unsafe {
             yappers_voice_close(self.handle.as_ptr());
         }

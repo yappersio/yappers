@@ -18,10 +18,11 @@
 //! notification per conversation so the webview's own after a resume replaces it.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use hub_core::sync::LockExt;
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -189,7 +190,7 @@ pub fn set_background_notify_policy(
     };
     let interests = policy.as_deref().map(wake_interests);
     let notifications_allowed = policy.as_deref().is_some_and(Policy::open);
-    *POLICY.lock().unwrap_or_else(PoisonError::into_inner) = policy;
+    *POLICY.lock_unpoisoned() = policy;
     if let Some(interests) = interests
         && let Err(error) = state.sibling_wake_interests(interests, notifications_allowed)
     {
@@ -272,10 +273,7 @@ pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
 }
 
 fn policy() -> Option<Arc<Policy>> {
-    POLICY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    POLICY.lock_unpoisoned().clone()
 }
 
 /// The caller's name a call notice or call screen may show: only while the user's setting
@@ -301,15 +299,12 @@ pub(crate) fn ios_caller(peer: &str, locked: bool) -> Option<String> {
 pub(crate) fn set_background(now_ms: Option<u64>) {
     BACKGROUND_SINCE_MS.store(now_ms.unwrap_or(0), Ordering::Release);
     // Each background stay starts its own counts; on screen the app shows what is unread.
-    TOLD_COUNTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+    TOLD_COUNTS.lock_unpoisoned().take();
 }
 
 /// Adds `fresh` newly told messages to `key`'s count; the conversation's count so far.
 fn count_told(key: &str, fresh: usize) -> u32 {
-    let mut counts = TOLD_COUNTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut counts = TOLD_COUNTS.lock_unpoisoned();
     let counts = counts.get_or_insert_with(HashMap::new);
     if counts.len() >= MAX_REMEMBERED && !counts.contains_key(key) {
         counts.clear();
@@ -351,8 +346,7 @@ fn background_since() -> Option<u64> {
 /// the app went to the background, and after the last one told of. A subject is chosen only
 /// among those, so traffic after a told mention never brings that mention back (D4-04).
 fn news_from(key: &str, background_since_ms: u64) -> u64 {
-    TOLD.lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    TOLD.lock_unpoisoned()
         .as_ref()
         .and_then(|told| told.get(key))
         .map_or(background_since_ms, |last| {
@@ -363,7 +357,7 @@ fn news_from(key: &str, background_since_ms: u64) -> u64 {
 /// Whether the message of `key` that reached this device at `received_ms` is news: after the
 /// app went to the background and after the last one told of. Marks it told when it is.
 fn first_tell(key: &str, received_ms: u64, background_since_ms: u64) -> bool {
-    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut told = TOLD.lock_unpoisoned();
     let told = told.get_or_insert_with(HashMap::new);
     if received_ms < background_since_ms || told.get(key).is_some_and(|last| received_ms <= *last) {
         return false;

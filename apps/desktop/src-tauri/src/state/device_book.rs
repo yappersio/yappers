@@ -25,10 +25,11 @@
 //! The book is a convenience, never fatal: a file that does not read or parse is logged and
 //! taken as empty, and a write that fails is logged and kept for this run.
 
+use hub_core::sync::LockExt;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::{Mutex, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -179,7 +180,7 @@ impl DeviceBook {
 
     /// #180: marks where the removal of each of `devices` stands; `None` clears it.
     pub(crate) fn set_removal(&self, devices: &[(String, u32)], removal: Option<DeviceRemoval>) {
-        let mut removals = self.removals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut removals = self.removals.lock_unpoisoned();
         for device in devices {
             match removal {
                 Some(removal) => removals.insert(device.clone(), removal),
@@ -191,8 +192,7 @@ impl DeviceBook {
     /// #180: where the removal of a device stands, while one runs or after it failed.
     pub(crate) fn removal(&self, device_id: &str, device_generation: u32) -> Option<DeviceRemoval> {
         self.removals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .get(&(device_id.to_owned(), device_generation))
             .copied()
     }
@@ -200,7 +200,7 @@ impl DeviceBook {
     /// Records that this machine saw the device join the account at `at_ms`. The first record of a
     /// device stays: a device already booked, with a time or without, is left as it is.
     pub(crate) fn note_added(&self, device_id: &str, device_generation: u32, at_ms: u64) {
-        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.stored.lock_unpoisoned();
         let added = stored.insert(BookedDevice {
             added_at_ms: Some(at_ms),
             ..BookedDevice::new(device_id, device_generation)
@@ -212,7 +212,7 @@ impl DeviceBook {
 
     /// "I still use it": the device's unused flag stays off until `until_ms`.
     pub(crate) fn keep(&self, device_id: &str, device_generation: u32, until_ms: u64) {
-        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.stored.lock_unpoisoned();
         stored.insert(BookedDevice::new(device_id, device_generation));
         if let Some(booked) = stored.devices.iter_mut().find(|booked| {
             booked.device_id == device_id && booked.device_generation == device_generation
@@ -225,8 +225,7 @@ impl DeviceBook {
     /// Whether "I still use it" silences the device at `now_ms`.
     pub(crate) fn kept(&self, device_id: &str, device_generation: u32, now_ms: u64) -> bool {
         self.stored
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .find(device_id, device_generation)
             .and_then(|booked| booked.kept_until_ms)
             .is_some_and(|until| until > now_ms)
@@ -242,8 +241,7 @@ impl DeviceBook {
     ) -> DeviceDetails {
         let added_at_ms = self
             .stored
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .find(device_id, device_generation)
             .and_then(|booked| booked.added_at_ms);
         if !is_local {

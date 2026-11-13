@@ -1,3 +1,4 @@
+use hub_core::sync::LockExt;
 use std::sync::atomic::Ordering;
 
 use hub_app::DevicePairingReport;
@@ -28,14 +29,8 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::PairingRecovery)?
             .ok_or(DesktopStateError::PairingRecovery)?;
         let (account, account_ready) = self.activated_pairing_account(identity);
-        *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? = account;
-        *self
-            .joiner_pairing
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? = JoinerPairingState::Idle;
+        *self.account.lock_unpoisoned() = account;
+        *self.joiner_pairing.lock_unpoisoned() = JoinerPairingState::Idle;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(account, revision)
             .map(|snapshot| JoinerPairingAction::Snapshot {

@@ -21,6 +21,7 @@
 //!   absolute, a regular file within the content limit, and outside the app's own data directory
 //!   (the account's database and keys live there and are never a drop's).
 
+use hub_core::sync::LockExt;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -209,10 +210,7 @@ impl DesktopState {
                 &random_nonzero_secret()
                     .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?[..16],
             );
-            let mut open = self
-                .pending_pastes
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let mut open = self.pending_pastes.lock_unpoisoned();
             if open.open.len() >= PENDING_PASTES_KEPT
                 && let Some((_, oldest)) = open.open.pop_front()
             {
@@ -259,10 +257,7 @@ impl DesktopState {
                 written: 0,
             });
         };
-        let mut open = self
-            .pending_pastes
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let mut open = self.pending_pastes.lock_unpoisoned();
         let at = open
             .open
             .iter()
@@ -333,11 +328,7 @@ impl DesktopState {
         if paths.len() > ROOM_ATTACHMENT_REFS {
             return Err(DesktopStateError::SpaceAttachmentSelectionFull);
         }
-        let granted = self
-            .dropped_paths
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .take(&paths);
+        let granted = self.dropped_paths.lock_unpoisoned().take(&paths);
         if !granted {
             return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
         }
@@ -359,22 +350,19 @@ impl DesktopState {
         files: Vec<SelectedAttachment>,
         now: u64,
     ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
-        let added = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)
-            .and_then(|mut registry| {
-                registry
-                    .add_files(
-                        base.as_ref().map(AttachmentSelectionBase::as_pair),
-                        account_id,
-                        self.session_id,
-                        target,
-                        files.clone(),
-                        now,
-                    )
-                    .map_err(map_add_error)
-            });
+        let added = {
+            let mut registry = self.attachment_selections.lock_unpoisoned();
+            registry
+                .add_files(
+                    base.as_ref().map(AttachmentSelectionBase::as_pair),
+                    account_id,
+                    self.session_id,
+                    target,
+                    files.clone(),
+                    now,
+                )
+                .map_err(map_add_error)
+        };
         match added {
             Ok(summary) => Ok(summary.into()),
             Err(error) => {

@@ -2,6 +2,7 @@
 //! This code saves and marks a file; it never executes one.
 
 use hub_core::ids::AccountId;
+use hub_core::sync::LockExt;
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
 use std::{io, path::Path};
 
@@ -147,9 +148,7 @@ pub(crate) fn record_saved_attachment(
     account: AccountId,
     destination: &Path,
 ) -> Result<(), crate::state::DesktopStateError> {
-    let mut saved = SAVED_ATTACHMENTS
-        .lock()
-        .map_err(|_| crate::state::DesktopStateError::StateUnavailable)?;
+    let mut saved = SAVED_ATTACHMENTS.lock_unpoisoned();
     saved.retain(|(owner, path)| *owner != account || path != destination);
     saved.push_back((account, destination.to_path_buf()));
     while saved.len() > 128 {
@@ -162,9 +161,7 @@ pub(crate) fn saved_attachment_path(
     account: AccountId,
     destination: &str,
 ) -> Result<PathBuf, crate::state::DesktopStateError> {
-    let saved = SAVED_ATTACHMENTS
-        .lock()
-        .map_err(|_| crate::state::DesktopStateError::StateUnavailable)?;
+    let saved = SAVED_ATTACHMENTS.lock_unpoisoned();
     let path = Path::new(destination);
     saved
         .iter()
@@ -355,9 +352,7 @@ fn attachment_sta() -> io::Result<AttachmentStaHandle> {
 
 #[cfg(target_os = "windows")]
 fn retire_attachment_sta() -> io::Error {
-    *ATTACHMENT_STA
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = AttachmentSta::Dead;
+    *ATTACHMENT_STA.lock_unpoisoned() = AttachmentSta::Dead;
     io::Error::other("attachment protection worker stopped")
 }
 
