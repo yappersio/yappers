@@ -1,11 +1,20 @@
 use hub_core::{
     frame::{
-        FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader, WIRE_VERSION, decode_frame,
-        encode_frame,
+        FRAME_FLAGS, FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader, WIRE_VERSION,
+        decode_frame, encode_frame,
     },
     limits::RECEIPT_CARRIER_BODY_BYTES,
     message::MessageType,
+    wire::WireVersion,
 };
+
+#[test]
+fn the_generation_one_constants_are_pinned() {
+    assert_eq!(WireVersion::CODE, 1);
+    assert_eq!(WIRE_VERSION, 1);
+    assert_eq!(FRAME_FLAGS, 0);
+    assert_eq!(FRAME_MAGIC, *b"HUB\0");
+}
 
 #[test]
 fn frame_header_has_exact_big_endian_layout() {
