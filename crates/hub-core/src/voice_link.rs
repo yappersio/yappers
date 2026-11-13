@@ -563,6 +563,9 @@ pub enum VoiceLinkFrameKind {
     /// Tag 10 (P-FORWARD-COMPAT D6): the answer to a frame whose tag `tag`
     /// the sender does not know, as HTTP answers 501. The link goes on.
     Unsupported { tag: u16 },
+    /// Tag 11: the sender's link-level video key for its direction of the
+    /// link, used by every video lane this device sends on it.
+    VideoKey(SignedMediaKeyGrant),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -572,6 +575,8 @@ pub enum VoiceLinkFrameKind {
 
 /// The tag of [`VoiceLinkFrameKind::Unsupported`].
 const UNSUPPORTED_TAG: u16 = 10;
+/// The tag of [`VoiceLinkFrameKind::VideoKey`].
+const VIDEO_KEY_TAG: u16 = 11;
 
 impl VoiceLinkFrameKind {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
@@ -597,6 +602,9 @@ impl VoiceLinkFrameKind {
             Self::Stream(control) => control
                 .validate_shape()
                 .map_err(|_| VoiceLinkShapeError::InvalidStreamControl),
+            Self::VideoKey(grant) => grant
+                .validate_shape()
+                .map_err(|_| VoiceLinkShapeError::InvalidMediaKeyGrant),
             Self::Forward(control) => {
                 if control.generation() == 0 {
                     return Err(VoiceLinkShapeError::ZeroForwardGeneration);
@@ -605,7 +613,7 @@ impl VoiceLinkFrameKind {
             }
             // Only a tag this build does not know gets the answer.
             Self::Unsupported { tag } => {
-                if (1..=UNSUPPORTED_TAG).contains(tag) {
+                if (1..=VIDEO_KEY_TAG).contains(tag) {
                     return Err(VoiceLinkShapeError::InvalidUnsupportedTag);
                 }
                 Ok(())
@@ -672,6 +680,11 @@ impl Serialize for VoiceLinkFrameKind {
             Self::Unsupported { tag } => {
                 tuple.serialize_element(&UNSUPPORTED_TAG)?;
                 tuple.serialize_element(tag)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::VideoKey(grant) => {
+                tuple.serialize_element(&VIDEO_KEY_TAG)?;
+                tuple.serialize_element(grant)?;
                 tuple.serialize_element(&())?;
             }
             Self::Unknown { tag } => {
@@ -784,6 +797,15 @@ impl<'de> Deserialize<'de> for VoiceLinkFrameKind {
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
                         VoiceLinkFrameKind::Unsupported { tag }
+                    }
+                    VIDEO_KEY_TAG => {
+                        let grant = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        VoiceLinkFrameKind::VideoKey(grant)
                     }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.
@@ -971,6 +993,9 @@ impl VoiceLinkFrameKind {
         let value = self;
         match value {
             Self::MediaKeyGrant(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::VideoKey(nested_field_0) => {
                 crate::codec::validate_nested_body(nested_field_0)?;
             }
             Self::Stream(nested_field_0) => {

@@ -359,6 +359,9 @@ pub enum MediaControlMessage {
     MediaKeyGrant(SignedMediaKeyGrant),
     /// Tag 2.
     Stream(StreamControl),
+    /// Tag 3: one hop's link-level video key for its direction of the link,
+    /// used by every video lane this device sends on it.
+    VideoKey(SignedMediaKeyGrant),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a message as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded message carries it and no build
@@ -381,6 +384,10 @@ impl Serialize for MediaControlMessage {
             Self::Stream(control) => {
                 tuple.serialize_element(&2_u32)?;
                 tuple.serialize_element(control)?;
+            }
+            Self::VideoKey(grant) => {
+                tuple.serialize_element(&3_u32)?;
+                tuple.serialize_element(grant)?;
             }
             Self::Unknown { tag } => {
                 tuple.serialize_element(&u32::from(*tag))?;
@@ -412,6 +419,7 @@ impl<'de> Deserialize<'de> for MediaControlMessage {
                     0 => MediaControlMessage::ReceiverReport(body(&mut sequence, &self)?),
                     1 => MediaControlMessage::MediaKeyGrant(body(&mut sequence, &self)?),
                     2 => MediaControlMessage::Stream(body(&mut sequence, &self)?),
+                    3 => MediaControlMessage::VideoKey(body(&mut sequence, &self)?),
                     // Not this build's to read past: the message stops here,
                     // and the codec reports it unknown.
                     tag => MediaControlMessage::Unknown {
@@ -442,7 +450,7 @@ impl CanonicalBody for MediaControlMessage {
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
         match value {
-            Self::MediaKeyGrant(nested_field_0) => {
+            Self::MediaKeyGrant(nested_field_0) | Self::VideoKey(nested_field_0) => {
                 crate::codec::validate_nested_body(nested_field_0)?;
             }
             Self::Stream(nested_field_0) => {
@@ -461,7 +469,10 @@ impl CanonicalBody for MediaControlMessage {
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         match self {
             Self::Stream(control) => control.extensions(),
-            Self::ReceiverReport(_) | Self::MediaKeyGrant(_) | Self::Unknown { .. } => None,
+            Self::ReceiverReport(_)
+            | Self::MediaKeyGrant(_)
+            | Self::VideoKey(_)
+            | Self::Unknown { .. } => None,
         }
     }
 
@@ -473,6 +484,9 @@ impl CanonicalBody for MediaControlMessage {
             Self::MediaKeyGrant(grant) => grant
                 .validate_shape()
                 .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 grant")),
+            Self::VideoKey(grant) => grant.validate_shape().map_err(|_| {
+                CanonicalShapeError::new("invalid media-control-message-v1 video key")
+            }),
             Self::Stream(control) => control
                 .validate_shape()
                 .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 stream")),
