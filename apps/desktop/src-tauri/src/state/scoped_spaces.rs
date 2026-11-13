@@ -61,6 +61,10 @@ pub(crate) enum ScopedErrorKind {
     /// US-08: the Space's join-request list on the device the link reached is
     /// full; the request was not taken, and asking again later may succeed.
     JoinRequestsFull,
+    /// The Space's admission refused a join link: it was revoked, expired,
+    /// used up, its creator lost the right, or its policy no longer accepts
+    /// requests. A joiner holding a cached resolution sees this too.
+    JoinLinkUnavailable,
     ActionChanged,
     NetworkUnavailable,
     StorageUnavailable,
@@ -141,6 +145,7 @@ impl ScopedErrorKind {
             Self::SpaceLimitReached => "scoped_space_limit_reached",
             Self::JoinLinksFull => "scoped_join_links_full",
             Self::JoinRequestsFull => "scoped_join_requests_full",
+            Self::JoinLinkUnavailable => "join_link_unavailable",
             Self::ActionChanged => "scoped_action_changed",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
