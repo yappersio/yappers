@@ -220,8 +220,10 @@ async fn run(
                 let delay = super::restore_retry_delay(failures);
                 let retry_at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
-                let permanent =
-                    super::permanent_reason(reason) || failures >= MAX_AUTOMATIC_RESTORE_ATTEMPTS;
+                // RS-3: a transient failure is retried for as long as the account network runs
+                // (the delay is capped at 5 min): giving up left mailbox polling and route
+                // publication off until the next start.
+                let permanent = super::permanent_reason(reason);
                 match with_current(&app, owner, identity, keys.nonce, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
