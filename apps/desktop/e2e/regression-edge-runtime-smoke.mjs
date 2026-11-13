@@ -477,7 +477,9 @@ await check("OWN-01", "a handover is seen by everyone after restarts", async () 
     for (const app of [A2, B2, C2]) {
       const value = await invoke(app, "scoped_list_spaces");
       const item = value.spaces.find((candidate) => candidate.spaceId === space.spaceId);
-      if (!item || !item.isOwner) return false;
+      // Every device names Bob as the owner; only Bob's own device reports `isOwner`.
+      if (!item || item.ownerAccountId !== bob.account.accountId) return false;
+      if (item.isOwner !== (app === B2)) return false;
     }
     return true;
   }, "not every device shows the new owner", 120_000);  return `owner is ${bob.account.accountId.slice(0, 6)}`;
