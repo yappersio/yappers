@@ -4949,6 +4949,9 @@ fn advance_pulls(
     repair: &RepairSession,
     peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
+    // S6: the room's other sessions see what this one waits to pull, so a
+    // loser is barred only while one of them really wants its topic.
+    repair.set_pull_wants(peer.wanted_pulls.keys().copied());
     if peer.pulls.is_empty() && peer.wanted_pulls.is_empty() {
         return Ok(());
     }
@@ -5011,6 +5014,14 @@ fn advance_pulls(
             match repair.claim_pull(topic) {
                 PullClaim::Granted => {}
                 PullClaim::Elsewhere => continue,
+                PullClaim::Barred => {
+                    // S6: the want comes back, so the topic is pulled once
+                    // the session that displaced this one has ended.
+                    if let Some(wanted) = wanted {
+                        peer.wanted_pulls.insert(topic, wanted);
+                    }
+                    continue;
+                }
                 PullClaim::Full => {
                     if let Some(wanted) = wanted {
                         peer.wanted_pulls.insert(topic, wanted);
@@ -7631,6 +7642,14 @@ async fn handle_ops_push(
             .collect();
         gossip.note_nudge_pulls(&brought);
     }
+    // S6: an operation waiting in the pending buffer that this push lets in
+    // is progress too, though the push did not carry it.
+    let pending_before = app.scoped_room_runtime.update_pending(room_id, |entries| {
+        entries
+            .iter()
+            .map(|entry| entry.operation.unsigned.operation_id)
+            .collect::<BTreeSet<_>>()
+    });
     let arrival = admission::ScopedArrival::Pulled {
         origin: Some(peer_account_id),
     };
@@ -7664,7 +7683,7 @@ async fn handle_ops_push(
     }
     want_missing(app, gossip, repair, peer, &outcome)?;
     repair.arrived(&received);
-    note_pull_stored(peer, &received, &outcome.report)?;
+    note_pull_stored(peer, &received, &pending_before, &outcome.report)?;
     // ADR 0055 plan slice S27a: this session's own peer is exactly who
     // delivered the operations that just landed on `unknown_author_authorities`
     // -- see the module doc's "Account authority relay" for why that makes
@@ -7680,10 +7699,13 @@ async fn handle_ops_push(
 }
 
 /// H1: counts, for the topic pull each belongs to, the operations of
-/// `received` that `report` newly admitted: a window's progress.
+/// `received` that `report` newly admitted: a window's progress. S6: an
+/// operation that was pending before this push and is admitted now counts
+/// too, since the push did not have to carry it to make it progress.
 fn note_pull_stored(
     peer: &mut PeerKnowledge,
     received: &[RoomOperationId],
+    pending_before: &BTreeSet<RoomOperationId>,
     report: &admission::ScopedAdmissionReport,
 ) -> Result<(), ScopedSyncError> {
     if peer.pulls.is_empty() {
@@ -7691,7 +7713,9 @@ fn note_pull_stored(
     }
     let received: BTreeSet<&RoomOperationId> = received.iter().collect();
     for admitted in &report.newly_admitted {
-        if !received.contains(&admitted.operation_id) {
+        if !received.contains(&admitted.operation_id)
+            && !pending_before.contains(&admitted.operation_id)
+        {
             continue;
         }
         if let Some(topic) = derive_room_scoped_gossip_topic(&admitted.scope)?
@@ -7701,6 +7725,45 @@ fn note_pull_stored(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod pull_progress_tests {
+    use super::*;
+
+    /// S6: an operation that waited in the pending buffer and is admitted by
+    /// a push that did not carry it still counts as its pull's progress.
+    #[test]
+    fn newly_left_pending_counts_as_pull_progress() {
+        let room_id = RoomId::from_bytes([0x31; 32]);
+        let channel_id = RoomChannelId::from_bytes([0x32; 32]);
+        let scope = authoring::channel_scope(room_id, channel_id);
+        let topic = derive_room_scoped_gossip_topic(&scope).unwrap().unwrap();
+        let operation_id = RoomOperationId::from_bytes([0x33; 32]);
+        let mut peer = PeerKnowledge::default();
+        peer.pulls.insert(
+            topic,
+            OutgoingPull {
+                part: RoomScopedTopicPullPart::ALL,
+                opening_round: None,
+                windows: VecDeque::from([1]),
+                complete: false,
+                progressed: tokio::time::Instant::now(),
+                drops: 0,
+                stored: 0,
+            },
+        );
+        let report = admission::ScopedAdmissionReport {
+            newly_admitted: vec![admission::ScopedNewlyAdmitted {
+                operation_id,
+                scope,
+                author_account_id: AccountId::from_bytes([0x34; 32]),
+            }],
+            ..Default::default()
+        };
+        note_pull_stored(&mut peer, &[], &BTreeSet::from([operation_id]), &report).unwrap();
+        assert_eq!(peer.pulls[&topic].stored, 1);
+    }
 }
 
 /// ADR 0055 plan slice S46g (O3): of `ops`, the publications this device

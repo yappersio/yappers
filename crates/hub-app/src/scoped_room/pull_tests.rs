@@ -2910,10 +2910,19 @@ async fn a_peer_declaring_sent_without_storing_anything_loses_its_pull_claim() {
         !honest.pulls_elsewhere().contains(&topic),
         "no heads stay parked"
     );
+    // S6: a loser is barred only while another session wants the topic.
     assert_eq!(
         liar.claim_pull(topic),
-        PullClaim::Elsewhere,
-        "the idle session is barred"
+        PullClaim::Granted,
+        "without another waiter the idle session may retry"
+    );
+    assert!(liar.pull_holds(&topic));
+    liar.release_pull(&topic);
+    honest.set_pull_wants([topic]);
+    assert_eq!(
+        liar.claim_pull(topic),
+        PullClaim::Barred,
+        "the idle session is barred while another wants the topic"
     );
     assert_eq!(honest.claim_pull(topic), PullClaim::Granted);
 

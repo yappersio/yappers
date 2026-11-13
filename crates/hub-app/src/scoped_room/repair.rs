@@ -849,6 +849,8 @@ pub(super) enum PullClaim {
     Granted,
     /// Another session of the room pulls it.
     Elsewhere,
+    /// S6: another session wants it, and this one lost the claim recently.
+    Barred,
     /// The room runs its most pulls; it waits for one to end.
     Full,
 }
@@ -885,6 +887,9 @@ struct RepairState {
     /// (stale, out of budget or idle), with that session and when: it may not
     /// claim the topic again within [`REPAIR_PULL_CLAIM_BUDGET`].
     pull_losers: BTreeMap<RoomScopeId, (SessionKey, Instant)>,
+    /// S6: the sessions waiting to pull each topic. A loser is barred only
+    /// while another of them really wants it.
+    pull_wants: BTreeMap<RoomScopeId, BTreeSet<SessionKey>>,
     /// ADR 0062 R6: operations this device refused for good (a removed
     /// device's), the newest [`MAX_REMEMBERED_REFUSALS`], never wanted again.
     refused: VecDeque<RoomOperationId>,
@@ -1727,6 +1732,10 @@ impl RepairState {
         let claims = self.pulls.len();
         self.pulls.retain(|_, hold| hold.session != session);
         self.pull_losers.retain(|_, (loser, _)| *loser != session);
+        self.pull_wants.retain(|_, wanters| {
+            wanters.remove(&session);
+            !wanters.is_empty()
+        });
         if self.pulls.len() < claims {
             self.returned = true;
             // Joiner visibility (2026-10-13): a pull cut short by its
@@ -2280,12 +2289,16 @@ impl RepairState {
         self.pull_losers
             .retain(|_, (_, at)| now.saturating_duration_since(*at) < REPAIR_PULL_CLAIM_BUDGET);
         let barred = self.pull_losers.get(&topic).is_some_and(|(loser, _)| {
-            *loser == session && self.sessions.keys().any(|other| *other != session)
+            *loser == session
+                && self
+                    .pull_wants
+                    .get(&topic)
+                    .is_some_and(|wanters| wanters.iter().any(|other| *other != session))
         });
         match self.pulls.get(&topic) {
             Some(hold) if hold.session == session => PullClaim::Granted,
             Some(_) => PullClaim::Elsewhere,
-            None if barred => PullClaim::Elsewhere,
+            None if barred => PullClaim::Barred,
             None if self.pulls.len() >= REPAIR_ROOM_PULLS => PullClaim::Full,
             None => {
                 self.pulls.insert(
@@ -3047,6 +3060,25 @@ impl RepairSession {
         let session = self.key;
         self.room
             .change(|state, now| state.claim_pull(session, topic, now))
+    }
+
+    /// S6: replaces what this session waits to pull, so another session's
+    /// claim knows whether it is wanted by anyone but its loser.
+    pub(super) fn set_pull_wants(&self, topics: impl IntoIterator<Item = RoomScopeId>) {
+        let session = self.key;
+        let topics: BTreeSet<RoomScopeId> = topics.into_iter().collect();
+        self.room.change(|state, _| {
+            state.pull_wants.retain(|topic, wanters| {
+                if topics.contains(topic) {
+                    return true;
+                }
+                wanters.remove(&session);
+                !wanters.is_empty()
+            });
+            for topic in topics {
+                state.pull_wants.entry(topic).or_default().insert(session);
+            }
+        });
     }
 
     /// Whether this session's pull of `topic` still holds its claim; a stale
