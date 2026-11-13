@@ -1580,13 +1580,17 @@ impl PermitPacing {
 /// What one swarm's delivered ranges took, for [`crate::AttachmentTransferStats`].
 #[derive(Default)]
 struct SwarmStats {
-    ranges: u32,
+    spans: u32,
     /// Their time, each from its permit request to its last byte.
-    range_time: std::time::Duration,
+    span_time: std::time::Duration,
     holders: BTreeSet<(AccountId, DeviceId)>,
     direct: bool,
     relay: bool,
     rtt: Option<std::time::Duration>,
+    /// Attempts that ended without delivering and were planned again.
+    retries: u32,
+    /// Attempts that stopped making progress.
+    stalls: u32,
 }
 
 impl HolderSwarm {
@@ -1602,8 +1606,8 @@ impl HolderSwarm {
         let selected = paths.iter().find(|path| path.is_selected());
         let rtt = selected.as_ref().and_then(|path| connection.rtt(path.id()));
         let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        stats.ranges = stats.ranges.saturating_add(1);
-        stats.range_time = stats.range_time.saturating_add(took);
+        stats.spans = stats.spans.saturating_add(1);
+        stats.span_time = stats.span_time.saturating_add(took);
         stats
             .holders
             .insert((holder.account_id(), holder.device_id()));
@@ -1640,7 +1644,7 @@ impl HolderSwarm {
     /// whose holders delivered nothing is no transfer.
     fn record(&self, app: &HubApp, bytes: u64, elapsed: std::time::Duration, whole: bool) {
         let stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        if stats.ranges == 0 {
+        if stats.spans == 0 {
             return;
         }
         let millis =
@@ -1648,7 +1652,7 @@ impl HolderSwarm {
         let transfer = crate::AttachmentTransferStats {
             bytes,
             elapsed_ms: millis(elapsed),
-            ranges: stats.ranges,
+            ranges: stats.spans,
             holders: u16::try_from(stats.holders.len()).unwrap_or(u16::MAX),
             transport: match (stats.direct, stats.relay) {
                 (true, false) => crate::AttachmentTransferTransport::Direct,
@@ -1659,20 +1663,25 @@ impl HolderSwarm {
             rtt_ms: stats
                 .rtt
                 .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
-            mean_range_ms: u32::try_from(millis(stats.range_time) / u64::from(stats.ranges))
+            mean_range_ms: u32::try_from(millis(stats.span_time) / u64::from(stats.spans))
                 .unwrap_or(u32::MAX),
+            retries: stats.retries,
+            stalls: stats.stalls,
             complete: whole,
         };
         drop(stats);
-        tracing::info!(
+        tracing::debug!(
             bytes = transfer.bytes,
             elapsed_ms = transfer.elapsed_ms,
             bytes_per_second = transfer.bytes_per_second(),
-            ranges = transfer.ranges,
+            spans = transfer.ranges,
             holders = transfer.holders,
             transport = ?transfer.transport,
+            direct_or_relayed = ?transfer.transport,
             rtt_ms = ?transfer.rtt_ms,
-            mean_range_ms = transfer.mean_range_ms,
+            mean_span_ms = transfer.mean_range_ms,
+            retries = transfer.retries,
+            stalls = transfer.stalls,
             whole,
             "scoped attachment transfer"
         );
@@ -1817,6 +1826,26 @@ impl SwarmSource for HolderSwarm {
                 BlobStoreError::SpaceBlobFetchInterrupted
             ))
         )
+    }
+
+    fn stalled(failure: &HolderFailure) -> bool {
+        matches!(
+            failure,
+            HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
+                BlobStoreError::SpaceBlobFetchIdleTimeout
+                    | BlobStoreError::SpaceBlobFetchInterrupted
+            ))
+        )
+    }
+
+    fn note_retry(&self) {
+        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        stats.retries = stats.retries.saturating_add(1);
+    }
+
+    fn note_stall(&self) {
+        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        stats.stalls = stats.stalls.saturating_add(1);
     }
 }
 

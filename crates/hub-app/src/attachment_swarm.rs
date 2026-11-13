@@ -131,6 +131,18 @@ pub(crate) trait SwarmSource: Send + Sync + 'static {
     /// Whether `failure` was the provider cutting the stream, which lowers the
     /// holder's slots instead of dropping it.
     fn rate_limited(failure: &Self::Failure) -> bool;
+
+    /// Whether `failure` was a GET that stopped making progress.
+    fn stalled(_failure: &Self::Failure) -> bool {
+        false
+    }
+
+    /// One attempt ended without delivering and is planned again (P7
+    /// measurement).
+    fn note_retry(&self) {}
+
+    /// One attempt stopped making progress (P7 measurement).
+    fn note_stall(&self) {}
 }
 
 /// Why one holder was dropped from a fetch.
@@ -363,6 +375,10 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                         state.note_delivery(&delivered);
                     }
                     AttemptResult::Failed(failure) => {
+                        source.note_retry();
+                        if S::stalled(&failure) {
+                            source.note_stall();
+                        }
                         if S::busy(&failure)
                             && state.busy_answers.saturating_add(1) < SWARM_BUSY_ANSWERS
                         {
@@ -380,7 +396,9 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                             failures.push(SwarmFailure::Source(failure));
                         }
                     }
-                    AttemptResult::Cancelled => {}
+                    AttemptResult::Cancelled => {
+                        source.note_retry();
+                    }
                 }
             }
             _ = steal_check.tick() => {

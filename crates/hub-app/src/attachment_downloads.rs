@@ -57,8 +57,12 @@ pub struct AttachmentTransferStats {
     pub transport: AttachmentTransferTransport,
     /// The least round trip among the holders' blob connections, when known.
     pub rtt_ms: Option<u32>,
-    /// How long one range took on average, its permit included.
+    /// How long one span (one GET) took on average, its permit included.
     pub mean_range_ms: u32,
+    /// Span attempts that ended without delivering and were planned again.
+    pub retries: u32,
+    /// Span attempts that stopped making progress.
+    pub stalls: u32,
     /// Whether it ended with the whole file.
     pub complete: bool,
 }
@@ -172,6 +176,8 @@ mod tests {
                 transport: AttachmentTransferTransport::Direct,
                 rtt_ms: None,
                 mean_range_ms: 0,
+                retries: 0,
+                stalls: 0,
                 complete: true,
             });
         }

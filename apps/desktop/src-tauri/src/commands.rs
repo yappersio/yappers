@@ -474,6 +474,8 @@ pub struct AttachmentTransferDiagnostic {
     transport: &'static str,
     rtt_ms: Option<u32>,
     mean_range_ms: u32,
+    retries: u32,
+    stalls: u32,
     complete: bool,
 }
 
@@ -494,6 +496,8 @@ fn attachment_transfer_diagnostic(
         },
         rtt_ms: transfer.rtt_ms,
         mean_range_ms: transfer.mean_range_ms,
+        retries: transfer.retries,
+        stalls: transfer.stalls,
         complete: transfer.complete,
     }
 }
@@ -2179,6 +2183,8 @@ mod tests {
                     transport: hub_app::AttachmentTransferTransport::Relay,
                     rtt_ms: Some(40),
                     mean_range_ms: 125,
+                    retries: 1,
+                    stalls: 0,
                     complete: true,
                 },
             )],
@@ -2231,6 +2237,8 @@ mod tests {
                 "transport": "relay",
                 "rttMs": 40,
                 "meanRangeMs": 125,
+                "retries": 1,
+                "stalls": 0,
                 "complete": true,
             }])
         );
