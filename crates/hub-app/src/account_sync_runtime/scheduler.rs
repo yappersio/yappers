@@ -983,7 +983,7 @@ where
             output = &mut attempt => return PassEnd::Finished(output),
             _ = progress.ticked() => {}
             _ = tokio::time::sleep(idle) => {
-                return if progress.any() {
+                return if progress.count() >= 2 {
                     PassEnd::StalledAfterProgress
                 } else {
                     PassEnd::TimedOut

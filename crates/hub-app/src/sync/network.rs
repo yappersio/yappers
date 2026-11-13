@@ -307,6 +307,7 @@ impl DeviceSyncHandler {
         invalidation: &mut ConnectionInvalidation,
     ) -> Result<(), ProtocolAcceptError> {
         let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
+        let mut first_refusal: Option<DeviceSyncNetworkError> = None;
         let mut report = DeviceSyncReport::default();
         let result = async {
             let stream = match timeout(limits.frame_read_timeout, connection.accept_bi()).await {
@@ -326,7 +327,11 @@ impl DeviceSyncHandler {
                 report.total_bytes(),
             );
         }
-        result.map_err(ProtocolAcceptError::from_err)?;
+        match result {
+            Ok(()) => {}
+            Err(error) if error.is_refusal() => first_refusal = Some(error),
+            Err(error) => return Err(ProtocolAcceptError::from_err(error)),
+        }
         loop {
             match timeout(hub_net::CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
                 Ok(Ok(stream)) => {
@@ -343,15 +348,27 @@ impl DeviceSyncHandler {
                             report.total_bytes(),
                         );
                     }
-                    result.map_err(ProtocolAcceptError::from_err)?;
+                    match result {
+                        Ok(()) => {}
+                        Err(error) if error.is_refusal() => {
+                            if first_refusal.is_none() {
+                                first_refusal = Some(error);
+                            }
+                        }
+                        Err(error) => return Err(ProtocolAcceptError::from_err(error)),
+                    }
                 }
                 // A stream past the limit was refused; the connection stays.
                 Ok(Err(HubStreamError::Resource(_))) => continue,
                 // The client closed the connection: the normal end.
-                Ok(Err(_)) => return Ok(()),
+                Ok(Err(_)) => {
+                    return first_refusal
+                        .map_or(Ok(()), |error| Err(ProtocolAcceptError::from_err(error)));
+                }
                 Err(_) => {
                     connection.close(0u8.into(), b"device sync idle");
-                    return Ok(());
+                    return first_refusal
+                        .map_or(Ok(()), |error| Err(ProtocolAcceptError::from_err(error)));
                 }
             }
         }
@@ -392,6 +409,8 @@ impl DeviceSyncTarget {
 pub(crate) struct DeviceSyncPass {
     connection: Option<HubConnection>,
     target: DeviceSyncTarget,
+    /// Sessions started on the current connection; reset when it dials.
+    sessions: u32,
 }
 
 impl DeviceSyncPass {
@@ -420,20 +439,23 @@ impl DeviceSyncPass {
                 return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
             }
             self.connection = Some(connection);
+            self.sessions = 0;
         }
+        self.sessions = self.sessions.saturating_add(1);
         Ok(self.connection.as_ref().expect("a pass connection is open"))
+    }
+
+    /// Ends the connection; the next session dials a new one.
+    fn close_connection(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            connection.close(0u8.into(), b"device sync connection lost");
+        }
     }
 
     /// Ends the connection after a transport-level failure, so the next document dials again.
     fn close_after_transport_error(&mut self, error: &DeviceSyncNetworkError) {
-        if matches!(
-            error,
-            DeviceSyncNetworkError::Connect(_)
-                | DeviceSyncNetworkError::Stream(_)
-                | DeviceSyncNetworkError::ConnectionTimeout
-        ) && let Some(connection) = self.connection.take()
-        {
-            connection.close(0u8.into(), b"device sync connection lost");
+        if error.is_transport_failure() {
+            self.close_connection();
         }
     }
 }
@@ -460,6 +482,7 @@ impl DeviceSyncClient {
         DeviceSyncPass {
             connection: None,
             target,
+            sessions: 0,
         }
     }
 
@@ -554,13 +577,7 @@ impl DeviceSyncClient {
         let invalidation = (!managed)
             .then(|| SyncInvalidationBaseline::capture(app, &selected))
             .transpose()?;
-        let context = app.authorize_sync_peer(
-            account_id,
-            target.device_id,
-            target.device_generation,
-            expected_endpoint,
-        )?;
-        let mut report = DeviceSyncReport::default();
+        let mut report;
         let outbound = |result: &Result<(), DeviceSyncNetworkError>, bytes| {
             record_sync_diagnostic(
                 app,
@@ -570,30 +587,49 @@ impl DeviceSyncClient {
                 bytes,
             );
         };
-        let connection = match pass.connection(self, endpoint).await {
-            Ok(connection) => connection,
-            Err(error) => {
-                let result = Err(error);
-                outbound(&result, 0);
-                return result.map(|()| report);
-            }
-        };
-        let result = match timeout(self.dialer.limits().connection_timeout, async {
-            run_initiator(
-                app,
-                connection,
-                local_device,
-                selected,
-                context,
-                self.config,
-                &mut report,
-            )
+        let mut retried = false;
+        let result = loop {
+            report = DeviceSyncReport::default();
+            let connection = match pass.connection(self, endpoint).await {
+                Ok(connection) => connection,
+                Err(error) => break Err(error),
+            };
+            let context = app.authorize_sync_peer(
+                account_id,
+                target.device_id,
+                target.device_generation,
+                expected_endpoint,
+            )?;
+            let result = match timeout(self.dialer.limits().connection_timeout, async {
+                run_initiator(
+                    app,
+                    connection,
+                    local_device,
+                    selected.clone(),
+                    context,
+                    self.config,
+                    &mut report,
+                )
+                .await
+            })
             .await
-        })
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
+            {
+                Ok(result) => result,
+                Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
+            };
+            let retry = !retried
+                && result
+                    .as_ref()
+                    .err()
+                    .is_some_and(DeviceSyncNetworkError::is_transport_failure)
+                && pass.sessions > 1
+                && report.received_bytes == 0;
+            if retry {
+                retried = true;
+                pass.close_connection();
+                continue;
+            }
+            break result;
         };
         if let Err(error) = &result {
             pass.close_after_transport_error(error);
@@ -1595,6 +1631,16 @@ impl DeviceSyncNetworkError {
         sync_diagnostic_outcome(self) == LocalDiagnosticOutcome::Rejected
     }
 
+    /// Whether the connection or a stream failed or timed out, as opposed to a device refusing
+    /// the session or a local store failing.
+    #[must_use]
+    pub const fn is_transport_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Connect(_) | Self::Stream(_) | Self::Frame(_) | Self::ConnectionTimeout
+        )
+    }
+
     /// Whether the sibling refused a pushed relationship document only because it holds no
     /// authority yet for the contact who wrote one of its lanes. That refusal makes the
     /// sibling pull the document itself, which refreshes the authority first (P-SIBLING-SYNC).
@@ -2401,6 +2447,174 @@ mod tests {
         .await
         .expect("second document sync timed out")
         .expect("second document sync succeeds on a fresh connection");
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+
+        drop(pass);
+        pair.endpoint_a.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_session_keeps_the_connection_for_the_next_document() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pair = SyncPair::new(181).await;
+        let connections = Arc::new(AtomicUsize::new(0));
+        let router = HubRouterBuilder::new(pair.endpoint_b)
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                CountingDeviceSyncHandler {
+                    inner: DeviceSyncHandler::new(
+                        pair.app_b.clone(),
+                        pair.device_b.clone(),
+                        DeviceSyncRuntimeConfig::production(),
+                    ),
+                    connections: Arc::clone(&connections),
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production());
+        let target = DeviceSyncTarget::new(
+            pair.device_b.device_id(),
+            pair.device_b.generation(),
+            router.endpoint().addr(),
+        )
+        .unwrap();
+        let mut pass = client.open_pass(target.clone());
+        let refused =
+            RelationshipDocumentDescriptor::new(hub_core::document::RelationshipDocumentIdBody {
+                version: hub_core::wire::WireVersion::new(),
+                owner_account: AccountId::from_bytes([0x99; 32]),
+                peer_account: AccountId::from_bytes([0xEE; 32]),
+                generation: 1,
+            })
+            .unwrap();
+        let refusal = client
+            .sync_managed_relationship_document(
+                &pair.app_a,
+                &pair.endpoint_a,
+                target.clone(),
+                &pair.device_a,
+                refused,
+                &mut pass,
+            )
+            .await
+            .unwrap_err();
+        assert!(refusal.is_refusal());
+        let note = AccountDocumentDescriptor::note(pair.core.account_id, 0, 1).unwrap();
+        timeout(
+            std::time::Duration::from_secs(10),
+            client.sync_managed_document(
+                &pair.app_a,
+                &pair.endpoint_a,
+                target,
+                &pair.device_a,
+                note,
+                &mut pass,
+            ),
+        )
+        .await
+        .expect("second document sync timed out")
+        .expect("second document sync succeeds on the kept connection");
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+        drop(pass);
+        pair.endpoint_a.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    #[derive(Debug)]
+    struct OneSessionThenBreak {
+        inner: DeviceSyncHandler,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl HubProtocolHandler for OneSessionThenBreak {
+        async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+            self.connections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut invalidation = ConnectionInvalidation::default();
+            let mut served = 0_usize;
+            loop {
+                let stream = match connection.accept_bi().await {
+                    Ok(stream) => stream,
+                    Err(HubStreamError::Resource(_)) => continue,
+                    Err(_) => break,
+                };
+                served += 1;
+                if served == 2 {
+                    connection.close(0u8.into(), b"break after first session");
+                    break;
+                }
+                let mut report = DeviceSyncReport::default();
+                let _ = self
+                    .inner
+                    .run_responder_stream(&connection, stream, &mut report, &mut invalidation)
+                    .await;
+            }
+            let _ = crate::run_store_work(|| invalidation.finish(self.inner.app.as_ref()));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_on_a_dead_reused_connection_is_retried_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pair = SyncPair::new(191).await;
+        let connections = Arc::new(AtomicUsize::new(0));
+        let router = HubRouterBuilder::new(pair.endpoint_b)
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                OneSessionThenBreak {
+                    inner: DeviceSyncHandler::new(
+                        pair.app_b.clone(),
+                        pair.device_b.clone(),
+                        DeviceSyncRuntimeConfig::production(),
+                    ),
+                    connections: Arc::clone(&connections),
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production());
+        let target = DeviceSyncTarget::new(
+            pair.device_b.device_id(),
+            pair.device_b.generation(),
+            router.endpoint().addr(),
+        )
+        .unwrap();
+        let mut pass = client.open_pass(target.clone());
+        let first = AccountDocumentDescriptor::note(pair.core.account_id, 0, 1).unwrap();
+        client
+            .sync_managed_document(
+                &pair.app_a,
+                &pair.endpoint_a,
+                target.clone(),
+                &pair.device_a,
+                first,
+                &mut pass,
+            )
+            .await
+            .unwrap();
+        let second = AccountDocumentDescriptor::note(pair.core.account_id, 1, 1).unwrap();
+        timeout(
+            std::time::Duration::from_secs(10),
+            client.sync_managed_document(
+                &pair.app_a,
+                &pair.endpoint_a,
+                target,
+                &pair.device_a,
+                second,
+                &mut pass,
+            ),
+        )
+        .await
+        .expect("retried document sync timed out")
+        .expect("second document sync succeeds after one retry");
         assert_eq!(connections.load(Ordering::SeqCst), 2);
 
         drop(pass);

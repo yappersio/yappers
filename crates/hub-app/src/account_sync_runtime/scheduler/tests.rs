@@ -543,7 +543,22 @@ async fn a_pass_that_keeps_ticking_finishes_after_three_minutes() {
 }
 
 #[tokio::test]
-async fn a_pass_that_stalls_after_progress_is_not_a_timeout() {
+async fn a_pass_that_stalls_after_two_ticks_is_not_a_timeout() {
+    tokio::time::pause();
+    let progress = crate::account_sync::PassProgress::default();
+    let ticking = progress.clone();
+    let result = run_with_idle_timeout(Duration::from_secs(45), &progress, async move {
+        ticking.tick();
+        ticking.tick();
+        std::future::pending::<()>().await;
+    })
+    .await;
+
+    assert!(matches!(result, super::PassEnd::StalledAfterProgress));
+}
+
+#[tokio::test]
+async fn a_pass_that_stalls_after_the_catalog_tick_is_a_timeout() {
     tokio::time::pause();
     let progress = crate::account_sync::PassProgress::default();
     let ticking = progress.clone();
@@ -553,7 +568,7 @@ async fn a_pass_that_stalls_after_progress_is_not_a_timeout() {
     })
     .await;
 
-    assert!(matches!(result, super::PassEnd::StalledAfterProgress));
+    assert!(matches!(result, super::PassEnd::TimedOut));
 }
 
 #[tokio::test]

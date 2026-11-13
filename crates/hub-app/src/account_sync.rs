@@ -52,9 +52,9 @@ impl PassProgress {
         self.notify.notify_one();
     }
 
-    /// Whether any unit of work finished since this pass started.
-    pub(crate) fn any(&self) -> bool {
-        self.ticks.load(Ordering::Acquire) > 0
+    /// How many units of work finished since this pass started.
+    pub(crate) fn count(&self) -> u64 {
+        self.ticks.load(Ordering::Acquire)
     }
 
     /// Resolves at the next finished unit of work.
@@ -838,6 +838,7 @@ impl AccountSyncUseCases {
                     failures.succeeded(key);
                     sync
                 }
+                Err(error) if error.is_transport_failure() => return Err(error.into()),
                 Err(error) if relationship_failures::is_local_failure(&error) => {
                     return Err(error.into());
                 }
@@ -932,6 +933,7 @@ impl AccountSyncUseCases {
                     );
                     continue;
                 }
+                Err(error) if error.is_transport_failure() => return Err(error.into()),
                 Err(error) if relationship_failures::is_local_failure(&error) => {
                     return Err(error.into());
                 }
