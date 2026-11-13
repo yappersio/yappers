@@ -99,22 +99,57 @@ impl ManifestRefreshIngress {
     }
 
     /// A same-account requester naming a manifest this device does not hold is a sibling
-    /// that is ahead; it cannot be answered until this device pulls, so it pulls now (see
-    /// `DeviceCatalogIngress`'s check of the same).
-    fn wake_if_sibling_ahead(&self, request: &ManifestRefreshRequest) {
+    /// that is ahead; it cannot be answered until this device pulls, so it pulls now, as
+    /// `DeviceCatalogIngress` does. Only a request a device of the current manifest signed,
+    /// from its own endpoint, wakes at once; any other (a device paired after it, or anyone
+    /// claiming the account) wakes at most once a minute (AP-2: a stranger repeating
+    /// unverified requests woke a pull from every sibling every few seconds).
+    fn wake_if_sibling_ahead(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: &ManifestRefreshRequest,
+    ) {
         let unsigned = &request.unsigned;
-        if unsigned.requester_account != unsigned.responder_account {
+        if unsigned.requester_account != unsigned.responder_account
+            || unsigned.initiator_endpoint_id != peer.endpoint_id()
+            || !matches!(
+                self.app
+                    .store()
+                    .manifests()
+                    .get_trusted(unsigned.requester_account, unsigned.requester_manifest_id),
+                Ok(None)
+            )
+        {
             return;
         }
-        if matches!(
-            self.app
-                .store()
-                .manifests()
-                .get_trusted(unsigned.requester_account, unsigned.requester_manifest_id),
-            Ok(None)
-        ) {
+        let signed_by_sibling = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(unsigned.requester_account)
+            .ok()
+            .flatten()
+            .is_some_and(|checkpoint| {
+                active_device(
+                    &checkpoint.snapshot.id_body.manifest,
+                    unsigned.requester_device_id,
+                    unsigned.requester_device_generation,
+                )
+                .is_ok_and(|requester| {
+                    requester.iroh_endpoint_id == unsigned.initiator_endpoint_id
+                        && verify_manifest_refresh_request_signature(
+                            requester.signing_public_key,
+                            request,
+                        )
+                        .is_ok()
+                })
+            });
+        if signed_by_sibling {
             self.app
                 .wake_account_sync_from_sibling(unsigned.requester_account);
+        } else {
+            self.app
+                .wake_account_sync_for_unverified_copy(unsigned.requester_account);
         }
     }
 
@@ -648,7 +683,7 @@ impl ManifestRefreshService for ManifestRefreshIngress {
             let _permit = permit;
             let prepared = ingress.prepare(peer, &request);
             if let Err(error) = &prepared {
-                ingress.wake_if_sibling_ahead(&request);
+                ingress.wake_if_sibling_ahead(peer, &request);
                 ingress.hint_if_unlisted_contact_device(peer, &request, error);
             }
             prepared
@@ -1557,6 +1592,80 @@ mod tests {
             Err(ManifestRefreshNetworkError::RequesterAuthorityUnavailable { .. })
         ));
         fixture.assert_old_governance_kept();
+    }
+
+    /// AP-2: an unverified same-account request naming an unknown manifest -- signed by a
+    /// device the current manifest does not hold, or forged -- wakes account sync at most once
+    /// a minute; one signed by a current device from its endpoint is a sibling ahead and wakes
+    /// every time; one from another endpoint than it names wakes nothing.
+    #[tokio::test]
+    async fn only_a_verified_sibling_wakes_account_sync_at_once() {
+        use hub_core::{manifest_refresh::ManifestRefreshRequestUnsigned, wire::WireVersion};
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("ap2-wake");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let account = identity.account_id();
+        let endpoint = identity.iroh_endpoint_id();
+        let unlocked = app.unlock_local_device_password(&password, 1_000).unwrap();
+        let sibling = unlocked.signing_device();
+        let stranger = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        let ingress = ManifestRefreshIngress::new(
+            Arc::clone(&app),
+            Arc::new(DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap()),
+            ManifestRefreshRoute::new(1),
+        );
+        let request = |signer: &DeviceKeyBundle, nonce: u8| {
+            signer
+                .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    requester_account: account,
+                    requester_device_id: signer.device_id(),
+                    requester_device_generation: signer.generation(),
+                    requester_manifest_id: hub_core::ids::ManifestId::from_bytes([77; 32]),
+                    initiator_endpoint_id: endpoint,
+                    responder_account: account,
+                    responder_device_id: hub_core::ids::DeviceId::from_bytes([6; 32]),
+                    responder_device_generation: 1,
+                    responder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
+                    request_nonce: hub_core::wire::ManifestRefreshRequestNonce::from_bytes(
+                        [nonce; 32],
+                    ),
+                    limit: 1,
+                })
+                .unwrap()
+        };
+        let wakes = app.subscribe_account_sync_wakes();
+        let peer = AuthenticatedTransportPeer::from_endpoint_id(endpoint);
+
+        ingress.wake_if_sibling_ahead(
+            AuthenticatedTransportPeer::from_endpoint_id(IrohEndpointId::from_bytes([5; 32])),
+            &request(sibling, 1),
+        );
+        assert_eq!(
+            *wakes.borrow(),
+            0,
+            "another endpoint than named wakes nothing"
+        );
+
+        let mut forged = request(sibling, 3);
+        forged.requester_signature = hub_core::wire::Ed25519Signature::from_bytes([9; 64]);
+        for unverified in [request(&stranger, 2), forged, request(&stranger, 4)] {
+            ingress.wake_if_sibling_ahead(peer, &unverified);
+        }
+        assert_eq!(*wakes.borrow(), 1, "unverified requests wake once a minute");
+
+        for nonce in [5, 6] {
+            ingress.wake_if_sibling_ahead(peer, &request(sibling, nonce));
+        }
+        assert_eq!(
+            *wakes.borrow(),
+            3,
+            "a verified sibling ahead wakes every time"
+        );
     }
 
     fn two_apps() -> (Arc<HubApp>, Arc<HubApp>, [tempfile::TempDir; 2]) {
