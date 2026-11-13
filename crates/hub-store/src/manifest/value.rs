@@ -40,7 +40,7 @@ pub(super) fn validate_encoded_layout(encoded: &[u8]) -> Result<(), ManifestStor
 }
 
 /// Decodes the exact key-bound manifest, preserving a future critical-field result.
-pub(super) fn decode_value(
+pub(crate) fn decode_value(
     encoded: &[u8],
     account_id: AccountId,
     manifest_id: ManifestId,

@@ -9,25 +9,27 @@ use std::{
 
 use tempfile::tempdir;
 
-use super::reader::SalvageReader;
+use super::{
+    decoder::SeedContext,
+    reader::{SalvageReader, decode_row},
+    seeds::SeedDecoder,
+};
 use crate::{Store, schema};
 
 fn store_with_rows(data_dir: &Path) {
     let store = Store::open(Some(data_dir)).expect("store");
     let write = store.database().begin_write().expect("write");
     {
-        let mut log = write.open_table(schema::LOCAL_SOURCE_LOG).expect("log");
-        log.insert(b"one".as_slice(), b"value-one".as_slice())
+        let mut blocks = write.open_table(schema::ACCOUNT_BLOCKS).expect("blocks");
+        let mut first = [0_u8; 64];
+        first[32..].copy_from_slice(&[1; 32]);
+        blocks
+            .insert(first.as_slice(), [1_u8; 32].as_slice())
             .expect("row");
-        log.insert(b"two".as_slice(), b"value-two".as_slice())
-            .expect("row");
-    }
-    {
-        let mut archive = write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .expect("archive");
-        archive
-            .insert(b"three".as_slice(), b"value-three".as_slice())
+        let mut second = [0_u8; 64];
+        second[32..].copy_from_slice(&[2; 32]);
+        blocks
+            .insert(second.as_slice(), [2_u8; 32].as_slice())
             .expect("row");
     }
     write.commit().expect("commit");
@@ -56,18 +58,10 @@ fn a_clean_store_is_read_without_touching_the_original() {
     assert_eq!(
         scan.report
             .tables
-            .get("local_source_log")
-            .expect("log report")
+            .get("account_blocks")
+            .expect("blocks report")
             .read,
         2
-    );
-    assert_eq!(
-        scan.report
-            .tables
-            .get("message_archive_records")
-            .expect("archive report")
-            .read,
-        1
     );
     assert_eq!(hash(&database), before, "the old file is never written");
 }
@@ -185,6 +179,66 @@ fn a_missing_table_is_not_found_not_an_error() {
             .expect("report")
             .not_found
     );
+}
+
+#[test]
+fn one_damaged_row_is_dropped_and_the_category_stays_offered() {
+    let directory = tempdir().unwrap();
+    let source = directory.path().join("old");
+    fs::create_dir_all(&source).unwrap();
+    let store = Store::open(Some(&source)).unwrap();
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut blocks = write.open_table(schema::ACCOUNT_BLOCKS).unwrap();
+        let mut key = [0_u8; 64];
+        key[32..].copy_from_slice(&[7; 32]);
+        blocks
+            .insert(key.as_slice(), [9_u8; 32].as_slice())
+            .unwrap();
+        let mut second = [0_u8; 64];
+        second[32..].copy_from_slice(&[8; 32]);
+        blocks
+            .insert(second.as_slice(), [10_u8; 32].as_slice())
+            .unwrap();
+    }
+    {
+        let mut log = write.open_table(schema::LOCAL_SOURCE_LOG).unwrap();
+        log.insert(b"broken".as_slice(), b"not-a-source-row".as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(store);
+
+    let scan = SalvageReader::new(&source, directory.path().join("work"))
+        .scan()
+        .expect("scan");
+    let blocks = scan.report.tables.get("account_blocks").expect("blocks");
+    assert_eq!(blocks.read, 2);
+    assert_eq!(blocks.damaged, 0);
+    let log = scan
+        .report
+        .tables
+        .get("local_source_log")
+        .expect("source log");
+    assert_eq!(log.read, 0);
+    assert_eq!(log.damaged, 1);
+    assert!(
+        scan.report
+            .categories
+            .get(&super::report::SalvageCategory::Blocks)
+            .expect("blocks category")
+            .offered()
+    );
+}
+
+#[test]
+fn a_panicking_decoder_drops_its_row_only() {
+    assert!(!decode_row(
+        &SeedContext::default(),
+        SeedDecoder::Panic,
+        b"key",
+        b"value",
+    ));
 }
 
 #[test]

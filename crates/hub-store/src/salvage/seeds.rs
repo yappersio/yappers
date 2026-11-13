@@ -88,6 +88,9 @@ pub enum SeedDecoder {
     DmReadCursor,
     /// A physical blob's owner row.
     BlobOwner,
+    /// Test only: a decoder that panics, proving one row's panic never ends the scan.
+    #[cfg(test)]
+    Panic,
 }
 
 /// One seed table.

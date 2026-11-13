@@ -44,6 +44,13 @@ impl OpenDatabase {
             Self::Repaired(database) => Ok(database.begin_read()?),
         }
     }
+
+    fn load_context(&self) -> super::decoder::SeedContext {
+        match self {
+            Self::ReadOnly(database) => super::decoder::SeedContext::load(database),
+            Self::Repaired(database) => super::decoder::SeedContext::load(database),
+        }
+    }
 }
 
 /// The result of scanning one old folder.
@@ -114,9 +121,10 @@ impl SalvageReader {
             OpenDatabase::ReadOnly(_) => None,
         };
         if !report.database.another_version {
+            let context = opened.load_context();
             for seed in SEED_TABLES {
                 let table = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    scan_table(&opened, seed)
+                    scan_table(&opened, &context, seed)
                 })) {
                     Ok(table) => table,
                     Err(_) => {
@@ -245,7 +253,11 @@ fn read_stamp(database: &impl ReadableDatabase) -> StoreResult<Option<u64>> {
         .map(|value| value.value()))
 }
 
-fn scan_table(database: &OpenDatabase, seed: &SeedTable) -> TableReport {
+fn scan_table(
+    database: &OpenDatabase,
+    context: &super::decoder::SeedContext,
+    seed: &SeedTable,
+) -> TableReport {
     let mut report = TableReport {
         name: seed.name.to_owned(),
         ..Default::default()
@@ -267,14 +279,14 @@ fn scan_table(database: &OpenDatabase, seed: &SeedTable) -> TableReport {
                     return report;
                 }
             };
-            scan_forward_bytes(&table, seed, &mut report);
+            scan_forward_bytes(&table, context, seed, &mut report);
             if report.truncated {
                 let read = match database.begin_read() {
                     Ok(read) => read,
                     Err(_) => return report,
                 };
                 if let Ok(table) = read.open_table(definition) {
-                    scan_reverse_bytes(&table, seed, &mut report);
+                    scan_reverse_bytes(&table, context, seed, &mut report);
                 }
             }
         }
@@ -286,14 +298,14 @@ fn scan_table(database: &OpenDatabase, seed: &SeedTable) -> TableReport {
                     return report;
                 }
             };
-            scan_forward_u64(&table, seed, &mut report);
+            scan_forward_u64(&table, context, seed, &mut report);
             if report.truncated {
                 let read = match database.begin_read() {
                     Ok(read) => read,
                     Err(_) => return report,
                 };
                 if let Ok(table) = read.open_table(definition) {
-                    scan_reverse_u64(&table, seed, &mut report);
+                    scan_reverse_u64(&table, context, seed, &mut report);
                 }
             }
         }
@@ -326,19 +338,33 @@ fn count_row(
     }
 }
 
-fn decode_bytes(seed: &SeedTable, key: &[u8], value: &[u8]) -> bool {
-    decode_row(seed.decoder, key, value)
+fn decode_bytes(
+    seed: &SeedTable,
+    context: &super::decoder::SeedContext,
+    key: &[u8],
+    value: &[u8],
+) -> bool {
+    decode_row(context, seed.decoder, key, value)
 }
 
-fn decode_row(decoder: SeedDecoder, key: &[u8], value: &[u8]) -> bool {
+pub(crate) fn decode_row(
+    context: &super::decoder::SeedContext,
+    decoder: SeedDecoder,
+    key: &[u8],
+    value: &[u8],
+) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        super::decoder::verify(decoder, key, value)
+        super::decoder::verify(decoder, context, key, value)
     }))
     .unwrap_or(false)
 }
 
-fn scan_forward_bytes<T>(table: &T, seed: &SeedTable, report: &mut TableReport)
-where
+fn scan_forward_bytes<T>(
+    table: &T,
+    context: &super::decoder::SeedContext,
+    seed: &SeedTable,
+    report: &mut TableReport,
+) where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let mut rows = match table.iter() {
@@ -358,7 +384,7 @@ where
             Some(Ok(row)) => {
                 let (key, value) = row;
                 let value_len = u64::try_from(value.value().len()).unwrap_or(u64::MAX);
-                let decoded = decode_bytes(seed, key.value(), value.value());
+                let decoded = decode_bytes(seed, context, key.value(), value.value());
                 count_row(report, seed, key.value(), value_len, decoded);
             }
             Some(Err(_)) => {
@@ -371,8 +397,12 @@ where
     }
 }
 
-fn scan_reverse_bytes<T>(table: &T, seed: &SeedTable, report: &mut TableReport)
-where
+fn scan_reverse_bytes<T>(
+    table: &T,
+    context: &super::decoder::SeedContext,
+    seed: &SeedTable,
+    report: &mut TableReport,
+) where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let rows = match table.range::<&[u8]>(..) {
@@ -388,7 +418,7 @@ where
             Ok(row) => {
                 let (key, value) = row;
                 let value_len = u64::try_from(value.value().len()).unwrap_or(u64::MAX);
-                let decoded = decode_bytes(seed, key.value(), value.value());
+                let decoded = decode_bytes(seed, context, key.value(), value.value());
                 count_row(report, seed, key.value(), value_len, decoded);
             }
             Err(_) => break,
@@ -396,8 +426,12 @@ where
     }
 }
 
-fn scan_forward_u64<T>(table: &T, seed: &SeedTable, report: &mut TableReport)
-where
+fn scan_forward_u64<T>(
+    table: &T,
+    context: &super::decoder::SeedContext,
+    seed: &SeedTable,
+    report: &mut TableReport,
+) where
     T: ReadableTable<&'static [u8], u64>,
 {
     let mut rows = match table.iter() {
@@ -416,7 +450,12 @@ where
         match rows.next() {
             Some(Ok(row)) => {
                 let (key, value) = row;
-                let decoded = decode_row(seed.decoder, key.value(), &value.value().to_be_bytes());
+                let decoded = decode_row(
+                    context,
+                    seed.decoder,
+                    key.value(),
+                    &value.value().to_be_bytes(),
+                );
                 count_row(report, seed, key.value(), 8, decoded);
             }
             Some(Err(_)) => {
@@ -429,8 +468,12 @@ where
     }
 }
 
-fn scan_reverse_u64<T>(table: &T, seed: &SeedTable, report: &mut TableReport)
-where
+fn scan_reverse_u64<T>(
+    table: &T,
+    context: &super::decoder::SeedContext,
+    seed: &SeedTable,
+    report: &mut TableReport,
+) where
     T: ReadableTable<&'static [u8], u64>,
 {
     let rows = match table.range::<&[u8]>(..) {
@@ -445,7 +488,12 @@ where
         match row {
             Ok(row) => {
                 let (key, value) = row;
-                let decoded = decode_row(seed.decoder, key.value(), &value.value().to_be_bytes());
+                let decoded = decode_row(
+                    context,
+                    seed.decoder,
+                    key.value(),
+                    &value.value().to_be_bytes(),
+                );
                 count_row(report, seed, key.value(), 8, decoded);
             }
             Err(_) => break,

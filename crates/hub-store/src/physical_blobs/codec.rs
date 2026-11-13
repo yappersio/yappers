@@ -151,7 +151,7 @@ pub(super) fn owner_locator(owner: &PhysicalBlobOwner) -> Result<Vec<u8>, Physic
     let mut key = owner_key(PhysicalBlobKey::from_bytes([1; 32]), owner)?;
     Ok(key.split_off(32))
 }
-pub(super) fn decode_owner_key(
+pub(crate) fn decode_owner_key(
     bytes: &[u8],
 ) -> Result<(PhysicalBlobKey, Vec<u8>), PhysicalBlobStoreError> {
     note_row_read();
@@ -243,7 +243,7 @@ pub(super) fn encode_owner(
         MAX_OWNER_BYTES,
     )
 }
-pub(super) fn decode_owner(
+pub(crate) fn decode_owner(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobOwner, PhysicalBlobStoreError> {

@@ -1074,7 +1074,7 @@ impl ArchivedReaction {
         open_reaction(device, &row)
     }
 }
-pub(super) fn archived_reaction(
+pub(crate) fn archived_reaction(
     key: &[u8],
     value: &[u8],
 ) -> Result<ArchivedReaction, MessageArchiveStoreError> {
