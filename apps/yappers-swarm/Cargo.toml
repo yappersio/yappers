@@ -59,9 +59,14 @@ mainline = { version = "=8.0.1", default-features = false, features = ["async"] 
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 sha2.workspace = true
+# The harness store-stamp tool rewrites the store's meta rows while the client is stopped.
+redb.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.20.0"
 
 [target.'cfg(windows)'.dependencies]
 # The job object that ends every bot with the orchestrator, the per-bot
