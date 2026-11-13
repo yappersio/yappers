@@ -483,9 +483,43 @@ impl RelationshipRepository<'_> {
         )))
     }
 
+    /// F9: whether any marker for `peer_account` is waiting, read without opening a write.
+    fn has_waiting_publication_for_peer(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<bool, RelationshipStoreError> {
+        let read = self.store.database().begin_read()?;
+        let publications = read.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+        let reservations = read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+        let (start, end) = publication_account_range(local_account);
+        for row in publications.range(start.as_slice()..=end.as_slice())? {
+            let (_, value) = row?;
+            let marker = super::codec::decode_row::<RelationshipPublication>(value.value())
+                .map_err(|_| {
+                    RelationshipStoreError::Corrupt("relationship publication is invalid")
+                })?;
+            if marker.local_account != local_account || marker.first_waited_at_ms == 0 {
+                continue;
+            }
+            let reservation_key = keys::reservation_key(local_account, marker.document_id);
+            let Some(reservation) = reservations
+                .get(reservation_key.as_slice())?
+                .map(|value| reservation::decode(value.value()))
+                .transpose()?
+            else {
+                continue;
+            };
+            if reservation.descriptor.peer_account == peer_account {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// F9: one counted online governance refresh attempt for `peer_account` finished on
     /// `utc_day`. Bumps the completed-attempt count of every waiting marker for that peer,
-    /// at most once per UTC day.
+    /// at most once per UTC day. With no waiting marker for the peer this opens no write.
     pub fn record_peer_refresh_completed(
         &self,
         local_account: AccountId,
@@ -494,6 +528,9 @@ impl RelationshipRepository<'_> {
     ) -> Result<usize, RelationshipStoreError> {
         if utc_day == 0 {
             return Err(RelationshipStoreError::InvalidDocumentPublication);
+        }
+        if !self.has_waiting_publication_for_peer(local_account, peer_account)? {
+            return Ok(0);
         }
         let write = crate::durable_write(&self.store.database())?;
         let (start, end) = publication_account_range(local_account);

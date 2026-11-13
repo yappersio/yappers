@@ -1301,8 +1301,8 @@ impl HubApp {
     /// F9: one online governance refresh attempt for `peer_account` finished, successfully or
     /// not. A counted attempt bumps the durable completed-attempt count of every waiting marker
     /// for that peer, once per UTC day; on success the publication runtime is woken so a marker
-    /// that can now proceed completes normally.
-    pub(crate) fn note_peer_governance_refresh_attempt_finished(
+    /// that can now proceed completes normally. The store work runs on the blocking pool.
+    pub(crate) async fn note_peer_governance_refresh_attempt_finished(
         &self,
         account_id: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
@@ -1311,23 +1311,57 @@ impl HubApp {
     ) {
         if counted {
             let utc_day = hub_core::time::utc_day_number(hub_core::time::unix_now_ms_saturating());
-            match self.store().relationships().record_peer_refresh_completed(
-                account_id,
-                peer_account,
-                utc_day,
-            ) {
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        ?peer_account,
-                        ?error,
-                        "relationship publication: a finished refresh could not bump a waiting marker"
-                    );
-                }
+            let store = self.shared_store();
+            let recorded = tokio::task::spawn_blocking(move || {
+                Self::record_peer_refresh_attempt(&store, account_id, peer_account, utc_day);
+            })
+            .await;
+            if let Err(error) = recorded {
+                tracing::warn!(
+                    ?error,
+                    "relationship publication: the blocking refresh-attempt task failed"
+                );
             }
         }
         if completed {
             let _ = self.relationship_publication_wakes.signal_wake(account_id);
+        }
+    }
+
+    /// F9: [`Self::note_peer_governance_refresh_attempt_finished`]'s store work, the fallback
+    /// when a cancelled attempt is dropped rather than awaited.
+    pub(crate) fn note_peer_governance_refresh_attempt_finished_now(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        completed: bool,
+        counted: bool,
+    ) {
+        if counted {
+            let utc_day = hub_core::time::utc_day_number(hub_core::time::unix_now_ms_saturating());
+            Self::record_peer_refresh_attempt(self.store(), account_id, peer_account, utc_day);
+        }
+        if completed {
+            let _ = self.relationship_publication_wakes.signal_wake(account_id);
+        }
+    }
+
+    fn record_peer_refresh_attempt(
+        store: &Store,
+        account_id: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        utc_day: u32,
+    ) {
+        if let Err(error) =
+            store
+                .relationships()
+                .record_peer_refresh_completed(account_id, peer_account, utc_day)
+        {
+            tracing::warn!(
+                ?peer_account,
+                ?error,
+                "relationship publication: a finished refresh could not bump a waiting marker"
+            );
         }
     }
 

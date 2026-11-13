@@ -2137,8 +2137,8 @@ fn a_waiting_marker_ends_after_seven_days_and_three_completed_refreshes() {
 }
 
 /// F9: a peer that returns before the deadline completes the marker normally.
-#[test]
-fn a_waiting_marker_completes_when_governance_returns_before_the_deadline() {
+#[tokio::test]
+async fn a_waiting_marker_completes_when_governance_returns_before_the_deadline() {
     let directory = tempfile::tempdir().unwrap();
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 172);
     let app = HubApp::open(Some(directory.path())).unwrap();
@@ -2160,7 +2160,8 @@ fn a_waiting_marker_completes_when_governance_returns_before_the_deadline() {
             pair.sender.account_id(),
             true,
             true,
-        );
+        )
+        .await;
     }
 
     assert_eq!(
@@ -2333,8 +2334,8 @@ fn a_waiting_marker_ends_after_seven_days_and_three_unreachable_attempts() {
 }
 
 /// F9: three quick failed attempts with no connectivity do not count, even after seven days.
-#[test]
-fn three_quick_attempts_without_connectivity_count_nothing() {
+#[tokio::test]
+async fn three_quick_attempts_without_connectivity_count_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 187);
     let app = HubApp::open(Some(directory.path())).unwrap();
@@ -2355,7 +2356,8 @@ fn three_quick_attempts_without_connectivity_count_nothing() {
             pair.sender.account_id(),
             false,
             false,
-        );
+        )
+        .await;
     }
     assert_eq!(
         app.store()
@@ -2376,8 +2378,8 @@ fn three_quick_attempts_without_connectivity_count_nothing() {
 }
 
 /// F9: three connected failed attempts on one UTC day count once.
-#[test]
-fn three_connected_failed_attempts_on_one_day_count_once() {
+#[tokio::test]
+async fn three_connected_failed_attempts_on_one_day_count_once() {
     let directory = tempfile::tempdir().unwrap();
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 189);
     let app = HubApp::open(Some(directory.path())).unwrap();
@@ -2398,7 +2400,8 @@ fn three_connected_failed_attempts_on_one_day_count_once() {
             pair.sender.account_id(),
             false,
             true,
-        );
+        )
+        .await;
     }
     assert_eq!(
         app.store()
