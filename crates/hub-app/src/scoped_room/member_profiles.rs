@@ -430,6 +430,23 @@ impl HeldNames {
 }
 
 impl ScopedMemberProfiles {
+    /// S10/B11: drops `room_id`'s word index once no search used it for
+    /// [`WORD_INDEX_IDLE`], on the presence tick rather than only at the next
+    /// change.
+    pub(super) fn expire_idle_word_index(&self, room_id: RoomId) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(names) = held.get_mut(&room_id) else {
+            return;
+        };
+        if names.by_word.is_some()
+            && names
+                .searched
+                .is_none_or(|searched| searched.elapsed() >= WORD_INDEX_IDLE)
+        {
+            names.by_word = None;
+        }
+    }
+
     /// The local account `account_id`'s profile (see
     /// [`Self::local_profile`]'s field): the kept one, else the account
     /// view's as it stands now (`HubApp::current_account_view`), kept when
@@ -1782,6 +1799,44 @@ mod tests {
         assert_eq!(names.search("ze", None, 10, 40).accounts, vec![account(3)]);
         assert_eq!(names.by_word.as_ref().map_or(0, BTreeSet::len), 4);
     }
+    /// S10/B11: the timer check drops a word index no search used for
+    /// [`WORD_INDEX_IDLE`], without waiting for the next name change.
+    #[test]
+    fn an_idle_word_index_is_dropped_on_the_timer_check() {
+        let profiles = ScopedMemberProfiles::default();
+        let room_id = RoomId::from_bytes([7; 32]);
+        {
+            let mut held = profiles.held.lock().unwrap();
+            let mut names = HeldNames::default();
+            names.insert(RoomScopedMemberName {
+                account_id: account(1),
+                profile_revision: 1,
+                display_name: "Caner".to_owned(),
+                photo: None,
+            });
+            names.search("can", None, 10, 40);
+            assert!(names.by_word.is_some(), "the search built the index");
+            held.insert(room_id, names);
+        }
+        profiles.expire_idle_word_index(room_id);
+        assert!(
+            profiles.held.lock().unwrap()[&room_id].by_word.is_some(),
+            "a recently used index stays"
+        );
+        profiles
+            .held
+            .lock()
+            .unwrap()
+            .get_mut(&room_id)
+            .unwrap()
+            .searched = Some(std::time::Instant::now() - WORD_INDEX_IDLE);
+        profiles.expire_idle_word_index(room_id);
+        assert!(
+            profiles.held.lock().unwrap()[&room_id].by_word.is_none(),
+            "an idle index is dropped by the timer check"
+        );
+    }
+
     #[test]
     fn member_names_fold_diacritics_turkish_i_and_combining_marks() {
         for (name, query) in [
