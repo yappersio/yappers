@@ -21,10 +21,11 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
+    room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, decode_room_scoped_control_action,
+        RoomChannelAccessMode, RoomScopedJoinPolicy, decode_room_scoped_control_action,
     },
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, VaultPassword};
@@ -452,13 +453,14 @@ fn readable_texts(
         .collect()
 }
 
-/// A kick by the owner rotates, in the kick's own batch, every channel whose
-/// current epoch reached the kicked member -- the one it was granted when it
-/// joined and one granted to every member later -- and leaves alone the one
-/// it never held: each new epoch succeeds the replaced one, which stays
-/// resolvable, and is sealed to exactly the remaining members with access.
+/// A kick by the owner rotates nothing in its own batch; the owner's next
+/// send in each exposed channel rotates it -- the one the kicked member was
+/// granted when it joined and one granted to every member later -- and leaves
+/// alone the one it never held: each new epoch succeeds the replaced one,
+/// which stays resolvable, and is sealed to exactly the remaining members with
+/// access.
 #[test]
-fn kick_rotates_every_channel_the_kicked_member_could_read() {
+fn a_kick_rotates_at_the_kickers_next_send() {
     let owner = TestAccount::create("s32-kick-owner");
     let bob = TestAccount::create("s32-kick-bob");
     let carol = TestAccount::create("s32-kick-carol");
@@ -487,6 +489,14 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
+    assert_eq!(
+        current_epoch(&owner, room_id, general),
+        general_before,
+        "a kick rotates nothing by itself"
+    );
+    assert_eq!(current_epoch(&owner, room_id, random), random_before);
+    send(&owner, room_id, general, "after the kick", 2_010);
+    send(&owner, room_id, random, "after the kick", 2_020);
 
     let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
     for (channel_id, replaced) in [(general, general_before), (random, random_before)] {
@@ -502,59 +512,119 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
     );
 }
 
-/// Review finding 1: a kick whose rotations would take its loss batch past
-/// the bound -- here a test bound that holds the kick and its records alone -- commits the
-/// kick, counted before any key is sealed, and rotates every channel it
-/// left exposed in batches of their own, so it never fails with
-/// `LossBatchTooLarge` however many channels the Space has.
+/// F3: a single kick whose line epoch is older than ten minutes rotates in
+/// the kick's own batch.
 #[test]
-fn a_kick_past_the_batch_bound_rotates_its_channels_in_batches_of_their_own() {
-    let owner = TestAccount::create("rf1-bound-owner");
-    let bob = TestAccount::create("rf1-bound-bob");
-    let carol = TestAccount::create("rf1-bound-carol");
-    let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
-    let mut channels = vec![general];
-    for (index, name) in ["two", "three", "four"].into_iter().enumerate() {
-        let channel_id = owner
-            .app
-            .scoped_rooms()
-            .create_channel_with_access(owner.device(), room_id, name, &[], 1_500 + index as u64)
-            .expect("create a channel");
+fn a_single_kick_rotates_in_its_own_batch() {
+    let owner = TestAccount::create("f3-single-kick-owner");
+    let bob = TestAccount::create("f3-single-kick-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("owner kicks bob");
+
+    let rotated = current_epoch(&owner, room_id, channel_id);
+    assert_ne!(rotated, channel_before, "the kick rotates its channel");
+    assert_ne!(
+        current_epoch(&owner, room_id, line),
+        root_before,
+        "and the Space root, in the same batch"
+    );
+    assert_eq!(
+        sealed_accounts(&owner, &space_state(&owner, room_id), rotated.epoch_id),
+        BTreeSet::from([owner.account_id()])
+    );
+}
+
+/// F3: a second kick within ten minutes of the first rotates nothing
+/// in-batch; the manager's next send makes the rotation.
+#[test]
+fn a_second_kick_within_ten_minutes_stays_lazy() {
+    let owner = TestAccount::create("f3-second-kick-owner");
+    let bob = TestAccount::create("f3-second-kick-bob");
+    let carol = TestAccount::create("f3-second-kick-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let line = space_state(&owner, room_id).space_line();
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("owner kicks bob");
+    let channel_after_first = current_epoch(&owner, room_id, channel_id);
+    let root_after_first = current_epoch(&owner, room_id, line);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), 700_010)
+        .expect("owner kicks carol");
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        channel_after_first,
+        "a second kick inside the window stays lazy"
+    );
+    assert_eq!(
+        current_epoch(&owner, room_id, line),
+        root_after_first,
+        "nor does it rotate the Space root"
+    );
+
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "after the second kick",
+        700_020,
+    );
+    assert_ne!(
+        current_epoch(&owner, room_id, channel_id),
+        channel_after_first,
+        "the manager's send makes the lazy rotation"
+    );
+    assert_ne!(current_epoch(&owner, room_id, line), root_after_first);
+}
+
+/// A run of kicks carries no rotation; one send by the manager rotates the
+/// channel once for all of them.
+#[test]
+fn five_kicks_in_a_row_share_one_rotation() {
+    let owner = TestAccount::create("s6-five-owner");
+    let victims: Vec<_> = (0..5)
+        .map(|index| TestAccount::create(&format!("s6-five-{index}")))
+        .collect();
+    let members: Vec<&TestAccount> = victims.iter().collect();
+    let (room_id, channel_id) = room_with_members(&owner, &members, 1_000);
+    let before = current_epoch(&owner, room_id, channel_id);
+    for (index, victim) in victims.iter().enumerate() {
         owner
             .app
             .scoped_rooms()
-            .grant_channel_access_to_members(
+            .kick_member(
                 owner.device(),
                 room_id,
-                channel_id,
-                1_600 + index as u64,
+                victim.account_id(),
+                2_000 + index as u64 * 10,
             )
-            .expect("grant the members the channel");
-        channels.push(channel_id);
+            .expect("the owner kicks a member");
     }
-    let before: Vec<_> = channels
-        .iter()
-        .map(|channel_id| current_epoch(&owner, room_id, *channel_id))
-        .collect();
-
-    // The kick and a record in each channel fit; no rotation does.
-    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(Some(1 + channels.len())));
-    let kicked =
-        owner
-            .app
-            .scoped_rooms()
-            .kick_member(owner.device(), room_id, bob.account_id(), 2_000);
-    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(None));
-    kicked.expect("the kick commits within its bound");
-
-    let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
-    for (channel_id, replaced) in channels.iter().zip(&before) {
-        let rotated = rotated_epoch(&owner, room_id, *channel_id, replaced);
-        let state = space_state(&owner, room_id);
-        assert!(!state.is_member(bob.account_id()));
-        assert_eq!(sealed_accounts(&owner, &state, rotated.epoch_id), remaining);
-        assert_eq!(refresh(&owner, &state, *channel_id), EpochRefresh::Fresh);
-    }
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        before,
+        "five kicks rotate nothing by themselves"
+    );
+    send(&owner, room_id, channel_id, "one rotation", 2_100);
+    let rotated = current_epoch(&owner, room_id, channel_id);
+    assert_eq!(
+        rotated.epoch,
+        before.epoch + 1,
+        "the five losses share one rotation"
+    );
 }
 
 /// The devices `account` counts as holding `epoch_id` in `state`.
@@ -702,6 +772,7 @@ fn holders_are_the_same_whatever_order_the_seals_arrive_in() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
+    send(&owner, room_id, general, "after the kick", 2_010);
     let space = authoring::space_scope(room_id);
     let channel = authoring::channel_scope(room_id, general);
     let lane = writer_lane(&owner, room_id, general, &owner);
@@ -751,9 +822,9 @@ fn remaining_members_read_messages_from_before_and_after_a_rotation() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 3_000)
         .expect("owner kicks bob");
+    let owner_after = send(&owner, room_id, channel_id, "owner after", 3_010);
     let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
     assert_ne!(rotated, replaced);
-    let owner_after = send(&owner, room_id, channel_id, "owner after", 3_010);
 
     // Carol receives the owner's lane before the kick and its rotation: the
     // message written after it rests on a lane anchor naming the kick
@@ -796,8 +867,14 @@ fn kicked_device_cannot_open_a_message_written_after_the_rotation() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 3_000)
         .expect("owner kicks bob");
-    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id).epoch_id,
+        replaced,
+        "a kick rotates nothing by itself"
+    );
     let after = send(&owner, room_id, channel_id, "after the kick", 3_010);
+    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    assert_ne!(rotated, replaced);
     assert_eq!(bound_epoch(&owner, room_id, channel_id, after), rotated);
 
     import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
@@ -886,6 +963,126 @@ fn leave_is_rotated_by_the_owners_next_send() {
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
 }
 
+/// P-KEY-BUNDLE D2: a voluntary leave from an OPEN Space buys nothing -- the
+/// leaver can rejoin through the open link -- so the next send exposes no
+/// root: neither the channel's epoch nor the Space line's root rotates.
+#[test]
+fn a_leave_from_an_open_space_does_not_rotate_the_space_root() {
+    let owner = TestAccount::create("s7-open-leave-owner");
+    let bob = TestAccount::create("s7-open-leave-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 1_100)
+        .expect("open the Space");
+    import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 2_000)
+        .expect("bob leaves");
+    import_scope(&bob, &owner, room_id, authoring::space_scope(room_id));
+    send(&owner, room_id, channel_id, "after the leave", 2_100);
+
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        channel_before,
+        "an OPEN Space's voluntary leave rotates no channel"
+    );
+    assert_eq!(
+        current_epoch(&owner, room_id, line),
+        root_before,
+        "nor the Space root"
+    );
+}
+
+/// The same leave in an invite-only Space still rotates the channel and the
+/// Space root on the next send.
+#[test]
+fn a_leave_from_an_invite_only_space_still_rotates() {
+    let owner = TestAccount::create("s7-invite-leave-owner");
+    let bob = TestAccount::create("s7-invite-leave-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 2_000)
+        .expect("bob leaves");
+    import_scope(&bob, &owner, room_id, authoring::space_scope(room_id));
+    send(&owner, room_id, channel_id, "after the leave", 2_100);
+
+    assert_ne!(current_epoch(&owner, room_id, channel_id), channel_before);
+    assert_ne!(current_epoch(&owner, room_id, line), root_before);
+}
+
+/// A kick is never a voluntary leave, so an OPEN Space's next send rotates
+/// the channel and the Space root away from the kicked member.
+#[test]
+fn a_kick_from_an_open_space_still_rotates() {
+    let owner = TestAccount::create("s7-open-kick-owner");
+    let bob = TestAccount::create("s7-open-kick-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 1_100)
+        .expect("open the Space");
+    import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    send(&owner, room_id, channel_id, "after the kick", 2_100);
+
+    assert_ne!(current_epoch(&owner, room_id, channel_id), channel_before);
+    assert_ne!(current_epoch(&owner, room_id, line), root_before);
+}
+
+/// A member kicked once and later readmitted still exposes the root when it
+/// leaves: not every denial naming it is a voluntary leave.
+#[test]
+fn a_member_once_kicked_who_later_leaves_an_open_space_still_rotates() {
+    let owner = TestAccount::create("s7-kick-leave-owner");
+    let bob = TestAccount::create("s7-kick-leave-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 1_100)
+        .expect("open the Space");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 1_200)
+        .expect("owner kicks bob");
+    join_new_member(&owner, &bob, &[], room_id, channel_id, 1_300);
+    let line = space_state(&owner, room_id).space_line();
+    let channel_before = current_epoch(&owner, room_id, channel_id);
+    let root_before = current_epoch(&owner, room_id, line);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 1_500)
+        .expect("bob leaves after rejoining");
+    import_scope(&bob, &owner, room_id, authoring::space_scope(room_id));
+    send(&owner, room_id, channel_id, "after the leave", 1_600);
+
+    assert_ne!(current_epoch(&owner, room_id, channel_id), channel_before);
+    assert_ne!(current_epoch(&owner, room_id, line), root_before);
+}
+
 /// A message a member writes under the old epoch before it hears of a
 /// rotation -- concurrently with it -- is admitted with effect after it and
 /// stays readable to every remaining member, next to what was written under
@@ -905,10 +1102,11 @@ fn message_written_under_the_old_epoch_during_a_rotation_stays_readable() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
-    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
-    // Written before carol hears of the kick or its rotation.
+    // Written before carol hears of the kick or the owner's rotation.
     let concurrent = send(&carol, room_id, channel_id, "carol concurrent", 2_005);
     let after = send(&owner, room_id, channel_id, "owner after", 2_010);
+    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    assert_ne!(rotated, replaced);
     assert_eq!(bound(&carol, concurrent), replaced);
     assert_eq!(bound(&owner, after), rotated);
 
@@ -950,8 +1148,8 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
         .expect("owner kicks bob");
-    let rotated = current_epoch(&owner, room_id, channel_id);
     let unreachable = send(&owner, room_id, channel_id, "unreachable", 2_010);
+    let rotated = current_epoch(&owner, room_id, channel_id);
     let state = space_state(&owner, room_id);
     let owner_only = BTreeSet::from([owner.account_id()]);
     assert_eq!(
@@ -1601,11 +1799,12 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         denied_probe.next_due().is_none(),
         "denied request releases its timer and slot"
     );
+    send(&owner, room, channel, "after loss", 15_010);
     let after_loss = governance::state(&owner.app, room).unwrap();
     let rotated = after_loss.channel_key_epoch(channel).unwrap();
     assert_ne!(
         rotated.epoch_id, epoch,
-        "a bundle holder loss rekeys in the denial batch"
+        "a bundle holder loss rekeys on the next send"
     );
     assert!(
         !index::counted_key_holders(owner.app.store(), &after_loss, rotated.epoch_id)
@@ -1833,6 +2032,16 @@ fn ten_public_channels_share_ban_seals_and_keep_a_private_audience_separate() {
         rooms
             .ban_member(owner.device(), room, bob.account_id(), None, 2_000)
             .unwrap();
+        // A ban carries no rotation: the owner's sends make one per audience.
+        for (index, channel) in channels.iter().enumerate() {
+            send(
+                &owner,
+                room,
+                *channel,
+                "after the ban",
+                2_010 + index as u64,
+            );
+        }
         let after = space_state(&owner, room);
         let new_ids: Vec<_> = epochs(&after)
             .into_iter()
@@ -1888,9 +2097,14 @@ fn w5_authorized_channel_reload_needs_no_foreign_private_scope() {
         .revoke_channel_access(owner.device(), room, a, everyone, 1_200)
         .unwrap();
     assert!(space_state(&owner, room).is_private(a));
+    assert_eq!(
+        current_epoch(&owner, room, b).audience.unwrap().root_id,
+        old_b.audience.unwrap().root_id,
+        "a revoke rotates nothing by itself"
+    );
+    send(&owner, room, b, "after split", 1_210);
     let current_root = current_epoch(&owner, room, b).audience.unwrap();
     assert_ne!(current_root.root_id, old_b.audience.unwrap().root_id);
-    send(&owner, room, b, "after split", 1_210);
     for (from, to) in [(&owner, &late), (&late, &owner)] {
         to.app.scoped_rooms().register_account_authority(
             from.app
@@ -1992,6 +2206,47 @@ fn w5_authorized_channel_reload_needs_no_foreign_private_scope() {
         reopened.root_id,
         old_a.audience.unwrap().root_id,
         "never revive the retired root"
+    );
+}
+
+/// F1: a root made after a channel left the public audience carries no link
+/// to the root it replaced -- the split retired that root's distribution.
+#[test]
+fn a_root_made_after_a_channel_left_the_audience_carries_no_link() {
+    let owner = TestAccount::create("f1-split-owner");
+    let (room, a) = room_with_members(&owner, &[], 1_000);
+    let b = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "public-b", 1_100)
+        .expect("create a second public channel");
+    let before = current_epoch(&owner, room, b).audience.unwrap();
+    let everyone = space_state(&owner, room)
+        .live_access_grants(a)
+        .into_iter()
+        .find(|(_, (grantee, _))| *grantee == RoomChannelAccessGrantee::Everyone)
+        .unwrap()
+        .0;
+    owner
+        .app
+        .scoped_rooms()
+        .revoke_channel_access(owner.device(), room, a, everyone, 1_200)
+        .expect("make channel a private");
+    assert_eq!(
+        current_epoch(&owner, room, b).audience.unwrap().root_id,
+        before.root_id,
+        "a revoke within the in-batch window stays lazy"
+    );
+    send(&owner, room, b, "after split", 1_210);
+    let after = current_epoch(&owner, room, b).audience.unwrap();
+    assert_ne!(after.root_id, before.root_id);
+    let line = space_state(&owner, room).space_line();
+    let carrier = current_epoch(&owner, room, line);
+    let root = carrier.audience_root.as_ref().unwrap();
+    assert_eq!(root.previous_root_id, Some(before.root_id));
+    assert!(
+        root.history_link.is_none(),
+        "a root made across a policy split carries no link"
     );
 }
 
@@ -2266,5 +2521,273 @@ fn w5_space_root_cannot_be_used_directly_as_a_channel_content_epoch() {
         Some(index::ContentStanding::NoEffect(
             hub_room::ScopedRejectReason::ChannelKeyEpochMismatch
         ))
+    );
+}
+
+/// Admits `member` into `room` after it was created, with the join's own
+/// seals, and imports the owner's whole Space, `channel` and writer lane into
+/// it.
+fn join_new_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    others: &[&TestAccount],
+    room: RoomId,
+    channel: RoomChannelId,
+    base_ms: u64,
+) {
+    for from in std::iter::once(owner).chain(others.iter().copied()) {
+        for (from, to) in [(from, member), (member, from)] {
+            to.app.scoped_rooms().register_account_authority(
+                from.app
+                    .scoped_rooms()
+                    .local_account_authority(room)
+                    .unwrap(),
+            );
+        }
+    }
+    let rooms = owner.app.scoped_rooms();
+    let ticket = rooms
+        .invite(owner.device(), room, member.account_id(), base_ms)
+        .unwrap();
+    import_scope(owner, member, room, authoring::space_scope(room));
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base_ms + 10)
+        .unwrap();
+    let acceptance = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base_ms + 20)
+        .unwrap();
+    rooms
+        .import_operations(room, vec![acceptance], Vec::new())
+        .unwrap();
+    rooms
+        .seal_open_channels(owner.device(), room, member.account_id(), base_ms + 30)
+        .unwrap();
+    import_scope(owner, member, room, authoring::space_scope(room));
+    import_scope(owner, member, room, authoring::channel_scope(room, channel));
+    import_scope(
+        owner,
+        member,
+        room,
+        writer_lane(owner, room, channel, owner),
+    );
+}
+
+#[test]
+fn a_rotated_root_carries_a_link_to_the_one_before() {
+    let owner = TestAccount::create("s4-link-owner");
+    let bob = TestAccount::create("s4-link-bob");
+    let carol = TestAccount::create("s4-link-carol");
+    let (room, channel) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), 2_000)
+        .unwrap();
+    send(&owner, room, channel, "first rotation", 2_010);
+    let second = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    assert!(
+        second
+            .audience_root
+            .as_ref()
+            .unwrap()
+            .history_link
+            .is_some(),
+        "the new root links to the one before"
+    );
+    assert!(
+        first.audience_root.as_ref().unwrap().history_link.is_none(),
+        "the first root has nothing before it"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, carol.account_id(), 2_100)
+        .unwrap();
+    send(&owner, room, channel, "second rotation", 2_110);
+    let third = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        third.audience_root.as_ref().unwrap().previous_root_id,
+        Some(second.audience_root.as_ref().unwrap().root_id)
+    );
+    assert!(third.audience_root.as_ref().unwrap().history_link.is_some());
+}
+
+#[test]
+fn a_retired_root_opens_through_the_history_link() {
+    let owner = TestAccount::create("s4-open-owner");
+    let bob = TestAccount::create("s4-open-bob");
+    let (room, channel) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), 2_000)
+        .unwrap();
+    send(&owner, room, channel, "rotate", 2_010);
+    let second = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    assert_ne!(
+        first.audience_root.as_ref().unwrap().root_id,
+        second.audience_root.as_ref().unwrap().root_id
+    );
+
+    let late = TestAccount::create("s4-open-late");
+    join_new_member(&owner, &late, &[&bob], room, channel, 2_100);
+    let late_state = space_state(&late, room);
+    let current = late_state
+        .channel_key_epoch(line)
+        .expect("the joiner sees the Space key line")
+        .clone();
+    assert_eq!(
+        current.audience_root.as_ref().unwrap().root_id,
+        second.audience_root.as_ref().unwrap().root_id
+    );
+    assert!(
+        late.app
+            .scoped_rooms()
+            .open_audience_roots(late.device(), &late_state, &current, &[])
+            .unwrap()
+            .is_some(),
+        "the joiner holds the current root's grant"
+    );
+    let opened = late
+        .app
+        .scoped_rooms()
+        .open_audience_roots(late.device(), &late_state, &first, &[])
+        .unwrap()
+        .expect("the retired root opens through the link");
+    let first_root = first.audience_root.as_ref().unwrap();
+    let key = opened
+        .0
+        .channel_key(first_root, &first.epoch_id_body)
+        .expect("the opened root derives the carrier's channel key");
+    assert_eq!(
+        hub_crypto::derive_channel_epoch_key_commitment(first.epoch_id, &key),
+        first.key_commitment
+    );
+}
+
+/// A retired root behind fifty exposure rotations opens with one pass over
+/// the Space line, not one grant search per successor.
+#[test]
+fn opening_an_old_root_through_a_long_chain_scans_it_once() {
+    let owner = TestAccount::create("f2-chain-owner");
+    let bob = TestAccount::create("f2-chain-bob");
+    let (room, channel) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    for index in 0..50_u64 {
+        let at = 1_100 + index * 100;
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room, bob.account_id(), at)
+            .expect("the owner kicks the member");
+        send(&owner, room, channel, "rotate", at + 1);
+        join_new_member(&owner, &bob, &[], room, channel, at + 10);
+    }
+    let late = TestAccount::create("f2-chain-late");
+    join_new_member(&owner, &late, &[&bob], room, channel, 6_200);
+    let late_state = space_state(&late, room);
+    let scans = super::audience_keys::audience_root_chain_scans();
+    let opened = late
+        .app
+        .scoped_rooms()
+        .open_audience_roots(late.device(), &late_state, &first, &[])
+        .unwrap()
+        .expect("the first root opens through fifty links");
+    assert_eq!(
+        super::audience_keys::audience_root_chain_scans() - scans,
+        1,
+        "one pass over the Space line"
+    );
+    let first_root = first.audience_root.as_ref().unwrap();
+    let key = opened
+        .0
+        .channel_key(first_root, &first.epoch_id_body)
+        .expect("the opened root derives the carrier's channel key");
+    assert_eq!(
+        hub_crypto::derive_channel_epoch_key_commitment(first.epoch_id, &key),
+        first.key_commitment
+    );
+}
+
+#[test]
+fn a_reader_without_the_history_root_does_not_follow_the_link() {
+    let owner = TestAccount::create("s4-nohist-owner");
+    let bob = TestAccount::create("s4-nohist-bob");
+    let (room, channel) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, bob.account_id(), 2_000)
+        .unwrap();
+    send(&owner, room, channel, "rotate", 2_010);
+    owner
+        .app
+        .scoped_rooms()
+        .set_history_policy(
+            owner.device(),
+            room,
+            RoomHistoryEntitlement::FROM_GRANT,
+            2_020,
+        )
+        .unwrap();
+
+    let late = TestAccount::create("s4-nohist-late");
+    join_new_member(&owner, &late, &[&bob], room, channel, 2_100);
+    let late_state = space_state(&late, room);
+    let current = late_state
+        .channel_key_epoch(line)
+        .expect("the joiner sees the Space key line")
+        .clone();
+    let current_keys = late
+        .app
+        .scoped_rooms()
+        .open_audience_roots(late.device(), &late_state, &current, &[])
+        .unwrap()
+        .expect("the joiner holds the current root's grant");
+    assert!(
+        current_keys.1.is_none(),
+        "a from-grant reader gets no history root"
+    );
+    assert!(
+        late.app
+            .scoped_rooms()
+            .open_audience_roots(late.device(), &late_state, &first, &[])
+            .unwrap()
+            .is_none(),
+        "without the history root the link does not open"
     );
 }

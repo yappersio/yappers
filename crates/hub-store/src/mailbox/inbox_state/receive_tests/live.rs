@@ -328,3 +328,68 @@ fn duplicate_live_admission_keeps_the_original_index_horizon_and_full_metadata_d
     );
     assert_eq!(f.store.message_archive().history_log().unwrap().1, 2);
 }
+
+/// Nit: the live capacity pre-check charges the held row with the peer-share flag the commit
+/// adds, so a pool that lacks the flagged row's last bytes declines instead of failing later.
+#[test]
+fn live_precheck_charges_the_persisted_peer_share_row() {
+    let f = Fixture::new();
+    install_receive_grants(&f);
+    let first = PacketCase::new(
+        &f,
+        114,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("first live", None).unwrap(),
+    );
+    assert!(commit(&f, &first, 2000, true));
+    let key = held_key(
+        f.local.account(),
+        &identity(
+            f.local.account(),
+            f.peer.account(),
+            first.packet.delivery_id,
+            1,
+            InnerKind::PACKET,
+        ),
+    );
+    let value_len = f
+        .store
+        .database()
+        .begin_read()
+        .unwrap()
+        .open_table(crate::mailbox::schema::MAILBOX_RECEIVE_IDENTITIES)
+        .unwrap()
+        .get(key.as_slice())
+        .unwrap()
+        .unwrap()
+        .value()
+        .len();
+    let flagged = u64::try_from(key.len() + value_len).unwrap();
+    let write = crate::durable_write(&f.store.database()).unwrap();
+    write
+        .open_table(crate::mailbox::schema::MAILBOX_RECEIVE_USAGE)
+        .unwrap()
+        .insert(
+            storage::RECEIVE.key,
+            encode_canonical_body(
+                &hub_core::mailbox::storage_types::client_receive::ClientReceiveUsage {
+                    rows: 0,
+                    bytes: storage::RECEIVE.bytes - flagged + 1,
+                    ext: Default::default(),
+                },
+            )
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+    let second = PacketCase::new(
+        &f,
+        115,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("second live", None).unwrap(),
+    );
+    // Without the flag the pre-check would pass with one byte to spare and the commit would
+    // then overflow; the live write must decline instead of failing the receive.
+    assert!(!commit(&f, &second, 3000, true));
+}

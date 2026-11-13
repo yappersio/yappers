@@ -575,11 +575,30 @@ pub(super) fn next_step_after(
     Ok((author_seq, previous, causal_parents))
 }
 
+/// The causal parents an operation names when its scope holds `heads` and
+/// its own chain's previous operation is `previous`: every head but
+/// `previous`, ascending by id, and when there are more than an operation
+/// may name (`ROOM_OPERATION_CAUSAL_PARENTS`), the smallest ids. The
+/// author's next operation names the next ones, so a scope with many heads
+/// is merged a step at a time instead of refusing every write.
+pub(super) fn bounded_parents(
+    mut heads: Vec<RoomOperationId>,
+    previous: Option<RoomOperationId>,
+) -> RoomOperationCausalParents {
+    if let Some(previous) = previous {
+        heads.retain(|head| *head != previous);
+    }
+    heads.sort_unstable();
+    heads.dedup();
+    heads.truncate(hub_core::limits::ROOM_OPERATION_CAUSAL_PARENTS);
+    hub_core::bounded::BoundedVec::new(heads).expect("truncated to the bound")
+}
+
 /// `scope`'s current heads (from `Store::room_scoped_heads`) minus
-/// `previous`, the exact "causal_parents = heads - previous" rule this
-/// slice uses for every authored operation: together with `previous` itself
-/// the operation ends up depending on the scope's complete current
-/// frontier, never a strict subset of it.
+/// `previous`: every head, or the 32 smallest when the scope holds more
+/// than an operation may name. Together with `previous` itself the operation
+/// depends on that many heads of the scope's frontier, and its successors
+/// name the rest, so a large scope is merged a step at a time.
 pub(super) fn causal_parents_excluding(
     store: &Store,
     scope: RoomScopeIdBody,
@@ -587,13 +606,8 @@ pub(super) fn causal_parents_excluding(
 ) -> Result<RoomOperationCausalParents, ScopedRoomError> {
     let scope_id = derive_room_scope_id(&scope)?;
     let generation_id = genesis_generation_id(scope_id)?;
-    let mut heads = store.room_scoped_heads(scope_id, generation_id)?;
-    if let Some(previous) = previous {
-        heads.retain(|head| *head != previous);
-    }
-    heads.sort_unstable();
-    heads.dedup();
-    Ok(hub_core::bounded::BoundedVec::new(heads)?)
+    let heads = store.room_scoped_heads(scope_id, generation_id)?;
+    Ok(bounded_parents(heads, previous))
 }
 
 /// ADR 0062 H4, N4: the time an operation of this device in `scope` is signed at: `now_ms`, or,
@@ -1194,6 +1208,52 @@ mod tests {
         ids::ManifestId,
         wire::{ContentKeyCiphertext, HpkeEncapsulation},
     };
+
+    /// S3: every head but the operation's own previous one is named.
+    #[test]
+    fn bounded_parents_names_every_head_but_the_previous() {
+        let heads: Vec<RoomOperationId> = (1..=5)
+            .rev()
+            .map(|marker| RoomOperationId::from_bytes([marker; 32]))
+            .collect();
+        let previous = RoomOperationId::from_bytes([3; 32]);
+        let parents = bounded_parents(heads, Some(previous));
+        let named: Vec<RoomOperationId> = parents.as_slice().to_vec();
+        assert_eq!(
+            named,
+            [1, 2, 4, 5]
+                .into_iter()
+                .map(|marker| RoomOperationId::from_bytes([marker; 32]))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// S3: past the number of parents an operation may name, the smallest ids
+    /// are named; the next operation names the next ones.
+    #[test]
+    fn bounded_parents_names_the_smallest_ids_past_the_bound() {
+        let heads: Vec<RoomOperationId> = (1..=40)
+            .rev()
+            .map(|marker| RoomOperationId::from_bytes([marker; 32]))
+            .collect();
+        let parents = bounded_parents(heads.clone(), None);
+        let named: Vec<RoomOperationId> = parents.as_slice().to_vec();
+        assert_eq!(named.len(), hub_core::limits::ROOM_OPERATION_CAUSAL_PARENTS);
+        assert_eq!(
+            named,
+            (1..=32)
+                .map(|marker| RoomOperationId::from_bytes([marker; 32]))
+                .collect::<Vec<_>>()
+        );
+        let previous = RoomOperationId::from_bytes([1; 32]);
+        let next: Vec<RoomOperationId> = bounded_parents(heads, Some(previous)).as_slice().to_vec();
+        assert_eq!(
+            next,
+            (2..=33)
+                .map(|marker| RoomOperationId::from_bytes([marker; 32]))
+                .collect::<Vec<_>>()
+        );
+    }
 
     /// A shape-irrelevant sealed key of `epoch_marker` to `device_marker` of
     /// `account_marker`: [`group_sealed_keys`] never validates shape.

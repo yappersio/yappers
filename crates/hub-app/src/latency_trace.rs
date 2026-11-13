@@ -106,6 +106,18 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::Space { room_id } => {
                     write!(formatter, "space:{}", Short(room_id.as_bytes()))?;
                 }
+                StateInvalidationScope::SpaceMember { account_id, .. } => {
+                    write!(formatter, "spaceMember:{}", Short(account_id.as_bytes()))?;
+                }
+                StateInvalidationScope::SpaceRoles { room_id } => {
+                    write!(formatter, "spaceRoles:{}", Short(room_id.as_bytes()))?;
+                }
+                StateInvalidationScope::SpaceChannels { room_id } => {
+                    write!(formatter, "spaceChannels:{}", Short(room_id.as_bytes()))?;
+                }
+                StateInvalidationScope::SpaceModeration { room_id } => {
+                    write!(formatter, "spaceModeration:{}", Short(room_id.as_bytes()))?;
+                }
                 StateInvalidationScope::SpaceReports { room_id } => {
                     write!(formatter, "spaceReports:{}", Short(room_id.as_bytes()))?;
                 }

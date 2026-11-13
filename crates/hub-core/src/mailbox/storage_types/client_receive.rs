@@ -37,6 +37,9 @@ crate::codec::extensions! {
     pub struct HeldIdentityExtensions {
         /// The packet arrived live; not_after is its finite duplicate-index horizon.
         4 => live_received: bool,
+        /// The identity was received from `peer` and charged to that peer's share of the
+        /// receive metadata, which its expiry gives back (MC-2).
+        6 => peer_share: bool,
     }
 }
 crate::codec::extensions! {

@@ -539,7 +539,8 @@ pub struct ScopedVoiceStateResponse {
 /// runs on forwarders, this device relays it to `relaying_for` people, and
 /// what the person should know, as a code: `full`, `full_capacity`,
 /// `needs_update` after the call refused this device, `struggling` or
-/// `reconnecting`.
+/// `reconnecting`; V1: `links_down` while no link to any other participant is
+/// up, and `connection_lost` after the call was left because none came back.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedVoiceCallDto {
@@ -566,6 +567,8 @@ impl ScopedVoiceCallDto {
                 }
                 Some(ScopedVoiceCallNotice::Struggling) => Some("struggling"),
                 Some(ScopedVoiceCallNotice::Reconnecting) => Some("reconnecting"),
+                Some(ScopedVoiceCallNotice::LinksDown) => Some("links_down"),
+                Some(ScopedVoiceCallNotice::ConnectionLost) => Some("connection_lost"),
             },
         }
     }

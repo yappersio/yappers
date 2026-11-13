@@ -22,18 +22,16 @@
 //! device of such an account ([`epoch_refresh`]). Only a `manage_channels`
 //! holder announces an epoch, and one rotates in three places:
 //!
-//! - **Every loss.** A device authoring a kick, a ban, an unassignment, a
-//!   role deletion or an Admin removal (`super::denial`, `super::roles`)
-//!   that holds `manage_channels` rotates every channel it reads that the
-//!   loss leaves exposed -- and any an earlier, unrotated loss left exposed
-//!   -- in the same atomic batch as the revocation and its channel cutoff
-//!   records, each channel's rotation chained right after its record when
-//!   it has one; a revoke of a channel access grant
-//!   ([`ScopedRoomUseCases::revoke_channel_access`], ADR 0055 plan slice
-//!   S34d) does the same in its own channel.
-//! - **The sweep.** A device that admits another device's loss sweeps the
-//!   channels it touches a while later (`super::sweep`), rotating each one
-//!   still exposed when it holds `manage_channels` there.
+//! - **A loss.** A loss batch authored by a `manage_channels` holder rotates
+//!   every channel it reads that the loss leaves exposed -- and any an
+//!   earlier, unrotated loss left exposed -- in the same atomic batch as the
+//!   revocation and its channel cutoff records, each channel's rotation
+//!   chained right after its record when it has one, but only when the
+//!   line's current epoch is older than ten minutes (`super::denial`). A
+//!   later loss within that window stays lazy.
+//! - **The sweep.** A device that admits a loss -- including one it authored
+//!   itself -- sweeps the channels it touches a while later (`super::sweep`),
+//!   rotating each one still exposed when it holds `manage_channels` there.
 //! - **The send path, lazily.** A leave is authored by the leaver, which
 //!   holds no `manage_channels` (the owner cannot leave), so nothing rotates
 //!   with it, and neither does a kick or ban by a moderator whose roles give
@@ -129,6 +127,7 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, RoomScopedControlAction,
+        RoomScopedDenialKind, RoomScopedJoinPolicy,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::{WireVersion, derive_encryption_key_id},
@@ -188,9 +187,11 @@ pub(super) fn epoch_refresh(
         return Ok(EpochRefresh::Rotate);
     }
     let holders = epoch_holders(store, state, current.epoch_id)?;
-    let exposed = holders
-        .iter()
-        .any(|account_id| state.channel_lane_basis(channel_id, *account_id).is_none());
+    let bound = current.audience.is_some();
+    let exposed = holders.iter().any(|account_id| {
+        state.channel_lane_basis(channel_id, *account_id).is_none()
+            && !(bound && left_open_space_by_choice(state, *account_id))
+    });
     if exposed {
         return Ok(EpochRefresh::Rotate);
     }
@@ -200,6 +201,18 @@ pub(super) fn epoch_refresh(
     } else {
         EpochRefresh::Reseal(unsealed)
     })
+}
+
+/// P-KEY-BUNDLE D2: whether `account` is out of an OPEN Space only by its own
+/// leaves: it is no member, at least one denial names it, and every denial
+/// naming it is a voluntary leave. Such an account does not expose the Space root.
+pub(super) fn left_open_space_by_choice(state: &GovernanceState, account: AccountId) -> bool {
+    if state.join_policy() != RoomScopedJoinPolicy::OPEN || state.membership(account).is_some() {
+        return false;
+    }
+    let mut denials = state.denials_of(account).peekable();
+    denials.peek().is_some()
+        && denials.all(|(_, denial)| denial.kind == RoomScopedDenialKind::MEMBER_LEFT)
 }
 
 /// Every current member with effective access to `channel_id` in `state`
@@ -567,7 +580,7 @@ impl ScopedRoomUseCases {
         let audience = if bundles {
             None
         } else {
-            self.prepare_audience_epoch(device, state, &epoch_body, context, now_ms)?
+            self.prepare_audience_epoch(device, state, &epoch_body, context, true, now_ms)?
         };
         let epoch_key = match &audience {
             Some(material) => material.key.channel_key(&material.root, &epoch_body)?,
@@ -1078,12 +1091,12 @@ impl ScopedRoomUseCases {
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)
     }
 
-    /// The rotation a kick or ban carries for one channel (see the module
-    /// doc): `channel_id`'s next epoch when, with `context` -- every record
-    /// of the batch, uncommitted, the denial and its cutoff records there
-    /// among them, which the room's governance already holds -- the
-    /// channel's current epoch reached an account without effective access,
-    /// else `None` -- always for a deleted channel or Space.
+    /// The rotation a loss carries for one channel (see the module doc):
+    /// `channel_id`'s next epoch when, with `context` -- every record of the
+    /// batch, uncommitted, the loss and its cutoff records there among them,
+    /// which the room's governance already holds -- the channel's current
+    /// epoch reached an account without effective access, else `None` --
+    /// always for a deleted channel or Space.
     pub(super) fn rotate_exposed_channel(
         &self,
         device: &DeviceKeyBundle,

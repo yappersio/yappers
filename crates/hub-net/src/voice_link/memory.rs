@@ -78,6 +78,9 @@ struct MemoryVoiceState {
     /// Every so many video streams of a pair are lost.
     video_losses: HashMap<(CoreEndpointId, CoreEndpointId), u64>,
     uploads: HashMap<CoreEndpointId, Arc<MemoryUpload>>,
+    /// G4: this network's dialers report no path, as when the device is
+    /// offline past a deadline.
+    network_down: bool,
 }
 
 #[derive(Clone)]
@@ -112,6 +115,12 @@ impl MemoryVoiceNetwork {
             local,
             network: self.clone(),
         })
+    }
+
+    /// G4: this network's dialers report `up`; false when this device has no
+    /// network path, as in an outage past the linkless deadline.
+    pub fn set_network_up(&self, up: bool) {
+        self.lock_state().network_down = !up;
     }
 
     /// Moves every link between `a` and `b`, and every later one, onto
@@ -236,6 +245,10 @@ impl VoiceLinkDialer for MemoryVoiceLinkDialer {
         remote: IrohEndpointAddr,
     ) -> ScopedLinkFuture<'_, Result<Arc<dyn VoiceLinkTransport>, ScopedLinkError>> {
         Box::pin(self.network.connect(self.local, remote))
+    }
+
+    fn network_up(&self) -> bool {
+        !self.network.lock_state().network_down
     }
 }
 

@@ -73,7 +73,7 @@ async fn unadmitted_authority_cap_evicts_oldest_and_accepts_it_again() {
 }
 
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedVec},
     channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
@@ -83,15 +83,23 @@ use hub_core::{
     limits::{ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH},
     message::MessageType,
     room_operation::RoomOperationKind,
-    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{
+        RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody, derive_room_scope_id,
+    },
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
+    },
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedAdmittedOpsList, RoomScopedAttachmentPermitGrant,
         RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
         RoomScopedAuthorityEnvelopes, RoomScopedAuthorityRequestNonce,
         RoomScopedAuthorityResponsePage, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedObjectPush,
+        RoomScopedObjectBatch, RoomScopedObjectPush, derive_room_scoped_gossip_topic,
+    },
+    room_scoped_writer::{
+        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
     },
     space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
     wire::{ContentType, RoomScopedAttachmentPermitNonce, WireVersion},
@@ -111,7 +119,7 @@ use super::{
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageDelivery,
     ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment,
     admission::ScopedNewlyAdmitted, attachment_permit::ScopedAttachmentPermitOutcome, authoring,
-    delivery, governance, scoped_session_accept, scoped_session_initiate, sync,
+    delivery, governance, index, scoped_session_accept, scoped_session_initiate, sync,
 };
 
 // P6-S1: permit authorization and request rate, on this file's helpers.
@@ -590,6 +598,404 @@ fn writer_lane_payload(
         }
     }
     (ops, objects)
+}
+
+/// A signed writer-lane `OPENED` at `seq` under `membership`, after
+/// `previous`: the sync tests' copy of the index tests' forged-operation
+/// helper, for building real forks without a second device.
+fn forged_lane_opened(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    membership: RoomOperationId,
+    seq: u64,
+    previous: Option<RoomOperationId>,
+    nonce: [u8; 32],
+) -> SignedRoomScopedOperation {
+    let writer = authoring::writer_scope(room_id, channel_id, account.account_id(), membership);
+    let segment = RoomScopedSegmentIdBody {
+        version: WireVersion::new(),
+        writer_lane: RoomScopedWriterLaneIdBody {
+            version: WireVersion::new(),
+            scope: writer,
+            device_id: account.device.device_id(),
+            device_generation: account.device.generation(),
+        },
+        segment_sequence: 1,
+        predecessor_segment_ids: BoundedVec::new(Vec::new()).expect("no predecessor"),
+        branch_nonce: nonce,
+    };
+    let action = RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: segment,
+        ext: Default::default(),
+    };
+    let manifest_id = account
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the account's authority")
+        .current_manifest()
+        .manifest_id;
+    let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: account.account_id(),
+        author_device_id: account.device.device_id(),
+        author_device_generation: account.device.generation(),
+        author_manifest_id: manifest_id,
+        author_seq: seq,
+        previous_operation_id: previous,
+        causal_parents: BoundedVec::new(Vec::new()).expect("no causal parents"),
+        authority: authoring::writer_authority(room_id, channel_id, membership)
+            .expect("the lane's authority"),
+        created_at_ms: 1_150 + seq,
+        operation_kind: RoomOperationKind::WRITER_LANE_CONTROL,
+        operation_body: BoundedBytes::new(encode_canonical_body(&action).expect("encode"))
+            .expect("bound the body"),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+    account
+        .device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .expect("sign the forged operation")
+}
+
+/// S3: two peers holding different forks above one floor digest the channel
+/// topic alike.
+#[tokio::test]
+async fn peers_holding_different_forks_of_one_lane_have_equal_digests() {
+    let owner = TestAccount::create("s3-sync-digest-owner").await;
+    let member = TestAccount::create("s3-sync-digest-member").await;
+    let observer = TestAccount::create("s3-sync-digest-observer").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &observer], 1_000);
+    let channel_history = authoring::fetch_scope_operations(
+        owner.app.store(),
+        authoring::channel_scope(room_id, channel_id),
+    )
+    .expect("read the channel history");
+    for account in [&member, &observer] {
+        account
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, channel_history.clone(), Vec::new())
+            .expect("import the channel history");
+    }
+    let owner_lane = channel_lane(&owner, room_id, channel_id, owner.account_id());
+    let owner_lane_ops = writer_lane_payload(
+        &owner.app,
+        room_id,
+        channel_id,
+        owner.account_id(),
+        owner_lane,
+    )
+    .0;
+    observer
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, owner_lane_ops, Vec::new())
+        .expect("import the owner's lane");
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1_100)
+        .expect("open the member's lane");
+    let lane = channel_lane(&member, room_id, channel_id, member.account_id());
+    let base = writer_lane_payload(&member.app, room_id, channel_id, member.account_id(), lane).0;
+    for account in [&owner, &observer] {
+        let report = account
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, base.clone(), Vec::new())
+            .expect("import the member's lane");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    let first = base
+        .iter()
+        .find(|operation| operation.unsigned.id_body.author_seq == 1)
+        .expect("the lane's opening")
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2_u64..=10 {
+        let mut nonce = [0x61; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_lane_opened(
+            &member,
+            room_id,
+            channel_id,
+            lane,
+            seq,
+            chain.last().copied(),
+            nonce,
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork = |seq: u64, byte: u8| {
+        forged_lane_opened(
+            &member,
+            room_id,
+            channel_id,
+            lane,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+        )
+    };
+    let low = fork(3, 0x62);
+    let high_a = fork(9, 0x63);
+    let high_b = fork(8, 0x64);
+    for account in [&owner, &observer] {
+        account
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations.clone(), Vec::new())
+            .expect("admit the shared chain");
+        account
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![low.clone()], Vec::new())
+            .expect("admit the shared floor");
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high_a], Vec::new())
+        .expect("admit the owner's fork");
+    observer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high_b], Vec::new())
+        .expect("admit the observer's fork");
+    let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel_id)).unwrap();
+    assert_eq!(
+        sync::topic_heads_digest(owner.app.store(), room_id, topic).unwrap(),
+        sync::topic_heads_digest(observer.app.store(), room_id, topic).unwrap()
+    );
+}
+
+/// S3: the heads frame names a forked chain's floor proof, and a peer that
+/// pulls it ends on the same floor and digest.
+#[tokio::test]
+async fn a_peer_that_does_not_know_a_fork_learns_its_floor() {
+    let owner = TestAccount::create("s3-sync-learn-owner").await;
+    let member = TestAccount::create("s3-sync-learn-member").await;
+    let observer = TestAccount::create("s3-sync-learn-observer").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &observer], 1_000);
+    let channel_history = authoring::fetch_scope_operations(
+        owner.app.store(),
+        authoring::channel_scope(room_id, channel_id),
+    )
+    .expect("read the channel history");
+    for account in [&member, &observer] {
+        account
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, channel_history.clone(), Vec::new())
+            .expect("import the channel history");
+    }
+    let owner_lane = channel_lane(&owner, room_id, channel_id, owner.account_id());
+    let owner_lane_ops = writer_lane_payload(
+        &owner.app,
+        room_id,
+        channel_id,
+        owner.account_id(),
+        owner_lane,
+    )
+    .0;
+    observer
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, owner_lane_ops, Vec::new())
+        .expect("import the owner's lane");
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1_100)
+        .expect("open the member's lane");
+    let lane = channel_lane(&member, room_id, channel_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), lane);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let base = writer_lane_payload(&member.app, room_id, channel_id, member.account_id(), lane).0;
+    for account in [&owner, &observer] {
+        let report = account
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, base.clone(), Vec::new())
+            .expect("import the member's lane");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    let first = base
+        .iter()
+        .find(|operation| operation.unsigned.id_body.author_seq == 1)
+        .expect("the lane's opening")
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2_u64..=6 {
+        let mut nonce = [0x71; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_lane_opened(
+            &member,
+            room_id,
+            channel_id,
+            lane,
+            seq,
+            chain.last().copied(),
+            nonce,
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork = forged_lane_opened(
+        &member,
+        room_id,
+        channel_id,
+        lane,
+        5,
+        Some(chain[3]),
+        [0x72; 32],
+    );
+    for account in [&owner, &observer] {
+        account
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations.clone(), Vec::new())
+            .expect("admit the shared chain");
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![fork], Vec::new())
+        .expect("the owner admits the fork");
+    assert!(
+        index::lane_sync_heads(observer.app.store(), room_id, scope_id)
+            .expect("read the observer's lane")
+            .is_none(),
+        "the observer does not know the fork yet"
+    );
+    let frames = sync::heads_frames(owner.app.store(), scope).expect("the owner's heads frame");
+    let proof: Vec<RoomOperationId> = frames
+        .iter()
+        .flat_map(|frame| match &frame.kind {
+            RoomScopedFrameKind::Heads { heads, .. } => heads.as_slice().to_vec(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let missing: Vec<SignedRoomScopedOperation> = proof
+        .iter()
+        .filter_map(|operation_id| {
+            owner
+                .app
+                .store()
+                .room_scoped_durable_operation(scope_id, *operation_id)
+                .expect("read the owner's operation")
+        })
+        .filter(|operation| {
+            observer
+                .app
+                .store()
+                .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+                .expect("read the observer's operation")
+                .is_none()
+        })
+        .collect();
+    assert!(!missing.is_empty(), "the heads frame names no fork proof");
+    observer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, missing, Vec::new())
+        .expect("the observer pulls the proof");
+    let owner_heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+        .expect("read the owner's lane")
+        .expect("the owner's chain is forked");
+    let observer_heads = index::lane_sync_heads(observer.app.store(), room_id, scope_id)
+        .expect("read the observer's lane")
+        .expect("the observer learned the fork");
+    assert_eq!(owner_heads.digest, observer_heads.digest);
+    let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel_id)).unwrap();
+    assert_eq!(
+        sync::topic_heads_digest(owner.app.store(), room_id, topic).unwrap(),
+        sync::topic_heads_digest(observer.app.store(), room_id, topic).unwrap()
+    );
+}
+
+/// S10: an `Objects` frame loses only the objects of a withheld topic, not
+/// the whole frame; a frame carrying nothing else is still withheld.
+#[tokio::test]
+async fn objects_frame_withholds_only_the_lost_topics_objects() {
+    let owner = TestAccount::create("s10-objects-owner").await;
+    let member = TestAccount::create("s10-objects-member").await;
+    let (room_id, channel_a) = join_space_with_members(&owner, &[&member], 1_000);
+    let channel_b = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "second", 1_500)
+        .expect("create the second channel");
+    for (channel_id, text, at) in [(channel_a, "first", 2_000), (channel_b, "second", 2_010)] {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(owner.device(), room_id, channel_id, text, at)
+            .expect("the owner sends");
+    }
+    let payload = |channel_id: RoomChannelId| {
+        let lane = channel_lane(&owner, room_id, channel_id, owner.account_id());
+        writer_lane_payload(&owner.app, room_id, channel_id, owner.account_id(), lane).1
+    };
+    let objects_a = payload(channel_a);
+    let objects_b = payload(channel_b);
+    assert!(!objects_a.is_empty() && !objects_b.is_empty());
+    let lost = derive_room_scoped_gossip_topic(&authoring::channel_scope(room_id, channel_a))
+        .expect("derive the lost channel's topic")
+        .expect("the channel has a gossip topic");
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    queue.withhold_topics(&[lost]);
+    let objects =
+        RoomScopedObjectBatch::new([objects_a.clone(), objects_b.clone()].concat()).unwrap();
+    assert!(
+        queue
+            .enqueue_bulk(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Objects { objects },
+            })
+            .unwrap()
+    );
+    let written = frames.try_recv().expect("the partial frame is queued");
+    let RoomScopedFrameKind::Objects { objects } = &written.frame.kind else {
+        panic!("expected Objects");
+    };
+    assert_eq!(objects.len(), objects_b.len());
+    assert_eq!(
+        objects
+            .as_slice()
+            .iter()
+            .map(|object| &object.commitment)
+            .collect::<Vec<_>>(),
+        objects_b
+            .iter()
+            .map(|object| &object.commitment)
+            .collect::<Vec<_>>()
+    );
+    let only_lost = RoomScopedObjectBatch::new(objects_a).unwrap();
+    assert!(
+        !queue
+            .enqueue_bulk(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Objects { objects: only_lost },
+            })
+            .unwrap(),
+        "a frame of only withheld objects is dropped whole"
+    );
 }
 
 fn has_message_text(
@@ -1488,6 +1894,53 @@ async fn ordinary_message_does_not_grow_visible_scopes() {
         "an ordinary message must never grow what a peer may see, so it must never trigger \
          the S16 immediate heads round"
     );
+}
+
+/// B9: an anti-entropy round digests the same topics the peer's visible
+/// scopes span -- a member with access, one without, a stranger, before and
+/// after a channel and the Space are deleted -- without listing a lane.
+#[tokio::test]
+async fn digest_topics_equal_the_visible_scopes_topics_and_read_no_lane() {
+    use crate::scoped_room::index;
+    let owner = TestAccount::create("b9-owner").await;
+    let member = TestAccount::create("b9-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let private = rooms
+        .create_channel_with_access(owner.device(), room_id, "private", &[], 1_100)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, private, 1_110)
+        .expect("open a lane there");
+    let stranger = AccountId::from_bytes([0xee; 32]);
+    let peers = [owner.account_id(), member.account_id(), stranger];
+    let check = |label: &str| {
+        for peer in peers {
+            let reads = index::CHANNEL_LANES_READS.with(std::cell::Cell::get);
+            let topics = sync::digest_topics(&owner.app, room_id, peer).expect("digest topics");
+            assert_eq!(
+                index::CHANNEL_LANES_READS.with(std::cell::Cell::get),
+                reads,
+                "{label}: no lane read"
+            );
+            let mut expected = std::collections::BTreeSet::new();
+            for scope in sync::visible_scopes_for_peer(&owner.app, room_id, peer).unwrap() {
+                expected.extend(
+                    hub_core::room_scoped_session::derive_room_scoped_gossip_topic(&scope).unwrap(),
+                );
+            }
+            assert_eq!(topics, expected, "{label}: {peer:?}");
+        }
+    };
+    check("live");
+    rooms
+        .archive_channel(owner.device(), room_id, channel_id, 1_200)
+        .expect("delete a channel");
+    check("channel deleted");
+    rooms
+        .archive_space(owner.device(), room_id, 1_300)
+        .expect("delete the Space");
+    check("Space deleted");
 }
 
 /// A message whose text sits exactly at `CHANNEL_MESSAGE_TEXT_BYTES` -- the

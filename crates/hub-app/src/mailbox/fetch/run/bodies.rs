@@ -122,8 +122,7 @@ pub(super) async fn get<T: FetchTransport, R: FetchReceiver>(
             match receiver.receive(store, copy, lease.clone()).await {
                 Ok(()) => turn.report.bodies += 1,
                 Err(hub_store::mailbox::MailboxError::Capacity(
-                    hub_store::mailbox::MailboxPool::Quarantine
-                    | hub_store::mailbox::MailboxPool::PeerShare,
+                    hub_store::mailbox::MailboxPool::Quarantine,
                 )) => {
                     turn.issue(store, FetchIssueKind::Capacity);
                 }

@@ -412,7 +412,7 @@ extensions! {
     pub struct ChannelKeyEpochExtensions {
         /// The epoch's history key commitment and link.
         2 => history: ChannelKeyHistory,
-        /// The key bundle the epoch's readers fetch their keys from.
+        /// The key bundle the epoch's readers fetch their keys from. On a root carrier it carries the root grants; a channel bound to a root has none.
         4 => key_bundle: ChannelKeyBundleCommitment,
         /// Critical: this channel key is derived from the named audience root.
         3 => audience: crate::audience_key::AudienceChannelBinding,
@@ -443,6 +443,18 @@ impl ChannelKeyEpochAnnouncementAction {
             if !binding.valid()
                 || (binding.operation.is_none()
                     && (Some(binding.epoch) != own || binding.channel != self.epoch.channel_id))
+            {
+                return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
+            }
+            // A channel bound to a root derives its key from it: it carries no bundle of
+            // its own, and the root context holds the history link.
+            if binding.operation.is_some() && self.ext.key_bundle.is_some() {
+                return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
+            }
+            if self
+                .ext
+                .history
+                .is_some_and(|history| history.link.is_some())
             {
                 return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
             }

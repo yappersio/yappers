@@ -187,6 +187,13 @@ const LIVE_DEFER_MAX: Duration = Duration::from_secs(3);
 /// given up for ranged history and another one, or the full-history
 /// fallback, takes over.
 const PARK_RETRY: Duration = Duration::from_secs(30);
+/// M7: how many times one session is asked for the same page, 15 seconds
+/// apart, before its peer counts as serving this Space no ranged history and
+/// another session, or the full-history fallback, takes the request over.
+const MAX_UNANSWERED: u8 = 4;
+/// S9: how long a session stays marked unable to serve one channel's ranged
+/// history before it may be asked again.
+const CHANNEL_UNAVAILABLE_FOR: Duration = Duration::from_secs(300);
 const PARK_GIVE_UP: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,6 +270,12 @@ struct Room {
     /// Topics handed to ordinary full-history pulls once no session could
     /// serve them pages, until the window changes.
     fell_back: BTreeSet<RoomScopeId>,
+    /// M8: each session that serves one channel no ranged history -- its
+    /// pages stalled, never landed or were never answered -- with that
+    /// channel and when it was given up; S9: the mark expires, so the session
+    /// serves the channel again later. The session goes on serving the
+    /// Space's other channels meanwhile.
+    unavailable: BTreeMap<(u64, RoomChannelId), Instant>,
     blocked: BTreeSet<u64>,
     /// A parked page's source fence, and when it is tried again regardless.
     waiting_source: Option<((u64, u64), Instant)>,
@@ -302,6 +315,7 @@ impl Room {
             serial: 0,
             fallback: BTreeSet::new(),
             fell_back: BTreeSet::new(),
+            unavailable: BTreeMap::new(),
             blocked: BTreeSet::new(),
             waiting_source: None,
             index_wait: BTreeMap::new(),
@@ -318,15 +332,21 @@ impl Room {
     /// round of the first session whose peer served none of them, while
     /// rounds are left.
     fn ran_out(&mut self, channel: RoomChannelId) {
-        let sources = self.sources.entry(channel).or_default();
-        if sources.rounds >= MAX_ROUNDS || self.rearm.contains_key(&channel) {
+        let (rounds, tried) = self
+            .sources
+            .get(&channel)
+            .map(|sources| (sources.rounds, sources.tried.clone()))
+            .unwrap_or_default();
+        if rounds >= MAX_ROUNDS || self.rearm.contains_key(&channel) {
             return;
         }
         if let Some(id) = self
             .sessions
             .iter()
-            .find(|(_, (peer, capability))| {
-                *capability != Capability::Unavailable && !sources.tried.contains(peer)
+            .find(|(id, (peer, capability))| {
+                *capability != Capability::Unavailable
+                    && !self.channel_marked_unavailable(**id, channel, Instant::now())
+                    && !tried.contains(peer)
             })
             .map(|(id, _)| *id)
         {
@@ -346,6 +366,52 @@ impl Room {
             .div_ceil(u128::from(RATE));
         let debt = now + Duration::from_nanos(nanos.min(u128::from(u64::MAX)) as u64);
         self.live_until.map_or(debt, |live| live.max(debt))
+    }
+    /// M8/S9: whether session `id`'s mark against serving `channel` is still
+    /// live; an expired one is ignored.
+    fn channel_marked_unavailable(&self, id: u64, channel: RoomChannelId, now: Instant) -> bool {
+        self.unavailable
+            .get(&(id, channel))
+            .is_some_and(|given_up| {
+                now.saturating_duration_since(*given_up) < CHANNEL_UNAVAILABLE_FOR
+            })
+    }
+    /// M8/S9: whether session `id` may serve `channel` pages.
+    fn serves_channel(&self, id: u64, channel: RoomChannelId, now: Instant) -> bool {
+        self.sessions
+            .get(&id)
+            .is_some_and(|(_, capability)| *capability != Capability::Unavailable)
+            && !self.channel_marked_unavailable(id, channel, now)
+    }
+    /// M8/S9: whether no session may serve `channel` pages.
+    fn channel_unavailable(&self, channel: RoomChannelId, now: Instant) -> bool {
+        !self.sessions.is_empty()
+            && self
+                .sessions
+                .keys()
+                .all(|id| !self.serves_channel(*id, channel, now))
+    }
+    /// M8/S9: see [`Book::unsupported_channel`].
+    fn give_up_channel(
+        &mut self,
+        id: u64,
+        channel: RoomChannelId,
+        topic: RoomScopeId,
+        now: Instant,
+    ) {
+        self.unavailable.insert((id, channel), now);
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.session == id && selected.channel == channel)
+        {
+            self.selected = None;
+            self.held = None;
+            self.waiting_source = None;
+        }
+        if self.channel_unavailable(channel, now) {
+            self.fallback.insert(topic);
+        }
     }
     fn all_unavailable(&self) -> bool {
         !self.sessions.is_empty()
@@ -484,6 +550,7 @@ impl Book {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room) {
             room.sessions.remove(&id);
+            room.unavailable.retain(|(session, _), _| *session != id);
             room.blocked.remove(&id);
             room.index_wait.remove(&id);
             // A round left by its session goes on with any.
@@ -665,6 +732,7 @@ impl Book {
             room.topics.clear();
             room.fallback.clear();
             room.fell_back.clear();
+            room.unavailable.clear();
             room.waiting_source = None;
             room.blocked.clear();
             room.index_wait.clear();
@@ -733,8 +801,11 @@ impl Book {
             // A mirror's walk going on, or a first look whether one is due.
             return room.walk_due;
         }
-        // Every channel selected waits for another session's round.
-        if !room.topics.values().any(|topic| topic.serves(id)) {
+        // Every channel selected waits for another session's round, or this
+        // session serves it no pages.
+        if !room.topics.values().any(|topic| {
+            topic.serves(id) && !room.channel_marked_unavailable(id, topic.channel, Instant::now())
+        }) {
             return None;
         }
         Some(room.due(now))
@@ -769,6 +840,14 @@ impl Book {
         }
         if let Some(selected) = room.selected.as_ref() {
             if selected.session != id || room.held.is_some() || selected.retry_due > now {
+                return Ok(false);
+            }
+            // M7: a peer that never answers keeps no request of the channel.
+            if selected.attempts >= MAX_UNANSWERED {
+                let (channel, topic) = (selected.channel, selected.topic);
+                room.give_up_channel(id, channel, topic, now);
+                drop(rooms);
+                self.wake(room_id).notify_waiters();
                 return Ok(false);
             }
             if let Err(error) =
@@ -835,7 +914,9 @@ impl Book {
         let Some((topic, job)) = room
             .topics
             .iter()
-            .filter(|(_, job)| job.serves(id))
+            .filter(|(_, job)| {
+                job.serves(id) && !room.channel_marked_unavailable(id, job.channel, Instant::now())
+            })
             .min_by_key(|(_, job)| (job.priority, job.serial))
         else {
             return Ok(false);
@@ -1117,8 +1198,20 @@ impl Book {
         let cursor = store
             .room_scoped_backfill_cursor(room_id, channel)
             .map_err(ScopedRoomError::from)?;
-        if !cursor.is_some_and(|cursor| cursor.done && !cursor.full)
-            || index::channel_floored(store, room_id, channel, Some(since), LAP_CHECK_WORK)?
+        if !cursor.is_some_and(|cursor| cursor.done && !cursor.full) {
+            return Ok(());
+        }
+        // L9: a pass that left this device holding no chain of the channel
+        // at all proves nothing either: an empty channel, or a peer that
+        // served nothing. Another peer is asked once, within the rounds.
+        let mut work = LAP_CHECK_WORK;
+        let holds_none = match index::history_next_chain(store, room_id, channel, None, &mut work) {
+            Ok(chain) => chain.is_none(),
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => false,
+            Err(error) => return Err(error.into()),
+        };
+        if !holds_none
+            && index::channel_floored(store, room_id, channel, Some(since), LAP_CHECK_WORK)?
                 == Some(false)
         {
             return Ok(());
@@ -1265,7 +1358,7 @@ impl Book {
         }
         drop(rooms);
         if give_up {
-            self.unsupported(room_id, request.session);
+            self.unsupported_channel(room_id, request.session, request.channel, request.topic);
         }
         #[cfg(feature = "swarm-hooks")]
         self.trace_state(
@@ -1397,6 +1490,23 @@ impl Book {
             room.blocked.remove(&id);
         }
     }
+    /// M8: session `id` serves `channel` (`topic`) no ranged history: its
+    /// request goes to another session, or once none is left to the
+    /// full-history fallback; the session goes on with other channels.
+    pub(super) fn unsupported_channel(
+        &self,
+        room_id: RoomId,
+        id: u64,
+        channel: RoomChannelId,
+        topic: RoomScopeId,
+    ) {
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(room) = rooms.get_mut(&room_id) {
+            room.give_up_channel(id, channel, topic, Instant::now());
+        }
+        drop(rooms);
+        self.wake(room_id).notify_waiters();
+    }
     pub(super) fn unsupported(&self, room_id: RoomId, id: u64) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room_id) {
@@ -1424,15 +1534,27 @@ impl Book {
         let Some(room) = rooms.get_mut(&room_id) else {
             return Vec::new();
         };
-        if !room.all_unavailable() {
-            return Vec::new();
-        }
-        let topics = std::mem::take(&mut room.fallback)
-            .into_iter()
-            .collect::<Vec<_>>();
+        // M8: a topic falls back once no session serves its channel.
+        let channels: BTreeMap<RoomScopeId, Option<RoomChannelId>> = room
+            .fallback
+            .iter()
+            .map(|topic| (*topic, room.topics.get(topic).map(|job| job.channel)))
+            .collect();
+        let (topics, recovered): (Vec<_>, Vec<_>) =
+            channels.into_iter().partition(|(_, channel)| {
+                room.all_unavailable()
+                    || channel
+                        .is_some_and(|channel| room.channel_unavailable(channel, Instant::now()))
+            });
+        room.fallback.clear();
+        let topics: Vec<RoomScopeId> = topics.into_iter().map(|(topic, _)| topic).collect();
         for topic in &topics {
             room.topics.remove(topic);
             room.fell_back.insert(*topic);
+        }
+        // S9: a channel whose marks expired may take ranged history again.
+        for (topic, _) in recovered {
+            room.fell_back.remove(&topic);
         }
         topics
     }
@@ -2017,6 +2139,25 @@ pub(super) fn validate_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S9: a session's mark against one channel expires, so a silent peer is
+    /// tried again later instead of forcing the fallback for the session's
+    /// whole life.
+    #[test]
+    fn a_channel_unavailability_mark_expires() {
+        let start = Instant::now();
+        let mut room = Room::new(start);
+        let channel = RoomChannelId::from_bytes([4; 32]);
+        let topic = RoomScopeId::from_bytes([5; 32]);
+        room.sessions
+            .insert(1, (AccountId::from_bytes([6; 32]), Capability::Unknown));
+        room.give_up_channel(1, channel, topic, start);
+        assert!(!room.serves_channel(1, channel, start));
+        assert!(room.channel_unavailable(channel, start));
+        let later = start + CHANNEL_UNAVAILABLE_FOR;
+        assert!(room.serves_channel(1, channel, later));
+        assert!(!room.channel_unavailable(channel, later));
+    }
 
     /// C1-02: live admissions go first, but a steady stream of them -- one every 200 ms, as
     /// a busy Space's chat brings -- holds a selected channel's history back for at most

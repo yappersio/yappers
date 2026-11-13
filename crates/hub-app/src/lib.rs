@@ -1106,6 +1106,10 @@ impl HubApp {
                 matches!(
                     scope,
                     StateInvalidationScope::Space { .. }
+                        | StateInvalidationScope::SpaceMember { .. }
+                        | StateInvalidationScope::SpaceRoles { .. }
+                        | StateInvalidationScope::SpaceChannels { .. }
+                        | StateInvalidationScope::SpaceModeration { .. }
                         | StateInvalidationScope::SpaceChannel { .. }
                         | StateInvalidationScope::SpaceDashboard { .. }
                 )
