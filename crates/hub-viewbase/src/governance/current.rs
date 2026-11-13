@@ -223,11 +223,19 @@ impl ValidatedMailboxAuthority {
         }
         let mut operations = BTreeMap::new();
         for operation in self.operations().iter().chain(other.operations()) {
-            let id = operation.unsigned.governance_op_id;
-            if operations.get(&id).is_some_and(|known| *known != operation) {
-                return Err(MailboxAuthorityError::DuplicateIdentity);
+            match operations.entry(operation.unsigned.governance_op_id) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(operation);
+                }
+                // Finding #5: a re-signed copy (same body, same signer) is the same operation;
+                // this authority's copy is kept. Another body under one id stays an error.
+                std::collections::btree_map::Entry::Occupied(entry)
+                    if !same_governance_operation(entry.get(), operation) =>
+                {
+                    return Err(MailboxAuthorityError::DuplicateIdentity);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
             }
-            operations.insert(id, operation);
         }
         Self::validate(self.account(), operations.into_values().cloned().collect())
     }

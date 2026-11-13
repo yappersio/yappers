@@ -58,10 +58,23 @@ pub enum RelationshipPairBufferReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RelationshipPairRejectionReason {
     InvalidSelectedBody,
-    ParentRejected { event_id: RelationshipEventId },
-    WrongReferencedKind { event_id: RelationshipEventId },
-    RequestMismatch { event_id: RelationshipEventId },
-    AuthorDirectionMismatch { event_id: RelationshipEventId },
+    ParentRejected {
+        event_id: RelationshipEventId,
+    },
+    WrongReferencedKind {
+        event_id: RelationshipEventId,
+    },
+    RequestMismatch {
+        event_id: RelationshipEventId,
+    },
+    AuthorDirectionMismatch {
+        event_id: RelationshipEventId,
+    },
+    /// The acceptance names a request a public closure ended and no closure of it saw this
+    /// acceptance; `event_id` is the smallest closure of the request.
+    RequestClosed {
+        event_id: RelationshipEventId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,9 +98,21 @@ pub struct RelationshipPairReduction {
     accepted: Vec<AcceptedPairRelationshipEvent>,
     buffered: Vec<BufferedPairRelationshipEvent>,
     rejected: Vec<RejectedPairRelationshipEvent>,
+    /// The requests a public closure ended, as (request id, requester), sorted: the one
+    /// definition of "closed" the pair reduction and the contact projection share.
+    closed_requests: Vec<(FriendRequestId, AccountId)>,
 }
 
 impl RelationshipPairReduction {
+    /// Whether a public closure (`Withdrawn` or `Removed`) ended the request `request_id` made by
+    /// `requester`. Such a request stays closed whatever the causality (security finding #3).
+    #[must_use]
+    pub fn is_request_closed(&self, request_id: FriendRequestId, requester: AccountId) -> bool {
+        self.closed_requests
+            .binary_search(&(request_id, requester))
+            .is_ok()
+    }
+
     #[must_use]
     pub fn local_account(&self) -> AccountId {
         self.local_account
@@ -331,7 +356,14 @@ pub fn reduce_relationship_pair(
         .map(|event_id| (event_id, EventStatus::Pending))
         .collect();
     validate_all(&events, &mut statuses);
-    let contact = project_contact(input.peer_account, &events, &statuses, &mut traversal_steps)?;
+    let closed = refuse_reopened_requests(&events, &mut statuses, &mut traversal_steps)?;
+    let contact = project_contact(
+        input.peer_account,
+        &events,
+        &statuses,
+        &closed,
+        &mut traversal_steps,
+    )?;
     let relationship_heads = collect_heads(&input)?;
 
     let accepted = statuses
@@ -369,6 +401,10 @@ pub fn reduce_relationship_pair(
         accepted,
         buffered,
         rejected,
+        closed_requests: closed
+            .into_iter()
+            .map(|key| (key.request_id, key.requester))
+            .collect(),
     })
 }
 
@@ -700,10 +736,161 @@ fn validate_selected_reference(
     }
 }
 
+/// The request an accepted event belongs to: its request id and the account that requested it.
+fn request_key(
+    event: &IndexedEvent,
+    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+) -> RequestKey {
+    let request_id = event.body.request_id();
+    let requested = match event.body {
+        PublicBody::Requested { .. } => {
+            return RequestKey {
+                request_id,
+                requester: event.accepted.event_account,
+            };
+        }
+        PublicBody::Accepted { requested, .. } | PublicBody::Withdrawn { requested, .. } => {
+            requested
+        }
+        PublicBody::Removed { accepted, .. } => {
+            let PublicBody::Accepted { requested, .. } = events[&accepted].body else {
+                unreachable!("validated removal references acceptance")
+            };
+            requested
+        }
+    };
+    RequestKey {
+        request_id,
+        requester: events[&requested].accepted.event_account,
+    }
+}
+
+/// A public closure (`Withdrawn` or `Removed`) is terminal for its request, whatever the
+/// causality: an acceptance that no closure of its request saw cannot reopen it and is refused,
+/// with everything resting on it. A new relationship needs a new request.
+///
+/// The closures are those validation accepted before this pass, so refusing an acceptance (and
+/// what rests on it) never changes which requests are closed. Returns the closed requests.
+fn refuse_reopened_requests(
+    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    statuses: &mut BTreeMap<RelationshipEventId, EventStatus>,
+    traversal_steps: &mut usize,
+) -> Result<BTreeSet<RequestKey>, RelationshipPairReduceError> {
+    let mut closures = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
+    let mut acceptances = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
+    for (event_id, status) in statuses.iter() {
+        if *status != EventStatus::Accepted {
+            continue;
+        }
+        let event = &events[event_id];
+        match event.body {
+            PublicBody::Withdrawn { .. } | PublicBody::Removed { .. } => closures
+                .entry(request_key(event, events))
+                .or_default()
+                .push(*event_id),
+            PublicBody::Accepted { .. } => acceptances
+                .entry(request_key(event, events))
+                .or_default()
+                .push(*event_id),
+            PublicBody::Requested { .. } => {}
+        }
+    }
+    let mut refused = Vec::new();
+    for (key, closure_ids) in &closures {
+        let Some(key_acceptances) = acceptances.get(key) else {
+            continue;
+        };
+        let seen = causal_closure(closure_ids, events, traversal_steps)?;
+        // Statuses iterate in id order, so the first closure is the smallest.
+        let first_closure = closure_ids[0];
+        refused.extend(
+            key_acceptances
+                .iter()
+                .filter(|acceptance| !seen.contains(acceptance))
+                .map(|acceptance| (*acceptance, first_closure)),
+        );
+    }
+    let closed = closures.into_keys().collect();
+    if refused.is_empty() {
+        return Ok(closed);
+    }
+    for (acceptance, closure) in refused {
+        statuses.insert(
+            acceptance,
+            EventStatus::Rejected(RelationshipPairRejectionReason::RequestClosed {
+                event_id: closure,
+            }),
+        );
+    }
+    loop {
+        let mut changed = false;
+        for (event_id, event) in events {
+            if statuses[event_id] != EventStatus::Accepted {
+                continue;
+            }
+            if let Some(parent) = rejected_parent(event, events, statuses) {
+                statuses.insert(
+                    *event_id,
+                    EventStatus::Rejected(RelationshipPairRejectionReason::ParentRejected {
+                        event_id: parent,
+                    }),
+                );
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(closed)
+}
+
+/// The first rejected parent `validate_event` would refuse `event` for.
+fn rejected_parent(
+    event: &IndexedEvent,
+    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    statuses: &BTreeMap<RelationshipEventId, EventStatus>,
+) -> Option<RelationshipEventId> {
+    event.edges.iter().copied().find(|parent_id| {
+        let other_request_predecessor = event.sequence_predecessor == Some(*parent_id)
+            && events
+                .get(parent_id)
+                .is_some_and(|parent| parent.body.request_id() != event.body.request_id());
+        !other_request_predecessor
+            && matches!(statuses.get(parent_id), Some(EventStatus::Rejected(_)))
+    })
+}
+
+/// `starts` and every event in their causal past.
+fn causal_closure(
+    starts: &[RelationshipEventId],
+    events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    traversal_steps: &mut usize,
+) -> Result<BTreeSet<RelationshipEventId>, RelationshipPairReduceError> {
+    let mut seen = BTreeSet::new();
+    let mut pending = starts.to_vec();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current) {
+            continue;
+        }
+        *traversal_steps = traversal_steps.saturating_add(1);
+        if *traversal_steps > MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS {
+            return Err(RelationshipPairReduceError::TraversalLimit {
+                limit: MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS,
+            });
+        }
+        if let Some(event) = events.get(&current) {
+            pending.extend(event.edges.iter().copied());
+        }
+    }
+    Ok(seen)
+}
+
 fn project_contact(
     peer_account: AccountId,
     events: &BTreeMap<RelationshipEventId, IndexedEvent>,
     statuses: &BTreeMap<RelationshipEventId, EventStatus>,
+    closed: &BTreeSet<RequestKey>,
     traversal_steps: &mut usize,
 ) -> Result<Option<ContactView>, RelationshipPairReduceError> {
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
@@ -712,69 +899,23 @@ fn project_contact(
             continue;
         }
         let event = &events[event_id];
-        match event.body {
-            PublicBody::Requested { request_id } => {
-                let requester = event.accepted.event_account;
-                requests
-                    .entry(RequestKey {
-                        request_id,
-                        requester,
-                    })
-                    .or_default()
-                    .push(RequestEvent::Pending {
-                        event_id: *event_id,
-                    });
-            }
-            PublicBody::Accepted {
-                request_id,
-                requested,
-            } => {
-                let requester = events[&requested].accepted.event_account;
-                requests
-                    .entry(RequestKey {
-                        request_id,
-                        requester,
-                    })
-                    .or_default()
-                    .push(RequestEvent::Accepted {
-                        event_id: *event_id,
-                        requested,
-                    });
-            }
-            PublicBody::Withdrawn {
-                request_id,
-                requested,
-            } => {
-                let requester = events[&requested].accepted.event_account;
-                requests
-                    .entry(RequestKey {
-                        request_id,
-                        requester,
-                    })
-                    .or_default()
-                    .push(RequestEvent::Closed {
-                        event_id: *event_id,
-                    });
-            }
-            PublicBody::Removed {
-                request_id,
-                accepted,
-            } => {
-                let PublicBody::Accepted { requested, .. } = events[&accepted].body else {
-                    unreachable!("validated removal references acceptance")
-                };
-                let requester = events[&requested].accepted.event_account;
-                requests
-                    .entry(RequestKey {
-                        request_id,
-                        requester,
-                    })
-                    .or_default()
-                    .push(RequestEvent::Closed {
-                        event_id: *event_id,
-                    });
-            }
+        let key = request_key(event, events);
+        if closed.contains(&key) {
+            continue;
         }
+        let request_event = match event.body {
+            PublicBody::Requested { .. } => RequestEvent::Pending {
+                event_id: *event_id,
+            },
+            PublicBody::Accepted { requested, .. } => RequestEvent::Accepted {
+                event_id: *event_id,
+                requested,
+            },
+            PublicBody::Withdrawn { .. } | PublicBody::Removed { .. } => RequestEvent::Closed {
+                event_id: *event_id,
+            },
+        };
+        requests.entry(key).or_default().push(request_event);
     }
 
     let mut candidates = Vec::new();

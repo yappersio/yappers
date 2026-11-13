@@ -250,7 +250,8 @@ pub(crate) fn accept_pairing_activation(
         .iter()
         .find(|node| node.unsigned.governance_op_id == activation.unsigned.governance_op_id)
     {
-        if existing != activation {
+        // Finding #5: a re-signed copy of the held activation is the same operation.
+        if !hub_viewbase::same_governance_operation(existing, activation) {
             return Err(PairingRootAuthorizationError::AuthorizationRejected);
         }
         let authority = authority(&snapshot)?;

@@ -1035,3 +1035,139 @@ fn activation_without_its_authorization_is_buffered_until_the_parent_arrives() {
             .is_empty()
     );
 }
+
+/// A second activation of the joiner's pending authorization, signed by the joiner's own key with
+/// another bootstrap hash, naming `parents`.
+fn second_activation(
+    fixture: &Fixture,
+    joiner: &DeviceKeyBundle,
+    activation: &GovernanceEnvelope,
+    parents: GovernanceRefs,
+    height: u64,
+) -> GovernanceEnvelope {
+    use hub_core::{
+        codec::decode_canonical_body, governance::DeviceActivatedPayload,
+        pairing_bootstrap::PairingBootstrapHash,
+    };
+    let mut payload: DeviceActivatedPayload =
+        decode_canonical_body(activation.unsigned.id_body.action_payload.as_slice()).unwrap();
+    assert_eq!(payload.account_id, fixture.account());
+    payload.bootstrap_hash = PairingBootstrapHash::from_bytes([92; 32]);
+    joiner
+        .signing_key()
+        .activate_device(payload, parents, height)
+        .unwrap()
+}
+
+fn joiner_generation(
+    reduction: &governance::GovernanceReduction,
+    joiner: &DeviceKeyBundle,
+) -> governance::DeviceGenerationState {
+    reduction
+        .devices
+        .iter()
+        .find(|device| device.device_id == joiner.device_id())
+        .unwrap()
+        .generations[0]
+        .clone()
+}
+
+/// Finding #4: a removed device that signs an activation below its removal grants nothing: the
+/// activation stays accepted (closures and heads never shrink) but is void.
+#[test]
+fn a_removed_devices_activation_below_its_removal_is_void() {
+    let fixture = Fixture::new();
+    let (joiner, mut nodes) = pending_and_activation(&fixture);
+    let removal = fixture.revoke(joiner.device_id(), 1, refs([id(&nodes[2])]), 3);
+    nodes.push(removal);
+    let late = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[1])]), 2);
+    let honest = reduce_governance(fixture.account(), &nodes).unwrap();
+    let mut flooded_input = nodes.clone();
+    flooded_input.push(late.clone());
+    let flooded = reduce_governance(fixture.account(), &flooded_input).unwrap();
+    assert!(flooded.rejected.is_empty());
+    assert_eq!(flooded.void_activations, vec![id(&late)]);
+    assert_eq!(flooded.devices, honest.devices);
+    let generation = joiner_generation(&flooded, &joiner);
+    assert!(!generation.active && !generation.pending);
+    assert_eq!(generation.activation_id, Some(id(&nodes[2])));
+    assert_eq!(
+        flooded.manifest.as_ref().unwrap().id_body.active_devices,
+        honest.manifest.as_ref().unwrap().id_body.active_devices
+    );
+
+    // A friend that first held the late activation alone, then the honest authority, ends with
+    // their union in either order: it only adds the void activation to the honest authority.
+    let early = ValidatedGovernanceClosure::validate(
+        fixture.account(),
+        [nodes[0].clone(), nodes[1].clone(), late],
+    )
+    .unwrap();
+    let full = ValidatedGovernanceClosure::validate(fixture.account(), nodes.clone()).unwrap();
+    let union = early.union(&full).unwrap();
+    assert_eq!(full.union(&early).unwrap().operations(), union.operations());
+    assert!(union.adds_only_void_activations(&full));
+    assert!(!union.adds_only_void_activations(&early));
+    ValidatedGovernanceClosure::validate(fixture.account(), flooded_input).unwrap();
+}
+
+/// Finding #4 (honest break): an admin authorizes D, D activates, and the user removes the
+/// pending D before the activation reaches the admin. The device holding the activation and the
+/// admin holding the removal both take the other's evidence, in either order, and converge on
+/// one closure where D is removed and its activation void.
+#[test]
+fn an_activation_the_removal_did_not_see_converges_everywhere() {
+    let fixture = Fixture::new();
+    let (joiner, nodes) = pending_and_activation(&fixture);
+    let removal = fixture.revoke(joiner.device_id(), 1, refs([id(&nodes[1])]), 2);
+    let device_side =
+        ValidatedGovernanceClosure::validate(fixture.account(), nodes.clone()).unwrap();
+    let admin_side = ValidatedGovernanceClosure::validate(
+        fixture.account(),
+        [nodes[0].clone(), nodes[1].clone(), removal.clone()],
+    )
+    .unwrap();
+    let on_device = device_side.union(&admin_side).unwrap();
+    let on_admin = admin_side.union(&device_side).unwrap();
+    assert_eq!(on_device.operations(), on_admin.operations());
+    assert_eq!(on_device.manifest(), on_admin.manifest());
+    assert_eq!(on_device.operations().len(), 4);
+    let mut all = nodes.clone();
+    all.push(removal);
+    let reduced = reduce_governance(fixture.account(), &all).unwrap();
+    assert!(reduced.rejected.is_empty());
+    assert_eq!(reduced.void_activations, vec![id(&nodes[2])]);
+    let generation = joiner_generation(&reduced, &joiner);
+    assert!(!generation.active && !generation.pending);
+    assert_eq!(generation.activation_id, None);
+    assert_eq!(reduced.manifest.unwrap().id_body.active_devices.len(), 1);
+}
+
+/// Finding #4: a repeat of an activation that saw the first is void; concurrent first
+/// activations all stand, and none is chosen by id.
+#[test]
+fn a_repeated_activation_is_void_and_concurrent_first_ones_stand() {
+    let fixture = Fixture::new();
+    let (joiner, nodes) = pending_and_activation(&fixture);
+    let descendant = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[2])]), 3);
+    let mut input = nodes.clone();
+    input.push(descendant.clone());
+    let chained = reduce_governance(fixture.account(), &input).unwrap();
+    let alone = reduce_governance(fixture.account(), &nodes).unwrap();
+    assert!(chained.rejected.is_empty());
+    assert_eq!(chained.void_activations, vec![id(&descendant)]);
+    assert_eq!(chained.devices, alone.devices);
+
+    let concurrent = second_activation(&fixture, &joiner, &nodes[2], refs([id(&nodes[1])]), 2);
+    let mut input = nodes.clone();
+    input.push(concurrent.clone());
+    let both = reduce_governance(fixture.account(), &input).unwrap();
+    assert!(both.rejected.is_empty());
+    assert!(both.void_activations.is_empty());
+    let generation = joiner_generation(&both, &joiner);
+    assert!(generation.active);
+    assert!(
+        generation.activation_id == Some(id(&nodes[2]))
+            || generation.activation_id == Some(id(&concurrent))
+    );
+}

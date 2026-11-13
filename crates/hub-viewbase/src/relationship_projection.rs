@@ -256,6 +256,7 @@ pub fn project_relationship_contact(
             ),
             None => project_request_contact(
                 peer_account,
+                input.public_pair,
                 &public,
                 &private,
                 &parents,
@@ -530,6 +531,7 @@ fn block_ancestors(
 
 fn project_request_contact(
     peer_account: AccountId,
+    public_pair: &RelationshipPairReduction,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
@@ -666,6 +668,11 @@ fn project_request_contact(
     let cooldown_end = ignore_cooldown_end(peer_account, public, private, inert);
     let mut candidates = Vec::new();
     for (key, events) in requests {
+        // A public closure is terminal for its request, whatever the causality: the pair
+        // reduction's definition of closed decides (security finding #3).
+        if public_pair.is_request_closed(key.request_id, key.requester) {
+            continue;
+        }
         let frontier = frontier_nodes(
             events.iter().map(|event| event.node()),
             parents,
