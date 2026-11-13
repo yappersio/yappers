@@ -46,7 +46,10 @@ use tokio::{
 
 use super::{
     InboundVoiceLink, VoiceLinkCapacity, VoiceLinkPermit,
-    transport::{VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats, VoiceLinkTransport},
+    transport::{
+        VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats, VoiceLinkTransport,
+        voice_queue_is_stale,
+    },
     video::{SOUND_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream},
 };
 use crate::{
@@ -171,9 +174,6 @@ pub enum VoiceLinkError {
         reason: VoiceLinkCloseReason,
         retry_after_ms: Option<u32>,
     },
-    /// A media frame for another link or another receiver.
-    #[error("voice link media frame is not addressed to this link's peer")]
-    MisaddressedMedia,
     #[error("voice link peer sent nothing for three heartbeat intervals")]
     HeartbeatTimeout,
     /// The peer sent a control frame whose tag this build does not know;
@@ -190,6 +190,16 @@ pub enum VoiceLinkError {
 
 fn refused(reason: VoiceLinkCloseReason, detail: &'static str) -> VoiceLinkError {
     VoiceLinkError::Refused { reason, detail }
+}
+
+/// What became of one media frame handed to [`VoiceLink::send_media`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaSend {
+    /// It left on the connection.
+    Sent,
+    /// It was dropped: more than 100 ms of datagrams of its size already
+    /// waited on the connection, so it would have arrived too late to play.
+    SkippedStale,
 }
 
 /// Dials `remote` and opens a voice link to it as the initiator, unless this
@@ -742,28 +752,26 @@ impl VoiceLink {
 
     /// Sends one encrypted media frame to the peer as a datagram, over
     /// whatever path the connection currently has, direct or relayed. The
-    /// frame must name this link's media session and the peer's device.
-    pub fn send_media(&self, frame: &EncryptedMediaDatagram) -> Result<(), VoiceLinkError> {
-        if frame.session_id != self.media_session_id
-            || frame.receiver_device_id != self.peer_hello().device_id
-        {
-            return Err(VoiceLinkError::MisaddressedMedia);
-        }
+    /// datagram is scoped to this link: the seal's associated data names its
+    /// session, sender and receiver. A frame is skipped when more than
+    /// [`super::MAX_QUEUED_VOICE_DATAGRAMS`] of its own size already wait on
+    /// the connection: it would arrive after the jitter buffer gave up on it.
+    pub fn send_media(&self, frame: &EncryptedMediaDatagram) -> Result<MediaSend, VoiceLinkError> {
         let datagram = encode_encrypted_media_datagram(frame)?;
+        if voice_queue_is_stale(self.transport.datagram_queued_bytes(), datagram.len()) {
+            return Ok(MediaSend::SkippedStale);
+        }
         self.transport.send_datagram(datagram)?;
-        Ok(())
+        Ok(MediaSend::Sent)
     }
 
     /// The next encrypted media frame the peer sent this device on this
     /// link. A datagram that is not one is dropped, as unreliable media may
     /// be.
     pub async fn recv_media(&self) -> Result<EncryptedMediaDatagram, VoiceLinkError> {
-        let local_device = self.local_hello().device_id;
         loop {
             let datagram = self.transport.read_datagram().await?;
-            if let Ok(frame) = decode_encrypted_media_datagram(&datagram, self.media_session_id)
-                && frame.receiver_device_id == local_device
-            {
+            if let Ok(frame) = decode_encrypted_media_datagram(&datagram) {
                 return Ok(frame);
             }
         }

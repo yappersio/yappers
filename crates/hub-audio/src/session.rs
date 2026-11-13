@@ -68,7 +68,7 @@ impl Default for VoiceBitrate {
     }
 }
 
-/// One link an [`EncodedVoiceFrame`] goes to, with the HAU1 flags of that
+/// One link an [`EncodedVoiceFrame`] goes to, with the frame flags of that
 /// link's copy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VoiceRecipient {
@@ -84,14 +84,14 @@ pub struct EncodedVoiceFrame {
     /// The frame's level as RFC 6464 counts it ([`crate::level_dbov`]), which
     /// a large call's forwarders rank speakers by (P-VOICE-FORWARDERS).
     pub level: u8,
-    /// The frame's own HAU1 flags, before any link adds its own discontinuity.
+    /// The frame's own flags, before any link adds its own discontinuity.
     pub flags: u16,
     pub payload: Vec<u8>,
     pub recipients: Vec<VoiceRecipient>,
 }
 
 impl EncodedVoiceFrame {
-    /// The HAU1 frame for one recipient under that link's binding.
+    /// The frame for one recipient under that link's binding.
     #[must_use]
     pub fn datagram(&self, recipient: VoiceRecipient, binding: MediaBinding) -> MediaDatagram {
         MediaDatagram {

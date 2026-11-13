@@ -41,6 +41,10 @@ pub trait VoiceLinkTransport: ScopedLink {
     /// Queues one unreliable datagram without waiting.
     fn send_datagram(&self, datagram: Vec<u8>) -> Result<(), VoiceLinkDatagramError>;
 
+    /// How many bytes of datagrams its connection still holds queued, sent
+    /// or not yet handed to the path.
+    fn datagram_queued_bytes(&self) -> usize;
+
     /// Receives the next datagram the peer sent.
     fn read_datagram(&self) -> ScopedLinkFuture<'_, Result<Vec<u8>, ScopedLinkError>>;
 
@@ -82,6 +86,19 @@ pub struct VoiceLinkStats {
     pub congestion_window_bytes: Option<u64>,
     pub lost_packets: u64,
     pub sent_bytes: u64,
+}
+
+/// Most datagrams of a frame's own size that may still wait on the
+/// connection when the frame is sent: 100 ms of 20 ms frames.
+pub const MAX_QUEUED_VOICE_DATAGRAMS: usize = 5;
+/// The connection's datagram send buffer.
+pub const VOICE_DATAGRAM_BUFFER_BYTES: usize =
+    crate::endpoint::TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES;
+
+/// Whether `queued_bytes` already waiting make a datagram of `datagram_bytes`
+/// stale before it leaves.
+pub fn voice_queue_is_stale(queued_bytes: usize, datagram_bytes: usize) -> bool {
+    queued_bytes > MAX_QUEUED_VOICE_DATAGRAMS.saturating_mul(datagram_bytes)
 }
 
 /// Why a datagram could not be queued.
@@ -329,6 +346,11 @@ impl VoiceLinkTransport for IrohVoiceLink {
             })
     }
 
+    fn datagram_queued_bytes(&self) -> usize {
+        VOICE_DATAGRAM_BUFFER_BYTES
+            .saturating_sub(self.link.connection.datagram_send_buffer_space())
+    }
+
     fn read_datagram(&self) -> ScopedLinkFuture<'_, Result<Vec<u8>, ScopedLinkError>> {
         let connection = self.link.connection.clone();
         Box::pin(async move {
@@ -418,5 +440,24 @@ impl VoiceLinkTransport for IrohVoiceLink {
                 publish_path(&held, selected_path(&paths));
             }
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queue_of_more_than_five_datagrams_is_stale() {
+        let datagram = 200;
+        assert!(!voice_queue_is_stale(0, datagram));
+        assert!(!voice_queue_is_stale(
+            MAX_QUEUED_VOICE_DATAGRAMS * datagram,
+            datagram
+        ));
+        assert!(voice_queue_is_stale(
+            MAX_QUEUED_VOICE_DATAGRAMS * datagram + 1,
+            datagram
+        ));
     }
 }

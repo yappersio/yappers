@@ -762,6 +762,9 @@ pub struct HubApp {
     dm_fetch_rotations: dm_attachments::FetchRotations,
     /// Test 0.0.1 #10: the attachment downloads running now, for their progress.
     attachment_downloads: attachment_downloads::AttachmentDownloads,
+    /// Numbers the attachment downloads a person asked for; an automatic fetch
+    /// waiting for a neighbour stands aside when one arrives.
+    manual_attachment_fetches: Arc<scoped_attachment_fetch::ManualAttachmentFetches>,
     /// Audit BE-03: an own attachment upload may lack its pin, so the next
     /// content maintenance pass runs `repair_scoped_attachment_pins`. Set at
     /// start and by a pin failure after an attachment send committed.
@@ -869,6 +872,17 @@ pub(crate) fn validated_sync_frontier_shared(
 }
 
 impl HubApp {
+    /// A person asked for an attachment download: an automatic fetch waiting
+    /// for a neighbour stops waiting, so the person's slot is not held.
+    pub fn note_manual_attachment_fetch(&self) {
+        self.manual_attachment_fetches.note();
+    }
+
+    /// How many manual attachment fetches have been asked for so far.
+    pub(crate) fn manual_attachment_fetch_epoch(&self) -> u64 {
+        self.manual_attachment_fetches.epoch()
+    }
+
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Self::open_with_compaction(data_dir, None)
     }
@@ -964,6 +978,9 @@ impl HubApp {
             dm_pin_cleanup_wake: tokio::sync::Notify::new(),
             dm_fetch_rotations: dm_attachments::FetchRotations::default(),
             attachment_downloads: attachment_downloads::AttachmentDownloads::default(),
+            manual_attachment_fetches: Arc::new(
+                scoped_attachment_fetch::ManualAttachmentFetches::default(),
+            ),
             scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
             state_invalidations: Arc::new(state_invalidation::StateInvalidationPublisher::new()),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),

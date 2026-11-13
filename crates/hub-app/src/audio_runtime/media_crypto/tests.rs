@@ -70,11 +70,15 @@ fn context(session_marker: u8) -> AudioSessionContext {
 /// epoch-1 bootstrap grant exchange, exactly as `run_live_audio_session`
 /// does over the control stream (minus the network).
 fn established_pair() -> (AudioMediaCipher, AudioMediaCipher) {
+    established_pair_in(1)
+}
+
+fn established_pair_in(session_marker: u8) -> (AudioMediaCipher, AudioMediaCipher) {
     let device_a = device(10);
     let device_b = device(20);
     let account_a = AccountId::from_bytes([101; 32]);
     let account_b = AccountId::from_bytes([102; 32]);
-    let session_context = context(1);
+    let session_context = context(session_marker);
 
     let (mut cipher_a, grant_a) = AudioMediaCipher::bootstrap(
         Arc::clone(&device_a),
@@ -121,6 +125,72 @@ fn sealed_frame_round_trips_between_two_sessions() {
     let envelope = cipher_b.seal_frame(b"hello from b", NOW_MS).unwrap();
     let opened = cipher_a.open_frame(&envelope, NOW_MS).unwrap();
     assert_eq!(opened, b"hello from b");
+}
+
+#[test]
+fn a_frame_sealed_for_another_session_does_not_open() {
+    let (mut cipher_a, mut cipher_b) = established_pair();
+    let (_other_a, mut other_session_b) = established_pair_in(2);
+
+    let envelope = cipher_a.seal_frame(b"for session one", NOW_MS).unwrap();
+    assert_eq!(
+        cipher_b.open_frame(&envelope, NOW_MS).unwrap(),
+        b"for session one"
+    );
+    assert!(other_session_b.open_frame(&envelope, NOW_MS).is_err());
+}
+
+#[test]
+fn a_frame_sealed_for_another_device_does_not_open() {
+    let device_a = device(10);
+    let device_b = device(30);
+    let device_c = device(50);
+    let account_a = AccountId::from_bytes([101; 32]);
+    let account_c = AccountId::from_bytes([103; 32]);
+    let session_context = context(1);
+
+    // A's two frames use the same key (the same entropy); only the receiver
+    // device in their AAD differs.
+    let (mut cipher_a_to_b, _grant_a_to_b) = AudioMediaCipher::bootstrap(
+        Arc::clone(&device_a),
+        account_a,
+        peer_of(102, &device_b),
+        session_context,
+        &mut PatternEntropy(1),
+        NOW_MS,
+    )
+    .unwrap();
+    let (mut cipher_a_to_c, grant_a_to_c) = AudioMediaCipher::bootstrap(
+        Arc::clone(&device_a),
+        account_a,
+        peer_of(103, &device_c),
+        session_context,
+        &mut PatternEntropy(1),
+        NOW_MS,
+    )
+    .unwrap();
+    let (mut cipher_c, _grant_c) = AudioMediaCipher::bootstrap(
+        Arc::clone(&device_c),
+        account_c,
+        peer_of(101, &device_a),
+        session_context,
+        &mut PatternEntropy(2),
+        NOW_MS,
+    )
+    .unwrap();
+    cipher_c
+        .install_peer_grant(&grant_a_to_c, NOW_MS, &mut PatternEntropy(3))
+        .unwrap();
+
+    let envelope = cipher_a_to_b.seal_frame(b"for device b", NOW_MS).unwrap();
+    assert!(cipher_c.open_frame(&envelope, NOW_MS).is_err());
+
+    // Positive control: C opens a frame A sealed for C.
+    let for_c = cipher_a_to_c.seal_frame(b"for device c", NOW_MS).unwrap();
+    assert_eq!(
+        cipher_c.open_frame(&for_c, NOW_MS).unwrap(),
+        b"for device c"
+    );
 }
 
 #[test]

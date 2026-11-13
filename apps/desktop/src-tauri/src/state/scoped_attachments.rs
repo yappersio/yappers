@@ -937,6 +937,11 @@ impl DesktopState {
             if available {
                 return Ok(ScopedFetchAttachmentResponse::already_available());
             }
+            if matches!(purpose, ReceivedAttachmentFetchPurpose::Manual) {
+                // A person is waiting now: an automatic fetch's neighbour wait
+                // must not hold this download's slot.
+                self.app.note_manual_attachment_fetch();
+            }
             let fetch_lease = self
                 .scoped_fetch_cancellations
                 .register(ScopedFetchScope::new(

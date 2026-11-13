@@ -33,7 +33,8 @@ pub(crate) const DEFAULT_UPLOAD_ESTIMATE_BPS: u64 = 4_000_000;
 /// for voice, control and the node's own streams.
 const UPLOAD_SHARE_PERCENT: u64 = 80;
 /// What one node's video to children behind one relay server may take of
-/// the relay's 1 MiB/s per client (`docs/operations/relay-deployment.md`).
+/// the relay's 2 MiB/s per client (`docs/operations/relay-deployment.md`),
+/// sized when the limit was 1 MiB/s; not raised since.
 pub(crate) const RELAY_VIDEO_BUDGET_BPS: u64 = 6_000_000;
 /// The bitrate steps, in percent of the preset's target.
 const BITRATE_STEPS_PERCENT: [u32; 5] = [100, 85, 70, 55, 40];

@@ -53,7 +53,7 @@ const FORWARDED_IDLE_TICKS: u32 = 500;
 pub(super) struct OwnFrame {
     pub(super) sequence: u64,
     pub(super) capture_timestamp_us: u64,
-    /// The frame's own HAU1 flags.
+    /// The frame's own flags.
     pub(super) flags: u16,
     /// Its level as RFC 6464 counts it.
     pub(super) level: u8,

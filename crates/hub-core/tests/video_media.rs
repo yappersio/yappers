@@ -7,9 +7,9 @@ use region_growth::encode_canonical_body;
 
 use hub_core::{
     audio_media::{
-        EncryptedMediaDatagram, EncryptedMediaDatagramError, MediaControlMessage, MediaKeyGrantAad,
-        MediaKeyGrantUnsigned, SignedMediaKeyGrant, decode_encrypted_media_datagram,
-        encode_encrypted_media_datagram,
+        ENCRYPTED_MEDIA_FRAME_FORMAT, ENCRYPTED_MEDIA_FRAME_HEADER_BYTES, EncryptedMediaDatagram,
+        EncryptedMediaDatagramError, MediaControlMessage, MediaKeyGrantAad, MediaKeyGrantUnsigned,
+        SignedMediaKeyGrant, decode_encrypted_media_datagram, encode_encrypted_media_datagram,
     },
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
@@ -650,11 +650,28 @@ fn a_call_video_session_is_its_own() {
 }
 
 #[test]
-fn a_newer_peers_datagram_is_unknown_and_a_broken_one_malformed() {
-    let session_id = AudioSessionId::from_bytes([0x81; 16]);
+fn an_encrypted_datagram_round_trips_with_a_fifteen_byte_header() {
     let datagram = EncryptedMediaDatagram {
-        session_id,
-        receiver_device_id: DeviceId::from_bytes([0x82; 32]),
+        key_epoch: 7,
+        sequence: 0x0102_0304_0506_0708,
+        codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+        ciphertext: vec![0x83; 40],
+    };
+    let encoded = encode_encrypted_media_datagram(&datagram).unwrap();
+
+    assert_eq!(ENCRYPTED_MEDIA_FRAME_HEADER_BYTES, 15);
+    assert_eq!(encoded.len(), 15 + 40);
+    assert_eq!(encoded[0], ENCRYPTED_MEDIA_FRAME_FORMAT);
+    assert_eq!(&encoded[1..3], &datagram.codec.code().to_le_bytes());
+    assert_eq!(&encoded[3..7], &7u32.to_le_bytes());
+    assert_eq!(&encoded[7..15], &0x0102_0304_0506_0708u64.to_le_bytes());
+    assert_eq!(&encoded[15..], &[0x83; 40]);
+    assert_eq!(decode_encrypted_media_datagram(&encoded).unwrap(), datagram);
+}
+
+#[test]
+fn a_newer_peers_datagram_is_unknown_and_a_broken_one_malformed() {
+    let datagram = EncryptedMediaDatagram {
         key_epoch: 1,
         sequence: 1,
         codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
@@ -662,55 +679,45 @@ fn a_newer_peers_datagram_is_unknown_and_a_broken_one_malformed() {
     };
     let encoded = encode_encrypted_media_datagram(&datagram).unwrap();
     let mut codec = encoded.clone();
-    codec[6..8].copy_from_slice(&0x4141_u16.to_le_bytes());
-    let mut version = encoded.clone();
-    version[4] = 2;
-    // Another kind or version is told apart however short it is.
+    codec[1..3].copy_from_slice(&0x4141_u16.to_le_bytes());
+    let mut format = encoded.clone();
+    format[0] = 2;
+    // Another format is told apart however short it is.
     let unknown = [
         (codec, EncryptedMediaDatagramError::UnknownCodec(0x4141)),
-        (version, EncryptedMediaDatagramError::Version(2)),
-        (
-            b"HAE1\x02\x00".to_vec(),
-            EncryptedMediaDatagramError::Version(2),
-        ),
-        (b"X".to_vec(), EncryptedMediaDatagramError::Magic),
+        (format, EncryptedMediaDatagramError::Format(2)),
+        (vec![2], EncryptedMediaDatagramError::Format(2)),
     ];
     for (bytes, error) in unknown {
-        assert_eq!(
-            decode_encrypted_media_datagram(&bytes, session_id),
-            Err(error.clone())
-        );
+        assert_eq!(decode_encrypted_media_datagram(&bytes), Err(error.clone()));
         assert!(error.is_unknown(), "{error:?}");
     }
     let mut share = encoded.clone();
-    share[6..8].copy_from_slice(&AudioCodecProfile::VP8.code().to_le_bytes());
+    share[1..3].copy_from_slice(&AudioCodecProfile::VP8.code().to_le_bytes());
+    let mut zero_epoch = encoded.clone();
+    zero_epoch[3..7].copy_from_slice(&0_u32.to_le_bytes());
     let malformed = [
         (share, EncryptedMediaDatagramError::InvalidCodec),
+        (Vec::new(), EncryptedMediaDatagramError::Truncated),
         (
-            encoded[..encoded.len() - 1].to_vec(),
-            EncryptedMediaDatagramError::SizeMismatch,
-        ),
-        (
-            encoded[..20].to_vec(),
+            encoded[..14].to_vec(),
             EncryptedMediaDatagramError::Truncated,
         ),
-        (b"HAE1\x01".to_vec(), EncryptedMediaDatagramError::Truncated),
+        (
+            encoded[..15].to_vec(),
+            EncryptedMediaDatagramError::CiphertextSize(0),
+        ),
+        (zero_epoch, EncryptedMediaDatagramError::ZeroKeyEpoch),
     ];
     for (bytes, error) in malformed {
-        assert_eq!(
-            decode_encrypted_media_datagram(&bytes, session_id),
-            Err(error.clone())
-        );
+        assert_eq!(decode_encrypted_media_datagram(&bytes), Err(error.clone()));
         assert!(!error.is_unknown(), "{error:?}");
     }
 }
 
 #[test]
 fn an_audio_datagram_never_carries_a_screen_share_codec() {
-    let session_id = AudioSessionId::from_bytes([0x81; 16]);
     let datagram = EncryptedMediaDatagram {
-        session_id,
-        receiver_device_id: DeviceId::from_bytes([0x82; 32]),
         key_epoch: 1,
         sequence: 1,
         codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
@@ -730,10 +737,10 @@ fn an_audio_datagram_never_carries_a_screen_share_codec() {
             video.validate(),
             Err(EncryptedMediaDatagramError::InvalidCodec)
         );
-        // The codec's two bytes follow the magic and version.
-        encoded[6..8].copy_from_slice(&codec.code().to_le_bytes());
+        // The codec's two bytes follow the format byte.
+        encoded[1..3].copy_from_slice(&codec.code().to_le_bytes());
         assert_eq!(
-            decode_encrypted_media_datagram(&encoded, session_id),
+            decode_encrypted_media_datagram(&encoded),
             Err(EncryptedMediaDatagramError::InvalidCodec)
         );
     }

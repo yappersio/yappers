@@ -349,6 +349,63 @@ async fn a_bare_id_is_found_through_the_dht_while_pkarr_is_down() {
     our_server.shutdown().await.expect("stop the test relay");
 }
 
+/// Wave R1: a peer a pkarr relay returned a record for lately is not named to the DHT,
+/// which would be strangers learning its endpoint id from the dialer's address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_found_on_pkarr_is_not_asked_of_the_dht() {
+    let testnet = mainline::Testnet::builder(8)
+        .bind_address(Ipv4Addr::LOCALHOST)
+        .build()
+        .unwrap();
+    let (_map, relay, relay_server) = run_relay_server().await.expect("start a local test relay");
+    let listener = config(EndpointMode::Public, 0x5e, &relay, &closed_pkarr_relay())
+        .dht(test_dht_node(&testnet))
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, listener.online())
+        .await
+        .expect("the listener reaches its home relay in time");
+    let reader = test_dht_node(&testnet);
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while reader.get(&listener.id()).await.ok().flatten().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the record reaches the DHT in time"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let found = PkarrFound::default();
+    found.note(listener.id(), std::time::Instant::now());
+    let known = dht_lookup::DhtLookup::new(
+        SecretKey::from_bytes(&[0x5f; 32]),
+        test_dht_node(&testnet),
+        found,
+    );
+    let mut answers = known.resolve(listener.id()).unwrap();
+    let answer = n0_future::StreamExt::next(&mut answers).await.unwrap();
+    assert!(
+        answer.is_err(),
+        "the DHT was asked about a peer pkarr had answered for"
+    );
+
+    let unknown = dht_lookup::DhtLookup::new(
+        SecretKey::from_bytes(&[0x60; 32]),
+        test_dht_node(&testnet),
+        PkarrFound::default(),
+    );
+    let mut answers = unknown.resolve(listener.id()).unwrap();
+    let answer = n0_future::StreamExt::next(&mut answers).await.unwrap();
+    assert!(
+        answer.is_ok(),
+        "a peer no pkarr relay answered for is still found on the DHT"
+    );
+
+    listener.close().await;
+    relay_server.shutdown().await.expect("stop the test relay");
+}
+
 /// R7-1: privacy mode sends nothing to the DHT. A relay-only endpoint handed a node puts no
 /// record there, where a public one on the same network has put its own meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

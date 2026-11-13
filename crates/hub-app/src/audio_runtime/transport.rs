@@ -11,14 +11,17 @@ use hub_core::{
     },
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
     codec::CanonicalWireError,
-    ids::{AccountId, AudioSessionId, DeviceId},
+    ids::{AccountId, DeviceId},
     video_media::{StreamPeer, derive_call_video_session_id},
     wire::WireVersion,
 };
 use hub_crypto::OsEntropy;
 use hub_net::{
     FrameIoError, HubBiStream, HubRecvStream, HubSendStream, HubTransportPath,
-    live_audio::LiveAudioSession, read_wire_body, voice_link::VoiceLinkError, write_wire_body,
+    live_audio::LiveAudioSession,
+    read_wire_body,
+    voice_link::{VOICE_DATAGRAM_BUFFER_BYTES, VoiceLinkError, voice_queue_is_stale},
+    write_wire_body,
 };
 use iroh::endpoint::{ConnectionError, SendDatagramError, VarInt};
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
@@ -209,7 +212,6 @@ impl DirectLink {
         let tasks = spawn_link_tasks(
             link,
             Arc::clone(&session),
-            parameters.context.session_id,
             (control, control_rx),
             remaining,
             events,
@@ -271,12 +273,15 @@ impl DirectLink {
                 maximum,
             });
         }
-        if connection.datagram_send_buffer_space() < datagram.len() {
+        let queued =
+            VOICE_DATAGRAM_BUFFER_BYTES.saturating_sub(connection.datagram_send_buffer_space());
+        if voice_queue_is_stale(queued, datagram.len()) {
             self.send_pressure_drops = self
                 .send_pressure_drops
                 .saturating_add(1)
                 .min(hub_audio::RECEIVER_REPORT_MAX_FRAMES);
             self.send_pressure_total = self.send_pressure_total.saturating_add(1);
+            return Ok(());
         }
         connection.send_datagram(datagram)?;
         self.sent_frames = self.sent_frames.saturating_add(1);
@@ -434,7 +439,7 @@ impl DirectLink {
     }
 }
 
-/// Seals one HAU1 frame under a link's media key into its encrypted
+/// Seals one voice frame under a link's media key into its encrypted
 /// datagram: the one per-link cost of fanning a frame out.
 pub(super) fn seal_media_datagram(
     cipher: &mut AudioMediaCipher,
@@ -532,7 +537,6 @@ fn remaining_session_time(
 fn spawn_link_tasks(
     link: VoiceLinkId,
     session: Arc<LiveAudioSession<HubAudioAuthority>>,
-    session_id: AudioSessionId,
     (control, control_rx): (HubBiStream, mpsc::Receiver<MediaControlMessage>),
     read_timeout: Duration,
     events: mpsc::Sender<LinkEvent>,
@@ -555,7 +559,7 @@ fn spawn_link_tasks(
         run_control_writer(link, &mut send, control_rx, writer_events).await;
     });
     let datagrams = tokio::spawn(async move {
-        run_datagram_reader(link, session, session_id, events).await;
+        run_datagram_reader(link, session, events).await;
     });
     LinkTasks(vec![reader, writer, datagrams])
 }
@@ -640,12 +644,11 @@ async fn run_control_writer(
 async fn run_datagram_reader(
     link: VoiceLinkId,
     session: Arc<LiveAudioSession<HubAudioAuthority>>,
-    session_id: AudioSessionId,
     events: mpsc::Sender<LinkEvent>,
 ) {
     loop {
         let kind = match session.connection().read_datagram().await {
-            Ok(datagram) => match decode_encrypted_media_datagram(&datagram, session_id) {
+            Ok(datagram) => match decode_encrypted_media_datagram(&datagram) {
                 Ok(envelope) => LinkEventKind::Media(envelope),
                 // A newer peer's datagram is dropped, as unreliable media may be.
                 Err(error) if error.is_unknown() => continue,
