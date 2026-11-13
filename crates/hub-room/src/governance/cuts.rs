@@ -695,11 +695,15 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
                 && authority.first() == from
                 && !matches!(record.action, Action::OwnershipOffered(_))
         }
+        // One hop only: a record naming a record is refused by rule and gets
+        // no frontier (see `Graph::is_frontier_loss`), so the named loss is
+        // never itself a record.
         Action::RevocationCutoff(cutoff) => {
             cutoff.subject_account_id == body.author_account_id
-                && graph
-                    .get(cutoff.revocation_id)
-                    .is_some_and(|loss| takes_source(graph, loss, cut, true))
+                && graph.get(cutoff.revocation_id).is_some_and(|loss| {
+                    !matches!(graph.nodes[loss].action, Action::RevocationCutoff(_))
+                        && takes_source(graph, loss, cut, true)
+                })
         }
         _ => false,
     }

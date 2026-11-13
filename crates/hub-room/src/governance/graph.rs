@@ -424,6 +424,31 @@ impl Graph {
         Some(chain)
     }
 
+    /// Whether `node` is a loss that gets a frontier ([`subject::is_loss`]):
+    /// every loss but a channel's revocation cutoff record naming another
+    /// such record, a shape its rule refuses (hub-core
+    /// `validate_revocation_cutoff_context`). Such a record names the
+    /// record, which is present before it is, so this is fixed at insert.
+    /// It never walks its causal past nor joins the cut graph: a chain of
+    /// them, each naming the one before, would otherwise walk the chain once
+    /// per link and recurse through the cut test once per link (review hunt
+    /// D2).
+    pub(super) fn is_frontier_loss(&self, node: NodeId) -> bool {
+        let action = &self.nodes[node].action;
+        if !subject::is_loss(action) {
+            return false;
+        }
+        let DecodedRoomScopedControlAction::RevocationCutoff(cutoff) = action else {
+            return true;
+        };
+        !self.get(cutoff.revocation_id).is_some_and(|named| {
+            matches!(
+                self.nodes[named].action,
+                DecodedRoomScopedControlAction::RevocationCutoff(_)
+            )
+        })
+    }
+
     /// Every record `node` names, each once: as a parent, in its header or
     /// in its action.
     fn references(&self, node: NodeId) -> Vec<RoomOperationId> {
@@ -772,7 +797,7 @@ impl Graph {
         for watch in self.touched(node) {
             self.buckets.entry(watch).or_default().push(node);
         }
-        if subject::is_loss(&self.nodes[node].action)
+        if self.is_frontier_loss(node)
             || matches!(
                 self.nodes[node].action,
                 DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
@@ -782,7 +807,7 @@ impl Graph {
                 .seeded_frontiers
                 .remove(&self.nodes[node].id())
                 .and_then(|frontier| self.resolve_frontier(frontier));
-            if subject::is_loss(&self.nodes[node].action) {
+            if self.is_frontier_loss(node) {
                 let subject = self.loss_subject(node);
                 let mut frontier = match seeded {
                     // A stored frontier is whole or already reduced: either
@@ -869,7 +894,7 @@ impl Graph {
         for stub in self.stub_edges(node) {
             seen.extend(stub.newest_losses.iter().filter_map(|loss| self.get(*loss)));
         }
-        if subject::is_loss(&self.nodes[node].action) {
+        if self.is_frontier_loss(node) {
             seen.insert(node);
         }
         seen.iter()
@@ -999,7 +1024,7 @@ impl Graph {
             }
             let record = &self.nodes[current];
             let relevant = record.author() == subject
-                || subject::is_loss(&record.action)
+                || self.is_frontier_loss(current)
                 || match &record.action {
                     Action::SpaceCreated(action) => action.genesis.creator_account_id == subject,
                     Action::TargetInviteAccepted(action) => action.target_account_id == subject,

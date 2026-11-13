@@ -8169,6 +8169,8 @@ mod infrastructure_tests;
 #[path = "incarnation_tests.rs"]
 mod incarnation_tests;
 
+#[path = "cutoff_chain_tests.rs"]
+mod cutoff_chain_tests;
 #[path = "ownership_handover_tests.rs"]
 mod ownership_handover_tests;
 #[path = "ownership_loop_tests.rs"]

@@ -173,7 +173,8 @@ impl ScopedRoomUseCases {
         let Some(epoch) = state.channel_key_epoch(state.space_line()) else {
             return Ok(None);
         };
-        let Some(binding) = epoch.audience else {
+        // An epoch whose root announcement is unknown here grants nothing.
+        let (Some(binding), Some(root)) = (epoch.audience, epoch.audience_root.as_ref()) else {
             return Ok(None);
         };
         if !state.audience_grantable(binding.root_id, binding.audience_id) {
@@ -184,7 +185,7 @@ impl ScopedRoomUseCases {
         };
         let material = AudienceEpoch {
             binding,
-            root: (**epoch.audience_root.as_ref().unwrap()).clone(),
+            root: (**root).clone(),
             key,
             history,
             operations: Vec::new(),
