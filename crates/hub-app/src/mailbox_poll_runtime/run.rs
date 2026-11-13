@@ -1,5 +1,6 @@
 //! Fixed-mode receive scheduling coalesces waiters onto one active opportunity.
-//! Full pages continue finitely; one account deadline retries retained local ciphertext.
+//! A full page continues while it made progress; turns that made none stop after `MAX_TURNS`.
+//! One account deadline retries retained local ciphertext.
 use super::*;
 use std::future::pending;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
@@ -95,6 +96,7 @@ pub(super) async fn run<W: ReceiveWork>(
                 }
                 let foreground = config.schedule == MailboxFetchSchedule::Desktop || work.foreground();
                 let full = foreground && outcome.as_ref().is_ok_and(|report| report.bounded_stop);
+                let progressed = outcome.as_ref().is_ok_and(|report| report.items > 0);
                 let retry = if foreground {
                     match &outcome {
                         Ok(report) => report.network_retry_after_ms,
@@ -105,8 +107,19 @@ pub(super) async fn run<W: ReceiveWork>(
                         _ => None,
                     }
                 } else { None };
-                if rerun.is_some() || (turns < MAX_TURNS && (busy || full || retry.is_some())) {
-                    let delay = if busy { 1000 } else if full || rerun.is_some() { 0 } else { retry.unwrap_or(0) };
+                if rerun.is_some()
+                    || (full && progressed)
+                    || (turns < MAX_TURNS && (busy || full || retry.is_some()))
+                {
+                    let delay = if full && progressed && turns >= MAX_TURNS {
+                        50
+                    } else if busy {
+                        1000
+                    } else if full || rerun.is_some() {
+                        0
+                    } else {
+                        retry.unwrap_or(0)
+                    };
                     continuation = Some(Instant::now() + Duration::from_millis(delay));
                 } else { rerun = None; }
                 if continuation.is_none() && config.schedule == MailboxFetchSchedule::Desktop
