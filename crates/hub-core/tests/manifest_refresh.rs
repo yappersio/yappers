@@ -31,10 +31,6 @@ use hub_core::{
 
 fn governance_envelope(account: AccountId, marker: u8) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -42,6 +38,8 @@ fn governance_envelope(account: AccountId, marker: u8) -> GovernanceEnvelope {
         frozen_head: None,
         relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
+        revoked_at_ms: 1,
+        ext: Default::default(),
     };
     let id_body = GovernanceOpIdBody {
         ext: Default::default(),

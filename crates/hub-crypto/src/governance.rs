@@ -148,10 +148,6 @@ impl RootSigningKey {
         revoked_at_ms: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
         let payload = DeviceRevokedWithLanesPayload {
-            ext: hub_core::governance::DeviceRevokedExt {
-                revoked_at_ms: Some(revoked_at_ms),
-                ..Default::default()
-            },
             version: WireVersion::new(),
             device_id,
             device_generation,
@@ -159,6 +155,8 @@ impl RootSigningKey {
             frozen_head,
             relationship_lane_map_root,
             room_lane_map_root,
+            revoked_at_ms,
+            ext: Default::default(),
         };
         payload
             .validate_freeze_point()

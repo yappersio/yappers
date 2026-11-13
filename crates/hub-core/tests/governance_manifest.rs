@@ -213,10 +213,8 @@ fn governance_and_signed_op_use_derived_ids_and_separate_messages() {
 #[test]
 fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
     let mut revoked = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 1,
@@ -235,10 +233,8 @@ fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
 #[test]
 fn code_three_freezes_source_and_commits_lane_map() {
     let payload = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 2,
@@ -334,10 +330,8 @@ fn governance_required_identifiers_reject_zero() {
     );
 
     let zero_device = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([0; 32]),
         device_generation: 1,
@@ -352,10 +346,8 @@ fn governance_required_identifiers_reject_zero() {
     );
 
     let zero_head = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(2)),
         device_generation: 1,
@@ -771,14 +763,10 @@ fn governance_signer_tags_round_trip_in_nested_closure() {
     assert_eq!(postcard::to_allocvec(&device).unwrap()[0], 0);
 }
 
-/// ADR 0062 R5: a device removal names its instant; one without it, or at 0, is no valid removal.
+/// ADR 0062 R5: a device removal names its instant; one at 0 is no valid removal.
 #[test]
-fn a_removal_without_its_instant_is_invalid() {
-    let removal = |revoked_at_ms: Option<u64>| DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms,
-            ..Default::default()
-        },
+fn a_device_removal_without_an_instant_is_refused() {
+    let removal = |revoked_at_ms: u64| DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([7; 32]),
         device_generation: 1,
@@ -786,13 +774,16 @@ fn a_removal_without_its_instant_is_invalid() {
         frozen_head: None,
         relationship_lane_map_root: SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
+        revoked_at_ms,
+        ext: Default::default(),
     };
-    assert!(
-        removal(Some(1_700_000_000_000))
-            .validate_freeze_point()
-            .is_ok()
+    let value = removal(1_700_000_000_000);
+    value.validate_freeze_point().unwrap();
+    let encoded = hub_core::codec::encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        hub_core::codec::decode_canonical_body::<DeviceRevokedWithLanesPayload>(&encoded).unwrap(),
+        value
     );
-    assert!(removal(None).validate_freeze_point().is_err());
-    assert!(removal(Some(0)).validate_freeze_point().is_err());
-    assert!(hub_core::codec::encode_canonical_body(&removal(None)).is_err());
+    assert!(removal(0).validate_freeze_point().is_err());
+    assert!(hub_core::codec::encode_canonical_body(&removal(0)).is_err());
 }
