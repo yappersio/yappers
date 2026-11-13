@@ -207,6 +207,10 @@ mod join_request;
 mod key_wanted;
 mod outgoing_join;
 pub use outgoing_join::ScopedPendingJoin;
+// 0.0.1 test #185: leaving a Space this device holds too little of to sign
+// the leave.
+mod pending_leave;
+pub use pending_leave::ScopedLeaveOutcome;
 // 6e E1 (R-SPACE-3): the join request book relayed among the devices that
 // may decide it.
 mod join_request_relay;
@@ -1067,6 +1071,10 @@ pub enum ScopedRoomError {
     /// ([`hub_store::Store::room_scoped_room_origin`]).
     #[error(transparent)]
     RoomOrigin(#[from] hub_store::RoomScopedRoomOriginError),
+    /// 0.0.1 test #185: a fault recording a leave this device waits to sign
+    /// (`pending_leave`).
+    #[error(transparent)]
+    PendingLeave(#[from] hub_store::RoomScopedPendingLeaveError),
     /// ADR 0055 plan slice S41c: a channel update's or a Space rename's name
     /// or topic the carrier's own shape rules refuse -- padded, holding a
     /// control character, or an update naming neither

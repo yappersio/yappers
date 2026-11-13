@@ -33,6 +33,7 @@ const CATEGORIES: [(&str, &[&str]); 5] = [
             "room_scoped_member_",
             "room_scoped_join_requests",
             "room_scoped_outgoing_joins",
+            "room_scoped_pending_leaves",
             "room_scoped_room_origin",
             "room_scoped_refusals",
             "room_scoped_fallout",

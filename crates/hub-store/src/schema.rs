@@ -547,6 +547,11 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
+// #185: the Spaces this device waits to leave until it holds enough of them
+// to sign the leave, by room (`room_scoped_pending_leave`).
+pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_pending_leaves");
+
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.
 pub(crate) const MIN_READER_KEY: &str = "min_reader_level";

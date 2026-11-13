@@ -16,7 +16,8 @@ use crate::state::{
     ScopedMessagesAroundResponse, ScopedOperationResponse, ScopedOperationsResponse,
     ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse,
     ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse,
-    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
+    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse, ScopedSyncingSpaceLeaveResponse,
+    ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -51,13 +52,13 @@ pub async fn scoped_retry_syncing_space(
         .map_err(Into::into)
 }
 
-/// 0.0.1 test #75: removes a Space this device is still fetching from the
-/// account's Spaces.
+/// 0.0.1 tests #75 and #185: leaves a Space this device is still fetching,
+/// at once or once its state arrives.
 #[tauri::command]
 pub async fn scoped_remove_syncing_space(
     space_id: String,
     state: State<'_, DesktopState>,
-) -> Result<(), CommandError> {
+) -> Result<ScopedSyncingSpaceLeaveResponse, CommandError> {
     state
         .scoped_remove_syncing_space(space_id)
         .await

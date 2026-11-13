@@ -242,6 +242,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_BLOCKS)?;
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
+    write.open_table(schema::ROOM_SCOPED_PENDING_LEAVES)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_STATES)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_REACTORS)?;
