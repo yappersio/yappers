@@ -7,7 +7,8 @@
 //! screen and startup need; the reads the notification engine and the hidden UI
 //! make (a locked app keeps its network and content-free notifications
 //! running, `state/app_lock.rs`); call, voice and share controls a person may
-//! use from the lock screen (decline, mute, hang up, leave, stop); OS and push
+//! use from the lock screen (decline, mute, hang up, leave, stop; never a
+//! screen share's frames, as a lock never keeps showing the screen); OS and push
 //! callbacks; and cancellations and send-queue bookkeeping that only end work
 //! already started. Everything that sends, changes, exports or opens data is in
 //! [`REFUSED_WHILE_LOCKED`]. The test below keeps the two lists an exact,
@@ -137,9 +138,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "scoped_voice_speakers",
     "scoped_voice_state",
     "scoped_word_filter",
-    "screen_share_ack_frames",
     "screen_share_disarm_capture",
-    "screen_share_push_frame",
     "screen_share_report_decoder",
     "screen_share_settings",
     "screen_share_state",
@@ -367,11 +366,13 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_voice_set_push_to_talk",
     "scoped_voice_set_video",
     "scoped_voice_try_another_route",
+    "screen_share_ack_frames",
     "screen_share_arm_capture",
     "screen_share_cancel_pick_native",
     "screen_share_change_source_native",
     "screen_share_open_capture_settings",
     "screen_share_prepare_cameras",
+    "screen_share_push_frame",
     "screen_share_request_keyframe",
     "screen_share_set_help_relay",
     "screen_share_set_stream_volume",
@@ -505,6 +506,8 @@ mod tests {
         }
         for command in [
             "send_direct_message",
+            "screen_share_push_frame",
+            "screen_share_ack_frames",
             "scoped_kick_member",
             "scoped_ban_member",
         ] {
