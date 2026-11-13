@@ -990,6 +990,48 @@ async fn unclean_start_forgets_a_download_that_stored_no_bytes() {
     reopened.shutdown().await.unwrap();
 }
 
+/// F7: the unclean-start drop reads content-pin tags from the blob store itself, so a tag
+/// the journal index lost is removed and its condemned hash is collected.
+#[tokio::test]
+async fn unclean_start_drops_a_content_pin_tag_missing_from_the_journal() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("stray-pin-unclean");
+    let source = directory.path().join("stray.bin");
+    std::fs::write(&source, vec![9_u8; 64 * 1024]).unwrap();
+    let content_id = ContentId::from_bytes([186; 32]);
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let stored = store
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    let data = store
+        .paths
+        .data_path(&Hash::from_bytes(stored.hash.into_bytes()));
+    // The crash left the tag but lost the journal's pin and hash index.
+    store.pin_journal.installed(content_id, None).await.unwrap();
+    store.close_unclean_for_test().await.unwrap();
+    let mut bytes = std::fs::read(&data).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(&data, bytes).unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(
+        reopened.content_pin(content_id).await.unwrap().is_none(),
+        "the tag missing from the journal is still dropped"
+    );
+    reopened.collect_condemned_blobs().await.unwrap();
+    assert!(matches!(
+        reopened
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(stored.hash.into_bytes()))
+            .await
+            .unwrap(),
+        BlobStatus::NotFound
+    ));
+    reopened.shutdown().await.unwrap();
+}
+
 /// F7: once a condemned blob is gone, good bytes for the same hash import and pin again.
 #[tokio::test]
 async fn a_condemned_blob_can_be_imported_again() {

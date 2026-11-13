@@ -1310,7 +1310,17 @@ impl FilesystemBlobStore {
         hash: CiphertextBlobHash,
         condemn: bool,
     ) -> Result<(), BlobStoreError> {
-        let content_ids = self.pin_journal.content_ids_for_hash(hash).await?;
+        // F7: read the pins from the blob store's tags as well as the journal index, so a
+        // stray tag a crash left out of the journal is dropped too.
+        let mut content_ids: HashSet<ContentId> = self
+            .pin_journal
+            .content_ids_for_hash(hash)
+            .await?
+            .into_iter()
+            .collect();
+        for pin in self.list_content_pins_for_hash_owned(hash).await? {
+            content_ids.insert(pin.content_id);
+        }
         for content_id in content_ids {
             match self
                 .remove_content_pin_if_hash(ContentPin { content_id, hash })
@@ -1531,6 +1541,43 @@ impl FilesystemBlobStore {
             pins.push(ScopedAttachmentPin {
                 content_id: ContentId::from_bytes(content_id),
                 hash: CiphertextBlobHash::from_bytes(*item.hash.as_bytes()),
+            });
+        }
+        pins.sort_unstable_by_key(|pin| pin.content_id);
+        Ok(pins)
+    }
+
+    /// E1/F7: every content pin tag naming `hash`, read from the blob store itself rather
+    /// than trusting only the journal's `hash_pins` index.
+    async fn list_content_pins_for_hash_owned(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<Vec<ContentPin>, BlobStoreError> {
+        let stream = self
+            .inner
+            .tags()
+            .list_prefix(CONTENT_PIN_PREFIX)
+            .await
+            .map_err(|error| BlobStoreError::upstream("list content pins", error))?;
+        tokio::pin!(stream);
+        let mut pins = Vec::new();
+        while let Some(item) = stream.next().await {
+            let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
+            if item.format != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedBlobFormat);
+            }
+            if CiphertextBlobHash::from_bytes(*item.hash.as_bytes()) != hash {
+                continue;
+            }
+            let content_id: [u8; 32] = item
+                .name
+                .as_ref()
+                .strip_prefix(CONTENT_PIN_PREFIX)
+                .and_then(|suffix| suffix.try_into().ok())
+                .ok_or(BlobStoreError::InvalidContentPin)?;
+            pins.push(ContentPin {
+                content_id: ContentId::from_bytes(content_id),
+                hash,
             });
         }
         pins.sort_unstable_by_key(|pin| pin.content_id);
