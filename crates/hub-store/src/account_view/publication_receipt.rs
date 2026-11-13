@@ -70,8 +70,12 @@ impl PublicationRegistry {
 mod tests {
     use super::*;
     use hub_core::{
-        account_view::AccountEvidenceFrontier, bounded::BoundedVec, governance::GovernanceRefs,
-        ids::IrohEndpointId, relationship_store::RelationshipQuarantineFrontier, wire::WireVersion,
+        account_view::AccountEvidenceFrontier,
+        bounded::BoundedVec,
+        governance::GovernanceRefs,
+        ids::{IrohEndpointId, OperationId},
+        relationship_store::RelationshipQuarantineFrontier,
+        wire::WireVersion,
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
     use hub_viewbase::{
@@ -151,11 +155,17 @@ mod tests {
             },
             BTreeMap::new(),
         )
-        .unwrap();
+        .unwrap()
+        .with_applied_checkpoint(Some(OperationId::from_bytes([91; 32])));
         let first = store
             .account_views()
             .publish_rebuilt_checkpoint_with_receipt(&candidate, &view)
             .unwrap();
+        assert_eq!(
+            store.account_views().applied_checkpoint(account).unwrap(),
+            Some(OperationId::from_bytes([91; 32])),
+            "the applied checkpoint is written with the view"
+        );
         assert!(first.matches(&view));
         assert!(store.account_views().receipt_is_current(&first).unwrap());
         let second = store
@@ -223,6 +233,14 @@ mod tests {
         );
         drop(store);
         let reopened = crate::Store::open(Some(dir.path())).unwrap();
+        assert_eq!(
+            reopened
+                .account_views()
+                .applied_checkpoint(account)
+                .unwrap(),
+            Some(OperationId::from_bytes([91; 32])),
+            "the applied checkpoint survives a restart"
+        );
         assert!(
             !reopened
                 .account_views()

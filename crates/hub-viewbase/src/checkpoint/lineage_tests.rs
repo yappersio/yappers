@@ -19,14 +19,71 @@ fn candidate(generation: u32, previous: Option<u8>) -> Candidate {
     }
 }
 
+fn containers(generations: &[u32]) -> BTreeMap<u32, RotatingCheckpointDocument> {
+    generations
+        .iter()
+        .map(|generation| {
+            (
+                *generation,
+                RotatingCheckpointDocument {
+                    generation: *generation,
+                    operations: BTreeSet::new(),
+                    carried: BTreeMap::new(),
+                    origins: Vec::new(),
+                },
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn a_rotation_rests_on_a_held_previous_checkpoint_of_a_lower_generation() {
     let lineage = BTreeMap::from([(OperationId::from_bytes([50; 32]), 3)]);
-    assert!(lineage_holds(&candidate(4, Some(50)), &lineage));
+    let held = containers(&[2, 3, 4, 5]);
+    assert!(lineage_holds(
+        &candidate(4, Some(50)),
+        &lineage,
+        None,
+        &held
+    ));
     // A sibling that held newer containers it had not applied opens a later generation.
-    assert!(lineage_holds(&candidate(6, Some(50)), &lineage));
-    assert!(!lineage_holds(&candidate(3, Some(50)), &lineage));
-    assert!(!lineage_holds(&candidate(2, Some(50)), &lineage));
-    assert!(!lineage_holds(&candidate(4, Some(77)), &lineage));
-    assert!(lineage_holds(&candidate(2, None), &lineage));
+    assert!(lineage_holds(
+        &candidate(6, Some(50)),
+        &lineage,
+        None,
+        &held
+    ));
+    assert!(!lineage_holds(
+        &candidate(3, Some(50)),
+        &lineage,
+        None,
+        &held
+    ));
+    assert!(!lineage_holds(
+        &candidate(2, Some(50)),
+        &lineage,
+        None,
+        &held
+    ));
+    assert!(!lineage_holds(
+        &candidate(4, Some(77)),
+        &lineage,
+        None,
+        &held
+    ));
+    assert!(lineage_holds(
+        &candidate(2, None),
+        &lineage,
+        None,
+        &BTreeMap::new()
+    ));
+    // A generation beyond the newest held container plus one is refused.
+    assert!(!lineage_holds(&candidate(7, None), &lineage, None, &held));
+    // The applied checkpoint itself is trusted even after retention detaches its predecessors.
+    assert!(lineage_holds(
+        &candidate(99, None),
+        &lineage,
+        Some(OperationId::from_bytes([60; 32])),
+        &held
+    ));
 }

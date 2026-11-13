@@ -313,6 +313,10 @@ pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
 pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
+// AP-5: per account, the account-checkpoint operation its source reduction last applied, written
+// in the same commit as the account view that applied it.
+pub(crate) const ACCOUNT_APPLIED_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_applied_checkpoints");
 // P-ACCOUNT-LOG AL1 (schema 81): each account's account-view evidence revision, bumped by every
 // write that changes a row the evidence loader reads (see `account_evidence`).
 pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
@@ -464,7 +468,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_ADMISSION_SCOPES,
@@ -491,6 +495,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
+    ACCOUNT_APPLIED_CHECKPOINTS,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,

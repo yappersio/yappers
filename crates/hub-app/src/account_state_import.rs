@@ -371,6 +371,14 @@ impl HubApp {
         // interrupted merge never resumes as a restore (whose friends and settings are unfiltered).
         if mode == AdoptionMode::Restore {
             self.store().account_backup_adoptions().begin(owner, blob)?;
+            self.store()
+                .account_views()
+                .seed_applied_checkpoint(owner, snapshot.applied_checkpoint)
+                .map_err(|error| {
+                    AccountBackupImportError::AccountView(crate::RebuildAccountViewError::Store(
+                        error,
+                    ))
+                })?;
         }
         // #58/#59: this device's state now builds on this copy; its next backup names it.
         self.store()
@@ -1066,6 +1074,7 @@ fn accepted_backup_core_records(
         &evidence.manifests,
         &catalog,
         &rotations,
+        snapshot.applied_checkpoint,
     );
     let mut eligible = BTreeSet::new();
     for source in reduced

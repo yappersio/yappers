@@ -13,8 +13,9 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountOperationBody, AccountOperationPayload, OperationCausalParents,
-        ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationBody,
+        AccountOperationPayload, OperationCausalParents, ProfileSet, SpaceDirectoryJoined,
+        SpaceDirectoryLeft,
     },
     governance::{
         DomainOperationPayload, GovernanceEnvelope, GovernanceRefs, OperationIdBody, SignedOp,
@@ -29,7 +30,7 @@ use hub_viewbase::{
     DocumentCatalog, ExtractedDocument, ManifestCatalog, SourceReduction,
     account_document::AccountDocumentDescriptor,
     checkpoint::{
-        RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+        RotatingCheckpointDocument, RotationDiagnostic, prepare_rotating_account_checkpoint,
         reduce_verified_account_sources_with_rotation, rotating_current_set, rotation_retention,
         rotation_trails,
     },
@@ -192,6 +193,8 @@ struct Device {
     head: Option<(u64, OperationId)>,
     /// Every operation the device ever stored, for the keep-everything oracle.
     history: BTreeMap<OperationId, SignedOp>,
+    /// AP-5: the checkpoint the device's last published view applied, as the store persists it.
+    applied: std::cell::Cell<Option<OperationId>>,
 }
 
 struct View {
@@ -233,8 +236,13 @@ fn document_bodies(
     bodies.into_values().collect()
 }
 
-/// Folds `documents` as a store holding exactly them does.
-fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>) -> View {
+/// Folds `documents` as a store holding exactly them does, under `applied` -- the checkpoint the
+/// device's last published view applied, as the store persists it.
+fn fold(
+    world: &World,
+    documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>,
+    applied: Option<OperationId>,
+) -> View {
     let bodies = document_bodies(world, documents);
     let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
     let mut chains = BTreeMap::<_, Vec<SignedOp>>::new();
@@ -275,8 +283,9 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
         &world.manifests,
         &catalog,
         &rotations,
+        applied,
     );
-    let (applied, reductions) = reduced.into_parts();
+    let (applied_checkpoint, reductions) = reduced.into_parts();
     let sources: Vec<_> = reductions
         .into_values()
         .map(|reduction| reduction.unwrap())
@@ -287,7 +296,7 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
         sources: &sources,
         documents: &catalog,
     };
-    let reduction = match applied
+    let reduction = match applied_checkpoint
         .as_ref()
         .filter(|applied| applied.core_generation() >= 2)
     {
@@ -295,7 +304,7 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
         None => reduce_account(input).unwrap(),
     };
     View {
-        applied,
+        applied: applied_checkpoint,
         sources,
         reduction,
     }
@@ -308,11 +317,18 @@ impl Device {
             documents: BTreeMap::from([(1, BTreeMap::new())]),
             head: None,
             history: BTreeMap::new(),
+            applied: std::cell::Cell::new(None),
         }
     }
 
     fn view(&self, world: &World) -> View {
-        fold(world, &self.documents)
+        let view = fold(world, &self.documents, self.applied.get());
+        self.applied.set(
+            view.applied
+                .as_ref()
+                .map(AppliedAccountCheckpoint::operation_id),
+        );
+        view
     }
 
     /// The account-core generation this device's view writes to.
@@ -702,7 +718,7 @@ fn settle(world: &World, devices: &mut [Device], order: &[(usize, usize)]) -> Vi
                         .extend(operations.clone());
                 }
             }
-            let full = fold(world, &everything);
+            let full = fold(world, &everything, None);
             assert_eq!(full.reduction.snapshot(), views[0].reduction.snapshot());
             return views.into_iter().next().unwrap();
         }
@@ -1041,6 +1057,91 @@ fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converge
     assert_eq!(continued.profile_name(), "continued");
     assert_eq!(continued.rotating().unwrap().core_generation(), 4);
     assert_eq!(continued.reduction.space_directory().entries().len(), 1);
+}
+
+/// AP-5: a compromised own device can sign a checkpoint into a huge account-core generation
+/// with arbitrary covered heads. The generation bound refuses it before any of its heads count.
+#[test]
+fn a_compromised_checkpoint_with_a_huge_generation_is_refused() {
+    let world = World::new(1);
+    let mut device = Device::new(0);
+    device.edit_profile(&world, "honest");
+    // A legitimate first rotation leaves a held container of generation two.
+    device.rotate(&world);
+    let key = &world.keys[0];
+    let checkpoint = AccountCheckpoint {
+        version: WireVersion::new(),
+        previous: None,
+        covered: BoundedVec::new(vec![AccountCheckpointCoveredHead {
+            device_id: key.device_id(),
+            device_generation: key.generation(),
+            source_seq: 777,
+            operation_id: OperationId::from_bytes([77; 32]),
+        }])
+        .unwrap(),
+        current_count: 0,
+        current_digest: [0; 32],
+        ext: Default::default(),
+    };
+    let forged = device.author_into(
+        &world,
+        50_000,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        &[],
+        encode_canonical_body(&checkpoint).unwrap(),
+    );
+    let bodies = document_bodies(&world, &device.documents);
+    let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+    let mut chains = BTreeMap::<_, Vec<SignedOp>>::new();
+    let mut rotations = BTreeMap::new();
+    for (generation, operations) in &device.documents {
+        let extracted = ExtractedDocument {
+            origin_descriptors: bodies
+                .iter()
+                .filter(|body| body.generation < *generation)
+                .cloned()
+                .collect(),
+            operations: operations.values().cloned().collect(),
+            rejected: Vec::new(),
+            change_count: 0,
+            operation_count: 0,
+            canonical_bytes: 0,
+        };
+        if let Some(container) =
+            RotatingCheckpointDocument::from_extracted(&world.core(*generation), &extracted)
+        {
+            rotations.insert(*generation, container);
+        }
+        for operation in operations.values() {
+            let body = &operation.unsigned.id_body;
+            chains
+                .entry((body.author_device_id, body.author_device_generation))
+                .or_default()
+                .push(operation.clone());
+        }
+    }
+    let reduced = reduce_verified_account_sources_with_rotation(
+        world.account_id,
+        &world.governance,
+        &chains,
+        &world.manifests,
+        &catalog,
+        &rotations,
+        None,
+    );
+    assert!(
+        reduced
+            .checkpoint()
+            .is_none_or(|applied| applied.operation_id() != forged.unsigned.operation_id),
+        "a generation 50,000 checkpoint is refused"
+    );
+    assert!(reduced.rotation_diagnostics().iter().any(|diagnostic| {
+        matches!(
+            diagnostic,
+            RotationDiagnostic::BrokenLineage { checkpoint }
+                if *checkpoint == forged.unsigned.operation_id
+        )
+    }));
 }
 
 /// D9 cadence: one device does every threshold rotation; the other rotates whenever it trails

@@ -822,8 +822,14 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let (applied_checkpoint, source_reductions, account_documents) =
-        reduce_local_account_evidence(account_id, local_governance, local_manifests, &evidence)?;
+    let applied_id = evidence.applied_checkpoint();
+    let (applied_checkpoint, source_reductions, account_documents) = reduce_local_account_evidence(
+        account_id,
+        local_governance,
+        local_manifests,
+        &evidence,
+        applied_id,
+    )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let input = AccountReducerInput {
         account_id,
@@ -860,7 +866,12 @@ fn prepare_account_view_from_evidence(
         frontier,
         unrelated_blocks,
         unrelated_intervals,
-    )?;
+    )?
+    .with_applied_checkpoint(
+        applied_checkpoint
+            .as_ref()
+            .map(hub_viewbase::checkpoint::AppliedAccountCheckpoint::operation_id),
+    );
     Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint: Arc::new(checkpoint),
@@ -883,6 +894,7 @@ fn reduce_local_account_evidence(
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
     evidence: &UntrustedAccountViewEvidence,
+    applied: Option<OperationId>,
 ) -> Result<
     (
         Option<AppliedAccountCheckpoint>,
@@ -958,6 +970,7 @@ fn reduce_local_account_evidence(
         manifests,
         &catalog,
         &rotations,
+        applied,
     );
     for diagnostic in reduced.rotation_diagnostics() {
         tracing::debug!(

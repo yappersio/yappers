@@ -132,6 +132,11 @@ pub enum RotationDiagnostic {
     BrokenLineage {
         checkpoint: OperationId,
     },
+    /// AP-5: a covered head a checkpoint names is neither held nor covered by the applied
+    /// checkpoint.
+    UnheldCoveredHead {
+        checkpoint: OperationId,
+    },
     RecomputedCurrentSetMismatch {
         checkpoint: OperationId,
         carried_count: usize,
@@ -689,6 +694,7 @@ pub fn reduce_verified_account_sources(
         SourceAdmission::VerifiedInput,
         None,
         &BTreeMap::new(),
+        None,
     )
 }
 
@@ -701,6 +707,7 @@ pub fn reduce_verified_account_sources_with_rotation(
     manifests: &ManifestCatalog,
     documents: &DocumentCatalog,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+    applied: Option<OperationId>,
 ) -> AccountSourceReductions {
     reduce_account_sources_inner(
         account_id,
@@ -710,6 +717,7 @@ pub fn reduce_verified_account_sources_with_rotation(
         SourceAdmission::VerifiedInput,
         Some(documents),
         rotations,
+        applied,
     )
 }
 
@@ -718,6 +726,7 @@ pub fn reduce_verified_account_sources_with_rotation(
 /// `chains` can additionally contain untrusted replicated candidates. Only an exact
 /// journal copy skips verification, never another signature variant with the same ID.
 /// Integrity, manifests, governance, source links, freezes and checkpoints are checked.
+#[allow(clippy::too_many_arguments)]
 pub fn reduce_store_admitted_account_sources_with_rotation(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -726,6 +735,7 @@ pub fn reduce_store_admitted_account_sources_with_rotation(
     manifests: &ManifestCatalog,
     documents: &DocumentCatalog,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+    applied: Option<OperationId>,
 ) -> AccountSourceReductions {
     let admitted = store_admitted
         .values()
@@ -740,9 +750,11 @@ pub fn reduce_store_admitted_account_sources_with_rotation(
         SourceAdmission::StoreAdmitted(&admitted),
         Some(documents),
         rotations,
+        applied,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reduce_account_sources_inner(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -751,6 +763,7 @@ fn reduce_account_sources_inner(
     admission: SourceAdmission<'_>,
     documents: Option<&DocumentCatalog>,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+    applied: Option<OperationId>,
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
     let mut candidates = documents.map_or_else(Vec::new, |documents| {
@@ -761,8 +774,14 @@ fn reduce_account_sources_inner(
         .iter()
         .map(|candidate| (candidate.operation_id, candidate.core_generation))
         .collect();
+    let applied_checkpoint = applied.and_then(|id| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.operation_id == id)
+            .map(|candidate| candidate.checkpoint.clone())
+    });
     for candidate in candidates {
-        if !lineage_holds(&candidate, &lineage) {
+        if !lineage_holds(&candidate, &lineage, applied, rotations) {
             diagnostics.push(RotationDiagnostic::BrokenLineage {
                 checkpoint: candidate.operation_id,
             });
@@ -789,6 +808,18 @@ fn reduce_account_sources_inner(
             continue;
         };
         if let Some(mut current) = candidate_holds(&candidate, &reductions, &rotation.carried) {
+            if applied != Some(candidate.operation_id)
+                && !covered_heads_hold(
+                    &candidate.checkpoint,
+                    &reductions,
+                    applied_checkpoint.as_ref(),
+                )
+            {
+                diagnostics.push(RotationDiagnostic::UnheldCoveredHead {
+                    checkpoint: candidate.operation_id,
+                });
+                continue;
+            }
             if let Some(documents) = documents {
                 let complete = candidate.checkpoint.covered.as_slice().iter().all(|head| {
                     reductions
@@ -933,13 +964,67 @@ fn checkpoint_candidates(
 /// applies only when that previous one is held and of a lower generation: a rotation never goes
 /// back, and never rests on a checkpoint nobody holds.
 ///
-/// Gaps stay allowed: a sibling whose newest rotations a revocation froze out rotates from no
-/// applied checkpoint into the generation after the newest container it holds.
-fn lineage_holds(candidate: &Candidate, lineage: &BTreeMap<OperationId, u32>) -> bool {
-    candidate.checkpoint.previous.is_none_or(|previous| {
+/// A first checkpoint (`previous == None`) may not open a generation beyond the newest container
+/// held beside its own: a device that holds the newest container of generation N starts at most
+/// N + 1. Without another container, the baseline is the origin generation one.
+///
+/// The applied checkpoint itself is trusted: a rebuild applies it again even after retention
+/// detached the containers its covered heads named.
+fn lineage_holds(
+    candidate: &Candidate,
+    lineage: &BTreeMap<OperationId, u32>,
+    applied: Option<OperationId>,
+    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+) -> bool {
+    if applied == Some(candidate.operation_id) {
+        return true;
+    }
+    if candidate.checkpoint.previous.is_none() {
+        let newest_held = rotations
+            .keys()
+            .copied()
+            .filter(|generation| *generation != candidate.core_generation)
+            .max();
+        // Gaps stay legal; only a first checkpoint jumping beyond every container held beside its
+        // own (the newest, plus one) is refused. A store holding no other rotating container has
+        // no comparison to make, and the candidate's covered heads still have to be held.
+        return newest_held
+            .is_none_or(|generation| candidate.core_generation <= generation.saturating_add(1));
+    }
+    candidate.checkpoint.previous.is_some_and(|previous| {
         lineage
             .get(&previous)
             .is_some_and(|generation| *generation < candidate.core_generation)
+    })
+}
+
+/// AP-5: every covered head a successor checkpoint names is either still held by its source
+/// reduction or already covered by the applied checkpoint (retention may have detached the
+/// container that held it).
+fn covered_heads_hold(
+    checkpoint: &AccountCheckpoint,
+    reductions: &BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
+    applied: Option<&AccountCheckpoint>,
+) -> bool {
+    checkpoint.covered.as_slice().iter().all(|head| {
+        reductions
+            .get(&(head.device_id, head.device_generation))
+            .and_then(|reduction| reduction.as_ref().ok())
+            .is_some_and(|reduction| {
+                reduction.covered().is_some_and(|covered| {
+                    covered.operation_id == head.operation_id
+                        && covered.source_seq >= head.source_seq
+                }) || reduction.accepted().iter().any(|accepted| {
+                    let operation = &accepted.operation().unsigned;
+                    operation.operation_id == head.operation_id
+                        && operation.id_body.source_seq == head.source_seq
+                })
+            })
+            || applied.is_some_and(|checkpoint| {
+                checkpoint
+                    .covered_head(head.device_id, head.device_generation)
+                    .is_some_and(|covered| covered.source_seq >= head.source_seq)
+            })
     })
 }
 

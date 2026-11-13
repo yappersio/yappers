@@ -64,6 +64,25 @@ pub struct ValidatedAccountViewCheckpoint {
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
+    /// AP-5: the account-checkpoint operation the source reduction applied, written with the
+    /// view on publication and never part of the checkpoint body.
+    applied_checkpoint: Option<OperationId>,
+}
+
+impl ValidatedAccountViewCheckpoint {
+    /// AP-5: the account-checkpoint operation this view applied.
+    #[must_use]
+    pub fn applied_checkpoint(&self) -> Option<OperationId> {
+        self.applied_checkpoint
+    }
+
+    /// Records the account checkpoint this prepared view applied; the publication commit
+    /// persists it.
+    #[must_use]
+    pub fn with_applied_checkpoint(mut self, applied: Option<OperationId>) -> Self {
+        self.applied_checkpoint = applied;
+        self
+    }
 }
 
 impl ValidatedAccountViewCheckpoint {
@@ -408,6 +427,7 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
         pending_inbound_peers: built.pending_inbound_peers.clone(),
+        applied_checkpoint: None,
     })
 }
 

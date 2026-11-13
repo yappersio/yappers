@@ -214,6 +214,8 @@ pub struct UntrustedAccountViewEvidence {
     growth_only: bool,
     prepared_cas: Option<prepared_cas::PreparedAccountEvidenceCas>,
     account_id: AccountId,
+    /// AP-5: the account-checkpoint operation the last published view applied.
+    applied_checkpoint: Option<OperationId>,
     publication: Option<RelationshipPublication>,
     governance_frontier: Vec<GovernanceOpId>,
     governance: Vec<GovernanceEnvelope>,
@@ -234,6 +236,10 @@ impl UntrustedAccountViewEvidence {
     }
     pub fn account_id(&self) -> AccountId {
         self.account_id
+    }
+    /// AP-5: the account-checkpoint operation the last published view applied.
+    pub fn applied_checkpoint(&self) -> Option<OperationId> {
+        self.applied_checkpoint
     }
     pub fn publication(&self) -> Option<&RelationshipPublication> {
         self.publication.as_ref()
@@ -560,6 +566,7 @@ fn derive_revoke_target_head(
         &manifests,
         &documents,
         &rotations,
+        evidence.applied_checkpoint(),
     )
     .into_parts()
     .1;
@@ -786,6 +793,50 @@ impl<'store> AccountViewRepository<'store> {
     pub fn evidence_revision(&self, account_id: AccountId) -> Result<u64, StoreError> {
         let read = self.store.database().begin_read()?;
         crate::account_evidence::revision_in_read(&read, account_id)
+    }
+
+    /// AP-5: the account-checkpoint operation this account's last published view applied.
+    pub fn applied_checkpoint(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<OperationId>, AccountViewCheckpointStoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?;
+        let Some(value) = table.get(account_id.as_bytes().as_slice())? else {
+            return Ok(None);
+        };
+        let bytes: [u8; 32] = value.value().try_into().map_err(|_| {
+            AccountViewCheckpointStoreError::Store(StoreError::Corrupt(
+                "applied account checkpoint is not an operation id",
+            ))
+        })?;
+        Ok(Some(OperationId::from_bytes(bytes)))
+    }
+
+    /// AP-5: records the checkpoint a restored backup applied, so the first rebuild of a new
+    /// device keeps the rotation the backup carried before its publication replaces it.
+    pub fn seed_applied_checkpoint(
+        &self,
+        account_id: AccountId,
+        applied: Option<OperationId>,
+    ) -> Result<(), AccountViewCheckpointStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let mut table = write.open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?;
+            match applied {
+                Some(checkpoint_id) => {
+                    table.insert(
+                        account_id.as_bytes().as_slice(),
+                        checkpoint_id.as_bytes().as_slice(),
+                    )?;
+                }
+                None => {
+                    table.remove(account_id.as_bytes().as_slice())?;
+                }
+            }
+        }
+        write.commit()?;
+        Ok(())
     }
 
     /// Compare exact process publication provenance and durable currentness
@@ -1250,6 +1301,20 @@ impl<'store> AccountViewRepository<'store> {
             candidate.account_id.as_bytes().as_slice(),
             checkpoint_bytes.as_slice(),
         )?;
+        {
+            let mut applied = write.open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?;
+            match validated.applied_checkpoint() {
+                Some(checkpoint_id) => {
+                    applied.insert(
+                        candidate.account_id.as_bytes().as_slice(),
+                        checkpoint_id.as_bytes().as_slice(),
+                    )?;
+                }
+                None => {
+                    applied.remove(candidate.account_id.as_bytes().as_slice())?;
+                }
+            }
+        }
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         crate::account_blocks::record_intervals_in_write(
             &write,
@@ -1460,6 +1525,11 @@ fn load_evidence_in_read_inner(
     sync_peer: Option<AccountId>,
     growth_only: bool,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+    let applied_checkpoint = read
+        .open_table(schema::ACCOUNT_APPLIED_CHECKPOINTS)?
+        .get(account_id.as_bytes().as_slice())?
+        .and_then(|value| <[u8; 32]>::try_from(value.value()).ok())
+        .map(OperationId::from_bytes);
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
         .into_iter()
@@ -1547,6 +1617,7 @@ fn load_evidence_in_read_inner(
         growth_only,
         prepared_cas: Some(prepared_cas),
         account_id,
+        applied_checkpoint,
         publication,
         governance_frontier: governance.frontier,
         governance: governance.operations,
