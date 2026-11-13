@@ -73,7 +73,7 @@ import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
 
-import { useScopedMemberPaging } from "./scopedMemberPaging";
+import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
@@ -191,6 +191,7 @@ export function ScopedMemberPanel({
     .map(member => [member.accountId, member])).values()] : loadedMembers, [loadedMembers, searching, search.members]);
   const onShown = useCallback(
     (accountIds: string[], nearEnd: boolean) => {
+      rememberScopedMemberOnScreen(spaceId, accountIds[0] ?? null);
       const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
       for (let at = 0; at < wanted.length; at += SCOPED_MEMBER_CARDS_PER_REQUEST) {
         const chunk = wanted.slice(at, at + SCOPED_MEMBER_CARDS_PER_REQUEST);
