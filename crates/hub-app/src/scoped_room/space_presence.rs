@@ -3649,6 +3649,7 @@ fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
         #[cfg(feature = "swarm-hooks")]
         crate::swarm_hooks::note_presence_members(members);
         runtime.space_presence().note_members(room_id, members);
+        runtime.authority_cache().note_members(room_id, members);
     }
     if let Ok(topic) = derive_room_scope_id(&authoring::space_scope(room_id)) {
         let peers = space_readers(app, room_id, &topic);

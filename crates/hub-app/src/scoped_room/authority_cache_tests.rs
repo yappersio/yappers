@@ -19,7 +19,9 @@ use hub_store::{LocalIdentity, ManifestPutOutcome, RoomAccountAuthorityStamp, Va
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
-use super::authority_cache::AuthorityCache;
+use super::authority_cache::{
+    AuthorityCache, CACHE_MARGIN, MAX_CACHED_ACCOUNTS, MIN_CACHED_ACCOUNTS,
+};
 
 /// One locally created account, closed over its own `HubApp`, with the
 /// password its vaults open with.
@@ -316,6 +318,21 @@ fn resolve_through(
         })
         .unwrap()
         .expect("an authority is built");
+}
+
+/// S8: several held Spaces size the cache to the largest one plus a margin,
+/// never below its floor and never above its ceiling.
+#[test]
+fn authority_cache_is_sized_to_the_largest_held_space_and_capped() {
+    let cache = AuthorityCache::default();
+    let first = RoomId::from_bytes([0x51; 32]);
+    let second = RoomId::from_bytes([0x52; 32]);
+    cache.note_members(first, 100);
+    assert_eq!(cache.capacity(), MIN_CACHED_ACCOUNTS);
+    cache.note_members(second, 4_000);
+    assert_eq!(cache.capacity(), 4_000 + CACHE_MARGIN);
+    cache.note_members(first, usize::MAX);
+    assert_eq!(cache.capacity(), MAX_CACHED_ACCOUNTS);
 }
 
 /// P2.1 (A-3): the cache is keyed by account: one account's authorities of
