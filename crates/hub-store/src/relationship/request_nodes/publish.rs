@@ -77,7 +77,7 @@ fn publish(
         return Ok(previous.clone());
     }
     if request.sender == peer
-        && super::inbound_count(publication.records(), peer)?
+        && super::open_inbound_count(publication.records(), peer)?
             > super::MAX_INBOUND_REQUEST_NODES_PER_PEER
     {
         return Err(RelationshipStoreError::EventCountQuotaExceeded);
