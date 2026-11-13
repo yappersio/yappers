@@ -119,7 +119,7 @@ pub(super) fn writer_scope(
 /// this derivation (for example
 /// `room_support_staging::checkpoint_acceptance`) keeps its own copy of the
 /// same small, ADR-specified formula.
-pub(super) fn genesis_generation_body(
+fn genesis_generation_body(
     scope_id: RoomScopeId,
 ) -> Result<RoomScopeGenerationIdBody, ScopedRoomError> {
     let (manifest, _pages) = build_room_scope_frontier(scope_id, &[])?;

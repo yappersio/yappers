@@ -283,11 +283,6 @@ fn heads_kind() -> RoomScopedFrameKind {
         authority_grant_id: None,
     };
     RoomScopedFrameKind::Heads {
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [5; 32],
-        },
         scope,
         heads: RoomScopedHeadsList::new(vec![
             RoomOperationId::from_bytes([1; 32]),
@@ -1479,16 +1474,12 @@ fn close_non_busy_forbids_retry_after() {
 fn heads_must_be_sorted_unique_nonzero_and_bounded() {
     let ok = heads_kind();
     ok.validate_shape().unwrap();
-    let RoomScopedFrameKind::Heads {
-        scope, generation, ..
-    } = ok
-    else {
+    let RoomScopedFrameKind::Heads { scope, .. } = ok else {
         unreachable!("heads_kind always builds a Heads variant")
     };
 
     let zero = RoomScopedFrameKind::Heads {
         scope,
-        generation,
         heads: RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([0; 32])]).unwrap(),
         page: 0,
     };
@@ -1499,7 +1490,6 @@ fn heads_must_be_sorted_unique_nonzero_and_bounded() {
 
     let unsorted = RoomScopedFrameKind::Heads {
         scope,
-        generation,
         heads: RoomScopedHeadsList::new(vec![
             RoomOperationId::from_bytes([2; 32]),
             RoomOperationId::from_bytes([1; 32]),
@@ -1514,7 +1504,6 @@ fn heads_must_be_sorted_unique_nonzero_and_bounded() {
 
     let duplicate = RoomScopedFrameKind::Heads {
         scope,
-        generation,
         heads: RoomScopedHeadsList::new(vec![
             RoomOperationId::from_bytes([1; 32]),
             RoomOperationId::from_bytes([1; 32]),
@@ -1527,22 +1516,26 @@ fn heads_must_be_sorted_unique_nonzero_and_bounded() {
         Err(RoomScopedSessionShapeError::InvalidHeads)
     ));
 
-    let mut wrong_generation = generation;
-    wrong_generation.scope_id = RoomScopeId::from_bytes([99; 32]);
-    let mismatched = RoomScopedFrameKind::Heads {
-        scope,
-        generation: wrong_generation,
-        heads: RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([1; 32])]).unwrap(),
-        page: 0,
-    };
-    assert!(matches!(
-        mismatched.validate_shape(),
-        Err(RoomScopedSessionShapeError::InvalidScope)
-    ));
-
     // Bound: 128 heads succeed; 129 fail at construction.
     RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([1; 32]); 128]).unwrap();
     assert!(RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([1; 32]); 129]).is_err());
+}
+
+#[test]
+fn a_heads_frame_carries_scope_heads_and_page_only() {
+    let kind = heads_kind();
+    let bytes = encode_canonical_body(&frame(kind.clone())).unwrap();
+    let decoded = decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap();
+    assert_eq!(decoded.kind, kind);
+    let RoomScopedFrameKind::Heads {
+        scope, heads, page, ..
+    } = decoded.kind
+    else {
+        unreachable!("heads_kind always builds a Heads variant")
+    };
+    assert_eq!(scope.kind, RoomScopeKind::SPACE_GOVERNANCE);
+    assert_eq!(heads.as_slice().len(), 2);
+    assert_eq!(page, 0);
 }
 
 #[test]
@@ -4053,25 +4046,25 @@ fn every_frame_kind() -> Vec<RoomScopedFrameKind> {
 /// Wave 3 nested-region carriers updated; the tags and variant order are unchanged.
 #[rustfmt::skip]
 const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
-    (1, 169, "1308147ae9a6449386cbb6e8308065216e0e1ed62c19e92fa48f8e2289015f7b"),
-    (2, 3397, "2d773ef5300fde15715ff21a87e4136132b97bc1e79597791f8e19b75e1a00da"),
+    (1, 104, "609b05eac99718310180004c647fc96b7ba961c326befb27477a61214b021c86"),
+    (2, 3267, "a74bf7157888e581f920def44cd2b1340327e8d9f9cbc5fa80b28527eabe4962"),
     (3, 66, "6ca9d69c499f9311a4b0e36a30d5c60e72288152698aa3f40f894cb750189275"),
     (4, 140, "68c019755b195cbc3345d18c2ae2e6e645b755903d043e5de4b19a6db4e29fbc"),
     (5, 140, "4d2a8feaeaa60c75b0ef80341f6e476e89c54404cbd0b64c359730fd5158383d"),
     (6, 66, "bdea2c75572add0db595ece7099102807578433ea0a7167970fa8e1258709e6e"),
     (7, 2313, "aa0aac26e992600c98ccea0040fe10e0e7fcac0c10e623162ccf3b9459280a9f"),
     (8, 295, "4474d09bcd3e266391e26c4c4e01568159655e03dfa70794551adf4c5cd26e82"),
-    (9, 1083, "c7caf3dddbb57ea31ee19c9ae50ab2d9acabd202608894fe66c5e9361ece5acf"),
+    (9, 953, "698904bf1f6de31c1f141d294a804931ad56243d7ab1ec44fb037e1c4c3fa644"),
     (10, 5, "aea8ca5890ceee6355c9c820b2a005419b4b686f52445774bc2bb2ba4b896030"),
     (11, 405, "5662413eafdd933dc74189cda48adcfd0783e670932503ca441a674c599ca105"),
     (12, 71, "992e4bb2bdd8db461ff2ec4a9754167024b8e0eb43b58ecc4a6ae6c47adca59c"),
     (13, 132, "7112ae62b5ba8b1a5c4090bde708cc654b0d9a1559fbe91c85302db39bcd7d91"),
     (14, 41, "6c64670e629e15f3b74ff46c4daf4f5c3cdd6104b2b57513221e84105c8d50bf"),
-    (15, 1084, "b3b896b5c9578313ba5781662f7039970fa16dc67cf3112fb970c51fee0e7c90"),
+    (15, 954, "127aa03ca773ab01a432a5544c70c7aad41954f5db9dc4c42bc56a6ee5b06413"),
     (16, 65, "d875963cbedc2e070e4430f2f6b53cfb9263e0774c4b5064ff6a92c9ebabae9a"),
     (17, 469, "1afce2d1fb27e166545794e45129998bf8ee527db08929fcf5eefd6a01f2c0b4"),
     (18, 65, "ee800caa2c6b77c1906473aaab62c410b05de6733fafff499749f7bc3a115aef"),
-    (19, 3429, "2b7474f2a59c17b8021bbf5cb1db2d51755cfdcbc7859c744a6b34d0a49c40d5"),
+    (19, 3299, "d1732dbc667e4159887a8b1c83adbd08e76085196e197eb3283a998f60bf1bbb"),
     (20, 101, "baf6090cb654c7721b1d1bd4b9657087f0073c6aab9cd41fd63a31d11e1849ca"),
     (21, 68, "c64f2e6c4d661fe8f4de4530ebdc15be3be6e6619a1602fe90072d219350aa6b"),
     (22, 33, "3c2ab1ab7239b29cb6fb8680ed9a1f20dd648a72e1245a875a840f40350e3d26"),
@@ -4106,7 +4099,7 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (52, 36, "37af248229deeeaca80bf7345d7dad1f6992ea5807e2c01eeb91c0a270ab5d1c"),
     (53, 213, "c5b4e55d00ccffd5e9c90a5655cf0d249c4ae283fcd2f68fc9b0a30f2fdcb1d1"),
     (54, 75, "cb07d4dca9cfacc3c6f87121e2f7e849fe8d88f71dde74e8886f1a2633a3fb5f"),
-    (55, 524, "9ba79fcc8187f356a6cb4cb3919fe10c7fad7d759566824ddbb70b215da18286"),
+    (55, 459, "2014a01771054d1a321d71f2d1e457d081e6f03974f7412deaf5e1d0277996ae"),
     (56, 35, "ddddbab807ba77f8bd41feb90c2a3e013a48fa27f1e6c99105bd618f5c10bbb7"),
     (57, 17, "1225c24e3ea3b9247bfc6d523db34183a91c6e92fefaa731cefc08dabdb5456c"),
     (58, 59, "ffafbedba03100b996ab50b06310b67e3ba623a04e9ab1df392d5673f2bf7941"),
