@@ -72,6 +72,9 @@ pub struct Gateway {
     call_rates: [Rate; 2],
     state: Mutex<Limits>,
     admission: Arc<Admission>,
+    /// Registrations opened so far, for the tests that count HPKE work.
+    #[cfg(test)]
+    opened: std::sync::atomic::AtomicUsize,
 }
 
 struct Limits {
@@ -95,6 +98,8 @@ impl Gateway {
             keys,
             pusher,
             admission: Arc::new(Admission::default()),
+            #[cfg(test)]
+            opened: std::sync::atomic::AtomicUsize::new(0),
             mailbox_rates: mailboxes
                 .iter()
                 .map(|(id, rate)| {
@@ -153,6 +158,9 @@ impl Gateway {
         mailbox: IrohEndpointId,
         wake: &PushWake,
     ) -> Result<hub_core::push::PushRegistrationPlain, PushWakeResult> {
+        #[cfg(test)]
+        self.opened
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let key = self
             .keys
             .iter()
@@ -226,6 +234,44 @@ fn retry_after(wait: Duration, reason: &'static str) -> Response {
         .into_response()
 }
 
+/// The refusal the final check would give a batch now, from what is already
+/// known, without charging a rate or remembering the nonce.
+fn precheck(
+    gateway: &Gateway,
+    mailbox: IrohEndpointId,
+    known: Option<&[Rate; 1]>,
+    nonce: [u8; 16],
+    wake_count: usize,
+) -> Option<Response> {
+    let now = Instant::now();
+    let mut limits = gateway.limits();
+    match limits.replay.check(mailbox, nonce, now) {
+        Replay::Fresh => {}
+        Replay::Replayed => return Some(refuse(StatusCode::CONFLICT, "replayed batch")),
+        Replay::Full => {
+            return Some(retry_after(Duration::from_secs(10), "replay window full"));
+        }
+    }
+    let cost = wake_count as f64;
+    let mailbox_wait = match known {
+        Some(rates) => limits.allowlisted.wait_existing(mailbox, rates, cost, now),
+        None => limits
+            .mailboxes
+            .wait_existing(mailbox, &gateway.unknown_mailbox_rates, cost, now),
+    };
+    if !mailbox_wait.is_zero() {
+        return Some(retry_after(mailbox_wait, "mailbox rate"));
+    }
+    let ingress_wait = if known.is_none() {
+        limits
+            .unknown_ingress
+            .wait_existing((), &[UNKNOWN_INGRESS], cost, now)
+    } else {
+        Duration::ZERO
+    };
+    (!ingress_wait.is_zero()).then(|| retry_after(ingress_wait, "gateway busy"))
+}
+
 async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     let Ok(signed) = decode_canonical_body::<SignedPushWakeBatch>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "not a signed wake batch");
@@ -257,6 +303,12 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     else {
         return retry_after(Duration::from_secs(1), "gateway busy");
     };
+    // L13: a replayed batch, or one its mailbox or the shared ingress has no
+    // room for now, is refused before any registration is opened. Nothing is
+    // charged or remembered here; that waits for the final check below.
+    if let Some(refused) = precheck(&gateway, mailbox, known, batch.nonce, wake_count) {
+        return refused;
+    }
     let mut prepared = Vec::with_capacity(wakes.len());
     for (wake, mut permit) in wakes.into_iter().zip(permits) {
         let registration = gateway.open_wake(mailbox, &wake);
@@ -848,6 +900,41 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(results, vec![PushWakeResult::SENT]);
         assert_eq!(listed.pushed.0.lock().unwrap().len(), 1);
+    }
+
+    /// L13: a replayed batch, or one past its mailbox's rate, opens no
+    /// registration at all.
+    #[tokio::test(start_paused = true)]
+    async fn refused_batches_open_no_registration() {
+        let fixture = fixture();
+        let opened = || {
+            fixture
+                .gateway
+                .opened
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let full = |nonce: u8| {
+            fixture.batch(
+                (0..64)
+                    .map(|token| fixture.wake(token, PushWakeClass::MESSAGE, fixture.mailbox()))
+                    .collect(),
+                nonce,
+                now_ms(),
+            )
+        };
+        let first = full(1);
+        assert_eq!(
+            post(&fixture.gateway, first.clone()).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(opened(), 64);
+        assert_eq!(post(&fixture.gateway, first).await.0, StatusCode::CONFLICT);
+        // The mailbox spent its burst of 64 on the first batch.
+        assert_eq!(
+            post(&fixture.gateway, full(2)).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(opened(), 64, "no refused batch opened a registration");
     }
 
     /// M-04: unlisted mailboxes hold one full batch in flight between them;
