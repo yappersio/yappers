@@ -2092,7 +2092,10 @@ fn own_device_activation(
     governance
         .iter()
         .find(|operation| {
-            operation.unsigned.id_body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED
+            operation
+                .unsigned
+                .id_body
+                .is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
                 && decode_canonical_body::<DeviceActivatedPayload>(
                     operation.unsigned.id_body.action_payload.as_slice(),
                 )

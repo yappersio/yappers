@@ -3,7 +3,7 @@
 use super::*;
 use hub_core::{
     codec::CanonicalBody,
-    governance::{GovernanceRefs, GovernanceSigner},
+    governance::{GovernanceRefs, GovernanceSemantics, GovernanceSigner},
     ids::IrohEndpointId,
     wire::{Ed25519PublicKey, X25519PublicKey},
 };
@@ -48,6 +48,7 @@ pub(super) trait Family: Clone {
     fn id(operation: &Self::Envelope) -> GovernanceOpId;
     fn body(operation: &Self::Envelope) -> Body<'_>;
     fn signer(operation: &Self::Envelope) -> GovernanceSigner;
+    fn semantics(operation: &Self::Envelope) -> GovernanceSemantics;
     fn integrity(operation: &Self::Envelope) -> bool;
     fn verify(account: AccountId, operation: &Self::Envelope) -> bool;
 }
@@ -73,6 +74,9 @@ impl Family for Current {
     }
     fn signer(operation: &Self::Envelope) -> GovernanceSigner {
         operation.signer
+    }
+    fn semantics(operation: &Self::Envelope) -> GovernanceSemantics {
+        operation.semantics()
     }
     fn integrity(operation: &Self::Envelope) -> bool {
         operation.validate_integrity().is_ok()

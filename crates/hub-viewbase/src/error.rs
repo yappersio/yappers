@@ -16,8 +16,18 @@ pub enum GovernanceRejectionReason {
     WrongAccount,
     InvalidCryptography,
     InvalidActivation,
-    InvalidParent { parent: GovernanceOpId },
-    InvalidLogicalHeight { expected: u64, actual: u64 },
+    /// The operation holds an action or signer this build does not know and may not ignore:
+    /// the account needs a newer app. Authority stays at what this build can read.
+    NeedsNewerApp,
+    /// An ignorable action signed by a device key that no active device of its causal past holds.
+    UnboundDeviceSigner,
+    InvalidParent {
+        parent: GovernanceOpId,
+    },
+    InvalidLogicalHeight {
+        expected: u64,
+        actual: u64,
+    },
     LogicalHeightOverflow,
 }
 

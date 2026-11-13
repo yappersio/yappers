@@ -96,7 +96,10 @@ impl crate::Store {
         manifest: &ValidatedManifest,
         authority: PreparedAuthority,
     ) -> Result<GovernanceManifestCommit, PairingAuthorityCommitError> {
-        if activation.unsigned.id_body.action_kind != GovernanceActionKind::DEVICE_ACTIVATED
+        if !activation
+            .unsigned
+            .id_body
+            .is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
             || !authority.authority().operations().contains(activation)
         {
             return Err(PairingAuthorityCommitError::Binding);

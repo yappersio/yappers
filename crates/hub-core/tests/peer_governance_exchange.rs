@@ -346,3 +346,46 @@ fn empty_targets_and_empty_pages_fail_closed() {
     wrong_page.page_id = PeerGovernancePageId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&wrong_page).is_err());
 }
+
+/// An operation this build does not know, with a correct identity.
+fn unknown_envelope(peer_account: AccountId, kind: u16, marker: u8) -> GovernanceEnvelope {
+    let mut envelope = envelope(peer_account, marker);
+    let body = &mut envelope.unsigned.id_body;
+    body.action_kind = GovernanceActionKind::from_code(kind).unwrap();
+    body.action_schema_version = 9;
+    body.action_payload = BoundedBytes::new(vec![marker; 7]).unwrap();
+    envelope.unsigned.governance_op_id = derive_governance_op_id(body).unwrap();
+    envelope
+}
+
+#[test]
+fn a_page_passes_unknown_operations_through_and_still_checks_their_identity() {
+    let (closure, mut envelopes) = closure();
+    let peer = closure.peer_account;
+    let mut unknown_signer = unknown_envelope(peer, 6, 21);
+    unknown_signer.signer = hub_core::governance::GovernanceSigner::Unknown { code: 9, key: None };
+    envelopes.extend([
+        unknown_envelope(peer, 6, 22),
+        unknown_envelope(peer, 7, 23),
+        unknown_signer,
+    ]);
+    envelopes.sort_by_key(|value| value.unsigned.governance_op_id);
+    let request = request(&closure);
+    let carried = page(&request, &closure, envelopes.clone(), true);
+    let bytes = encode_canonical_body(&carried).unwrap();
+    assert_eq!(
+        decode_canonical_body::<PeerGovernancePage>(&bytes).unwrap(),
+        carried
+    );
+
+    // Structure stays checked: an unknown operation under a wrong identity is malformed.
+    let index = envelopes
+        .iter()
+        .position(|value| value.unsigned.id_body.action_kind.code() == 7)
+        .unwrap();
+    envelopes[index].unsigned.id_body.action_payload = BoundedBytes::new(vec![0; 3]).unwrap();
+    let mut broken = carried;
+    broken.unsigned.envelopes = BoundedVec::new(envelopes).unwrap();
+    assert!(derive_peer_governance_page_id(&broken.unsigned).is_err());
+    assert!(encode_canonical_body(&broken).is_err());
+}

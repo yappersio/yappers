@@ -56,7 +56,10 @@ pub(super) fn reduce_devices<F: Family>(
                     .and_modify(|current: &mut GovernanceOpId| *current = (*current).min(*id))
                     .or_insert(*id);
             }
-            Action::Authorize(_) | Action::Activate(_) | Action::RevokeWithLanes(_) => {}
+            Action::Authorize(_)
+            | Action::Activate(_)
+            | Action::RevokeWithLanes(_)
+            | Action::Ignorable => {}
         }
     }
 

@@ -5,7 +5,10 @@ use crate::{CryptoError, DeviceKeyBundle, RootSigningKey, provider::SigningSecre
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
-    governance::{DeviceActivatedPayload, DeviceRevokedWithLanesPayload, GovernanceSigner},
+    governance::{
+        DeviceActivatedPayload, DeviceRevokedWithLanesPayload, GovernanceSemantics,
+        GovernanceSigner,
+    },
     governance::{
         DeviceAuthorizedPayload, GovernanceActionKind, GovernanceEnvelope, GovernanceUnsigned,
     },
@@ -15,6 +18,9 @@ use hub_core::{
 use zeroize::Zeroizing;
 
 /// Verifies the exact canonical inbox-free operation without translating its signed bytes.
+///
+/// An ignorable operation (an unknown even action) is verified by the signer it names under that
+/// signer's existing domain. One that needs a newer app, or names an unknown signer, fails.
 pub fn verify_mailbox_governance_operation(
     account: AccountId,
     operation: &GovernanceEnvelope,
@@ -34,9 +40,17 @@ pub fn verify_mailbox_governance_operation(
         GovernanceSigner::Device { signing_public_key } => {
             (signing_public_key, SignatureDomain::DeviceActivation)
         }
+        GovernanceSigner::Unknown { .. } => return Err(CryptoError::InvalidProtocolBody),
     };
     crate::signing::verify_canonical(key, domain, &operation.unsigned, operation.signature)?;
     let body = &operation.unsigned.id_body;
+    match operation.semantics() {
+        GovernanceSemantics::Known => {}
+        // An action this build does not read: its signature is the whole check here. Its signer's
+        // authority is the governance reducer's to judge; it changes no device state.
+        GovernanceSemantics::Ignorable => return Ok(()),
+        GovernanceSemantics::NeedsNewerApp => return Err(CryptoError::InvalidProtocolBody),
+    }
     match body.action_kind {
         GovernanceActionKind::AUTHORIZE => {
             let payload: DeviceAuthorizedPayload =
