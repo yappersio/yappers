@@ -159,7 +159,6 @@ fn group_edit_info_allows_independent_description_but_no_policy_management() {
     assert_eq!(result.state().description(), Some("Friends"));
     assert_eq!(fold(&story).description(), Some("Friends"));
     let digest = result.checkpoint_digest_at(story.space(), &[name]).unwrap();
-    assert_eq!(digest.members, 3);
     let mut reverse = story.inputs();
     reverse.reverse();
     assert_eq!(
@@ -525,7 +524,7 @@ fn group_checkpoint_reconstruction_keeps_identity_slots_and_description() {
     let inputs = story.inputs();
     let complete = evaluate(&inputs);
     assert_eq!(verdict(&complete, checkpoint), GovernanceVerdict::Effective);
-    let mut restored = GovernanceEvaluator::new(story.room(), NOW_MS).with_member_cap(10_000);
+    let mut restored = GovernanceEvaluator::new(story.room(), NOW_MS);
     restored.seed(
         BTreeMap::new(),
         BTreeMap::from([(checkpoint, digest.clone())]),

@@ -62,28 +62,12 @@ pub struct CheckpointDigest {
     pub state_root: [u8; 32],
     pub stub_count: u32,
     pub stub_root: [u8; 32],
-    /// Live members in the recomputed state, local metadata outside the commitments.
-    /// Loading a seeded digest does not recompute its covered history.
-    pub members: u32,
 }
 
-/// A digest's stored length: two counters, three commitments, then the
-/// member count.
-const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32) + 4;
+/// A digest's stored length: two counters and three commitments.
+const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32);
 
 impl CheckpointDigest {
-    /// A Space's live members require a founding record on their own chain and a state row.
-    /// These signed commitments bound unsigned local metadata without replaying history.
-    /// Channel digests must not use this Space-only check.
-    #[must_use]
-    pub fn validated_space_members(&self) -> Option<u32> {
-        Some(self.members).filter(|members| {
-            *members > 0
-                && *members <= self.covered_chains
-                && *members <= self.state_rows
-                && u64::from(*members) <= self.covered_records
-        })
-    }
     /// The digest as the governance checkpoints table stores it.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -98,7 +82,6 @@ impl CheckpointDigest {
             bytes.extend_from_slice(&count.to_be_bytes());
             bytes.extend_from_slice(root);
         }
-        bytes.extend_from_slice(&self.members.to_be_bytes());
         bytes
     }
 
@@ -120,7 +103,6 @@ impl CheckpointDigest {
             state_root: root_at(56)?,
             stub_count: u32_at(88)?,
             stub_root: root_at(92)?,
-            members: u32_at(DIGEST_BYTES - 4)?,
         })
     }
 
@@ -381,8 +363,7 @@ fn digest(
     }
     drop(cache);
 
-    let mut evaluator =
-        GovernanceEvaluator::new(scope.room_id, u64::MAX).with_member_cap(graph.member_cap);
+    let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
     evaluator.graph.nested = true;
     let (judged, judged_stubs) = judged_from(graph, covered, covered_stubs);
     evaluator.seed_stubs(
@@ -417,7 +398,6 @@ fn digest(
             .collect(),
     );
     let state = evaluator.state();
-    let members = u32::try_from(state.members().count()).unwrap_or(u32::MAX);
     let state_entries = match scope.channel_id {
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
@@ -435,7 +415,6 @@ fn digest(
         state_root,
         stub_count,
         stub_root,
-        members,
     };
     cache = graph
         .checkpoint_digests
