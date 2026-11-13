@@ -174,6 +174,7 @@ export function dmCallLineModel(
       return { icon: "off", attention: true };
     case "no_answer":
     case "declined":
+    case "declined_try_later":
     case "unavailable":
     case "cancelled":
       return { icon: "off", attention: false };
@@ -190,6 +191,7 @@ export type DmCallNoticeKind =
   | "missed"
   | "no_answer"
   | "declined"
+  | "declined_try_later"
   | "busy"
   | "unavailable"
   | "failed"
@@ -222,6 +224,8 @@ export function dmCallEndNotice(entry: DmCallLogEntry): DmCallNoticeKind | null 
       return "no_answer";
     case "declined":
       return "declined";
+    case "declined_try_later":
+      return "declined_try_later";
     case "busy":
       return "busy";
     case "unavailable":
