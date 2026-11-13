@@ -1378,6 +1378,31 @@ impl AccountNetworkRuntime {
         }
         self.route_reconcile = route_reconcile;
         self.route_report = routes.report;
+        // AP-1: once the device binds (and on every full re-plan), every blocked or ignored peer
+        // still holding a standing friendship gets its owed removal, so a missed one heals.
+        if let Ok((view, _)) = self
+            .app
+            .friend_view(identity.account_id(), crate::SettleWait::Wait)
+        {
+            let owing = view
+                .checkpoint()
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .filter(|contact| {
+                    contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
+                })
+                .map(|contact| contact.peer_account)
+                .collect::<Vec<_>>();
+            route_reconcile::end_owed_friendships(
+                &self.app,
+                &self.server.signing_device(),
+                owing,
+                now_ms()?,
+            );
+        }
         self.delivery_peers = routes.delivery_peers;
         self.manifest_routes = routes.manifest_refresh;
         Ok(AccountNetworkReconcileReport {

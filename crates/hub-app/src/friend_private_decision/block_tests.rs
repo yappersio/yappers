@@ -2521,3 +2521,47 @@ async fn a_live_dm_burst_over_the_bucket_is_deferred_then_delivered() {
     let mailed = queue_dm(&bob, &alice, "by mailbox", AT + 100);
     deliver_dm(&bob, &alice, &mailed, Path::Mailbox).expect("the mailbox path is not metered");
 }
+
+/// AP-1: a block written without ending the friendship -- one that beat an acceptance it had
+/// not seen -- owes the removal: the next applied view writes it once, and never again.
+#[tokio::test]
+async fn a_block_that_left_a_friendship_standing_ends_it_once() {
+    let Friends { alice, bob } = friends().await;
+    let decisions = bob.app.friend_private_decisions();
+    decisions
+        .block(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    assert_eq!(
+        crate::relationship_authoring::standing_friendships(
+            &bob.app,
+            bob.account_id,
+            alice.account_id
+        )
+        .unwrap()
+        .len(),
+        1,
+        "the block alone leaves the public friendship standing"
+    );
+    assert_eq!(
+        decisions
+            .end_owed_friendships(&bob.device, alice.account_id, 3_100)
+            .unwrap(),
+        1
+    );
+    assert!(
+        crate::relationship_authoring::standing_friendships(
+            &bob.app,
+            bob.account_id,
+            alice.account_id
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(
+        decisions
+            .end_owed_friendships(&bob.device, alice.account_id, 3_200)
+            .unwrap(),
+        0,
+        "a removal already written is never written again"
+    );
+}

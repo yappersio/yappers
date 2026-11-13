@@ -672,6 +672,9 @@ pub struct HubApp {
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
     friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks,
+    /// AP-1: one ending of standing friendships at a time, so the explicit block or unfriend and
+    /// the owed removal after an applied view never both author a removal of one friendship.
+    friendship_endings: Mutex<()>,
     /// Backlog item 7h: who may send this account a friend request, and the work asked of
     /// strangers.
     friend_request_policy: friend_request_policy::FriendRequestPolicyState,
@@ -908,6 +911,7 @@ impl HubApp {
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
             friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks::default(),
+            friendship_endings: Mutex::new(()),
             friend_request_policy: friend_request_policy::FriendRequestPolicyState::default(),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:

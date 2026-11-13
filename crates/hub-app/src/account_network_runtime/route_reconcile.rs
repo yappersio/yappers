@@ -414,6 +414,13 @@ async fn reconcile_inner(
         if contact.is_some() || runtime.delivery_peers.contains(&peer) {
             runtime.route_reconcile.known.insert(peer);
         }
+        // AP-1: a changed blocked or ignored peer gets the removal its block owes, before the
+        // removal scan below looks for it.
+        if contact.is_some_and(|contact| {
+            contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
+        }) {
+            end_owed_friendships(&runtime.app, &runtime.server.signing_device(), [peer], now);
+        }
         let ordinary = contact
             .is_some_and(|c| c.state == ContactState::PENDING || c.state == ContactState::ACCEPTED);
         let mut removal = None;
@@ -688,6 +695,35 @@ async fn reconcile_inner(
 /// Whether `peer`'s ended relationship can retire by what `projection` shows:
 /// no contact or an ignored one, and between one and [`MAX_RETIREMENT_HEADS`]
 /// relationship heads -- what `retire_ended` checks on a rebuilt view.
+/// AP-1: ends the friendships `peers` still hold in public while blocked or ignored here
+/// ([`crate::FriendPrivateDecisionAuthoring::end_owed_friendships`]); a failure waits for the
+/// peer's next pass.
+pub(super) fn end_owed_friendships(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    peers: impl IntoIterator<Item = AccountId>,
+    now: u64,
+) {
+    for peer in peers {
+        match app
+            .friend_private_decisions()
+            .end_owed_friendships(device, peer, now)
+        {
+            Ok(0) => {}
+            Ok(written) => tracing::info!(
+                peer = ?peer,
+                written,
+                "account network: ended a friendship a block or an ignore owed"
+            ),
+            Err(error) => tracing::warn!(
+                peer = ?peer,
+                %error,
+                "account network: an owed friendship removal waits for the next pass"
+            ),
+        }
+    }
+}
+
 fn retirement_possible(
     projection: &hub_viewbase::ValidatedAccountViewCheckpoint,
     local: AccountId,

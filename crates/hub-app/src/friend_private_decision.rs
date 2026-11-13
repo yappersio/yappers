@@ -567,6 +567,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer_account: AccountId,
         created_at_ms: u64,
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
+        // One ending at a time: the next reads the friendships after the previous one's removal
+        // is in the published view, so no friendship is ever removed twice (AP-1).
+        let _ending = self
+            .app
+            .friendship_endings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let account_id = self
             .app
             .store()
@@ -602,6 +609,45 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 &mut OsEntropy,
             )
             .map_err(end_friendship_error)
+    }
+
+    /// AP-1: the removal a block or an ignore owes. A block that beat an acceptance it had not
+    /// seen -- a sibling accepted the request meanwhile -- leaves that friendship standing in
+    /// public, so the peer would show a friend forever. After every applied account view, and
+    /// once when the device binds, each blocked or ignored peer that still holds a standing
+    /// friendship gets its ordinary removal, exactly as an explicit block sends it. Nothing is
+    /// authored when no friendship stands; a removal already written stands in the view, so
+    /// none is ever written twice. Returns how many removals it wrote.
+    pub(crate) fn end_owed_friendships(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<usize, FriendPrivateDecisionError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        let (view, _) = self
+            .app
+            .friend_view(account_id, SettleWait::Wait)
+            .map_err(|error| end_friendship_error(error.into()))?;
+        let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
+        let owes = contacts
+            .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+            .ok()
+            .and_then(|index| contacts.get(index))
+            .is_some_and(|contact| {
+                contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
+            });
+        if !owes {
+            return Ok(0);
+        }
+        Ok(self
+            .end_standing_friendships(device, peer_account, created_at_ms)?
+            .len())
     }
 
     /// Plan slice S40b: lifts the local account's block of `peer_account`,

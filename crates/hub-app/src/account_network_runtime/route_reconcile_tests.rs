@@ -825,9 +825,23 @@ async fn changed_card_expiry_and_block_refresh_the_actual_actor_without_reviving
         .block(&fixture.device, peer, now_ms().unwrap())
         .unwrap();
     runtime.reconcile_routes().await.unwrap();
-    assert!(!runtime.delivery_peers.contains(&peer));
-    assert!(runtime.route_reconcile.states[&peer].route.is_none());
-    assert!(!fixture.app.network_route_changes.owns_removal(local, peer));
+    // AP-1: the block left the friendship standing, so the pass writes the removal it owes; the
+    // pass the removal's own change wakes gives the peer only that removal's route, never an
+    // ordinary one.
+    runtime.reconcile_routes().await.unwrap();
+    assert!(
+        runtime.route_reconcile.states[&peer]
+            .route
+            .as_ref()
+            .unwrap()
+            .owns_removals_only()
+    );
+    assert!(fixture.app.network_route_changes.owns_removal(local, peer));
+    assert!(
+        crate::relationship_authoring::standing_friendships(&fixture.app, local, peer)
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         !fixture
             .app
@@ -835,7 +849,7 @@ async fn changed_card_expiry_and_block_refresh_the_actual_actor_without_reviving
             .relationships()
             .peer_is_retired(local, peer)
             .unwrap(),
-        "a standing former-friend block with relationship parents is not retirable"
+        "a former-friend block whose removal is in flight is not retirable"
     );
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
@@ -922,8 +936,16 @@ async fn newer_block_during_awaited_install_keeps_a_follow_up_and_cannot_publish
         "old completion must not be installed into fingerprint cache"
     );
     runtime.reconcile_routes().await.unwrap();
-    assert!(!runtime.delivery_peers.contains(&peer));
-    assert!(runtime.route_reconcile.states[&peer].route.is_none());
+    // AP-1: the owed removal is written; the pass its change wakes keeps only its route, never
+    // an ordinary one.
+    runtime.reconcile_routes().await.unwrap();
+    assert!(
+        runtime.route_reconcile.states[&peer]
+            .route
+            .as_ref()
+            .unwrap()
+            .owns_removals_only()
+    );
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }
