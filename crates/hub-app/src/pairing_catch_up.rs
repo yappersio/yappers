@@ -421,11 +421,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
         fetched: &FetchedDeviceCatalog,
         prepared: &crate::account_view_publication::PreparedAccountViewPublication,
     ) -> Result<(), PairingCatchUpError> {
-        let local = self
-            .app
-            .store()
-            .documents()
-            .catalog_entries(fetched.account_id())?;
+        let local = crate::device_catalog::live_catalog_entries(self.app, fetched.account_id())?;
         let exact_catalog = local.len() == fetched.entries().len()
             && local.iter().zip(fetched.entries()).all(|(local, remote)| {
                 local.document_id == remote.document_id

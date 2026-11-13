@@ -849,8 +849,29 @@ impl AccountSyncUseCases {
         let (_, local_governance) =
             crate::device_catalog::manifest_and_summaries_from_checkpoint(&self.app, &checkpoint)?;
         let governance_delta = local_governance.as_slice() != fetched.peer_governance_summaries();
-        let document_delta =
-            catalog_document_delta(checkpoint.frontier.documents.as_slice(), fetched.entries())?;
+        let retired: BTreeSet<AccountId> = self
+            .app
+            .store()
+            .relationships()
+            .retired_peers(fetched.account_id())
+            .map_err(crate::device_catalog::DeviceCatalogError::from)?
+            .into_iter()
+            .collect();
+        let live_documents: Vec<_> = checkpoint
+            .frontier
+            .documents
+            .as_slice()
+            .iter()
+            .filter(|frontier| {
+                frontier
+                    .descriptor
+                    .relationship
+                    .as_ref()
+                    .is_none_or(|relationship| !retired.contains(&relationship.peer_account))
+            })
+            .cloned()
+            .collect();
+        let document_delta = catalog_document_delta(&live_documents, fetched.entries())?;
         let plan = if governance_delta || document_delta {
             BackgroundSyncPlan::Full
         } else {
@@ -1150,10 +1171,7 @@ impl AccountSyncUseCases {
         &self,
         account_id: AccountId,
     ) -> Result<BTreeMap<DocumentId, CatalogEntry>, AccountSyncError> {
-        self.app
-            .store()
-            .documents()
-            .catalog_entries(account_id)?
+        crate::device_catalog::live_catalog_entries(&self.app, account_id)?
             .into_iter()
             .map(|local| {
                 Ok((

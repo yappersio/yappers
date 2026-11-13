@@ -969,3 +969,175 @@ fn pending_card_precedes_a_full_accepted_catalog_prefix() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn retain_live_drops_retired_relationship_documents_only() {
+    use hub_core::document::RelationshipDocumentIdBody;
+    use hub_core::governance::{DocumentIdBody, ScopeIdBody, derive_scope_id};
+    use hub_core::wire::DocumentKind;
+
+    let account = AccountId::from_bytes([1; 32]);
+    let live_peer = AccountId::from_bytes([2; 32]);
+    let retired_peer = AccountId::from_bytes([3; 32]);
+    let account_descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    });
+    let relationship = |peer_account| {
+        SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: account,
+            peer_account,
+            generation: 1,
+        })
+    };
+    let entry = |marker: u8, descriptor| hub_store::DocumentCatalogEntry {
+        document_id: hub_core::ids::DocumentId::from_bytes([marker; 32]),
+        descriptor,
+        revision: 0,
+        heads: Vec::new(),
+    };
+    let entries = vec![
+        entry(1, account_descriptor),
+        entry(2, relationship(live_peer)),
+        entry(3, relationship(retired_peer)),
+    ];
+    let kept = retain_live(entries, &BTreeSet::from([retired_peer]));
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().any(|entry| entry.descriptor.account.is_some()));
+    assert!(kept.iter().any(|entry| {
+        entry
+            .descriptor
+            .relationship
+            .as_ref()
+            .is_some_and(|relationship| relationship.peer_account == live_peer)
+    }));
+    assert!(!kept.iter().any(|entry| {
+        entry
+            .descriptor
+            .relationship
+            .as_ref()
+            .is_some_and(|relationship| relationship.peer_account == retired_peer)
+    }));
+}
+
+#[test]
+fn catalog_pages_omit_a_retired_peers_entry_and_summary() {
+    use crate::friend_private_decision::lifecycle_tests::AcceptedFixture;
+
+    let fixture = AcceptedFixture::new();
+    let app = Arc::clone(&fixture.app);
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    app.install_local_hub_card(&fixture.local.card(), 2_502)
+        .unwrap();
+    let ended = app
+        .friend_private_decisions()
+        .remove_friend(&fixture.local.device(0), peer, 3_000)
+        .unwrap();
+    assert!(!ended.is_empty());
+    for removal in &ended {
+        app.store()
+            .outbox()
+            .cancel(removal.delivery.envelope.delivery_id, 3_010)
+            .unwrap();
+    }
+    app.friend_private_decisions()
+        .retire_ended(&fixture.local.device(0), peer, 3_020)
+        .unwrap()
+        .unwrap();
+    assert!(
+        app.store()
+            .relationships()
+            .peer_is_retired(account, peer)
+            .unwrap()
+    );
+    app.rebuild_account_view(account).unwrap();
+    let manifest = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account)
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .id_body
+        .manifest;
+    let device = fixture.local.device(0);
+    let endpoint = active_device(&manifest, device.device_id(), device.generation())
+        .unwrap()
+        .iroh_endpoint_id;
+    let ingress = DeviceCatalogIngress::new_with_manifest(
+        Arc::clone(&app),
+        Arc::clone(&device),
+        manifest.clone(),
+    )
+    .unwrap();
+    let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: account,
+        requester_device_id: device.device_id(),
+        requester_device_generation: device.generation(),
+        requester_manifest_id: manifest.manifest_id,
+        initiator_endpoint_id: endpoint,
+        responder_endpoint_id: endpoint,
+        request_nonce: CatalogRequestNonce::from_bytes([61; 32]),
+        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        limit: 256,
+    };
+    let request = device.sign_catalog_request(unsigned).unwrap();
+    let carrier = ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding: device
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::Catalog(request.request_id),
+                signer_device_id: device.device_id(),
+                signer_device_generation: device.generation(),
+                commitment: ManifestAuthorityCommitment {
+                    version: WireVersion::new(),
+                    account_id: account,
+                    target_manifest_id: manifest.manifest_id,
+                    target_manifest_generation: manifest.id_body.generation,
+                    target_governance_heads: manifest.id_body.governance_heads.clone(),
+                    evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([62; 32]),
+                    operation_count: 1,
+                    aggregate_closure_byte_count: 1,
+                },
+            })
+            .unwrap(),
+        inline_manifest_proof: Some(
+            ManifestProofBytes::new(encode_canonical_body(&fixture.local.proof).unwrap()).unwrap(),
+        ),
+    };
+    let pages = ingress
+        .pages(
+            AuthenticatedTransportPeer::from_endpoint_id(endpoint),
+            &request,
+            &carrier,
+            &[],
+        )
+        .unwrap();
+    assert!(!pages.is_empty());
+    for page in &pages {
+        assert!(!page.unsigned.entries.as_slice().iter().any(|entry| {
+            entry
+                .descriptor
+                .relationship
+                .as_ref()
+                .is_some_and(|relationship| relationship.peer_account == peer)
+        }));
+        assert!(
+            !page
+                .unsigned
+                .peer_governance_summaries
+                .as_slice()
+                .iter()
+                .any(|summary| summary.peer_account == peer)
+        );
+    }
+}

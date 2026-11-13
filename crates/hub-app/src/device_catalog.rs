@@ -74,6 +74,40 @@ pub(crate) fn is_account_core(entry: &CatalogEntry) -> bool {
         .is_some_and(|body| body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE)
 }
 
+/// Drops every relationship document whose peer account is in `retired`. Account documents
+/// stay.
+pub(crate) fn retain_live(
+    entries: Vec<hub_store::DocumentCatalogEntry>,
+    retired: &BTreeSet<AccountId>,
+) -> Vec<hub_store::DocumentCatalogEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .descriptor
+                .relationship
+                .as_ref()
+                .is_none_or(|relationship| !retired.contains(&relationship.peer_account))
+        })
+        .collect()
+}
+
+/// The documents a catalog lists: every account document, and each relationship
+/// document whose reservation is not retired (R-1).
+pub(crate) fn live_catalog_entries(
+    app: &HubApp,
+    account: AccountId,
+) -> Result<Vec<hub_store::DocumentCatalogEntry>, DeviceCatalogError> {
+    let entries = app.store().documents().catalog_entries(account)?;
+    let retired: BTreeSet<AccountId> = app
+        .store()
+        .relationships()
+        .retired_peers(account)?
+        .into_iter()
+        .collect();
+    Ok(retain_live(entries, &retired))
+}
+
 /// The account-core entries of `entries`, newest generation first.
 pub(crate) fn core_entries_newest_first<'entry>(
     entries: impl IntoIterator<Item = &'entry CatalogEntry>,
@@ -209,11 +243,7 @@ impl DeviceCatalogIngress {
         let (current_manifest, summaries) =
             manifest_and_summaries_from_checkpoint(&self.app, &checkpoint)?;
         let accepted_contacts = accepted_contacts(&checkpoint);
-        let mut entries = self
-            .app
-            .store()
-            .documents()
-            .catalog_entries(unsigned.account_id)?
+        let mut entries = live_catalog_entries(&self.app, unsigned.account_id)?
             .into_iter()
             .map(|entry| {
                 Ok(CatalogEntry {

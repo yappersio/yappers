@@ -62,6 +62,8 @@ pub enum DeviceCatalogError {
     InvalidAccountCore,
     #[error(transparent)]
     HubCardStore(#[from] hub_store::HubCardStoreError),
+    #[error(transparent)]
+    RelationshipStore(#[from] hub_store::RelationshipStoreError),
 }
 
 impl From<hub_store::PairingCatchUpStoreError> for DeviceCatalogError {
@@ -96,6 +98,7 @@ impl DeviceCatalogError {
             Self::InvalidPeerGovernanceTarget => "invalid_peer_governance_target",
             Self::InvalidAccountCore => "invalid_account_core",
             Self::Store(_) => "document_store",
+            Self::RelationshipStore(_) => "relationship_store",
             Self::ProfileCache(_) => "profile_cache",
             Self::BackupTrust(_) => "backup_trust_store",
             Self::AccountView(_) => "account_view",
