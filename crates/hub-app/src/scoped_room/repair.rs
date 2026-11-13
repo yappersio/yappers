@@ -1621,21 +1621,24 @@ impl RepairState {
         }
         let key = RepairKey::Operation(operation_id);
         let distinct: BTreeSet<&AccountId> = announcers.iter().collect();
-        // R2: two readers need a second announcer, unless one of the two
-        // announcers has no session left to ask. One neighbour makes one
+        // F3: two distinct reader ACCOUNTS need a second announcer, unless
+        // one of the announcing accounts has no session left to ask. One
+        // reader account -- however many devices it has -- makes one
         // announcer enough.
-        let readers = self
+        let readers: BTreeSet<AccountId> = self
             .sessions
             .values()
             .filter(|session| session.reads(Some(topic)))
-            .count();
+            .map(|session| session.peer)
+            .collect();
         let live_announcers: BTreeSet<AccountId> = advertisers
             .iter()
             .filter_map(|key| self.sessions.get(key))
             .filter(|session| session.reads(Some(topic)))
             .map(|session| session.peer)
             .collect();
-        let required = if readers >= 2 && !(distinct.len() >= 2 && live_announcers.len() < 2) {
+        let required = if readers.len() >= 2 && !(distinct.len() >= 2 && live_announcers.len() < 2)
+        {
             2
         } else {
             1
@@ -4070,6 +4073,29 @@ mod not_held_tests {
             state.repairs.contains_key(&RepairKey::Lane(chain.key())),
             "the honest advertiser did not reopen the range"
         );
+    }
+
+    /// F3: a two-member Space whose other member has two devices has one
+    /// reader account, so its one announcement is enough.
+    #[test]
+    fn one_account_with_two_devices_needs_one_announcer() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let first = session(&mut state, 1, &first_queue);
+        let second = session(&mut state, 1, &second_queue);
+        let announcer = AccountId::from_bytes([1; 32]);
+        let topic = RoomScopeId::from_bytes([5; 32]);
+        let operation = RoomOperationId::from_bytes([0xad; 32]);
+        state.want_announced(
+            Instant::now(),
+            operation,
+            topic,
+            false,
+            &[announcer],
+            &[first, second],
+        );
+        assert_eq!(state.repairs.len(), 1, "one reader account is enough");
     }
 
     /// M1: a floor answer counts only from the session the range's flight is
