@@ -2316,13 +2316,6 @@ impl ScopedRoomUseCases {
         if governance_admitted {
             governance::landed(&self.app, room_id);
             super::viewing::mirror_standing_changed(&self.app, room_id);
-            // T4: a purge that arrived in a peer's ban (or any governance batch) joins the
-            // durable deletion set, so a quiet room is finished at the next start.
-            if super::purge::batch_has_deletion_work(&newly_admitted)
-                && let Err(error) = self.app.store().mark_room_scoped_deletion_open(room_id)
-            {
-                tracing::warn!(room = ?room_id, ?error, "scoped admission: the deletion room was not recorded");
-            }
         }
         if committed.is_some() {
             super::purge::continue_moderation_deletion(&self.app, room_id);
@@ -2789,11 +2782,13 @@ impl ScopedRoomUseCases {
         } else {
             operations
         };
+        let deletion_work = super::purge::batch_has_deletion_work(&operations);
         let batch = RoomScopedAdmissionBatch {
             room_id,
             operations: BoundedVec::new(operations)?,
             objects: BoundedVec::new(objects)?,
             index,
+            deletion_work,
         };
         let limit = super::authoring::SCOPED_ROOM_WORK_LIMIT;
         // ADR 0055 plan slice P1: operations that arrived from peers are

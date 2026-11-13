@@ -247,6 +247,9 @@ pub struct RoomScopedAdmissionBatch {
     pub objects: BoundedVec<RoomScopedAdmissionObject, MAX_ROOM_SCOPED_ADMISSION_OBJECTS>,
     /// Content index rows written in the same transaction (ADR 0055 plan slice S46d).
     pub index: RoomScopedIndexDelta,
+    /// S6: this batch carries a purge or prune, so the room's durable deletion work is recorded
+    /// in the same write as its operations.
+    pub deletion_work: bool,
 }
 
 /// Per-item admission result: whether this exact item was newly written by
@@ -2148,6 +2151,14 @@ fn commit_batch_in_transaction(
 
     apply_index_delta_with_chain_rows(write, &batch.index, &mut chain_rows)?;
 
+    if batch.deletion_work && any_operation_committed {
+        // S6: the room's deletion work joins the admission's own write, so a commit that does not
+        // land never leaves the room marked, and a marked room never lacks the operations that
+        // made it so.
+        let mut deletion_rooms = write.open_table(schema::ROOM_SCOPED_DELETION_ROOMS)?;
+        deletion_rooms.insert(batch.room_id.as_bytes().as_slice(), [].as_slice())?;
+    }
+
     let current_revision = room_revision(&chain_rows, batch.room_id)?;
     let revision = if changed {
         let next = current_revision.checked_add(1).ok_or_else(corrupt)?;
@@ -2492,6 +2503,7 @@ mod tests {
             operations: BoundedVec::new(tokens).unwrap(),
             objects: BoundedVec::new(Vec::new()).unwrap(),
             index: RoomScopedIndexDelta::default(),
+            deletion_work: false,
         }
     }
 

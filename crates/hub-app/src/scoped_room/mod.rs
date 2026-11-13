@@ -5275,6 +5275,7 @@ impl ScopedRoomUseCases {
             operations: BoundedVec::new(verified)?,
             objects: BoundedVec::new(objects)?,
             index: index_rows,
+            deletion_work: false,
         };
         // A commit that does not land leaves its governance uncommitted,
         // which the room's lock drops (`governance::RoomLock`).

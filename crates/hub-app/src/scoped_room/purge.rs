@@ -482,11 +482,15 @@ fn deletion_cursor_key(room_id: RoomId, job: Option<(RoomOperationId, RoomChanne
 
 /// T4: whether a just-admitted or just-authored batch contains a purge or a prune, so the room's
 /// durable deletion set gets it even when a peer's ban carried the purge.
-pub(super) fn batch_has_deletion_work(operations: &[super::SignedRoomScopedOperation]) -> bool {
+/// S6: whether this admission batch carries a purge or prune, whose room joins the durable
+/// deletion set in the same commit.
+pub(super) fn batch_has_deletion_work(
+    operations: &[hub_room::VerifiedRoomScopedOperation],
+) -> bool {
     use hub_core::room_scoped_control::DecodedRoomScopedControlAction;
     operations.iter().any(|operation| {
         matches!(
-            hub_core::room_scoped_control::decode_room_scoped_control_action(operation),
+            hub_core::room_scoped_control::decode_room_scoped_control_action(operation.operation()),
             Ok(DecodedRoomScopedControlAction::MemberPurged(_)
                 | DecodedRoomScopedControlAction::ContentPruned(_))
         )
