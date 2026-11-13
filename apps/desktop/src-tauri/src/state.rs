@@ -154,6 +154,7 @@ pub use groups::{
     GroupInfoDto, GroupInvitationDto, GroupLinkCreatedDto, GroupListPageDto,
 };
 pub use snapshot::AppSnapshot;
+pub(crate) use snapshot::account_restore_reason_code;
 #[cfg(test)]
 use snapshot::{
     AccountRestoreBindingSnapshot, AccountRestoreStatusSnapshot, AccountSnapshot, NetworkSnapshot,

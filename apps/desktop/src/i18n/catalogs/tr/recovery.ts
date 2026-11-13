@@ -66,8 +66,8 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startOverDetail:
     "Bu cihaz girdiğin kurtarma kelimelerini unutur. Hesabında hiçbir şey değişmez.",
   startOverFailed: (code: string): string => commandErrorMessage("tr", code, "recovery.startOverFailed"),
-  mailboxRecoveryRetrying: "Posta kutusu deneniyor",
-  mailboxRecoveryIncomplete: "Posta kutusu eksik",
+  mailboxRecoveryRetrying: "Bazı veriler hâlâ geliyor — yeniden deneniyor",
+  mailboxRecoveryIncomplete: "Bazı veriler hâlâ geliyor",
   restoreReason: (reason: string | null): string => commandErrorMessage("tr", reason === null ? "account_restore_pending" : "account_restore_" + reason, "recovery.restoreReason"),
   wordsCopy: "Kopyala",
   wordsCopyLabel: "Kurtarma kelimelerini kopyala",

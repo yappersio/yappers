@@ -225,7 +225,10 @@ mod tests {
             let status = state.app.account_restore_status().unwrap().unwrap();
             assert_ne!(status.phase, AccountRestorePhase::Ready);
             let AccountSnapshot::Ready(ready) = state.snapshot().unwrap().account else { panic!("local account must be usable"); };
-            assert!(ready.mailbox_recovery.is_some());
+            let mailbox = ready.mailbox_recovery.expect("the mailbox part still runs");
+            assert_eq!(mailbox.reason, Some("mailbox_unavailable"));
+            // The trusted-friend offer still appears after the local handoff.
+            assert!(state.restore_backup_available().unwrap());
             let stale = RestoreOwnerBinding { root_reconcile: false, session_id: state.session_id,
                 network_generation: state.network_generation_value.load(Ordering::Acquire), owner_generation: 1,
                 account_id: status.account_id, device_id: status.device_id,

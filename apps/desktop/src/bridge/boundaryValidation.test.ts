@@ -72,7 +72,7 @@ it.each(["accountId", "state", "requestId", "profile", "canAccept", "canIgnore",
 );
 
 it("rejects fields native never sends and accepts the ones it leaves out", () => {
-  const recovering = { ...snapshotFixture.account, mailboxRecovery: { retrying: true } };
+  const recovering = { ...snapshotFixture.account, mailboxRecovery: { retrying: true, reason: null } };
   expect(parseAppSnapshot({ ...snapshotFixture, account: recovering }).account).toEqual(recovering);
   for (const value of [{ ...snapshotFixture, extra: 1 },
     { ...snapshotFixture, account: { ...recovering, extra: 1 } },
@@ -98,7 +98,8 @@ it("validates nested ready-account data and optional device flags", () => {
     { devices: { ...account.devices, items: [{ ...device, lastActiveAtMs: NaN }] } },
     { devices: { ...account.devices, items: [{ ...device, unused: undefined }] } },
     { devices: { ...account.devices, items: [{ ...device, inactive: undefined }] } },
-    { mailboxRecovery: { retrying: 1 } }]) {
+    { mailboxRecovery: { retrying: 1 } },
+    { mailboxRecovery: { retrying: false, reason: "not_a_reason" } }]) {
     expect(() => parseAppSnapshot({ ...value, account: { ...account, ...patch } })).toThrow();
   }
 });

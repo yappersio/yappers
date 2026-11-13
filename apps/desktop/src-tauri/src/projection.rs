@@ -4,7 +4,10 @@ use hub_app::{
 use hub_store::LocalIdentity;
 use serde::Serialize;
 
-use crate::state::{DesktopStateError, DeviceBook, DeviceDetails, DeviceRemoval, encode_id};
+use crate::state::{
+    DesktopStateError, DeviceBook, DeviceDetails, DeviceRemoval, account_restore_reason_code,
+    encode_id,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +29,8 @@ pub struct ReadyAccountSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct MailboxRecoverySnapshot {
     pub retrying: bool,
+    /// Why the mailbox part is incomplete, as the restore-status DTO names it.
+    pub reason: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -201,6 +206,7 @@ pub fn ready_account_snapshot(
         })
         .map(|status| MailboxRecoverySnapshot {
             retrying: status.retrying,
+            reason: status.reason.map(account_restore_reason_code),
         });
     Ok(snapshot)
 }

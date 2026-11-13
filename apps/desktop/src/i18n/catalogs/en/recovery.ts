@@ -67,8 +67,8 @@ export const recoveryMessages = {
   startOverDetail:
     "This device forgets the recovery words you entered. Nothing changes on your account.",
   startOverFailed: (code: string): string => commandErrorMessage("en", code, "recovery.startOverFailed"),
-  mailboxRecoveryRetrying: "Mailbox retrying",
-  mailboxRecoveryIncomplete: "Mailbox incomplete",
+  mailboxRecoveryRetrying: "Some data is still on its way — retrying",
+  mailboxRecoveryIncomplete: "Some data is still on its way",
   restoreReason: (reason: string | null): string => commandErrorMessage("en", reason === null ? "account_restore_pending" : "account_restore_" + reason, "recovery.restoreReason"),
   // The recovery words' Copy and Save (test round 1, J).
   wordsCopy: "Copy",

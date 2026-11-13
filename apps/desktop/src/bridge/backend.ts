@@ -92,6 +92,13 @@ export interface AccountRestoreStatus {
   };
 }
 
+/** A ready account whose mailbox part still catches up after a restore handoff. */
+export interface MailboxRecovery {
+  retrying: boolean;
+  /** Why it is incomplete, as the restore status names it. */
+  reason: (typeof ACCOUNT_RESTORE_REASONS)[number] | null;
+}
+
 export type AccountSnapshot =
   | { state: "uninitialized"; pairing: JoinerPairingSnapshot | null }
   | {
@@ -106,7 +113,7 @@ export type AccountSnapshot =
       isAdmin: boolean;
       backupPending: boolean;
       /** Incomplete hosted recovery; local account actions remain available. */
-      mailboxRecovery?: { retrying: boolean } | null;
+      mailboxRecovery?: MailboxRecovery | null;
     }
   | {
       state: "recovery_required";
