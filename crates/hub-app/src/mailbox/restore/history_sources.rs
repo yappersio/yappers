@@ -38,6 +38,8 @@ pub fn select_restore_history(
     if devices_declared_lost {
         return Err(RestoreError::ResetRequired);
     }
+    // RS-1: one friend's unusable history (another attempt's, invalid, or in conflict with the
+    // rest) is left out; it never fails the histories that agree.
     let mut gathered = Vec::new();
     for history in &sources.histories {
         let snapshot = history.snapshot();
@@ -45,13 +47,15 @@ pub fn select_restore_history(
             || snapshot.claimant_endpoint_id != binding.claimant
             || snapshot.nonce != binding.nonce
         {
-            return Err(RestoreError::Sources);
+            tracing::info!("restore: a friend history for another attempt was left out");
+            continue;
         }
-        gathered.push(
-            ValidatedMailboxAuthority::validate(account, history.governance().to_vec())
-                .and_then(|authority| authority.with_manifest(snapshot.manifest.clone()))
-                .map_err(AuthorityError::from)?,
-        );
+        match ValidatedMailboxAuthority::validate(account, history.governance().to_vec())
+            .and_then(|authority| authority.with_manifest(snapshot.manifest.clone()))
+        {
+            Ok(authority) => gathered.push(authority),
+            Err(error) => tracing::info!(?error, "restore: an invalid friend history was left out"),
+        }
     }
     let authority = if sources.mailbox.is_empty() {
         let mut authority = store
@@ -60,7 +64,16 @@ pub fn select_restore_history(
             .map_err(AuthorityError::from)?;
         for incoming in &gathered {
             authority = Some(match authority {
-                Some(current) => current.union(incoming).map_err(AuthorityError::from)?,
+                Some(current) => match current.union(incoming) {
+                    Ok(union) => union,
+                    Err(error) => {
+                        tracing::info!(
+                            ?error,
+                            "restore: a conflicting friend history was left out"
+                        );
+                        current
+                    }
+                },
                 None => incoming.clone(),
             });
         }
