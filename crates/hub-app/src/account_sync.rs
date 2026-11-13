@@ -368,19 +368,7 @@ impl AccountSyncUseCases {
                 .iter()
                 .all(|document| document.sync.applied_changes == 0)
             {
-                let local_id = crate::run_store_work(|| {
-                    crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
-                })?;
-                let mut memos = self
-                    .app
-                    .catalog_memos
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&memo_key)
-                {
-                    memos.clear();
-                }
-                memos.insert(memo_key, (fetched.catalog_id(), local_id));
+                self.remember_catalog(memo_key, fetched.catalog_id(), local_id)?;
             }
             return Ok(AccountSyncReport {
                 account_id: identity.account_id(),
@@ -414,7 +402,7 @@ impl AccountSyncUseCases {
             // Contact cards are catalog data, not a document delta: a deferred pass adopts them.
             self.adopt_profile_cards(identity.account_id(), &fetched)?;
             // Mailbox state can change without changing any document heads.
-            let (documents, core_document_id, skipped_documents) = self
+            let (documents, core_document_id, skipped_documents, refused_pushes) = self
                 .sync_documents(
                     node,
                     destination,
@@ -438,20 +426,8 @@ impl AccountSyncUseCases {
                     .app
                     .publish_state_invalidation(identity.account_id(), scopes);
             }
-            if skipped_documents == 0 && adoption.skipped_contacts == 0 {
-                let local_id = crate::run_store_work(|| {
-                    crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
-                })?;
-                let mut memos = self
-                    .app
-                    .catalog_memos
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&memo_key)
-                {
-                    memos.clear();
-                }
-                memos.insert(memo_key, (fetched.catalog_id(), local_id));
+            if skipped_documents == 0 && refused_pushes == 0 && adoption.skipped_contacts == 0 {
+                self.remember_catalog(memo_key, fetched.catalog_id(), local_id)?;
             }
             return Ok(AccountSyncReport {
                 account_id: identity.account_id(),
@@ -531,7 +507,7 @@ impl AccountSyncUseCases {
                 progress,
             )
             .await?;
-        let (reports, core_document_id, skipped_documents) = self
+        let (reports, core_document_id, skipped_documents, refused_pushes) = self
             .sync_documents(
                 node,
                 destination,
@@ -617,21 +593,11 @@ impl AccountSyncUseCases {
             return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
         }
         if skipped_documents == 0
+            && refused_pushes == 0
             && adoption.skipped_contacts == 0
             && peer_refresh_failure.is_none()
         {
-            let local_id = crate::run_store_work(|| {
-                crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
-            })?;
-            let mut memos = self
-                .app
-                .catalog_memos
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&memo_key) {
-                memos.clear();
-            }
-            memos.insert(memo_key, (fetched.catalog_id(), local_id));
+            self.remember_catalog(memo_key, fetched.catalog_id(), local_id)?;
         }
         let changed = pass_changed(
             initial_revision,
@@ -762,7 +728,7 @@ impl AccountSyncUseCases {
         fetched: &FetchedDeviceCatalog,
         core_target_generation: u32,
         progress: &PassProgress,
-    ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId, u32), AccountSyncError> {
+    ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId, u32, u32), AccountSyncError> {
         let identity = node.identity();
         let local_entries = self.local_catalog_entries(identity.account_id())?;
         let mut entries = self.union_entries(&local_entries, fetched)?;
@@ -814,6 +780,7 @@ impl AccountSyncUseCases {
 
         let failures = &self.app.relationship_sync_failures;
         let mut skipped_documents = 0_u32;
+        let mut refused_pushes = 0_u32;
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
@@ -958,6 +925,7 @@ impl AccountSyncUseCases {
                 // so it refused the push and pulls the document itself, refreshing the
                 // authority first (P-SIBLING-SYNC). This pass goes on with the rest.
                 Err(error) if error.sibling_pulls_refused_relationship() => {
+                    refused_pushes = refused_pushes.saturating_add(1);
                     tracing::debug!(
                         document = ?entry.document_id,
                         "account sync: the sibling pulls a pushed relationship itself"
@@ -988,7 +956,7 @@ impl AccountSyncUseCases {
         }) {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
-        Ok((reports, core_document_id, skipped_documents))
+        Ok((reports, core_document_id, skipped_documents, refused_pushes))
     }
 
     /// The newest account-core session alone: mailbox state rides it even when no document
@@ -1363,6 +1331,32 @@ impl AccountSyncUseCases {
             entries.insert(local.document_id, local.clone());
         }
         Ok(entries)
+    }
+
+    /// Keeps the route's catalog memo only when the pass left this device's catalog as it found
+    /// it: then the sibling's catalog `remote` and this device's `start` were compared in full
+    /// with nothing left to exchange (P-1).
+    fn remember_catalog(
+        &self,
+        key: (AccountId, DeviceId, u32),
+        remote: hub_core::ids::CatalogId,
+        start: hub_core::ids::CatalogId,
+    ) -> Result<(), AccountSyncError> {
+        let current =
+            crate::run_store_work(|| crate::device_catalog::local_catalog_id(&self.app, key.0))?;
+        if current != start {
+            return Ok(());
+        }
+        let mut memos = self
+            .app
+            .catalog_memos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if memos.len() >= hub_core::limits::ACTIVE_DEVICES && !memos.contains_key(&key) {
+            memos.clear();
+        }
+        memos.insert(key, (remote, start));
+        Ok(())
     }
 
     fn local_catalog_entries(
@@ -2689,5 +2683,41 @@ mod manifest_fallback_tests {
                 hub_store::PeerGovernanceRefreshStoreError::QuotaExceeded,
             )
         ));
+    }
+}
+
+#[cfg(test)]
+mod catalog_memo_tests {
+    use super::*;
+
+    #[test]
+    fn a_local_change_during_a_pass_keeps_no_memo() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        let app = fixture.app.clone();
+        let account = fixture.local.account_id();
+        let current = crate::device_catalog::local_catalog_id(&app, account).unwrap();
+        let key = (account, DeviceId::from_bytes([1; 32]), 1);
+        app.account_sync()
+            .remember_catalog(
+                key,
+                CatalogId::from_bytes([0xAA; 32]),
+                CatalogId::from_bytes([0xBB; 32]),
+            )
+            .unwrap();
+        assert!(
+            !app.catalog_memos
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&key)
+        );
+        app.account_sync()
+            .remember_catalog(key, CatalogId::from_bytes([0xAA; 32]), current)
+            .unwrap();
+        assert!(
+            app.catalog_memos
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&key)
+        );
     }
 }

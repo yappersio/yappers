@@ -80,7 +80,22 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
         first_server.node.identity().device_generation(),
     );
 
-    // Pass 1 has no memo: the full catalog is fetched.
+    // A change on the responder before the first pass: pass 1 pulls it, so its local catalog
+    // id moves and no memo may be stored.
+    first
+        .profile_authoring()
+        .set(
+            first_server.node.signing_device(),
+            ProfileUpdate {
+                display_name: ProfileDisplayName::new("Initial sibling change".to_owned()).unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            1,
+        )
+        .unwrap();
     let first_pass = sync_pass(
         &second,
         &second_server.node,
@@ -94,7 +109,7 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
         AccountSyncDisposition::DeferredToPeer
     );
 
-    // Pass 2 sends the known id; the sibling answers one data-empty page.
+    // Pass 2 is full (no memo was kept) and, with nothing left to exchange, stores the memo.
     let second_pass = sync_pass(
         &second,
         &second_server.node,
@@ -103,16 +118,30 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
         source.1,
     )
     .await;
-    assert_eq!(
+    assert_ne!(
         second_pass.disposition,
         AccountSyncDisposition::DeferredToPeer
     );
-    assert_eq!(second_pass.refreshed_peer_governance, 0);
+
+    // Only the pass after that sends the known id and sees one data-empty page.
+    let third_pass = sync_pass(
+        &second,
+        &second_server.node,
+        destination.clone(),
+        source.0,
+        source.1,
+    )
+    .await;
+    assert_eq!(
+        third_pass.disposition,
+        AccountSyncDisposition::DeferredToPeer
+    );
+    assert_eq!(third_pass.refreshed_peer_governance, 0);
     assert!(
-        second_pass
+        third_pass
             .documents
             .iter()
-            .all(|document| Some(document.document_id) == second_pass.account_core_document_id),
+            .all(|document| Some(document.document_id) == third_pass.account_core_document_id),
         "an unchanged catalog runs no relationship or other account-document session"
     );
 
@@ -123,34 +152,6 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
             second_server.node.signing_device(),
             ProfileUpdate {
                 display_name: ProfileDisplayName::new("Changed locally".to_owned()).unwrap(),
-                about: None,
-                status: None,
-                avatar: crate::ProfileAvatarUpdate::Keep,
-                banner: crate::ProfileBannerUpdate::Keep,
-            },
-            1,
-        )
-        .unwrap();
-    let third_pass = sync_pass(
-        &second,
-        &second_server.node,
-        destination.clone(),
-        source.0,
-        source.1,
-    )
-    .await;
-    assert_ne!(
-        third_pass.disposition,
-        AccountSyncDisposition::DeferredToPeer
-    );
-
-    // A change on the responder changes the id it computes: the next pass is full again.
-    first
-        .profile_authoring()
-        .set(
-            first_server.node.signing_device(),
-            ProfileUpdate {
-                display_name: ProfileDisplayName::new("Sibling changed".to_owned()).unwrap(),
                 about: None,
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
@@ -171,7 +172,35 @@ async fn account_sync_catalog_memo_makes_an_unchanged_pass_defer() {
         fourth_pass.disposition,
         AccountSyncDisposition::DeferredToPeer
     );
-    assert_eq!(identity.account_id(), fourth_pass.account_id);
+
+    // A change on the responder changes the id it computes: the next pass is full again.
+    first
+        .profile_authoring()
+        .set(
+            first_server.node.signing_device(),
+            ProfileUpdate {
+                display_name: ProfileDisplayName::new("Sibling changed".to_owned()).unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            1,
+        )
+        .unwrap();
+    let fifth_pass = sync_pass(
+        &second,
+        &second_server.node,
+        destination.clone(),
+        source.0,
+        source.1,
+    )
+    .await;
+    assert_ne!(
+        fifth_pass.disposition,
+        AccountSyncDisposition::DeferredToPeer
+    );
+    assert_eq!(identity.account_id(), fifth_pass.account_id);
 
     bounded(second_server.shutdown()).await;
     bounded(first_server.shutdown()).await;
