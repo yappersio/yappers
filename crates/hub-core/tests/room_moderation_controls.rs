@@ -122,9 +122,38 @@ fn moderation_bodies_refuse_malformed_shapes() {
     assert!(encode_canonical_body(&prune(5, vec![high, low])).is_err());
     assert!(encode_canonical_body(&prune(5, vec![low, low])).is_err());
     assert!(encode_canonical_body(&prune(5, vec![RoomOperationId::from_bytes([0; 32])])).is_err());
-    assert!(encode_canonical_body(&slow_mode(CHANNEL_SLOW_MODE_MAX_SECONDS + 1)).is_err());
-    assert!(encode_canonical_body(&wait(NEW_MEMBER_WAIT_MAX_MINUTES + 1)).is_err());
-    assert!(decode_canonical_body::<RoomNewMemberWaitSetAction>(&[1, 0xa1, 0x0b]).is_err());
+    assert_eq!(
+        encode_canonical_body(&slow_mode(CHANNEL_SLOW_MODE_MAX_SECONDS + 1)).unwrap(),
+        [1, 0xe1, 0xa8, 0x01]
+    );
+    assert_eq!(
+        encode_canonical_body(&wait(NEW_MEMBER_WAIT_MAX_MINUTES + 1)).unwrap(),
+        [1, 0xa1, 0x0b]
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomNewMemberWaitSetAction>(&[1, 0xa1, 0x0b]).unwrap(),
+        wait(NEW_MEMBER_WAIT_MAX_MINUTES + 1)
+    );
+}
+
+#[test]
+fn a_slow_mode_above_the_product_limit_decodes() {
+    let value = slow_mode(hub_core::limits::CHANNEL_SLOW_MODE_MAX_SECONDS + 1);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomChannelSlowModeSetAction>(&encoded).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn a_new_member_wait_above_the_product_limit_decodes() {
+    let value = wait(hub_core::limits::NEW_MEMBER_WAIT_MAX_MINUTES + 1);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomNewMemberWaitSetAction>(&encoded).unwrap(),
+        value
+    );
 }
 
 #[test]

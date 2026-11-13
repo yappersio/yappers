@@ -521,6 +521,7 @@ pub const ROOM_WORD_FILTER_PAGES: usize = 10;
 /// Built-in lists a `WORD_FILTER_SET` switches on at most: one each.
 pub const ROOM_WORD_FILTER_PRESETS: usize = 2;
 /// The longest a held message waits for review before it is gone, in days.
+/// A product limit, checked where the setting is written; readers accept any value.
 pub const ROOM_WORD_FILTER_MAX_HOLD_DAYS: u8 = 90;
 /// Exact maximum canonical `WORD_FILTER_SET` body: V1 byte + a one-byte
 /// length prefix and `ROOM_WORD_FILTER_PRESETS` presets, each a one-byte list
@@ -1627,13 +1628,16 @@ pub const MAX_JS_SAFE_INTEGER: u64 = (1 << 53) - 1;
 pub const SPACE_MESSAGE_RATE_LIMIT_CREATES: usize = 5;
 pub const SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS: u64 = 5_000;
 /// P-MODERATION-SCALE section 5: the longest slow-mode interval, 6 hours.
+/// A product limit, checked where the setting is written; readers accept any value.
 pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u16 = 21_600;
 /// P-MODERATION-SCALE section 6: the longest new-member posting wait, a day;
 /// the client offers 5, 10 and 30 minutes.
+/// A product limit, checked where the setting is written; readers accept any value.
 pub const NEW_MEMBER_WAIT_MAX_MINUTES: u16 = 1_440;
 /// P-MODERATION-SCALE section 3: the most pinned messages one prune keeps.
 pub const ROOM_CONTENT_PRUNE_KEPT: usize = 64;
 /// 6e E1: the most uses a join link may allow; a link without a limit names none.
+/// A product limit, checked where the setting is written; readers accept any value.
 pub const ROOM_JOIN_LINK_MAX_USES: u16 = 100;
 /// 6e E1: the most join links a Space keeps active; a device creates no more while that many
 /// admit.

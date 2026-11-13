@@ -46,7 +46,7 @@ use crate::{
     },
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     limits::{
-        MAX_EXTENSION_ENTRIES, ROOM_JOIN_LINK_CREATED_ACTION_BYTES, ROOM_JOIN_LINK_MAX_USES,
+        MAX_EXTENSION_ENTRIES, ROOM_JOIN_LINK_CREATED_ACTION_BYTES,
         ROOM_JOIN_LINK_POSSESSION_BYTES, ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES,
         ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES, ROOM_JOIN_LINK_REQUEST_BYTES,
         ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES, ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES,
@@ -94,8 +94,7 @@ pub struct RoomJoinLinkRevokedAction {
 }
 
 impl RoomJoinLinkCreatedAction {
-    /// The key is nonzero, an expiry nonzero, and a use limit 1 to
-    /// [`ROOM_JOIN_LINK_MAX_USES`].
+    /// The key is nonzero, an expiry nonzero, and a use limit nonzero.
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.link_key.as_bytes() == &[0; 32] {
             return Err(CanonicalShapeError::new("join link key is zero"));
@@ -103,10 +102,7 @@ impl RoomJoinLinkCreatedAction {
         if self.expires_at_ms == Some(0) {
             return Err(CanonicalShapeError::new("join link expiry is zero"));
         }
-        if self
-            .max_uses
-            .is_some_and(|uses| uses == 0 || uses > ROOM_JOIN_LINK_MAX_USES)
-        {
+        if self.max_uses == Some(0) {
             return Err(CanonicalShapeError::new(
                 "join link use limit is out of range",
             ));

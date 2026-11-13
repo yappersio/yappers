@@ -3597,11 +3597,6 @@ fn word_filter_controls_reject_malformed_bodies() {
             0,
             RoomScopedControlShapeError::InvalidWordFilterHoldDays,
         ),
-        (
-            Vec::new(),
-            91,
-            RoomScopedControlShapeError::InvalidWordFilterHoldDays,
-        ),
     ] {
         let invalid = RoomWordFilterSetAction {
             version: WireVersion::new(),
@@ -3613,6 +3608,14 @@ fn word_filter_controls_reject_malformed_bodies() {
         assert!(encode_canonical_body(&invalid).is_err());
         assert!(RoomScopedControlAction::word_filter_set(&invalid).is_err());
     }
+    let above_the_product_limit = RoomWordFilterSetAction {
+        version: WireVersion::new(),
+        presets: BoundedVec::new(Vec::new()).unwrap(),
+        hold_days: 91,
+        ext: Default::default(),
+    };
+    above_the_product_limit.validate_shape().unwrap();
+    encode_canonical_body(&above_the_product_limit).unwrap();
 
     let page_ten = RoomWordFilterEntriesSetAction {
         page: 10,
@@ -3664,7 +3667,7 @@ fn word_filter_controls_reject_malformed_bodies() {
         |input: &[u8]| decode_canonical_body::<RoomWordFilterSetAction>(input).is_err();
     let rejects_entries =
         |input: &[u8]| decode_canonical_body::<RoomWordFilterEntriesSetAction>(input).is_err();
-    for (at, byte) in [(0, 2), (2, 3), (3, 0), (3, 4), (6, 0), (6, 91)] {
+    for (at, byte) in [(0, 2), (2, 3), (3, 0), (3, 4), (6, 0)] {
         let mut malformed = settings.clone();
         malformed[at] = byte;
         assert!(rejects_settings(&malformed), "{at} {byte}");

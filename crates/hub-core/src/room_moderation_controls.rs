@@ -10,10 +10,7 @@ use crate::{
     bounded::BoundedVec,
     codec::{CanonicalShapeError, OpaqueExtensions},
     ids::{AccountId, RoomOperationId},
-    limits::{
-        CHANNEL_SLOW_MODE_MAX_SECONDS, NEW_MEMBER_WAIT_MAX_MINUTES, ROOM_CONTENT_PRUNE_KEPT,
-        SMALL_EXTENSION_BYTES,
-    },
+    limits::{ROOM_CONTENT_PRUNE_KEPT, SMALL_EXTENSION_BYTES},
     wire::WireVersion,
 };
 use serde::{Deserialize, Serialize};
@@ -102,24 +99,6 @@ impl RoomContentPrunedAction {
     }
 }
 
-impl RoomChannelSlowModeSetAction {
-    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.seconds > CHANNEL_SLOW_MODE_MAX_SECONDS {
-            return Err(CanonicalShapeError::new("slow mode interval is too long"));
-        }
-        Ok(())
-    }
-}
-
-impl RoomNewMemberWaitSetAction {
-    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.minutes > NEW_MEMBER_WAIT_MAX_MINUTES {
-            return Err(CanonicalShapeError::new("new-member wait is too long"));
-        }
-        Ok(())
-    }
-}
-
 canonical_body!(
     RoomMemberPurgedAction,
     "room-member-purged-action-v1",
@@ -137,14 +116,12 @@ canonical_body!(
 canonical_body!(
     RoomChannelSlowModeSetAction,
     "room-channel-slow-mode-set-action-v1",
-    CHANNEL_SLOW_MODE_SET_ACTION_BYTES,
-    RoomChannelSlowModeSetAction::validate_shape => std::convert::identity;
+    CHANNEL_SLOW_MODE_SET_ACTION_BYTES;
     ext = SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RoomNewMemberWaitSetAction,
     "room-new-member-wait-set-action-v1",
-    NEW_MEMBER_WAIT_SET_ACTION_BYTES,
-    RoomNewMemberWaitSetAction::validate_shape => std::convert::identity;
+    NEW_MEMBER_WAIT_SET_ACTION_BYTES;
     ext = SMALL_EXTENSION_BYTES
 );

@@ -281,10 +281,25 @@ fn join_link_bodies_have_exact_golden_bytes() {
 }
 
 #[test]
+fn a_use_limit_above_the_product_limit_decodes() {
+    let value = created(None, Some(ROOM_JOIN_LINK_MAX_USES + 1));
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomJoinLinkCreatedAction>(&encoded).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn a_zero_use_limit_is_refused() {
+    assert!(encode_canonical_body(&created(None, Some(0))).is_err());
+}
+
+#[test]
 fn join_link_bodies_refuse_malformed_shapes() {
     assert!(encode_canonical_body(&created(Some(0), None)).is_err());
     assert!(encode_canonical_body(&created(None, Some(0))).is_err());
-    assert!(encode_canonical_body(&created(None, Some(ROOM_JOIN_LINK_MAX_USES + 1))).is_err());
+    encode_canonical_body(&created(None, Some(ROOM_JOIN_LINK_MAX_USES + 1))).unwrap();
     encode_canonical_body(&created(None, Some(ROOM_JOIN_LINK_MAX_USES))).unwrap();
     let zero_key = RoomJoinLinkCreatedAction {
         link_key: Ed25519PublicKey::from_bytes([0; 32]),
