@@ -1099,7 +1099,15 @@ fn moved_aside_siblings(data_dir: &Path) -> Result<Vec<PathBuf>, DeadhandError> 
     };
     let entries = match fs::read_dir(parent) {
         Ok(entries) => entries,
-        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        // H3: a parent this app may not list (Android's `/data/user/0`) holds no folder of ours.
+        Err(source)
+            if matches!(
+                source.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
         Err(source) => return Err(io_error("read directory", parent, source)),
     };
     let mut siblings = Vec::new();

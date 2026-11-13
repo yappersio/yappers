@@ -65,6 +65,13 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().apply { put("remainingMs", ColdPushNotifications.consume(activity, token)) })
     }
 
+    /** M9: a deadhand wipe leaves no push state behind: the cold notices and the hub-fcm prefs go. */
+    @Command fun forget(invoke: Invoke) {
+        ColdPushNotifications.clear(activity)
+        activity.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).edit().clear().commit()
+        answer(invoke)
+    }
+
     @Command fun disable(invoke: Invoke) {
         AndroidPushBridge.setEnabled(activity, false)
         val fcm = messaging() ?: run { answer(invoke); return }

@@ -248,7 +248,7 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
                 "confirmed fresh start; restarting"
             );
             // As the deadhand's restart: the answer never comes, so the screen stays busy.
-            app.request_restart();
+            crate::restart_app(&app).await;
             std::future::pending().await
         }
         Ok(Err(error)) => {

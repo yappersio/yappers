@@ -21,6 +21,22 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
   private fun engine() = (activity as? MainActivity)?.notifications()
   private fun shown(invoke: Invoke, value: Boolean) = invoke.resolve(JSObject().apply { put("shown", value) })
 
+  /** H4: a wipe or Start fresh restarts the app: the activity relaunches in a new process. */
+  @Command fun relaunch(invoke: Invoke) {
+    val restart = android.content.Intent.makeRestartActivityTask(android.content.ComponentName(activity, MainActivity::class.java))
+    activity.startActivity(restart)
+    invoke.resolve(JSObject())
+    Runtime.getRuntime().exit(0)
+  }
+
+  /** L10: with the app lock on, no screenshots and no content in the recents preview. */
+  @Command fun secureWindow(invoke: Invoke) = activity.runOnUiThread {
+    val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+    if (invoke.getArgs().optBoolean("secure")) activity.window.addFlags(flag) else activity.window.clearFlags(flag)
+    if (android.os.Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(!invoke.getArgs().optBoolean("secure"))
+    invoke.resolve(JSObject())
+  }
+
   @Command fun notify(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
     shown(invoke, engine()?.showBackground(args.accountId, args.title, args.body, args.target) == true)
