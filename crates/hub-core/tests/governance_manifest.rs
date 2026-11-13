@@ -393,6 +393,75 @@ fn assert_manifest_id_body_rejected(
 }
 
 #[test]
+fn a_manifest_region_up_to_its_cap_is_kept() {
+    fn push_varint(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    fn varint_len(mut value: usize) -> usize {
+        let mut len = 1;
+        while value >= 0x80 {
+            value >>= 7;
+            len += 1;
+        }
+        len
+    }
+    fn manifest_with_region(encoded_bytes: usize) -> DeviceManifest {
+        // Field 60000 (an ignorable even field), then a value that fills the region.
+        let field = 60_000_usize;
+        let field_len = varint_len(field);
+        let mut content_len = encoded_bytes - varint_len(encoded_bytes);
+        while varint_len(content_len) + content_len != encoded_bytes {
+            content_len -= 1;
+        }
+        let value_len = content_len - field_len - varint_len(content_len - field_len);
+        let mut content = Vec::new();
+        push_varint(field, &mut content);
+        push_varint(value_len, &mut content);
+        content.resize(content.len() + value_len, 0x5a);
+        let mut raw = Vec::new();
+        push_varint(content.len(), &mut raw);
+        raw.extend_from_slice(&content);
+        assert_eq!(raw.len(), encoded_bytes);
+        let mut manifest = manifest(
+            AccountId::from_bytes(bytes32(1)),
+            DeviceId::from_bytes(bytes32(2)),
+        );
+        manifest.id_body.ext = postcard::from_bytes(&raw).unwrap();
+        if encoded_bytes > hub_core::limits::MANIFEST_EXTENSION_BYTES {
+            manifest.manifest_id = ManifestId::from_bytes([1; 32]);
+        } else {
+            manifest.manifest_id = derive_manifest_id(&manifest.id_body).unwrap();
+        }
+        manifest
+    }
+
+    let at_cap = manifest_with_region(hub_core::limits::MANIFEST_EXTENSION_BYTES);
+    let encoded = encode_canonical_body(&at_cap).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DeviceManifest>(&encoded).unwrap(),
+        at_cap
+    );
+    assert_eq!(
+        encode_canonical_body(&decode_canonical_body::<DeviceManifest>(&encoded).unwrap()).unwrap(),
+        encoded
+    );
+
+    let over = manifest_with_region(hub_core::limits::MANIFEST_EXTENSION_BYTES + 1);
+    assert!(matches!(
+        encode_canonical_body(&over.id_body),
+        Err(hub_core::codec::CanonicalWireError::ExtensionTooLarge { .. })
+    ));
+}
+
+#[test]
 fn manifest_id_body_rejects_zero_account_id() {
     let mut id_body = manifest(
         AccountId::from_bytes(bytes32(1)),

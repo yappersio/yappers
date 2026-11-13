@@ -13,6 +13,9 @@ pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// DM history entry payload, its length prefix included. Like every body bound it may be
 /// lowered but never raised after v1; a field that does not fit needs a new kind.
 pub const SMALL_EXTENSION_BYTES: usize = 256;
+/// The device manifest's extension region cap: room for a commitment to, or a
+/// small set of, additional device keys.
+pub const MANIFEST_EXTENSION_BYTES: usize = 4_096;
 /// The extension region cap of a profile body.
 pub const PROFILE_EXTENSION_BYTES: usize = 512;
 /// Every live relationship plus the owner; 3,000 friends retain over 1,000 slots of headroom.
@@ -131,10 +134,12 @@ pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 1
 /// (2 + 256 * 32) and its extension region (256). The next are an `AccountCheckpoint` (20,558),
 /// `SiblingWakeReads` (13,827) and a maximal `ProfileSet` (9,918). 7,418 bytes stay free.
 pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 49_152;
-/// The governance action payload budget. The largest is a `DeviceAuthorizedPayload`, 422 bytes:
-/// version (1), device id (32), generation (5), four keys and ids (4 * 32) and its extension
-/// region (256); a `DeviceRevokedWithLanesPayload` is 402 and a `DeviceActivatedPayload` 390.
-pub const GOVERNANCE_ACTION_PAYLOAD_BYTES: usize = 1_024;
+/// The governance action payload budget, raised before the freeze to leave room for a
+/// commitment to, or a small set of, additional device keys. The largest current payload is a
+/// `DeviceAuthorizedPayload`, 422 bytes: version (1), device id (32), generation (5), four keys
+/// and ids (4 * 32) and its extension region (256); a `DeviceRevokedWithLanesPayload` is 402
+/// and a `DeviceActivatedPayload` 390. The action's own region cap is now 2,048.
+pub const GOVERNANCE_ACTION_PAYLOAD_BYTES: usize = 8_192;
 /// The private relationship policy budget. The largest is a `PrivateRelationshipPolicyPayload`,
 /// 2,824 bytes: version (1), kind (3), 32 operation and 32 relationship parents (1 + 32 * 32
 /// each), its policy body (2 + `PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES`) and its extension
@@ -1662,8 +1667,9 @@ pub const ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES: usize = 1
     + 2
     + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
 /// TH-36: the requester device's root-signed authorization a join-link request carries, at
-/// its largest. A real one, with a full list of 32 parents, is about 1.3 KiB.
-pub const ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES: usize = 2_048;
+/// its largest: an authorization envelope of about 1.3 KiB around a governance action payload
+/// of at most 8 KiB.
+pub const ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES: usize = 10_240;
 /// TH-36: the requester device's own `DEVICE_ACTIVATED` a join-link request carries beside a
 /// pairing authorization, at its largest. A real one, with a full list of 32 parents, is about
 /// 1.3 KiB.

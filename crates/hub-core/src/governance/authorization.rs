@@ -82,5 +82,5 @@ canonical_body!(
     "device-authorized-v1",
     GOVERNANCE_ACTION_PAYLOAD_BYTES,
     DeviceAuthorizedPayload::validate_shape_without_account;
-    ext = 256
+    ext = 2_048
 );
