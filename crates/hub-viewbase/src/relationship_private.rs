@@ -244,6 +244,24 @@ impl PolicyBody {
         }
     }
 
+    /// The one peer this policy concerns, if it concerns one of `local_account`'s pairs.
+    fn peer(&self, local_account: AccountId) -> Option<AccountId> {
+        let peer = match self {
+            Self::Ignore(body) => body.peer_account,
+            Self::Block(body) => body.peer_account,
+            Self::Unblock(body) => body.peer_account,
+            Self::Expire(body) => body.peer_account,
+            Self::Retire(body) => body.peer_account,
+            Self::LaneOverflow(body) => {
+                other_account(local_account, body.event_account, body.peer_account)?
+            }
+            Self::SelectorOverflow(body) => {
+                other_account(local_account, body.event_account, body.peer_account)?
+            }
+        };
+        (peer != local_account).then_some(peer)
+    }
+
     fn summary(
         &self,
         operation_id: OperationId,
@@ -363,6 +381,42 @@ pub fn blocked_policy_peers(
             },
         )
         .collect()
+}
+
+/// VB-5: `local_account`'s private relationship policies among `source_operations`, each decoded
+/// once and grouped by the peer it concerns, so an account view reduces each pair over its own
+/// policies instead of scanning every operation once per pair. A policy that concerns no pair
+/// is left out; one resting on another pair's policy finds no parent and does not stand.
+#[must_use]
+pub fn group_private_policies_by_peer<'a>(
+    local_account: AccountId,
+    source_operations: &[&'a AcceptedSourceOperation],
+) -> BTreeMap<AccountId, Vec<&'a AcceptedSourceOperation>> {
+    let mut grouped = BTreeMap::<AccountId, Vec<&'a AcceptedSourceOperation>>::new();
+    for accepted in source_operations {
+        if let Some(Ok(candidate)) = decode_candidate(local_account, accepted.operation())
+            && let Some(peer) = candidate.body.peer(local_account)
+        {
+            grouped.entry(peer).or_default().push(*accepted);
+        }
+    }
+    grouped
+}
+
+/// The account of the (`event_account`, `peer_account`) pair other than `local_account`, when the
+/// pair is one of `local_account`'s.
+fn other_account(
+    local_account: AccountId,
+    event_account: AccountId,
+    peer_account: AccountId,
+) -> Option<AccountId> {
+    if event_account == local_account {
+        Some(peer_account)
+    } else if peer_account == local_account {
+        Some(event_account)
+    } else {
+        None
+    }
 }
 
 pub fn reduce_private_relationship_policies(

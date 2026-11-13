@@ -1309,6 +1309,14 @@ fn reduce_relationships(
                 .map(|descriptor| (descriptor.peer_account, document))
         })
         .collect::<BTreeMap<_, _>>();
+    // VB-5: each policy is decoded once and each pair reduced over its own policies.
+    let policies_by_peer =
+        hub_viewbase::group_private_policies_by_peer(local_account, source_operations);
+    let peer_policies = |peer_account: AccountId| {
+        policies_by_peer
+            .get(&peer_account)
+            .map_or(&[][..], Vec::as_slice)
+    };
     let mut views = Vec::new();
     for reservation in evidence.reservations() {
         let peer_account = reservation.descriptor.peer_account;
@@ -1377,7 +1385,7 @@ fn reduce_relationships(
             let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
                 local_account,
                 peer_account,
-                source_operations,
+                source_operations: peer_policies(peer_account),
                 public_pair: &pair,
             })?;
             Ok(project_account_relationship(&pair, &policies)?)
@@ -1393,7 +1401,12 @@ fn reduce_relationships(
                     %error,
                     "account view: a relationship pair does not reduce; it is denied"
                 );
-                policy_only_view(local_account, peer_account, evidence, source_operations)?
+                policy_only_view(
+                    local_account,
+                    peer_account,
+                    evidence,
+                    peer_policies(peer_account),
+                )?
             }
         };
         views.push(view);
@@ -1413,7 +1426,12 @@ fn reduce_relationships(
         if reserved.contains(&peer_account) {
             continue;
         }
-        let view = policy_only_view(local_account, peer_account, evidence, source_operations)?;
+        let view = policy_only_view(
+            local_account,
+            peer_account,
+            evidence,
+            peer_policies(peer_account),
+        )?;
         if !view.block_intervals().is_empty() {
             unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
         }
