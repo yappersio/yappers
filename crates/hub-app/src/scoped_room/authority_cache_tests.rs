@@ -352,27 +352,3 @@ fn authority_cache_evicts_the_least_recently_used_account_past_its_bound() {
     );
     assert!(cache.holds(rooms[0], ids[2]));
 }
-
-/// P2.1 (A-3): the cache holds as many accounts as the noted Spaces have
-/// members, past its least bound.
-#[test]
-fn authority_cache_grows_with_the_members_of_the_spaces_held() {
-    let accounts = [
-        TestAccount::create("p21-authority-a"),
-        TestAccount::create("p21-authority-b"),
-        TestAccount::create("p21-authority-c"),
-    ];
-    let room_id = RoomId::from_bytes([4; 32]);
-    let cache = AuthorityCache::with_capacity(2);
-    cache.note_members(room_id, 3);
-    for account in &accounts {
-        let (authority, stamp) = authority_of(account, room_id);
-        resolve_through(&cache, room_id, &authority, &stamp);
-    }
-    for account in &accounts {
-        assert!(
-            cache.holds(room_id, account.account_id()),
-            "every member of the Space stays cached"
-        );
-    }
-}

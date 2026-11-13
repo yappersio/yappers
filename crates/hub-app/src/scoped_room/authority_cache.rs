@@ -25,11 +25,10 @@
 //!
 //! P2.1 (ADR 0057 D10, A-3): entries are keyed by account -- the stamp is
 //! the account's, whatever the room -- each holding the authority built for
-//! every room it was asked for, and the cache holds at least
-//! [`MIN_CACHED_ACCOUNTS`] accounts and as many as the members of the
-//! Spaces this device runs ([`AuthorityCache::note_members`]), so a pass
-//! over a 5,000-member Space never evicts what the pass itself needs. Past
-//! that it evicts the least recently used account first. Its `Mutex` is held
+//! every room it was asked for. B7: the cache holds at most
+//! [`MAX_CACHED_ACCOUNTS`] accounts, whatever the Spaces' sizes -- one
+//! largest Space's members, so a pass over it never evicts what the pass
+//! itself needs -- and past that evicts the least recently used account. Its `Mutex` is held
 //! for one lookup, insert or invalidation, never across a store read or a
 //! build.
 
@@ -44,10 +43,11 @@ use hub_store::RoomAccountAuthorityStamp;
 
 use super::ScopedRoomError;
 
-/// The fewest accounts the cache holds, whatever the Spaces' sizes. An
-/// authority holds its account's governance closure and manifests, a few
-/// kilobytes for an ordinary account.
-const MIN_CACHED_ACCOUNTS: usize = 1_024;
+/// B7: the most accounts the cache holds, whatever the number or sizes of
+/// the Spaces: a little over the largest Space's 5,000 members. An authority
+/// holds its account's governance closure and manifests, a few kilobytes for
+/// an ordinary account.
+const MAX_CACHED_ACCOUNTS: usize = 5_120;
 
 /// One account's cached authorities: the stamp they were built under, and
 /// the authority of each room it was resolved for.
@@ -61,8 +61,6 @@ struct CachedAccount {
 #[derive(Default)]
 struct CachedAuthorities {
     entries: BTreeMap<AccountId, CachedAccount>,
-    /// Each Space's member count, as last noted: what sizes the cache.
-    members: BTreeMap<RoomId, usize>,
     /// The most recently assigned `touched_at`. Wraps rather than panics; a
     /// `u64` tick never wraps within one process's lifetime in practice.
     next_tick: u64,
@@ -79,7 +77,7 @@ impl CachedAuthorities {
 /// `registry::ScopedRoomRuntime` and served through [`Self::resolve`].
 pub(super) struct AuthorityCache {
     authorities: Mutex<CachedAuthorities>,
-    /// The fewest accounts held: [`MIN_CACHED_ACCOUNTS`] in production (see
+    /// The most accounts held: [`MAX_CACHED_ACCOUNTS`] in production (see
     /// `Default`); a smaller value only ever comes from a test exercising
     /// eviction, and 0 caches nothing.
     capacity: usize,
@@ -91,7 +89,7 @@ pub(super) struct AuthorityCache {
 
 impl Default for AuthorityCache {
     fn default() -> Self {
-        Self::with_capacity(MIN_CACHED_ACCOUNTS)
+        Self::with_capacity(MAX_CACHED_ACCOUNTS)
     }
 }
 
@@ -119,12 +117,6 @@ impl AuthorityCache {
         self.authorities
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `room_id` has `members` members now: the cache holds at least as many
-    /// accounts as every noted Space has members.
-    pub(super) fn note_members(&self, room_id: RoomId, members: usize) {
-        self.lock().members.insert(room_id, members);
     }
 
     /// `account_id`'s authority for `room_id`: the cached one when it was
@@ -198,8 +190,7 @@ impl AuthorityCache {
             return;
         }
         authorities.entries.remove(&account_id);
-        let capacity = self.capacity.max(authorities.members.values().sum());
-        while authorities.entries.len() >= capacity {
+        while authorities.entries.len() >= self.capacity {
             let Some(oldest) = authorities
                 .entries
                 .iter()
