@@ -969,3 +969,40 @@ fn unchecked_plaintext<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, postca
     assert_eq!(bytes.pop(), Some(0));
     Ok(bytes)
 }
+
+/// Test-only bridge for the salvage tests: writes one outgoing and one incoming DM into
+/// `store` and answers the device and accounts they use.
+#[cfg(test)]
+pub(crate) fn salvage_fixture(store: &Store, seed: u8) -> (DeviceKeyBundle, AccountId, AccountId) {
+    let device = test_device(seed);
+    let account = test_account(seed);
+    let peer = test_account(seed.wrapping_add(1));
+    let outgoing = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 1);
+    let incoming = envelope(&device, account, peer, LocalMessageDirection::Incoming, 2);
+    insert(
+        store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &outgoing,
+        &text_body("salvage out"),
+        1_000,
+    )
+    .unwrap();
+    insert(
+        store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &incoming,
+        &text_body("salvage in"),
+        1_001,
+    )
+    .unwrap();
+    (device, account, peer)
+}
+
+#[cfg(test)]
+pub(crate) fn salvage_device(seed: u8) -> DeviceKeyBundle {
+    test_device(seed)
+}

@@ -9,7 +9,7 @@ pub(crate) use blocked::remove_blocked_items_in_write;
 pub(crate) mod carrier;
 pub(crate) mod changes;
 pub(crate) mod codec;
-mod copied_history;
+pub(crate) mod copied_history;
 mod copied_tombstones;
 pub(crate) use copied_history::{
     CopiedHistorySource, PreparedCopiedHistory, apply_copied_history_in_write,
@@ -62,4 +62,4 @@ pub(crate) use repair::repair;
 pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

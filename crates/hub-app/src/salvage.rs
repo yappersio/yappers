@@ -19,6 +19,7 @@ use hub_core::{
 };
 use hub_crypto::{OsEntropy, RootVaultSession};
 use hub_store::salvage::account::read_account_rows;
+use hub_store::salvage::dm::{SalvageDmError, SalvageDmReport, import_dm_history};
 
 use crate::{AccountBackupAdoption, AccountBackupImportError, AccountStateExportError, HubApp};
 
@@ -159,6 +160,26 @@ fn empty_preferences() -> ExportPreferences {
 }
 
 impl HubApp {
+    /// Imports the old DM archive through the shared copied-history admission, one row at a
+    /// time. Read cursors are hints; clears and tombstones keep cleared history out.
+    pub fn salvage_import_dm_history(
+        &self,
+        database_path: &Path,
+        old_device: &hub_crypto::DeviceKeyBundle,
+        new_device: &hub_crypto::DeviceKeyBundle,
+        now_ms: u64,
+        progress: impl FnMut(&SalvageDmReport),
+    ) -> Result<SalvageDmReport, SalvageDmError> {
+        import_dm_history(
+            self.store(),
+            database_path,
+            old_device,
+            new_device,
+            now_ms,
+            progress,
+        )
+    }
+
     /// Seals a built account body and adopts it through the ordinary backup path. `restore`
     /// selects the restore journal; a resumed or already-populated store merges instead.
     pub fn salvage_adopt_account_body(

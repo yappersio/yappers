@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod decoder;
+pub mod dm;
 pub mod keys;
 pub mod reader;
 pub mod report;

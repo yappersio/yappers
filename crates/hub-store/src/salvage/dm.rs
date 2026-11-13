@@ -1,0 +1,485 @@
+//! DM history from the old archive into the new one through the shared copied-history path.
+//!
+//! Each row is opened with the old device key, rebuilt as an ordinary DM history entry and
+//! admitted exactly as a sibling's copy is: the destination seals it with its own device key,
+//! refuses a conflicting delivery, and never takes a raw table row. Local clears and tombstones
+//! are honoured, so cleared history does not come back.
+
+use std::path::Path;
+
+use hub_core::{
+    bounded::BoundedBytes,
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE, DirectMessageText,
+    },
+    dm_history::{
+        DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryMessage,
+        DmHistoryReaction, DmHistoryRead,
+    },
+    ids::AccountId,
+    wire::{ActivityDirection, ContentType},
+};
+use hub_crypto::{
+    DeviceKeyBundle, LocalMessageDirection, OsEntropy, open_local_message, open_local_message_body,
+};
+use redb::{ReadableDatabase, ReadableTable};
+
+use crate::{
+    Store,
+    message_archive::{
+        changes, codec, copied_history,
+        keys::{self, decode_conversation_key},
+        reactions,
+    },
+    schema,
+};
+
+/// The most rows one category reads, matching the live archive's own unbounded history but
+/// still bounding a garbage file.
+const MAX_ROWS: usize = 4_000_000;
+
+/// What one DM import admitted, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SalvageDmReport {
+    pub account: Option<AccountId>,
+    pub messages: u64,
+    pub edits: u64,
+    pub reactions: u64,
+    pub deletes: u64,
+    pub read_cursors: u64,
+    pub damaged: u64,
+    pub skipped: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SalvageDmError {
+    #[error(transparent)]
+    Store(#[from] crate::StoreError),
+    #[error(transparent)]
+    Archive(#[from] crate::MessageArchiveStoreError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::LocalMessageError),
+    #[error(transparent)]
+    Entropy(#[from] hub_crypto::EntropyError),
+    #[error(transparent)]
+    Commit(#[from] redb::CommitError),
+    #[error("the old archive does not open")]
+    Unreadable,
+}
+
+struct ArchivedRows {
+    account: AccountId,
+    messages: Vec<crate::ArchivedMessage>,
+    edits: Vec<crate::ArchivedEdit>,
+    reactions: Vec<crate::ArchivedReaction>,
+    tombstones: Vec<(AccountId, hub_core::ids::DeliveryId, u64)>,
+    read_cursors: Vec<(AccountId, AccountId, u64)>,
+}
+
+/// Reads the old archive rows from an already repaired copy. A missing table is empty; a broken
+/// table ends at that point, and damaged rows are dropped.
+fn read_rows(database_path: &Path) -> Option<ArchivedRows> {
+    let database = redb::ReadOnlyDatabase::open(database_path).ok()?;
+    let read = database.begin_read().ok()?;
+    let mut account = None;
+    let mut messages = Vec::new();
+    if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS) {
+        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+            let (key, value) = row;
+            let Ok((row_account, archive_seq)) = keys::decode_record_key(key.value()) else {
+                continue;
+            };
+            let Ok(message) = codec::decode_record(row_account, archive_seq, value.value()) else {
+                continue;
+            };
+            account.get_or_insert(row_account);
+            messages.push(message);
+        }
+    }
+    let mut edits = Vec::new();
+    if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_EDITS) {
+        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+            let (key, value) = row;
+            let Ok((row_account, target)) = changes::decode_change_key(key.value()) else {
+                continue;
+            };
+            let Ok(edit) = changes::decode_edit(row_account, target, value.value()) else {
+                continue;
+            };
+            account.get_or_insert(row_account);
+            edits.push(edit);
+        }
+    }
+    let mut reactions = Vec::new();
+    if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS) {
+        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+            let (key, value) = row;
+            let Ok(reaction) = reactions::archived_reaction(key.value(), value.value()) else {
+                continue;
+            };
+            reactions.push(reaction);
+        }
+    }
+    let mut tombstones = Vec::new();
+    if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES) {
+        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+            let (key, value) = row;
+            let Ok((_, target)) = changes::decode_change_key(key.value()) else {
+                continue;
+            };
+            let Ok(tombstone) = changes::decode_tombstone(value.value()) else {
+                continue;
+            };
+            tombstones.push((tombstone.peer_account_id, target, tombstone.deleted_at_ms));
+        }
+    }
+    let mut read_cursors = Vec::new();
+    if let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS) {
+        for row in table.iter().ok()?.flatten().take(MAX_ROWS) {
+            let (key, value) = row;
+            let Ok((row_account, peer)) = decode_conversation_key(key.value()) else {
+                continue;
+            };
+            if value.value() == 0 {
+                continue;
+            }
+            read_cursors.push((row_account, peer, value.value()));
+        }
+    }
+    Some(ArchivedRows {
+        account: account?,
+        messages,
+        edits,
+        reactions,
+        tombstones,
+        read_cursors,
+    })
+}
+
+/// Local clears by conversation, as the creation time already read through.
+fn clear_watermarks(
+    database_path: &Path,
+) -> std::collections::BTreeMap<(AccountId, AccountId), u64> {
+    let mut watermarks = std::collections::BTreeMap::new();
+    let Ok(database) = redb::ReadOnlyDatabase::open(database_path) else {
+        return watermarks;
+    };
+    let Ok(read) = database.begin_read() else {
+        return watermarks;
+    };
+    let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS) else {
+        return watermarks;
+    };
+    let Ok(rows) = table.iter() else {
+        return watermarks;
+    };
+    for row in rows.flatten().take(MAX_ROWS) {
+        let (key, value) = row;
+        if let Ok(conversation) = decode_conversation_key(key.value()) {
+            watermarks.insert(conversation, value.value());
+        }
+    }
+    watermarks
+}
+
+/// Imports the old DM history into `store`, sealing each admitted row with `new_device`.
+pub fn import_dm_history(
+    store: &Store,
+    database_path: &Path,
+    old_device: &DeviceKeyBundle,
+    new_device: &DeviceKeyBundle,
+    now_ms: u64,
+    mut progress: impl FnMut(&SalvageDmReport),
+) -> Result<SalvageDmReport, SalvageDmError> {
+    let rows = read_rows(database_path).ok_or(SalvageDmError::Unreadable)?;
+    let clears = clear_watermarks(database_path);
+    let mut report = SalvageDmReport {
+        account: Some(rows.account),
+        damaged: 0,
+        ..Default::default()
+    };
+    let tombstoned: std::collections::BTreeSet<_> = rows
+        .tombstones
+        .iter()
+        .map(|(_, target, _)| *target)
+        .collect();
+    let mut entropy = OsEntropy;
+
+    for message in &rows.messages {
+        let cleared = clears
+            .get(&(rows.account, message.peer_account_id()))
+            .is_some_and(|through| message.created_at_ms() <= *through);
+        if cleared || tombstoned.contains(&message.delivery_id()) {
+            report.skipped += 1;
+            continue;
+        }
+        match message_entry(old_device, message) {
+            Ok(entry) => match admit(
+                store,
+                new_device,
+                rows.account,
+                message.peer_account_id(),
+                old_device,
+                &entry,
+                now_ms,
+                &mut entropy,
+            ) {
+                Ok(true) => report.messages += 1,
+                Ok(false) => report.skipped += 1,
+                Err(_) => report.damaged += 1,
+            },
+            Err(_) => report.damaged += 1,
+        }
+        progress(&report);
+    }
+
+    for edit in &rows.edits {
+        let entry = match edit_entry(old_device, edit) {
+            Ok(entry) => entry,
+            Err(_) => {
+                report.damaged += 1;
+                continue;
+            }
+        };
+        match admit(
+            store,
+            new_device,
+            rows.account,
+            edit.peer_account_id(),
+            old_device,
+            &entry,
+            now_ms,
+            &mut entropy,
+        ) {
+            Ok(true) => report.edits += 1,
+            Ok(false) => report.skipped += 1,
+            Err(_) => report.damaged += 1,
+        }
+        progress(&report);
+    }
+
+    for reaction in &rows.reactions {
+        let entry = match reaction_entry(old_device, reaction) {
+            Ok(entry) => entry,
+            Err(_) => {
+                report.damaged += 1;
+                continue;
+            }
+        };
+        match admit(
+            store,
+            new_device,
+            rows.account,
+            reaction.peer_account_id(),
+            old_device,
+            &entry,
+            now_ms,
+            &mut entropy,
+        ) {
+            Ok(true) => report.reactions += 1,
+            Ok(false) => report.skipped += 1,
+            Err(_) => report.damaged += 1,
+        }
+        progress(&report);
+    }
+
+    for (peer, target, deleted_at_ms) in &rows.tombstones {
+        let entry = DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+            target: *target,
+            deleted_at_ms: *deleted_at_ms,
+            ext: Default::default(),
+        });
+        match admit(
+            store,
+            new_device,
+            rows.account,
+            *peer,
+            old_device,
+            &entry,
+            now_ms,
+            &mut entropy,
+        ) {
+            Ok(true) => report.deletes += 1,
+            Ok(false) => report.skipped += 1,
+            Err(_) => report.skipped += 1,
+        }
+        progress(&report);
+    }
+
+    for (account, peer, through_created_at_ms) in &rows.read_cursors {
+        if *account != rows.account {
+            continue;
+        }
+        let entry = DecodedDmHistoryEntry::Read(DmHistoryRead {
+            through_created_at_ms: *through_created_at_ms,
+            ext: Default::default(),
+        });
+        match admit(
+            store,
+            new_device,
+            rows.account,
+            *peer,
+            old_device,
+            &entry,
+            now_ms,
+            &mut entropy,
+        ) {
+            Ok(true) => report.read_cursors += 1,
+            Ok(false) => report.skipped += 1,
+            Err(_) => report.skipped += 1,
+        }
+        progress(&report);
+    }
+    Ok(report)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one admitted row binds its destination, source, device, clock and entropy"
+)]
+fn admit(
+    store: &Store,
+    new_device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    old_device: &DeviceKeyBundle,
+    entry: &DecodedDmHistoryEntry,
+    now_ms: u64,
+    entropy: &mut impl hub_crypto::EntropySource,
+) -> Result<bool, SalvageDmError> {
+    let source = copied_history::CopiedHistorySource {
+        account,
+        peer,
+        sibling: old_device.device_id(),
+        generation: old_device.generation(),
+        admitted_at_ms: now_ms,
+    };
+    let prepared =
+        copied_history::prepare_copied_history(store, new_device, source, entry, entropy)?;
+    let write = crate::durable_write(&store.database())?;
+    let commit = copied_history::apply_copied_history_in_write(store, &write, &prepared)?;
+    write.commit()?;
+    Ok(commit.changed)
+}
+
+fn message_entry(
+    old_device: &DeviceKeyBundle,
+    message: &crate::ArchivedMessage,
+) -> Result<DecodedDmHistoryEntry, SalvageDmError> {
+    let binding = message.binding(old_device)?;
+    let body = open_local_message_body(old_device, &binding, message.sealed())?;
+    let content_type = match message.body() {
+        crate::ArchivedMessageBody::Text => DIRECT_MESSAGE_CONTENT_TYPE,
+        crate::ArchivedMessageBody::Attachments => DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+    };
+    Ok(DecodedDmHistoryEntry::Message(DmHistoryMessage {
+        direction: match message.direction() {
+            LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+            LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+        },
+        delivery_id: message.delivery_id(),
+        packet_id: message.packet_id(),
+        created_at_ms: message.created_at_ms(),
+        content_type: ContentType::new(content_type.to_owned())
+            .map_err(|_| SalvageDmError::Unreadable)?,
+        body: BoundedBytes::new(body).map_err(|_| SalvageDmError::Unreadable)?,
+        ext: Default::default(),
+    }))
+}
+
+fn edit_entry(
+    old_device: &DeviceKeyBundle,
+    edit: &crate::ArchivedEdit,
+) -> Result<DecodedDmHistoryEntry, SalvageDmError> {
+    let binding = edit.binding(old_device)?;
+    let text = open_local_message(old_device, &binding, edit.sealed())?;
+    Ok(DecodedDmHistoryEntry::Edit(DmHistoryEdit {
+        target: edit.target(),
+        edit_delivery_id: edit.edit_delivery_id(),
+        edit_packet_id: edit.edit_packet_id(),
+        edited_at_ms: edit.edited_at_ms(),
+        text: DirectMessageText::new(text).map_err(|_| SalvageDmError::Unreadable)?,
+        ext: DmHistoryEditExt {
+            direction: Some(match edit.direction() {
+                LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+                LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+            }),
+            unknown: Default::default(),
+        },
+    }))
+}
+
+fn reaction_entry(
+    old_device: &DeviceKeyBundle,
+    reaction: &crate::ArchivedReaction,
+) -> Result<DecodedDmHistoryEntry, SalvageDmError> {
+    let opened = reaction.open(old_device)?;
+    Ok(DecodedDmHistoryEntry::Reaction(DmHistoryReaction {
+        target: reaction.target(),
+        reaction_delivery_id: reaction.delivery_id(),
+        reactor: reaction.reactor(),
+        emoji: opened.emoji,
+        present: opened.present,
+        reacted_at_ms: reaction.reacted_at_ms(),
+        ext: Default::default(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn copied_history_is_re_sealed_by_the_new_device_and_a_second_run_adds_nothing() {
+        let source_directory = tempdir().unwrap();
+        let source = Store::open(Some(source_directory.path())).unwrap();
+        let (old_device, account, peer) =
+            crate::message_archive::tests::salvage_fixture(&source, 31);
+        drop(source);
+
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let new_device = crate::message_archive::tests::salvage_device(32);
+        let report = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            &old_device,
+            &new_device,
+            2_000,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.messages, 2);
+        let page = destination
+            .message_archive()
+            .page(account, peer, None, 10)
+            .unwrap();
+        assert_eq!(page.messages.len(), 2);
+        assert!(page.messages.iter().all(|message| {
+            message.binding(&new_device).is_ok() && message.binding(&old_device).is_err()
+        }));
+
+        let again = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            &old_device,
+            &new_device,
+            2_001,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(again.messages, 0);
+        assert_eq!(again.damaged, 0);
+        assert_eq!(
+            destination
+                .message_archive()
+                .page(account, peer, None, 10)
+                .unwrap()
+                .messages
+                .len(),
+            2
+        );
+    }
+}
