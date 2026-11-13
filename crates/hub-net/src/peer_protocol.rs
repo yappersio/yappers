@@ -43,7 +43,10 @@ use std::{
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
-    endpoint::{ConnectError, ConnectingError, Connection, ConnectionError, TransportErrorCode},
+    endpoint::{
+        ConnectError, ConnectOptions, ConnectingError, Connection, ConnectionError,
+        QuicTransportConfig, TransportErrorCode,
+    },
 };
 
 /// The TLS alert `no_application_protocol` (RFC 7301 section 3.2).
@@ -180,6 +183,17 @@ pub async fn connect_alpn(
     destination: impl Into<EndpointAddr>,
     alpn: &[u8],
 ) -> Result<Connection, AlpnConnectError> {
+    connect_alpn_with_transport(endpoint, destination, alpn, None).await
+}
+
+/// [`connect_alpn`] with a transport config of its own (P7 4.6: the blob
+/// fetch dial gets a 2.5 MB stream window).
+pub async fn connect_alpn_with_transport(
+    endpoint: &Endpoint,
+    destination: impl Into<EndpointAddr>,
+    alpn: &[u8],
+    transport: Option<QuicTransportConfig>,
+) -> Result<Connection, AlpnConnectError> {
     let (local, destination) = (endpoint.id(), destination.into());
     if crate::relays::names_only_untrusted_relays(local, &destination) {
         tracing::debug!(
@@ -198,22 +212,34 @@ pub async fn connect_alpn(
     if let Some(retry_after) = with_table(|table| table.blocked_for(local, remote, alpn, now())) {
         return Err(PeerLacksProtocol::new(remote, alpn, Some(retry_after)).into());
     }
-    match endpoint.connect(destination, alpn).await {
+    let options = match transport {
+        Some(transport) => ConnectOptions::default().with_transport_config(transport),
+        None => ConnectOptions::default(),
+    };
+    let connecting = match endpoint.connect_with_opts(destination, alpn, options).await {
+        Ok(connecting) => connecting,
+        Err(error) => return Err(ConnectError::from(error).into()),
+    };
+    match connecting.await {
         Ok(connection) => {
             note_peer_speaks_protocol(local, remote, alpn);
             Ok(connection)
         }
-        Err(error) if connect_error_is_alpn_refusal(&error) => {
-            let retry_after = note_peer_refused_protocol(local, remote, alpn);
-            tracing::debug!(
-                remote = %remote.fmt_short(),
-                alpn = %String::from_utf8_lossy(alpn),
-                ?retry_after,
-                "peer refused the ALPN"
-            );
-            Err(PeerLacksProtocol::new(remote, alpn, retry_after).into())
+        Err(error) => {
+            let error = ConnectError::from(error);
+            if connect_error_is_alpn_refusal(&error) {
+                let retry_after = note_peer_refused_protocol(local, remote, alpn);
+                tracing::debug!(
+                    remote = %remote.fmt_short(),
+                    alpn = %String::from_utf8_lossy(alpn),
+                    ?retry_after,
+                    "peer refused the ALPN"
+                );
+                Err(PeerLacksProtocol::new(remote, alpn, retry_after).into())
+            } else {
+                Err(error.into())
+            }
         }
-        Err(error) => Err(error.into()),
     }
 }
 

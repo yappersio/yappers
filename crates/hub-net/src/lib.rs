@@ -6,6 +6,7 @@
 mod address_policy;
 mod authenticated_peer;
 mod blob_gc;
+mod blob_pool;
 mod blob_protocol;
 pub mod blobs;
 mod connection_observer;
@@ -60,6 +61,9 @@ pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use address_policy::{is_public_address, may_dial_unasked, without_private_addresses};
 pub use authenticated_peer::AuthenticatedTransportPeer;
+pub use blob_pool::{
+    BLOB_POOL_IDLE, BLOB_POOL_MAX_CONNECTIONS, BlobConnectionPool, PooledBlobConnection,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use blob_protocol::BlobStreamLimits;
 pub use blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_STREAMS};
@@ -84,8 +88,9 @@ pub use diagnostics::{
 };
 pub use endpoint::{
     ADDRESS_RECORD_REPUBLISH_EVERY, EndpointConfig, EndpointHintError, EndpointMode,
-    EndpointNotReachable, endpoint_addr_from_device_route, endpoint_addr_from_hints,
-    endpoint_addr_from_id, wait_until_reachable, wait_until_reachable_or_last_resort,
+    EndpointNotReachable, blob_fetch_transport_config, endpoint_addr_from_device_route,
+    endpoint_addr_from_hints, endpoint_addr_from_id, wait_until_reachable,
+    wait_until_reachable_or_last_resort,
 };
 pub use frame_io::{
     AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame,
@@ -100,8 +105,9 @@ pub use mailbox_probe::{
 pub use peer_protocol::{
     AlpnConnectError, PEER_LACKS_PROTOCOL_CAPACITY, PEER_LACKS_PROTOCOL_CONFIRM_SPACING,
     PEER_LACKS_PROTOCOL_CONFIRM_WINDOW, PEER_LACKS_PROTOCOL_FIRST_BLOCK,
-    PEER_LACKS_PROTOCOL_MAX_BLOCK, PeerLacksProtocol, connect_alpn, forget_local_endpoint,
-    note_peer_refused_protocol, note_peer_speaks_protocol, peer_lacks_protocol,
+    PEER_LACKS_PROTOCOL_MAX_BLOCK, PeerLacksProtocol, connect_alpn, connect_alpn_with_transport,
+    forget_local_endpoint, note_peer_refused_protocol, note_peer_speaks_protocol,
+    peer_lacks_protocol,
 };
 pub use protocols::friend_recovery;
 /// Bounded mailbox transport and connection-bound reader sessions.

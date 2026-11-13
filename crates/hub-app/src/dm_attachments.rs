@@ -944,6 +944,7 @@ async fn fetch_from_sources(
         match fetch_from_device(
             endpoint,
             blobs,
+            app.blob_connection_pool(),
             address,
             prepared,
             attachment.ciphertext_bytes,
@@ -979,18 +980,23 @@ async fn fetch_from_sources(
         .unwrap_or(DirectMessageAttachmentFetchError::ProviderUnknown))
 }
 
-/// One attempt: connects to `address` within [`PROVIDER_CONNECT_TIMEOUT`]
-/// and runs the prepared GET.
+/// One attempt: gets the pooled connection to `address` within
+/// [`PROVIDER_CONNECT_TIMEOUT`] and runs the prepared GET.
 async fn fetch_from_device(
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
+    connections: &hub_net::BlobConnectionPool,
     address: IrohEndpointAddr,
     prepared: PreparedSpaceBlobFetch,
     ciphertext_bytes: u64,
 ) -> Result<VerifiedSpaceBlobDownload, DirectMessageAttachmentFetchError> {
     let connection = tokio::time::timeout(
         PROVIDER_CONNECT_TIMEOUT,
-        hub_net::connect_alpn(endpoint, address, iroh_blobs::ALPN),
+        connections.connection(
+            endpoint,
+            address,
+            Some(hub_net::blob_fetch_transport_config()),
+        ),
     )
     .await
     .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnreachable)?
@@ -1007,7 +1013,7 @@ async fn fetch_from_device(
         transfer_deadline(ciphertext_bytes),
         async {
             blobs
-                .execute_space_blob_fetch(connection, prepared)
+                .execute_space_blob_fetch(connection.connection(), prepared)
                 .await
                 .map_err(DirectMessageAttachmentFetchError::Transfer)
         },

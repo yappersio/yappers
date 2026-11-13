@@ -1313,7 +1313,7 @@ async fn fetch_from_a_connected_peer(
         room_id,
         origin_operation_id,
         expected: *expected,
-        links: Mutex::default(),
+        connections: app.blob_connection_pool().clone(),
         stats: Mutex::default(),
     });
     let announced = app
@@ -1549,10 +1549,9 @@ struct HolderSwarm {
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
     expected: ExpectedScopedCiphertext,
-    /// The blob connection to each holder endpoint this swarm dialed, which its later ranges
-    /// reuse while it is open ([`Self::link`]). At most one per holder; closed when the swarm
-    /// ends.
-    links: Mutex<HashMap<IrohEndpointId, iroh::endpoint::Connection>>,
+    /// The account's blob connections, one per holder endpoint, which every fetch reuses
+    /// (P7 5.4).
+    connections: hub_net::BlobConnectionPool,
     /// What its delivered ranges took (#213).
     stats: Mutex<SwarmStats>,
 }
@@ -1642,38 +1641,27 @@ impl HolderSwarm {
         app.attachment_downloads.record_transfer(transfer);
     }
 
-    /// The connection `provider_endpoint_id`'s next range rides: the one this swarm already
-    /// holds to it while that is open, else a fresh dial on [`iroh_blobs::ALPN`], kept for
-    /// the ranges after. A holder runs one range at a time, so no two dials of one holder
-    /// race. See this module's own "The GET" doc for why a bare-id dial resolves here.
+    /// The pooled connection `provider_endpoint_id`'s next range rides, dialed on
+    /// [`iroh_blobs::ALPN`] with the fetch transport config when the pool holds none.
+    /// See this module's own "The GET" doc for why a bare-id dial resolves here.
     async fn link(
         &self,
         provider_endpoint_id: IrohEndpointId,
-    ) -> Result<iroh::endpoint::Connection, ScopedAttachmentTransferError> {
-        let open = self
-            .links
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&provider_endpoint_id)
-            .filter(|connection| connection.close_reason().is_none())
-            .cloned();
-        if let Some(open) = open {
-            return Ok(open);
-        }
+    ) -> Result<hub_net::PooledBlobConnection, ScopedAttachmentTransferError> {
         let remote = endpoint_addr_from_device_route(provider_endpoint_id, None)?;
-        let connection = hub_net::connect_alpn(&self.endpoint, remote, iroh_blobs::ALPN)
+        self.connections
+            .connection(
+                &self.endpoint,
+                remote,
+                Some(hub_net::blob_fetch_transport_config()),
+            )
             .await
             .map_err(|error| match error {
                 hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
                     ScopedAttachmentTransferError::PeerLacksProtocol
                 }
                 hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
-            })?;
-        self.links
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(provider_endpoint_id, connection.clone());
-        Ok(connection)
+            })
     }
 }
 
@@ -1738,9 +1726,10 @@ impl SwarmSource for HolderSwarm {
                 .link(grant.provider_endpoint_id)
                 .await
                 .map_err(HolderFailure::Transfer)?;
-            // A failed GET closes its connection, so the holder's next range dials afresh.
+            // A failed GET stops its own stream only; the pooled connection stays for the
+            // holder's next range.
             self.blobs
-                .execute_space_blob_range(connection.clone(), range)
+                .execute_space_blob_range(connection.connection(), range)
                 .await
                 .map_err(|error| HolderFailure::Transfer(error.into()))?;
             self.note_range(holder, &connection, started.elapsed());

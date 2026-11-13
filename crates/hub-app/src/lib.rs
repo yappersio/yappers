@@ -733,6 +733,9 @@ pub struct HubApp {
     /// per peer device while a conversation is active; the network that stops
     /// their endpoint closes them (`AccountProtocolServer::shutdown`).
     friend_packet_connections: hub_net::ConnectionPool,
+    /// P7 5.4: the blob connections an account's fetches reuse, one per holder
+    /// endpoint, idle-closed; Space and DM fetches share it.
+    blob_connections: hub_net::BlobConnectionPool,
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
     /// Test round 0.0.1 #3: each friend's last direct answer ([`direct_contacts`]).
     direct_contacts: direct_contacts::DirectContacts,
@@ -883,6 +886,11 @@ impl HubApp {
         self.manual_attachment_fetches.epoch()
     }
 
+    /// P7 5.4: the blob connections this app's fetches reuse.
+    pub(crate) fn blob_connection_pool(&self) -> &hub_net::BlobConnectionPool {
+        &self.blob_connections
+    }
+
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Self::open_with_compaction(data_dir, None)
     }
@@ -960,6 +968,7 @@ impl HubApp {
             own_devices: own_devices::OwnDevicesState::default(),
             sibling_wake: Default::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
+            blob_connections: hub_net::BlobConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             direct_contacts: Default::default(),
             profile_card_asks: Default::default(),
