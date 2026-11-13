@@ -21,6 +21,11 @@ export type InvalidationScope =
   | { kind: "spacesDashboard" }
   | { kind: "spaceDashboard"; spaceId: string }
   | { kind: "space"; spaceId: string }
+  /** B4: these members' rows changed; `accountIds` null for more than one scope names. */
+  | { kind: "spaceMembers"; spaceId: string; accountIds: string[] | null }
+  | { kind: "spaceRoles"; spaceId: string }
+  | { kind: "spaceChannels"; spaceId: string }
+  | { kind: "spaceModeration"; spaceId: string }
   | { kind: "spaceReports"; spaceId: string }
   /** B5: `mentionsReader` (present only when true): the change includes a new mention of the reader. */
   | { kind: "spaceChannel"; spaceId: string; channelId: string; mentionsReader?: true }
@@ -138,7 +143,9 @@ export function parseInvalidation(value: unknown): AppInvalidatedEvent {
 const SCOPE_FIELDS = {
   account: [], profilePhoto: ["accountId"], dmHistory: [], conversation: ["peerAccountId"],
   activity: [], delivery: ["peerAccountId", "deliveryId"], spaceList: [], spacesDashboard: [], spaceDashboard: ["spaceId"], space: ["spaceId"],
-  spaceReports: ["spaceId"], spaceChannel: ["spaceId", "channelId", "mentionsReader"], spacePresence: ["spaceId"],
+  spaceMembers: ["spaceId", "accountIds"], spaceRoles: ["spaceId"], spaceChannels: ["spaceId"],
+  spaceModeration: ["spaceId"], spaceReports: ["spaceId"],
+  spaceChannel: ["spaceId", "channelId", "mentionsReader"], spacePresence: ["spaceId"],
   spaceMemberProfiles: ["spaceId", "accountIds"], messageClock: [], mirror: [],
 } satisfies {
   [K in InvalidationScope["kind"]]:

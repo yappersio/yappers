@@ -1,7 +1,12 @@
 import { listen } from "@tauri-apps/api/event";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { fullFromElsewhere, listenForInvalidations, type AppInvalidatedEvent } from "./stateEvents";
+import {
+  fullFromElsewhere,
+  listenForInvalidations,
+  parseInvalidation,
+  type AppInvalidatedEvent,
+} from "./stateEvents";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 afterEach(() => { vi.resetAllMocks(); });
@@ -65,6 +70,30 @@ it("listens again after everyone left, and a throwing subscriber keeps the event
   } finally {
     globalThis.queueMicrotask = restore;
   }
+});
+
+it("parses the B4 Space scopes and keeps a named member batch", () => {
+  const spaceId = "a".repeat(64);
+  const accountIds = ["b".repeat(64), "c".repeat(64)];
+  const parsed = parseInvalidation({
+    ...event,
+    scopes: [
+      { kind: "spaceMembers", spaceId, accountIds },
+      { kind: "spaceRoles", spaceId },
+      { kind: "spaceChannels", spaceId },
+      { kind: "spaceModeration", spaceId },
+    ],
+  });
+  expect(parsed.scopes).toEqual([
+    { kind: "spaceMembers", spaceId, accountIds },
+    { kind: "spaceRoles", spaceId },
+    { kind: "spaceChannels", spaceId },
+    { kind: "spaceModeration", spaceId },
+  ]);
+  expect(parseInvalidation({
+    ...event,
+    scopes: [{ kind: "spaceMembers", spaceId, accountIds: null }],
+  }).scopes).toEqual([{ kind: "spaceMembers", spaceId, accountIds: null }]);
 });
 
 it("tells a command's full event from one that may carry news from elsewhere", () => {
