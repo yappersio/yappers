@@ -4,9 +4,9 @@
 //! up resets its stream instead, and the receiver's read of it fails. A
 //! share's sound rides frame streams too, one per 20 ms frame. The control
 //! stream is written at the highest priority, so heartbeats and key grants
-//! never wait behind a keyframe; the sound's streams come next, ahead of any
-//! video; the voice datagrams go ahead of all of them, which QUIC writes
-//! first in every packet.
+//! never wait behind a keyframe; the sound's streams come next, then a
+//! camera's small frames, ahead of any screen video; the voice datagrams go
+//! ahead of all of them, which QUIC writes first in every packet.
 //!
 //! These helpers read and write one frame over any stream half: a voice
 //! link's ([`super::VoiceLink::open_video_stream`]) or a DM call's live-audio
@@ -31,7 +31,10 @@ pub const CONTROL_STREAM_PRIORITY: i32 = 10;
 /// The priority of every frame stream of a share's sound, below the control
 /// stream's and above any video's.
 pub const SOUND_STREAM_PRIORITY: i32 = 5;
-/// The priority of every video frame stream, below the sound's.
+/// The priority of a camera's frame streams, below the sound's and above a
+/// screen's: a small face frame must not wait behind a 300 KB keyframe.
+pub const CAMERA_STREAM_PRIORITY: i32 = 3;
+/// The priority of every screen video frame stream, below the camera's.
 pub const VIDEO_STREAM_PRIORITY: i32 = 0;
 /// How long reading one frame's stream may take before it is given up.
 pub const VIDEO_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,6 +58,23 @@ pub type VideoSendStream = Box<dyn VideoSend>;
 impl VideoSend for SendStream {
     fn reset(&mut self) {
         let _ = SendStream::reset(self, VarInt::from_u32(VIDEO_STREAM_RESET_CODE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CAMERA_STREAM_PRIORITY, CONTROL_STREAM_PRIORITY, SOUND_STREAM_PRIORITY,
+        VIDEO_STREAM_PRIORITY,
+    };
+
+    const _: () = assert!(CONTROL_STREAM_PRIORITY > SOUND_STREAM_PRIORITY);
+    const _: () = assert!(SOUND_STREAM_PRIORITY > CAMERA_STREAM_PRIORITY);
+    const _: () = assert!(CAMERA_STREAM_PRIORITY > VIDEO_STREAM_PRIORITY);
+
+    #[test]
+    fn lanes_are_ordered_control_then_sound_then_camera_then_screen() {
+        // The const assertions above are the check.
     }
 }
 

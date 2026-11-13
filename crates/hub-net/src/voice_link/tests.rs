@@ -4,6 +4,7 @@ use hub_core::{
     audio_media::{
         EncryptedMediaDatagram, MediaKeyGrantAad, MediaKeyGrantUnsigned, SignedMediaKeyGrant,
     },
+    bounded::BoundedVec,
     codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     ids::{
         AccountId, EncryptionKeyId, IrohEndpointId as CoreEndpointId, ManifestId, RoomChannelId,
@@ -12,7 +13,7 @@ use hub_core::{
     limits::{MEDIA_KEY_GRANT_LIFETIME_MS, STREAM_MAX_UNI_STREAMS, VOICE_LINK_FRAME_BYTES},
     message::MessageType,
     video_media::{
-        EncryptedVideoFrame, StreamControl, StreamInfo, StreamInfoExtensions, StreamWatch,
+        EncodingInfo, EncryptedVideoFrame, StreamControl, StreamInfo, StreamSubscribe, TrackKind,
         VideoDecoders, VideoFrameError, VideoFrameFlags, VideoFrameHeader,
     },
     voice_link::{
@@ -586,8 +587,8 @@ async fn an_unknown_control_tag_is_answered_unsupported_and_the_link_goes_on() {
     );
     initiator.finish().await;
     let bob = bob.unwrap();
-    // Tag 11 with a body this build cannot read, then a heartbeat.
-    write_body(&mut initiator.send, &[0x01, 0x0b, 0x2a, 0x07]).await;
+    // Tag 12 with a body this build cannot read, then a heartbeat.
+    write_body(&mut initiator.send, &[0x01, 0x0c, 0x2a, 0x07]).await;
     initiator
         .write_frame(VoiceLinkFrameKind::Heartbeat { sequence: 1 })
         .await;
@@ -600,7 +601,7 @@ async fn an_unknown_control_tag_is_answered_unsupported_and_the_link_goes_on() {
         decode_canonical_body::<VoiceLinkFrame>(&answer)
             .unwrap()
             .kind,
-        VoiceLinkFrameKind::Unsupported { tag: 11 }
+        VoiceLinkFrameKind::Unsupported { tag: 12 }
     );
     initiator.transport.close(0, b"");
 }
@@ -621,26 +622,38 @@ async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on()
         })
         .unwrap()
     };
-    // A screen-share control of tag 15 with a body this build cannot read:
-    // the stop's tag replaced, its unit slot being zero bytes.
-    let mut nested = stream(StreamControl::Stop);
-    assert_eq!(nested.pop(), Some(2));
-    nested.extend_from_slice(&[15, 0x2a]);
+    // A screen-share control of tag 16 with a body this build cannot read:
+    // the unsubscribe's tag replaced, its unit slot being zero bytes.
+    let mut nested = stream(StreamControl::Unsubscribe {
+        track: TrackKind::SCREEN,
+    });
+    assert_eq!(nested.pop(), Some(TrackKind::SCREEN.code()));
+    nested[2] = 16;
+    nested.push(0x2a);
     write_body(&mut initiator.send, &nested).await;
     // A stream info holding critical field 5.
-    let mut critical = stream(StreamControl::Info(StreamInfo {
-        generation: 1,
-        codec: AudioCodecProfile::VP8,
-        width: 640,
-        height: 360,
-        fps: 15,
-        audio: false,
-        ext: StreamInfoExtensions::default(),
-    }));
+    let mut critical = stream(StreamControl::Info {
+        track: TrackKind::SCREEN,
+        info: StreamInfo {
+            generation: 1,
+            sound: false,
+            encodings: BoundedVec::new(vec![EncodingInfo {
+                id: 0,
+                codec: AudioCodecProfile::VP8,
+                width: 640,
+                height: 360,
+                fps: 15,
+                bitrate_kbps: 600,
+                temporal_layers: 0,
+            }])
+            .unwrap(),
+            ext: Default::default(),
+        },
+    });
     critical.extend_from_slice(&[3, 5, 1, 0]);
     write_body(&mut initiator.send, &critical).await;
-    // A frame tag 11 this build does not know, then a heartbeat.
-    write_body(&mut initiator.send, &[0x01, 0x0b]).await;
+    // A frame tag 12 this build does not know, then a heartbeat.
+    write_body(&mut initiator.send, &[0x01, 0x0c]).await;
     initiator
         .write_frame(VoiceLinkFrameKind::Heartbeat { sequence: 1 })
         .await;
@@ -654,7 +667,7 @@ async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on()
         decode_canonical_body::<VoiceLinkFrame>(&answer)
             .unwrap()
             .kind,
-        VoiceLinkFrameKind::Unsupported { tag: 11 }
+        VoiceLinkFrameKind::Unsupported { tag: 12 }
     );
     initiator.transport.close(0, b"");
 }
@@ -910,6 +923,8 @@ fn video_header(sequence: u64) -> VideoFrameHeader {
     VideoFrameHeader {
         codec: AudioCodecProfile::H264_ANNEXB,
         flags: VideoFrameFlags::NONE,
+        track: TrackKind::CAMERA.code(),
+        encoding: 0,
         generation: 7,
         key_epoch: 1,
         sequence,
@@ -975,7 +990,7 @@ async fn a_reset_cut_or_oversize_video_stream_fails_its_read() {
 
     // A header declaring more than the cap is refused before its bytes.
     let mut oversize = header;
-    oversize[37..41].copy_from_slice(&u32::MAX.to_le_bytes());
+    oversize[39..43].copy_from_slice(&u32::MAX.to_le_bytes());
     let mut stream = alice.open_video_stream().await.unwrap();
     stream.write_all(&oversize).await.unwrap();
     stream.shutdown().await.unwrap();
@@ -1050,30 +1065,31 @@ async fn stream_controls_and_video_key_grants_cross_the_control_stream() {
     let fixture = Fixture::new();
     let (alice, bob) = fixture.open_link().await;
 
-    let watch = StreamControl::Watch(StreamWatch {
-        video: true,
-        decoders: VideoDecoders::H264_ANNEXB,
-    });
+    let watch = StreamControl::Subscribe {
+        track: TrackKind::CAMERA,
+        request: StreamSubscribe {
+            encoding: Some(0),
+            max_temporal: 1,
+            decoders: VideoDecoders::H264_ANNEXB,
+            h264_level: 42,
+            max_height: 720,
+        },
+    };
     alice.send_stream_control(watch.clone()).await.unwrap();
-    alice
-        .send_stream_control(StreamControl::KeyGrant(video_grant(&alice)))
-        .await
-        .unwrap();
+    alice.send_video_key(video_grant(&alice)).await.unwrap();
     assert_eq!(
         bob.recv_control().await.unwrap(),
         VoiceLinkControl::Stream(watch)
     );
     assert_eq!(
         bob.recv_control().await.unwrap(),
-        VoiceLinkControl::Stream(StreamControl::KeyGrant(video_grant(&alice)))
+        VoiceLinkControl::VideoKey(video_grant(&alice))
     );
 
     // An audio grant, or the peer's direction, never keys this side's video.
     for wrong in [grant(&alice), video_grant(&bob)] {
         assert!(matches!(
-            alice
-                .send_stream_control(StreamControl::KeyGrant(wrong))
-                .await,
+            alice.send_video_key(wrong).await,
             Err(VoiceLinkError::Shape(_))
         ));
     }
@@ -1087,9 +1103,7 @@ async fn stream_controls_and_video_key_grants_cross_the_control_stream() {
     initiator.finish().await;
     let bob = bob.unwrap();
     initiator
-        .write_frame(VoiceLinkFrameKind::Stream(StreamControl::KeyGrant(
-            video_grant(&bob),
-        )))
+        .write_frame(VoiceLinkFrameKind::VideoKey(video_grant(&bob)))
         .await;
     assert!(matches!(
         bob.recv_control().await,

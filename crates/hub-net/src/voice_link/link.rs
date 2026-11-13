@@ -50,7 +50,9 @@ use super::{
         VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats, VoiceLinkTransport,
         voice_queue_is_stale,
     },
-    video::{SOUND_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream},
+    video::{
+        CAMERA_STREAM_PRIORITY, SOUND_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream,
+    },
 };
 use crate::{
     AuthenticatedTransportPeer, GenericFrameIoError, HubTransportPath, IrohEndpointAddr,
@@ -602,9 +604,11 @@ pub enum VoiceLinkControl {
     MediaKeyGrant(SignedMediaKeyGrant),
     ReceiverReport(VoiceLinkReceiverReport),
     Heartbeat,
-    /// T13: one screen-share control. A video key grant in it was checked to
-    /// key exactly the peer's direction of this link's video session.
+    /// T13: one screen-share control.
     Stream(StreamControl),
+    /// The peer's link-level video key for its direction, checked to key
+    /// exactly that direction of this link's video session.
+    VideoKey(SignedMediaKeyGrant),
     /// P-VOICE-FORWARDERS: one forward attachment control.
     Forward(ForwardControl),
     /// P-FORWARD-COMPAT D6: the peer does not know a control this side sent,
@@ -727,6 +731,12 @@ impl VoiceLink {
     }
 
     /// T13: opens the stream one frame of a share's sound goes out on, as
+    /// [`Self::open_video_stream`] does, but written ahead of any screen
+    /// video: a camera's small frames.
+    pub async fn open_camera_stream(&self) -> Result<VideoSendStream, VoiceLinkError> {
+        Ok(self.transport.open_uni(CAMERA_STREAM_PRIORITY).await?)
+    }
+
     /// [`Self::open_video_stream`] does, but written ahead of any video.
     pub async fn open_sound_stream(&self) -> Result<VideoSendStream, VoiceLinkError> {
         Ok(self.transport.open_uni(SOUND_STREAM_PRIORITY).await?)
@@ -789,14 +799,18 @@ impl VoiceLink {
             .await
     }
 
-    /// T13: sends one screen-share control. A video key grant must key
-    /// exactly this side's direction of the link's video session.
+    /// T13: sends one screen-share control.
     pub async fn send_stream_control(&self, control: StreamControl) -> Result<(), VoiceLinkError> {
-        if let StreamControl::KeyGrant(grant) = &control {
-            self.transcript
-                .check_media_key_grant(self.video_session_id, self.role, grant)?;
-        }
         self.send_frame(VoiceLinkFrameKind::Stream(control)).await
+    }
+
+    /// Sends this side's link-level video key for its direction of the link,
+    /// at open and at every rotation; it keys every video lane this device
+    /// sends on the link. The grant must key exactly that direction.
+    pub async fn send_video_key(&self, grant: SignedMediaKeyGrant) -> Result<(), VoiceLinkError> {
+        self.transcript
+            .check_media_key_grant(self.video_session_id, self.role, &grant)?;
+        self.send_frame(VoiceLinkFrameKind::VideoKey(grant)).await
     }
 
     /// P-VOICE-FORWARDERS: sends one forward attachment control.
@@ -918,19 +932,17 @@ impl VoiceLink {
                 reason,
                 retry_after_ms,
             }),
-            VoiceLinkFrameKind::Stream(control) => {
-                if let StreamControl::KeyGrant(grant) = &control {
-                    self.transcript
-                        .check_media_key_grant(self.video_session_id, self.role.peer(), grant)
-                        .map_err(|_| {
-                            refused(
-                                VoiceLinkCloseReason::PROTOCOL,
-                                "the peer's video key grant does not key its direction of this \
-                                 link",
-                            )
-                        })?;
-                }
-                Ok(VoiceLinkControl::Stream(control))
+            VoiceLinkFrameKind::Stream(control) => Ok(VoiceLinkControl::Stream(control)),
+            VoiceLinkFrameKind::VideoKey(grant) => {
+                self.transcript
+                    .check_media_key_grant(self.video_session_id, self.role.peer(), &grant)
+                    .map_err(|_| {
+                        refused(
+                            VoiceLinkCloseReason::PROTOCOL,
+                            "the peer's video key does not key its direction of this link",
+                        )
+                    })?;
+                Ok(VoiceLinkControl::VideoKey(grant))
             }
             VoiceLinkFrameKind::Forward(control) => Ok(VoiceLinkControl::Forward(control)),
             VoiceLinkFrameKind::Unsupported { tag } => Ok(VoiceLinkControl::Unsupported { tag }),
