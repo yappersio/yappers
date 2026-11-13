@@ -5967,6 +5967,63 @@ fn a_checkpoint_of_another_rules_version_is_stored_without_effect() {
     assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
 }
 
+/// P-SPACE-CHECKPOINTS "Freeze decisions": a checkpoint carrying the
+/// reserved finality extension field is unknown to this build, is stored
+/// without effect, and the Space needs an update.
+#[test]
+fn a_checkpoint_carrying_the_finality_field_requires_an_update() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 71, member_bits());
+    let body = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION,
+        previous: Some(RoomOperationId::from_bytes([0x41; 32])),
+        covered_chains: 2,
+        covered_root: [0x42; 32],
+        state_rows: 3,
+        state_root: [0x43; 32],
+        stub_count: 0,
+        stub_root: [0x44; 32],
+        ext: Default::default(),
+    };
+    let mut bytes = encode_canonical_body(&body).unwrap();
+    bytes.extend([
+        0x02,
+        hub_core::room_scoped_control::GOVERNANCE_CHECKPOINT_EXT_FINALITY as u8,
+        0x00,
+    ]);
+    let control = RoomScopedControlAction {
+        version: WireVersion::new(),
+        kind: hub_core::room_scoped_control::RoomScopedControlKind::GOVERNANCE_CHECKPOINT,
+        body: hub_core::bounded::BoundedBytes::new(bytes).unwrap(),
+        ext: Default::default(),
+    };
+    story.tick();
+    let checkpoint = story.space_record(0, &control, vec![story.genesis]);
+    let operation = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == checkpoint)
+        .unwrap()
+        .clone();
+    let input = GovernanceInput {
+        operation: Arc::new(operation),
+        header: GovernanceHeader {
+            writes: BoundedVec::new(Vec::new()).unwrap(),
+            reads: BoundedVec::new(Vec::new()).unwrap(),
+            authority: BoundedVec::new(vec![story.genesis]).unwrap(),
+        },
+    };
+    let mut inputs = story.inputs();
+    inputs.push(input);
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::UnknownToThisBuild)
+    );
+    assert!(evaluator.update_required());
+}
+
 /// P-SPACE-CHECKPOINTS sections 2 and 3: a checkpoint has effect only once
 /// due and only with the roots the covered governance gives. One written at
 /// the same heads with a state root leaving something out has none, one

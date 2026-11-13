@@ -409,6 +409,13 @@ impl RoomWordFilterEntriesSetAction {
 /// effect here: its roots were computed by other rules.
 pub const GOVERNANCE_RULES_VERSION: u16 = 1;
 
+/// Reserved: field 1 of a checkpoint action's extension region. Odd, so
+/// critical: a build that does not know it stores the checkpoint without
+/// effect and stops writing governance in that Space until it is updated.
+/// A later build uses it to declare finality (P-SPACE-CHECKPOINTS, "Freeze
+/// decisions"). This build never writes it.
+pub const GOVERNANCE_CHECKPOINT_EXT_FINALITY: u16 = 1;
+
 /// A semantic checkpoint of the governance scope it is written in
 /// (P-SPACE-CHECKPOINTS section 2): its record's causal past there is the
 /// covered set, and it commits to the covered frontier -- every chain with

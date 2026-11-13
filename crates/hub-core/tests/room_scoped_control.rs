@@ -4141,6 +4141,31 @@ fn governance_checkpoint_matches_its_golden_bytes() {
     );
 }
 
+/// P-SPACE-CHECKPOINTS "Freeze decisions": the reserved finality extension
+/// field is odd, so critical, and this build reports it unknown.
+#[test]
+fn a_checkpoint_with_the_reserved_finality_field_is_unknown_and_critical() {
+    let body = RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        rules: 1,
+        previous: Some(RoomOperationId::from_bytes([0x41; 32])),
+        covered_chains: 2,
+        covered_root: [0x42; 32],
+        state_rows: 3,
+        state_root: [0x43; 32],
+        stub_count: 0,
+        stub_root: [0x44; 32],
+        ext: Default::default(),
+    };
+    let mut bytes = encode_canonical_body(&body).unwrap();
+    bytes.extend([0x02, GOVERNANCE_CHECKPOINT_EXT_FINALITY as u8, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<RoomGovernanceCheckpointAction>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(field)))
+            if field == GOVERNANCE_CHECKPOINT_EXT_FINALITY
+    ));
+}
+
 /// ADR 0062 R3, L5: `DEVICE_PAST_FIXED` assembled field by field -- V1 byte, account, device,
 /// generation, one top of scope, position and operation -- and its wrapper as V1 byte, kind 57,
 /// the body's length prefix and the body.
