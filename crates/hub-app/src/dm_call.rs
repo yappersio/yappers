@@ -521,6 +521,10 @@ impl DmCallRuntime {
             .as_ref()
             .is_some_and(|call| call.view.call_id == call_id)
         {
+            // L4: the rings it answered busy hold no one off any longer.
+            if state.call.as_ref().is_some_and(|call| call.holds_slot) {
+                state.incoming_cooldowns.call_ended();
+            }
             state.call = None;
             self.publish(&state);
         }
@@ -1086,6 +1090,12 @@ fn incoming_ring(
     };
     let Some(receiver) = receiver else {
         link::answer(session, CallSignal::Busy);
+        // L4: a peer ringing again and again through this device's call is
+        // held off after the first busy answer.
+        runtime
+            .state()
+            .incoming_cooldowns
+            .busy(peer_account_id, Instant::now());
         runtime.record(DmCallRecord {
             owner,
             end_reason: None,
