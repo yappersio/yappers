@@ -535,7 +535,7 @@ pub(super) fn sweep_trigger(
                 | DecodedRoomScopedControlAction::RoleUpdated(_)
                 | DecodedRoomScopedControlAction::RoleDeleted(_)
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
-                | DecodedRoomScopedControlAction::OwnershipOffered(_),
+                | DecodedRoomScopedControlAction::OwnershipAccepted(_),
                 None,
             ) => (SweptChannels::Every, true),
             (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => {

@@ -325,6 +325,19 @@ impl Device {
         self.identity.account_id()
     }
 
+    /// The account's root, unlocked with its password (ADR 0063 F7).
+    fn root(&self) -> hub_crypto::RootVaultSession {
+        self.app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(self.account_id(), hub_crypto::VaultRecordKind::Root),
+                &VaultPassword::new(&self.password),
+                1_000,
+            )
+            .expect("unlock the account root")
+    }
+
     fn endpoint_id(&self) -> IrohEndpointId {
         self.identity.iroh_endpoint_id()
     }
@@ -3388,11 +3401,12 @@ async fn a_post_removal_transfer_an_unaware_sibling_held_has_no_effect_anywhere(
     import_scope(&first, &third, room_id, space);
 
     revoke(&first, &second);
+    // An owner-only record that no title record vouches for (ADR 0063 F7).
     let transfer = second
         .app
         .scoped_rooms()
-        .transfer_ownership(&second.device, room_id, member.account_id(), test_now_ms())
-        .expect("the removed device transfers the Space");
+        .appoint_admin(&second.device, room_id, member.account_id(), test_now_ms())
+        .expect("the removed device appoints an Admin");
     import_scope(&second, &third, room_id, space);
     assert!(space_state(&third, room_id).is_admitted(transfer));
     merge_governance(&third, &first);

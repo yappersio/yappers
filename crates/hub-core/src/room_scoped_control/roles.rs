@@ -331,6 +331,18 @@ impl RoomOwnershipOfferClosedAction {
     }
 }
 
+/// Where a title record sits: its room and its place on its author's
+/// device chain (ADR 0063).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TitleRecordPlace {
+    pub room_id: RoomId,
+    pub author_account_id: AccountId,
+    pub author_device_id: DeviceId,
+    pub author_device_generation: u32,
+    pub author_seq: u64,
+    pub previous_operation_id: Option<RoomOperationId>,
+}
+
 /// What a title record's account signature covers (ADR 0063, the
 /// `hub.space-title-record.v1` domain): the record's room, kind, author
 /// account and its place on its device chain -- so the signature vouches for
@@ -358,6 +370,24 @@ impl SpaceTitleRecordSigned {
         body: &RoomScopedOperationIdBody,
         action: &DecodedRoomScopedControlAction,
     ) -> Option<Self> {
+        Self::at(
+            TitleRecordPlace {
+                room_id: body.scope.room_id,
+                author_account_id: body.author_account_id,
+                author_device_id: body.author_device_id,
+                author_device_generation: body.author_device_generation,
+                author_seq: body.author_seq,
+                previous_operation_id: body.previous_operation_id,
+            },
+            action,
+        )
+    }
+
+    /// The signed body of `action`, a title record at `place`, before its
+    /// operation exists: what its author's root signs. `None` for any other
+    /// action.
+    #[must_use]
+    pub fn at(place: TitleRecordPlace, action: &DecodedRoomScopedControlAction) -> Option<Self> {
         let (kind, subject_account_id, subject_operation_id) = match action {
             DecodedRoomScopedControlAction::OwnershipOffered(offer) => (
                 RoomScopedControlKind::OWNERSHIP_OFFERED,
@@ -373,13 +403,13 @@ impl SpaceTitleRecordSigned {
         };
         Some(Self {
             version: WireVersion::new(),
-            room_id: body.scope.room_id,
+            room_id: place.room_id,
             control_kind: kind.code(),
-            author_account_id: body.author_account_id,
-            author_device_id: body.author_device_id,
-            author_device_generation: body.author_device_generation,
-            author_seq: body.author_seq,
-            previous_operation_id: body.previous_operation_id,
+            author_account_id: place.author_account_id,
+            author_device_id: place.author_device_id,
+            author_device_generation: place.author_device_generation,
+            author_seq: place.author_seq,
+            previous_operation_id: place.previous_operation_id,
             subject_account_id,
             subject_operation_id,
         })

@@ -647,7 +647,8 @@ fn object_for_operation(
 
 /// Whether `action` defines, updates or deletes a role, assigns or unassigns
 /// one, appoints or removes a system Admin (ADR 0055 plan slice S33a, owner
-/// decision 30), or hands the Space's ownership on (plan slice S38): what
+/// decision 30), or offers, hands on or closes the Space's ownership (ADR
+/// 0063): what
 /// changes a member's permissions.
 fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
@@ -660,6 +661,7 @@ fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::AdminAppointed(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::OwnershipOffered(_)
+            | DecodedRoomScopedControlAction::OwnershipOfferClosed(_)
     )
 }
 
@@ -3026,11 +3028,11 @@ impl ScopedRoomUseCases {
                     space_summary_changed = true;
                     every_channel = true;
                 }
-                // ADR 0055 plan slice S38: the owner reads every channel
-                // whatever a grant says, so a transfer changes who reads each
-                // one, and it holds back what the old owner did in each until
-                // a record there states it, as a denial does.
-                Ok(DecodedRoomScopedControlAction::OwnershipOffered(_)) => {
+                // ADR 0063: the owner reads every channel whatever a grant
+                // says, so a handover changes who reads each one, and it
+                // holds back what the old owner did in each until a record
+                // there states it, as a denial does.
+                Ok(DecodedRoomScopedControlAction::OwnershipAccepted(_)) => {
                     roles_changed = true;
                     every_channel = true;
                 }

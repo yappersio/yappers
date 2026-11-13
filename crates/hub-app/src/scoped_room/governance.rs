@@ -1345,8 +1345,91 @@ pub(super) fn sign(
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     sign_with_pending(
-        app, device, scope, author, control, batch, now_ms, false, None,
+        app, device, None, scope, author, control, batch, now_ms, false, None,
     )
+}
+
+/// [`sign`] for a title record (ADR 0063 F7), an ownership offer or
+/// acceptance: `root`, the author account's root key, signs the record at
+/// its place on the device chain before the device signs the operation.
+pub(super) fn sign_title_record(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    root: &hub_crypto::RootSigningKey,
+    author: &AcceptedRoomAccountAuthority,
+    control: &RoomScopedControlAction,
+    batch: &[SignedRoomScopedOperation],
+    now_ms: u64,
+) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    let scope = authoring::space_scope(author.room_id());
+    sign_with_pending(
+        app,
+        device,
+        Some(root),
+        scope,
+        author,
+        control,
+        batch,
+        now_ms,
+        false,
+        None,
+    )
+}
+
+/// `control`, a title record, carrying `root`'s signature over its title
+/// record at the place `author_seq` and `previous` give it on `device`'s
+/// chain in `scope` (ADR 0063 F7).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The signature binds the record's exact place on its device chain."
+)]
+fn root_signed(
+    control: &RoomScopedControlAction,
+    action: &DecodedRoomScopedControlAction,
+    root: &hub_crypto::RootSigningKey,
+    scope: RoomScopeIdBody,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+) -> Result<RoomScopedControlAction, ScopedRoomError> {
+    use hub_core::room_scoped_control::{
+        RoomOwnershipAcceptedAction, RoomOwnershipOfferedAction, SpaceTitleRecordSigned,
+        TitleRecordPlace,
+    };
+    let place = TitleRecordPlace {
+        room_id: scope.room_id,
+        author_account_id: account_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_seq,
+        previous_operation_id: previous,
+    };
+    let title = SpaceTitleRecordSigned::at(place, action).ok_or(ScopedRoomError::Rejected(
+        ScopedRejectReason::InvalidPayload,
+    ))?;
+    let signature = root.sign_space_title_record(&title)?;
+    let mut signed = match action {
+        DecodedRoomScopedControlAction::OwnershipOffered(offer) => {
+            RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
+                account_signature: signature,
+                ..offer.clone()
+            })?
+        }
+        DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+            RoomScopedControlAction::ownership_accepted(&RoomOwnershipAcceptedAction {
+                account_signature: signature,
+                ..acceptance.clone()
+            })?
+        }
+        _ => {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::InvalidPayload,
+            ));
+        }
+    };
+    signed.ext = control.ext.clone();
+    Ok(signed)
 }
 
 /// [`sign`] for a fix of `removed`'s past (ADR 0062 N2): its causal parents leave out every
@@ -1363,6 +1446,7 @@ pub(super) fn sign_device_past_fix(
     sign_with_pending(
         app,
         device,
+        None,
         scope,
         author,
         control,
@@ -1380,6 +1464,7 @@ pub(super) fn sign_device_past_fix(
 fn sign_with_pending(
     app: &HubApp,
     device: &DeviceKeyBundle,
+    root: Option<&hub_crypto::RootSigningKey>,
     scope: RoomScopeIdBody,
     author: &AcceptedRoomAccountAuthority,
     control: &RoomScopedControlAction,
@@ -1462,6 +1547,17 @@ fn sign_with_pending(
             // A channel checkpoint keeps the anchor it was written under.
             committed.ext = control.ext.clone();
             committed
+        }
+        // ADR 0063 F7: the author account's root signs the title record at
+        // this place on the chain; a title record never leaves unsigned.
+        DecodedRoomScopedControlAction::OwnershipOffered(_)
+        | DecodedRoomScopedControlAction::OwnershipAccepted(_) => {
+            let root = root.ok_or(ScopedRoomError::Rejected(
+                ScopedRejectReason::InvalidOwnershipOfferContext,
+            ))?;
+            root_signed(
+                control, &action, root, scope, device, account_id, author_seq, previous,
+            )?
         }
         _ => control.clone(),
     };
@@ -2643,7 +2739,7 @@ pub(super) fn sign_group_request(
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     sign_with_pending(
-        app, device, scope, author, control, batch, now_ms, true, None,
+        app, device, None, scope, author, control, batch, now_ms, true, None,
     )
 }
 

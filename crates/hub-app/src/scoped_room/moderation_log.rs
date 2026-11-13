@@ -434,6 +434,16 @@ impl ScopedRoomUseCases {
                 entry.target_account_id = Some(value.new_owner_account_id);
                 "ownership_offered"
             }
+            // ADR 0063: the heir took the offer; the old owner is the
+            // offer's author.
+            Action::OwnershipAccepted(value) => {
+                entry.target_operation_id = Some(value.offer_operation_id);
+                "ownership_accepted"
+            }
+            Action::OwnershipOfferClosed(value) => {
+                entry.target_operation_id = Some(value.offer_operation_id);
+                "ownership_offer_closed"
+            }
             Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => "word_filter_changed",
             // P-MODERATION-SCALE: a purge names its subject; a prune and
             // slow mode their channel, as the record's scope does.

@@ -57,23 +57,24 @@
 //! account's own permission mask (ADR 0055 plan slice S18); a loss batch
 //! also wakes each channel it records the loss in.
 //!
-//! # Ownership transfer
+//! # Ownership handover
 //!
-//! [`ScopedRoomUseCases::transfer_ownership`] hands the Space to another
-//! current member (ADR 0055 plan slice S38): one `OWNERSHIP_OFFERED`
-//! naming the new owner's current membership incarnation, whose header names
-//! the author's own ownership record first (`super::governance::sign`
-//! drafts it). The new owner reads every channel's whole retained history,
-//! as an Admin does, so the batch first seals every admitted epoch of every
-//! channel the old owner reads to the new owner's current devices -- while
-//! the old owner still reads each -- and then the transfer. A transfer is
-//! its author's loss of the ownership, so the batch is a loss batch
-//! (`super::denial`'s "Loss batches") with the old owner's record in every
-//! channel it holds a chain in: what it did there before stays the owner's,
-//! and what it did after, not having seen the transfer, stands as a
-//! member's. It rotates nothing: the old owner stays a member, and a
-//! `manage_channels` holder's sweep or send path rotates any private channel
-//! it no longer reads. The batch wakes the Space list, the Space and every
+//! ADR 0063: [`ScopedRoomUseCases::offer_ownership`] offers the Space to
+//! another current member: one `OWNERSHIP_OFFERED` naming the heir's
+//! current membership incarnation, its header naming the author's own
+//! ownership record first, signed by the account root (the password
+//! ceremony) at its place on the device chain
+//! (`super::governance::sign_title_record`). An heir that is no Admin is
+//! appointed one first, which seals it every channel key an Admin reads, so
+//! it reads every channel's history before it owns the Space; the owner's
+//! own open offers are closed in the offer's batch. Nothing moves until
+//! [`ScopedRoomUseCases::accept_ownership`]: the heir's root-signed
+//! `OWNERSHIP_ACCEPTED`, the old owner's loss, committed as a loss batch
+//! (`super::denial`'s "Loss batches"); the old owner's sweep records it in
+//! every channel it holds a chain in, so what it did there before stays the
+//! owner's and what it did after, not having seen it, stands as a member's.
+//! [`ScopedRoomUseCases::close_ownership_offer`] withdraws, declines or, in
+//! a dispute, steps back. Each wakes the Space list, the Space and every
 //! channel, since the owner reads each.
 //!
 //! # Refusals
@@ -95,12 +96,13 @@
 //! reducer would admit but that would change nothing is refused too:
 //! [`ScopedRoomError::RoleAlreadyAssigned`],
 //! [`ScopedRoomError::RoleNotAssigned`], [`ScopedRoomError::AlreadyAdmin`]
-//! and [`ScopedRoomError::NotAdmin`]. A transfer is refused, with the
+//! and [`ScopedRoomError::NotAdmin`]. An offer is refused, with the
 //! reducer's own reason, to anyone but the owner
 //! (`OwnershipOfferNotOwner`) and to the owner itself
 //! (`InvalidOwnershipOfferContext`), and as
-//! [`ScopedRoomError::NotSpaceMember`] naming a new owner that is no current
-//! member. Each authored operation is then judged
+//! [`ScopedRoomError::NotSpaceMember`] naming an heir that is no current
+//! member; an acceptance of no offer open to the local account as
+//! `OwnershipOfferClosed`. Each authored operation is then judged
 //! by the room's governance, which already holds the ones its batch authored
 //! before it (`super::governance::sign`), and one without effect is refused
 //! as [`ScopedRoomError::Rejected`] with the reason it would lose, so nothing
@@ -117,14 +119,15 @@ use hub_core::{
     room_channel::RoomChannelName,
     room_permissions::RoomPermissions,
     room_scoped_control::{
-        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomIconId, RoomOwnershipOfferedAction,
-        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedControlAction,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomIconId, RoomOwnershipAcceptedAction,
+        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRoleAssignedAction,
+        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedControlAction,
     },
     room_scoped_operation::SignedRoomScopedOperation,
-    wire::WireVersion,
+    wire::{Ed25519Signature, WireVersion},
 };
-use hub_crypto::DeviceKeyBundle;
+use hub_crypto::{DeviceKeyBundle, RootSigningKey};
 use hub_room::{
     AcceptedRoomAccountAuthority, GovernanceState, GovernanceView, ScopedRejectReason,
     ScopedSpaceRole,
@@ -789,21 +792,107 @@ impl ScopedRoomUseCases {
         self.author_role_removals(device, author, &controls, rotate, now_ms)
     }
 
-    /// Hands the Space to `new_owner_account_id` (`OWNERSHIP_OFFERED`,
-    /// ADR 0055 plan slice S38), naming its current membership incarnation,
-    /// in one loss batch with the retained keys of every channel this device
-    /// reads sealed to the new owner and the old owner's record in every
-    /// channel (see the module doc's "Ownership transfer"). Owner-only; the
-    /// new owner is a current member other than the owner -- see the module
-    /// doc's refusals. Once the batch commits, the local account is a member
-    /// with the Space's default mask, and the new owner, when a private
-    /// channel opens to it, hears of it at once. Returns the transfer's own
-    /// operation id.
-    pub fn transfer_ownership(
+    /// Offers the Space to `heir_account_id` (ADR 0063), a current member
+    /// other than the owner, naming its current membership incarnation.
+    /// `root`, the account's root key (the password ceremony a device
+    /// removal uses), signs the offer. An heir that is no Admin is appointed
+    /// one first, with the channel keys an Admin reads sealed to it, so it
+    /// reads every channel's history before it owns the Space; a declined or
+    /// withdrawn heir stays an ordinary Admin the owner can remove. The
+    /// owner's own open offers are closed in the offer's batch: one offer is
+    /// open at a time. Owner-only. Nothing moves until the heir accepts.
+    /// Returns the offer's own operation id.
+    pub fn offer_ownership(
         &self,
         device: &DeviceKeyBundle,
+        root: &RootSigningKey,
         room_id: RoomId,
-        new_owner_account_id: AccountId,
+        heir_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let refusal = |state: &GovernanceState, author_account_id: AccountId| {
+            require_owner(
+                state,
+                author_account_id,
+                ScopedRejectReason::OwnershipOfferNotOwner,
+            )?;
+            if heir_account_id == author_account_id {
+                return Err(ScopedRoomError::Rejected(
+                    ScopedRejectReason::InvalidOwnershipOfferContext,
+                ));
+            }
+            current_membership(state, room_id, heir_account_id)
+        };
+        // Every refusal before the heir's appointment, so a refused offer
+        // appoints nobody.
+        let appoint = {
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let (author, state) = self.role_author_state(room_id)?;
+            refusal(&state, author.account_id())?;
+            !state.is_admin(heir_account_id)
+        };
+        if appoint {
+            self.appoint_admin(device, room_id, heir_account_id, now_ms)?;
+        }
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        let author_account_id = author.account_id();
+        let membership = refusal(&state, author_account_id)?;
+        let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
+        let space = authoring::space_scope(room_id);
+        for open in state.ownership_offers() {
+            if open.offering_account_id != author_account_id {
+                continue;
+            }
+            let close =
+                RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+                    version: WireVersion::new(),
+                    offer_operation_id: open.operation_id,
+                    ext: Default::default(),
+                })?;
+            let signed =
+                governance::sign(&self.app, device, space, &author, &close, &batch, now_ms)?;
+            batch.push(signed);
+        }
+        let action = RoomOwnershipOfferedAction {
+            version: WireVersion::new(),
+            new_owner_account_id: heir_account_id,
+            new_owner_membership_operation_id: membership,
+            account_signature: Ed25519Signature::from_bytes([0; 64]),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::ownership_offered(&action)?;
+        let offer = governance::sign_title_record(
+            &self.app, device, root, &author, &control, &batch, now_ms,
+        )?;
+        let operation_id = offer.unsigned.operation_id;
+        batch.push(offer);
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, author_account_id), author);
+        self.commit_operations(
+            room_id,
+            batch,
+            Vec::new(),
+            &authorities,
+            role_invalidations(room_id),
+        )?;
+        Ok(operation_id)
+    }
+
+    /// Accepts the open offer `offer_operation_id` of the Space's ownership
+    /// made to the local account (ADR 0063): the handover, signed by `root`,
+    /// the account's root key. Refused with `OwnershipOfferClosed` when no
+    /// such offer is open here. Once it commits the local account owns the
+    /// Space, and the old owner records the loss in each channel. Returns
+    /// the acceptance's own operation id.
+    pub fn accept_ownership(
+        &self,
+        device: &DeviceKeyBundle,
+        root: &RootSigningKey,
+        room_id: RoomId,
+        offer_operation_id: RoomOperationId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -811,64 +900,25 @@ impl ScopedRoomUseCases {
 
         let (author, state) = self.role_author_state(room_id)?;
         let author_account_id = author.account_id();
-        require_owner(
-            &state,
-            author_account_id,
-            ScopedRejectReason::OwnershipOfferNotOwner,
-        )?;
-        if new_owner_account_id == author_account_id {
+        let open = state.ownership_offers().iter().any(|offer| {
+            offer.operation_id == offer_operation_id && offer.heir_account_id == author_account_id
+        });
+        if !open {
             return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::InvalidOwnershipOfferContext,
+                ScopedRejectReason::OwnershipOfferClosed,
             ));
         }
-        let membership = current_membership(&state, room_id, new_owner_account_id)?;
-        let action = RoomOwnershipOfferedAction {
+        let action = RoomOwnershipAcceptedAction {
             version: WireVersion::new(),
-            new_owner_account_id,
-            new_owner_membership_operation_id: membership,
-            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+            offer_operation_id,
+            account_signature: Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_offered(&action)?.statement_free();
-
-        // The keys first, while the author still reads every channel as the
-        // owner; the transfer then signs after them.
-        let recipients = [(new_owner_account_id, membership)];
+        let control = RoomScopedControlAction::ownership_accepted(&action)?.statement_free();
+        let acceptance =
+            governance::sign_title_record(&self.app, device, root, &author, &control, &[], now_ms)?;
+        let operation_id = acceptance.unsigned.operation_id;
         let channel_ids = projection::known_channel_ids(&self.app, room_id)?;
-        let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
-        for channel_id in &channel_ids {
-            let sealable = !state.is_archived()
-                && !state.is_channel_archived(*channel_id)
-                && state
-                    .channel_lane_basis(*channel_id, author_account_id)
-                    .is_some();
-            if !sealable {
-                continue;
-            }
-            let grants =
-                self.seal_retained_epochs(device, &author, &state, *channel_id, &recipients)?;
-            let sealed = authoring::author_keys_sealed_operations(
-                &self.app,
-                device,
-                &author,
-                &state,
-                *channel_id,
-                &batch,
-                grants,
-                now_ms,
-            )?;
-            batch.extend(sealed);
-        }
-        let space = authoring::space_scope(room_id);
-        let transfer =
-            governance::sign(&self.app, device, space, &author, &control, &batch, now_ms)?;
-        let operation_id = transfer.unsigned.operation_id;
-        let transferred = governance::state(&self.app, room_id)?;
-        let introduce = channel_ids.iter().any(|channel_id| {
-            gains_private_channel(&state, &transferred, new_owner_account_id, *channel_id)
-        });
-        batch.push(transfer);
-
         let mut invalidations = role_invalidations(room_id);
         invalidations.extend(channel_ids.iter().map(|channel_id| {
             StateInvalidationScope::SpaceChannel {
@@ -876,15 +926,39 @@ impl ScopedRoomUseCases {
                 channel_id: *channel_id,
             }
         }));
-        self.author_loss_batch(device, author, batch, false, invalidations, now_ms)?;
-        if introduce {
-            self.app.scoped_room_runtime.introductions().request(
-                author_account_id,
-                room_id,
-                vec![new_owner_account_id],
-            );
-        }
+        self.author_loss_batch(
+            device,
+            author,
+            vec![acceptance],
+            false,
+            invalidations,
+            now_ms,
+        )?;
         Ok(operation_id)
+    }
+
+    /// Closes the open offer `offer_operation_id` (ADR 0063): the offering
+    /// account withdraws it, or the heir declines it -- or, in a disputed
+    /// handover, the heir steps back. Needs no standing, as a leave needs
+    /// none. Returns the close's own operation id.
+    pub fn close_ownership_offer(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        offer_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let author = self.local_account_authority(room_id)?;
+        let control =
+            RoomScopedControlAction::ownership_offer_closed(&RoomOwnershipOfferClosedAction {
+                version: WireVersion::new(),
+                offer_operation_id,
+                ext: Default::default(),
+            })?;
+        self.author_role_operation(device, author, &control, now_ms)
     }
 
     /// The local account's authority for `room_id` and the room's

@@ -32,8 +32,7 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelUpdatedAction,
-        RoomOwnershipOfferedAction, RoomRoleDefinedAction, RoomScopedControlAction,
-        RoomSpaceUpdatedAction,
+        RoomRoleDefinedAction, RoomScopedControlAction, RoomSpaceUpdatedAction,
     },
     room_scoped_governance::{
         ChannelField, GovernanceHeader, SubjectKey, decode_governance_record,
@@ -632,7 +631,7 @@ fn an_inflated_clock_is_refused_as_invalid() {
 }
 
 /// Erratum-level guard on eviction (ADR 0055 plan slice S46m): a rejected
-/// ownership transfer to a member arrives with a kick of that member naming
+/// Admin appointment of a member arrives with a kick of that member naming
 /// it as authority; the transfer is refused and leaves the evaluator, so
 /// the kick waits on it, pending and unstored, as on a device that never
 /// saw the transfer. The owner's own kick of the member arriving later is
@@ -649,14 +648,17 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
     let membership = space_state(&owner, room_id)
         .membership(target.account_id())
         .expect("the target's membership");
-    let transfer = RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
-        version: WireVersion::new(),
-        new_owner_account_id: target.account_id(),
-        new_owner_membership_operation_id: membership,
-        account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
-        ext: Default::default(),
-    })
-    .expect("encode the transfer");
+    // An owner-only record that is no title record (ADR 0063 F7 refuses a
+    // re-signed title record at admission, before governance).
+    let transfer = RoomScopedControlAction::admin_appointed(
+        &hub_core::room_scoped_control::RoomAdminAppointedAction {
+            version: WireVersion::new(),
+            subject_account_id: target.account_id(),
+            subject_membership_operation_id: membership,
+            ext: Default::default(),
+        },
+    )
+    .expect("encode the appointment");
     let honest = sign_space(&owner, room_id, &[transfer], 1_100)
         .pop()
         .expect("one transfer");
