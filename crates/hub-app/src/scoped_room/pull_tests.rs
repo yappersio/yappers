@@ -2848,7 +2848,7 @@ async fn a_slow_media_sized_pull_keeps_its_claim() {
     // operations.
     for _ in 0..12 {
         tokio::time::sleep(Duration::from_secs(8)).await;
-        first.pull_progress(&topic);
+        assert!(first.pull_progress(&topic, true));
         first.pull_asked(&topic);
         assert_eq!(second.claim_pull(topic), PullClaim::Elsewhere);
         assert!(second.pulls_elsewhere().contains(&topic));
@@ -2867,6 +2867,67 @@ async fn a_slow_media_sized_pull_keeps_its_claim() {
     assert!(!first.pull_holds(&topic));
     drop(first);
     drop(second);
+}
+
+/// H1: a peer whose every window "ends" with a declared `sent` but nothing new
+/// stored keeps no topic claim: after a few such windows the claim goes back,
+/// another session of the room takes the topic, and the idle session may not
+/// claim it again while that one could. A claim that keeps storing loses it
+/// too once its budget ran out, and the room's other session takes over.
+#[tokio::test(start_paused = true)]
+async fn a_peer_declaring_sent_without_storing_anything_loses_its_pull_claim() {
+    let member = TestAccount::create("h1-idle-pull").await;
+    let room_id = RoomId::from_bytes([0x73; 32]);
+    let topic = RoomScopeId::from_bytes([0x74; 32]);
+    let repairs = member.app.scoped_room_runtime.repairs();
+    let (first_queue, _first_frames) = sync::WriterQueue::new_for_test();
+    let (second_queue, _second_frames) = sync::WriterQueue::new_for_test();
+    let liar = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x67; 32]),
+        &first_queue,
+        None,
+    );
+    let honest = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x68; 32]),
+        &second_queue,
+        None,
+    );
+    assert_eq!(liar.claim_pull(topic), PullClaim::Granted);
+    // Every window ends at once, claiming operations were sent; none stored.
+    let mut held = true;
+    let mut windows = 0;
+    while held {
+        liar.pull_asked(&topic);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        held = liar.pull_progress(&topic, false);
+        windows += 1;
+        assert!(windows <= 8, "an idle pull keeps its claim");
+    }
+    assert!(!liar.pull_holds(&topic));
+    assert!(
+        !honest.pulls_elsewhere().contains(&topic),
+        "no heads stay parked"
+    );
+    assert_eq!(
+        liar.claim_pull(topic),
+        PullClaim::Elsewhere,
+        "the idle session is barred"
+    );
+    assert_eq!(honest.claim_pull(topic), PullClaim::Granted);
+
+    // The honest pull stores every window, but its claim has a budget.
+    let mut minutes = 0;
+    while honest.pull_holds(&topic) {
+        honest.pull_asked(&topic);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(honest.pull_progress(&topic, true) || !honest.pull_holds(&topic));
+        minutes += 1;
+        assert!(minutes <= 200, "a claim outlives its budget");
+    }
+    drop(liar);
+    drop(honest);
 }
 
 /// SR-A1 (M1): a range asked for again, farther -- the peer lost what the
@@ -6620,6 +6681,101 @@ async fn a_peer_ending_chains_above_the_window_leaves_the_pass_to_another_peer()
             done: true,
             full: false,
         })
+    );
+}
+
+/// M7: a peer that never answers a `HistoryPull` keeps the request only a few
+/// tries: its session then serves this Space no ranged history, and another
+/// peer's session takes the request over and completes the backfill.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_never_answers_history_hands_the_request_to_another() {
+    let owner = TestAccount::create("m7-silent-owner").await;
+    let member = TestAccount::create("m7-silent-member").await;
+    let silent = TestAccount::create("m7-silent-peer").await;
+    let (room_id, channel_id) =
+        space_written_over_days_after(&owner, &[&member, &silent], &[(1100, 20)], &OVER_DAYS);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    // Both peers are connected; the silent one is asked first.
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let mut mute = sync::HistoryReadProbe::new(&member.app, room_id, silent.account_id());
+    let (mute_queue, mut mute_requests) = sync::WriterQueue::new_for_test();
+    mute.select(&member.app, room_id, channel_id, &mute_queue)
+        .unwrap();
+    let mut asked = 0;
+    for _ in 0..64 {
+        while let Ok(frame) = mute_requests.try_recv() {
+            if matches!(
+                mute_queue.written_for_test(frame).kind,
+                RoomScopedFrameKind::HistoryPull(_)
+            ) {
+                asked += 1;
+            }
+        }
+        let Some(due) = mute.due(&member.app, room_id) else {
+            break;
+        };
+        let wait = due.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::advance(wait.max(Duration::from_secs(1))).await;
+        mute.drive(&member.app, room_id, &mute_queue).unwrap();
+    }
+    assert!(
+        (1..=4).contains(&asked),
+        "the silent peer was asked {asked} times"
+    );
+    assert!(
+        mute.due(&member.app, room_id).is_none(),
+        "it is asked no more"
+    );
+
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let pages = land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    assert!(pages >= 1, "the owner's session served {pages} pages");
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap()
+            .map(|cursor| cursor.done),
+        Some(true)
+    );
+}
+
+/// M8: a continuation the serving peer does not hold -- a position another
+/// peer named, a fork no honest peer has -- is no protocol failure: the page
+/// is served from the window's start, every run seeded, so the requester's
+/// pass goes on with any honest peer.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_history_continuation_is_served_from_the_start() {
+    let owner = TestAccount::create("m8-unknown-owner").await;
+    let member = TestAccount::create("m8-unknown-member").await;
+    let (room_id, channel_id) =
+        space_written_over_days_after(&owner, &[&member], &[(1100, 20)], &OVER_DAYS);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (mut pull, fresh) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    pull.before = Some((7, RoomOperationId::from_bytes([0xEE; 32])));
+    let page = served_page(&owner, &member, room_id, pull);
+    assert!(!page.floors.as_slice().is_empty(), "the runs are seeded");
+    assert_eq!(
+        page.operations, fresh.operations,
+        "served as from the start"
     );
 }
 

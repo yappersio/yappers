@@ -187,6 +187,10 @@ const LIVE_DEFER_MAX: Duration = Duration::from_secs(3);
 /// given up for ranged history and another one, or the full-history
 /// fallback, takes over.
 const PARK_RETRY: Duration = Duration::from_secs(30);
+/// M7: how many times one session is asked for the same page, 15 seconds
+/// apart, before its peer counts as serving this Space no ranged history and
+/// another session, or the full-history fallback, takes the request over.
+const MAX_UNANSWERED: u8 = 4;
 const PARK_GIVE_UP: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -771,6 +775,21 @@ impl Book {
             if selected.session != id || room.held.is_some() || selected.retry_due > now {
                 return Ok(false);
             }
+            // M7: a peer that never answers keeps no request.
+            if selected.attempts >= MAX_UNANSWERED {
+                if let Some((_, capability)) = room.sessions.get_mut(&id) {
+                    *capability = Capability::Unavailable;
+                }
+                room.selected = None;
+                room.held = None;
+                room.waiting_source = None;
+                if room.all_unavailable() {
+                    room.fallback.extend(room.topics.keys().copied());
+                }
+                drop(rooms);
+                self.wake(room_id).notify_waiters();
+                return Ok(false);
+            }
             if let Err(error) =
                 super::index::require_scope_permission_fresh(app.store(), room_id, selected.channel)
             {
@@ -1117,8 +1136,20 @@ impl Book {
         let cursor = store
             .room_scoped_backfill_cursor(room_id, channel)
             .map_err(ScopedRoomError::from)?;
-        if !cursor.is_some_and(|cursor| cursor.done && !cursor.full)
-            || index::channel_floored(store, room_id, channel, Some(since), LAP_CHECK_WORK)?
+        if !cursor.is_some_and(|cursor| cursor.done && !cursor.full) {
+            return Ok(());
+        }
+        // L9: a pass that left this device holding no chain of the channel
+        // at all proves nothing either: an empty channel, or a peer that
+        // served nothing. Another peer is asked once, within the rounds.
+        let mut work = LAP_CHECK_WORK;
+        let holds_none = match index::history_next_chain(store, room_id, channel, None, &mut work) {
+            Ok(chain) => chain.is_none(),
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => false,
+            Err(error) => return Err(error.into()),
+        };
+        if !holds_none
+            && index::channel_floored(store, room_id, channel, Some(since), LAP_CHECK_WORK)?
                 == Some(false)
         {
             return Ok(());
