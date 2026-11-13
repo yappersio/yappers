@@ -21,10 +21,10 @@ fn scoped_region_is_forwarded_and_committed_to_the_operation_id() {
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
-    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     limits::{ROOM_OPERATION_BODY_BYTES, SIGNED_ROOM_OPERATION_BYTES},
     room_operation::RoomOperationKind,
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_operation::*,
     wire::{Ed25519Signature, WireVersion},
 };
@@ -41,17 +41,6 @@ fn vector(name: &str) -> &'static str {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
-    }
 }
 
 fn public_body() -> RoomScopedOperationIdBody {
@@ -75,8 +64,8 @@ fn public_body() -> RoomScopedOperationIdBody {
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(scope),
-            channel_proof: None,
+            space_scope: scope,
+            channel_scope: None,
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -101,7 +90,7 @@ fn writer_body() -> RoomScopedOperationIdBody {
         authority_grant_id: Some(RoomOperationId::from_bytes([9; 32])),
         ..channel
     };
-    body.authority.channel_proof = Some(proof(channel));
+    body.authority.channel_scope = Some(channel);
     body.authority.authorizing_grant = RoomScopedGrantReference {
         kind: RoomScopedGrantKind::PUBLIC_OPERATION,
         operation_id: body.scope.authority_grant_id,
@@ -140,10 +129,10 @@ fn scoped_authority_excludes_private_public_refs_and_binds_writer_grants() {
     let writer = writer_body();
     writer.validate_shape().unwrap();
     let mut public = public_body();
-    public.authority.channel_proof = writer.authority.channel_proof;
+    public.authority.channel_scope = writer.authority.channel_scope;
     assert!(public.validate_shape().is_err());
     let mut invalid = writer.clone();
-    invalid.authority.channel_proof = None;
+    invalid.authority.channel_scope = None;
     assert!(invalid.validate_shape().is_err());
     invalid = writer.clone();
     invalid.scope.subject_account_id = Some(AccountId::from_bytes([6; 32]));
@@ -156,31 +145,23 @@ fn scoped_authority_excludes_private_public_refs_and_binds_writer_grants() {
     invalid = writer.clone();
     invalid.authority.authorizing_grant.kind = RoomScopedGrantKind::CHANNEL_OPERATION;
     assert!(invalid.validate_shape().is_err());
-    invalid = writer.clone();
-    invalid
-        .authority
-        .channel_proof
-        .as_mut()
-        .unwrap()
-        .generation
-        .scope_id = RoomScopeId::from_bytes([6; 32]);
-    assert!(invalid.validate_shape().is_err());
     invalid = writer;
     let other_channel = RoomScopeIdBody {
         channel_id: Some(RoomChannelId::from_bytes([6; 32])),
-        ..invalid.authority.channel_proof.unwrap().scope
+        ..invalid.authority.channel_scope.unwrap()
     };
-    invalid.authority.channel_proof = Some(proof(other_channel));
+    invalid.authority.channel_scope = Some(other_channel);
     assert!(invalid.validate_shape().is_err());
     let mut catalog = public_body();
     catalog.scope.kind = RoomScopeKind::ACCOUNT_CATALOG;
     catalog.scope.subject_account_id = Some(AccountId::from_bytes([6; 32]));
-    // Catalog recipient is not the author; entry access needs separate channel proofs.
+    // Catalog recipient is not the author; entry access needs separate channel scopes.
     catalog.validate_shape().unwrap();
     assert!(
-        RoomScopeProofReference {
-            scope: catalog.scope,
-            generation: catalog.authority.space_proof.generation
+        RoomScopedOperationAuthority {
+            space_scope: catalog.scope,
+            channel_scope: None,
+            authorizing_grant: catalog.authority.authorizing_grant,
         }
         .validate_shape()
         .is_err()
@@ -214,9 +195,20 @@ fn scoped_operation_rejects_invalid_selectors_sequences_and_encodings() {
     bytes[0] = 2;
     assert!(decode_canonical_body::<RoomScopedOperationIdBody>(&bytes).is_err());
     bytes = encode_canonical_body(&public_body()).unwrap();
-    assert_eq!(bytes[241], 1); // Golden public grant-kind position.
+    let mut different_grant = public_body();
+    different_grant.authority.authorizing_grant = RoomScopedGrantReference {
+        kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+        operation_id: Some(RoomOperationId::from_bytes([7; 32])),
+    };
+    let encoded_different = encode_canonical_body(&different_grant).unwrap();
+    let grant_kind_position = bytes
+        .iter()
+        .zip(&encoded_different)
+        .position(|(current, different)| current != different)
+        .expect("the grant kind is encoded");
+    assert_eq!(bytes[grant_kind_position], 1);
     // P-FORWARD-COMPAT D3: a grant kind this build does not know is unknown, never malformed.
-    bytes[241] = 99;
+    bytes[grant_kind_position] = 99;
     assert!(matches!(
         decode_canonical_body::<RoomScopedOperationIdBody>(&bytes),
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
@@ -277,4 +269,45 @@ fn maximal_scoped_carrier_preserves_existing_encoded_byte_bound() {
         decode_canonical_body::<SignedRoomScopedOperation>(&bytes).unwrap(),
         signed
     );
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_room_scoped_operation_vectors() {
+    let body = public_body();
+    let unsigned = RoomScopedOperationUnsigned {
+        version: WireVersion::new(),
+        operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+        id_body: body,
+    };
+    println!(
+        "body={}",
+        hex(&encode_canonical_body(&unsigned.id_body).unwrap())
+    );
+    println!("operation_id={}", hex(unsigned.operation_id.as_bytes()));
+    println!(
+        "unsigned={}",
+        hex(&encode_canonical_body(&unsigned).unwrap())
+    );
+}
+
+#[test]
+fn an_authority_names_scopes_and_no_generation() {
+    let authority = writer_body().authority;
+    let bytes = encode_canonical_body(&authority).unwrap();
+    assert!(bytes.len() <= 147);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedOperationAuthority>(&bytes).unwrap(),
+        authority
+    );
+}
+
+#[test]
+fn a_channel_scope_of_another_room_is_refused() {
+    let mut body = writer_body();
+    body.authority.channel_scope.as_mut().unwrap().room_id = RoomId::from_bytes([2; 32]);
+    assert!(matches!(
+        body.validate_shape(),
+        Err(RoomScopedOperationShapeError::InvalidScope)
+    ));
 }

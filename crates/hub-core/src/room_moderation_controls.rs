@@ -10,10 +10,7 @@ use crate::{
     bounded::BoundedVec,
     codec::{CanonicalShapeError, OpaqueExtensions},
     ids::{AccountId, RoomOperationId},
-    limits::{
-        CHANNEL_SLOW_MODE_MAX_SECONDS, NEW_MEMBER_WAIT_MAX_MINUTES, ROOM_CONTENT_PRUNE_KEPT,
-        SMALL_EXTENSION_BYTES,
-    },
+    limits::{ROOM_CONTENT_PRUNE_KEPT, SMALL_EXTENSION_BYTES},
     wire::WireVersion,
 };
 use serde::{Deserialize, Serialize};
@@ -29,10 +26,10 @@ pub const MEMBER_PURGED_ACTION_BYTES: usize = 1 + 32 + 10 + SMALL_EXTENSION_BYTE
 /// and the extension region.
 pub const CONTENT_PRUNED_ACTION_BYTES: usize =
     1 + 10 + 1 + ROOM_CONTENT_PRUNE_KEPT * 32 + SMALL_EXTENSION_BYTES;
-/// Version byte, a `u16` varint and the extension region.
-pub const CHANNEL_SLOW_MODE_SET_ACTION_BYTES: usize = 1 + 3 + SMALL_EXTENSION_BYTES;
-/// Version byte, a `u16` varint and the extension region.
-pub const NEW_MEMBER_WAIT_SET_ACTION_BYTES: usize = 1 + 3 + SMALL_EXTENSION_BYTES;
+/// Version byte, a `u32` varint and the extension region.
+pub const CHANNEL_SLOW_MODE_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BYTES;
+/// Version byte, a `u32` varint and the extension region.
+pub const NEW_MEMBER_WAIT_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BYTES;
 const _: () = assert!(ROOM_CONTENT_PRUNE_KEPT < 128);
 
 /// `MEMBER_PURGED`, in the Space scope: every message of `subject_account_id`,
@@ -64,7 +61,7 @@ pub struct RoomContentPrunedAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelSlowModeSetAction {
     pub version: WireVersion,
-    pub seconds: u16,
+    pub seconds: u32,
     pub ext: OpaqueExtensions,
 }
 
@@ -73,7 +70,7 @@ pub struct RoomChannelSlowModeSetAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomNewMemberWaitSetAction {
     pub version: WireVersion,
-    pub minutes: u16,
+    pub minutes: u32,
     pub ext: OpaqueExtensions,
 }
 
@@ -102,24 +99,6 @@ impl RoomContentPrunedAction {
     }
 }
 
-impl RoomChannelSlowModeSetAction {
-    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.seconds > CHANNEL_SLOW_MODE_MAX_SECONDS {
-            return Err(CanonicalShapeError::new("slow mode interval is too long"));
-        }
-        Ok(())
-    }
-}
-
-impl RoomNewMemberWaitSetAction {
-    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.minutes > NEW_MEMBER_WAIT_MAX_MINUTES {
-            return Err(CanonicalShapeError::new("new-member wait is too long"));
-        }
-        Ok(())
-    }
-}
-
 canonical_body!(
     RoomMemberPurgedAction,
     "room-member-purged-action-v1",
@@ -137,14 +116,12 @@ canonical_body!(
 canonical_body!(
     RoomChannelSlowModeSetAction,
     "room-channel-slow-mode-set-action-v1",
-    CHANNEL_SLOW_MODE_SET_ACTION_BYTES,
-    RoomChannelSlowModeSetAction::validate_shape => std::convert::identity;
+    CHANNEL_SLOW_MODE_SET_ACTION_BYTES;
     ext = SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RoomNewMemberWaitSetAction,
     "room-new-member-wait-set-action-v1",
-    NEW_MEMBER_WAIT_SET_ACTION_BYTES,
-    RoomNewMemberWaitSetAction::validate_shape => std::convert::identity;
+    NEW_MEMBER_WAIT_SET_ACTION_BYTES;
     ext = SMALL_EXTENSION_BYTES
 );

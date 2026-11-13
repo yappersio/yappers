@@ -41,7 +41,7 @@ pub struct ScopedSpaceModeration {
     pub can_purge: bool,
     pub can_prune: bool,
     pub can_set_new_member_wait: bool,
-    pub new_member_wait_minutes: u16,
+    pub new_member_wait_minutes: u32,
 }
 
 /// One banned account and every effective ban of it, in ascending operation

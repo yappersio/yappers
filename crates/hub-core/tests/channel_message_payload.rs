@@ -28,31 +28,38 @@ fn vector(name: &str) -> Vec<u8> {
 }
 
 #[test]
-fn every_payload_opening_and_encoding_enforces_four_thousand_characters() {
-    for (characters, allowed) in [(4_000, true), (4_001, false)] {
-        for caption in [false, true] {
-            let value = payload(
-                Some(&"\u{754c}".repeat(characters)),
-                if caption {
-                    vec![reference_value()]
-                } else {
-                    vec![]
-                },
-            );
-            assert_eq!(
-                hub_core::codec::encode_canonical_body(&value).is_ok(),
-                allowed
-            );
-            for reply in [false, true] {
-                let mut raw = postcard::to_allocvec(&value).unwrap();
-                assert_eq!(raw.pop(), Some(0));
-                if reply {
-                    raw.extend_from_slice(&encode_canonical_body(&reply_value()).unwrap());
-                }
-                assert_eq!(ChannelMessageBody::decode(&raw).is_ok(), allowed);
-            }
+fn a_received_text_over_the_author_limit_decodes() {
+    let value = payload(Some(&"a".repeat(4_001)), vec![]);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn a_text_over_the_byte_bound_is_refused() {
+    let encoded = encode_canonical_body(&payload(
+        Some(&"a".repeat(CHANNEL_MESSAGE_TEXT_BYTES)),
+        vec![],
+    ))
+    .unwrap();
+    // Version, the `Some` tag, then the two-byte string length.
+    let mut over = encoded.clone();
+    let mut length = Vec::new();
+    let mut value = CHANNEL_MESSAGE_TEXT_BYTES + 1;
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            length.push(byte);
+            break;
         }
+        length.push(byte | 0x80);
     }
+    over.splice(2..4, length);
+    over.push(b'a');
+    assert!(decode_canonical_body::<ChannelMessagePayload>(&over).is_err());
 }
 
 fn reference_value() -> ChannelMessageAttachmentReference {
@@ -65,6 +72,7 @@ fn reference_value() -> ChannelMessageAttachmentReference {
         plaintext_bytes: 1000,
         file_name: ContentFileName::new("photo.png".to_owned()).unwrap(),
         media_type: ContentType::new("image/png".to_owned()).unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -86,6 +94,7 @@ fn reference_maximum() -> ChannelMessageAttachmentReference {
         plaintext_bytes,
         file_name: ContentFileName::new("f".repeat(255)).unwrap(),
         media_type: ContentType::new("m".repeat(127)).unwrap(),
+        ext: full_region(CHANNEL_MESSAGE_ATTACHMENT_EXTENSION_BYTES),
     }
 }
 
@@ -149,6 +158,77 @@ fn payload_vectors_round_trip_and_maximum_hits_the_exact_plaintext_ceiling() {
     assert_eq!(
         encode_canonical_body(&maximum).unwrap().len(),
         CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES
+    );
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_channel_message_payload_vectors() {
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    for (name, value) in [
+        ("value", reference_value()),
+        ("maximum", reference_maximum()),
+    ] {
+        println!(
+            "reference.{name}={}",
+            hex(&encode_canonical_body(&value).unwrap())
+        );
+    }
+    let maximum = payload(
+        Some(&maximum_text()),
+        vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
+    );
+    let cases = [
+        (
+            "text_only",
+            payload(Some("hello from ADR 0055 slice S23"), vec![]),
+        ),
+        ("attachment_only", payload(None, vec![reference_value()])),
+        (
+            "both",
+            payload(Some("see attached"), vec![reference_value()]),
+        ),
+        ("maximum", maximum.clone()),
+    ];
+    for (name, value) in &cases {
+        println!(
+            "payload.{name}={}",
+            hex(&encode_canonical_body(value).unwrap())
+        );
+    }
+    println!(
+        "payload.refs={}",
+        hex(&encode_canonical_body(&with_refs(
+            "see #general and @Ana",
+            vec![channel_ref(4, 8, 0x21)],
+            vec![member_ref(17, 4, 0x22)],
+        ))
+        .unwrap())
+    );
+    for (name, payload) in [
+        (
+            "text_reply",
+            payload(Some("hello from ADR 0055 slice S23"), vec![]),
+        ),
+        (
+            "both_reply",
+            payload(Some("see attached"), vec![reference_value()]),
+        ),
+    ] {
+        let body = ChannelMessageBody {
+            payload,
+            reply_to: Some(reply_value()),
+        };
+        println!("body.{name}={}", hex(&body.encode().unwrap()));
+    }
+    println!(
+        "reply.value={}",
+        hex(&encode_canonical_body(&reply_value()).unwrap())
     );
 }
 
@@ -399,6 +479,80 @@ fn full_region<T: serde::de::DeserializeOwned>(encoded_len: usize) -> T {
     }
     raw.resize(raw.len() + value, 0x5a);
     postcard::from_bytes(&raw).unwrap()
+}
+
+fn push_varint(mut value: usize, out: &mut Vec<u8>) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// An attachment region holding one unknown `field` with `value_len` bytes.
+fn attachment_region(field: u16, value_len: usize) -> hub_core::codec::OpaqueExtensions {
+    let mut content = Vec::new();
+    push_varint(usize::from(field), &mut content);
+    push_varint(value_len, &mut content);
+    content.resize(content.len() + value_len, 0x5a);
+    let mut framed = Vec::new();
+    push_varint(content.len(), &mut framed);
+    framed.extend_from_slice(&content);
+    postcard::from_bytes(&framed).unwrap()
+}
+
+fn payload_with_attachment_region(ext: hub_core::codec::OpaqueExtensions) -> ChannelMessagePayload {
+    let mut reference = reference_value();
+    reference.ext = ext;
+    payload(Some("hi"), vec![reference])
+}
+
+#[test]
+fn an_attachment_keeps_an_unknown_ignorable_field() {
+    let value = payload_with_attachment_region(attachment_region(60_000, 8));
+    let encoded = encode_canonical_body(&value).unwrap();
+    let decoded = decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap();
+    assert_eq!(decoded, value);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
+}
+
+#[test]
+fn an_attachment_with_an_unknown_critical_field_makes_the_message_unknown() {
+    let value = payload_with_attachment_region(attachment_region(60_001, 8));
+    assert!(matches!(
+        encode_canonical_body(&value),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::CriticalField(60_001)
+        ))
+    ));
+}
+
+#[test]
+fn a_received_attachment_with_an_unknown_critical_field_is_unknown() {
+    let value = payload_with_attachment_region(attachment_region(60_001, 8));
+    let encoded = hub_core::codec::encode_canonical_body_preserving_unknown(&value).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::CriticalField(60_001)
+        ))
+    ));
+}
+
+#[test]
+fn an_attachment_region_over_its_cap_is_refused() {
+    let value = payload_with_attachment_region(attachment_region(
+        60_000,
+        CHANNEL_MESSAGE_ATTACHMENT_EXTENSION_BYTES - 3 - 2 + 1,
+    ));
+    assert!(matches!(
+        encode_canonical_body(&value),
+        Err(hub_core::codec::CanonicalWireError::ExtensionTooLarge { .. })
+    ));
 }
 
 /// Freeze bounds: the largest payload, with a full region, and a reply with

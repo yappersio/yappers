@@ -21,7 +21,7 @@ use std::{
 
 use hub_core::{
     codec::encode_canonical_body,
-    ids::AccountId,
+    ids::{AccountId, ManifestId},
     profile_card::PROFILE_CARD_CONTENT_TYPE,
     wire::{ContactState, ContentType, PayloadClass},
 };
@@ -279,7 +279,7 @@ async fn run(
 ) {
     // Subscribed before the first pass, so no change between them is missed.
     let mut invalidations = app.subscribe_state_invalidations();
-    let mut announced = crate::run_store_work(|| profile_revision(&app, account_id));
+    let mut announced = crate::run_store_work(|| announced_card(&app, account_id));
     let mut backoff = PeerBackoff::default();
     // A photo kept before this start, or lost since, is kept now.
     keep_member_photo(&app, blobs.as_ref()).await;
@@ -408,14 +408,14 @@ impl PeerBackoff {
     }
 }
 
-/// One pass: the friends' cards, and the Spaces' when the profile revision
-/// moved from `announced`, the photo kept first.
+/// One pass: the friends' cards, and the Spaces' when the announced profile
+/// revision or manifest moved from `announced`, the photo kept first.
 async fn publish_pass(
     app: &Arc<HubApp>,
     account_id: AccountId,
     device: &DeviceKeyBundle,
     blobs: Option<&FilesystemBlobStore>,
-    announced: &mut Option<u64>,
+    announced: &mut Option<(u64, ManifestId)>,
     backoff: &mut PeerBackoff,
     cancel: &CancellationToken,
 ) {
@@ -430,9 +430,9 @@ async fn publish_pass(
         }
         None => tracing::debug!("profile publication: the system clock is unavailable"),
     }
-    let revision = crate::run_store_work(|| profile_revision(app, account_id));
-    if revision != *announced {
-        *announced = revision;
+    let announced_now = crate::run_store_work(|| announced_card(app, account_id));
+    if announced_now != *announced {
+        *announced = announced_now;
         app.scoped_rooms().announce_member_profile(device);
         keep_member_photo(app, blobs).await;
     }
@@ -492,12 +492,18 @@ async fn keep_member_photo(app: &Arc<HubApp>, blobs: Option<&FilesystemBlobStore
     }
 }
 
-/// The local account's current profile revision; `None` without one.
-fn profile_revision(app: &HubApp, account_id: AccountId) -> Option<u64> {
+/// The local account's current profile revision and the manifest it was
+/// signed under; `None` without a profile.
+fn announced_card(app: &HubApp, account_id: AccountId) -> Option<(u64, ManifestId)> {
     app.current_account_view(account_id)
         .ok()
-        .and_then(|checkpoint| checkpoint.snapshot.id_body.profile)
-        .map(|profile| profile.revision)
+        .and_then(|checkpoint| {
+            let profile = checkpoint.snapshot.id_body.profile?;
+            Some((
+                profile.revision,
+                checkpoint.snapshot.id_body.manifest.manifest_id,
+            ))
+        })
 }
 
 fn wall_clock_ms() -> Option<u64> {

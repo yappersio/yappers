@@ -36,7 +36,7 @@ use hub_core::{
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::*,
     room_scoped_governance::{GovernanceHeader, GovernanceRecord, decode_governance_record},
     room_scoped_operation::*,
@@ -72,6 +72,74 @@ fn vector(name: &str) -> Vec<u8> {
         .step_by(2)
         .map(|index| u8::from_str_radix(&value[index..index + 2], 16).unwrap())
         .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_room_scoped_control_operation_vectors() {
+    let print = |name: &str, action: RoomScopedControlAction, channel: bool| {
+        let operation = envelope(&action, channel);
+        println!(
+            "{name}.body={}",
+            hex(&encode_canonical_body(&operation.unsigned.id_body).unwrap())
+        );
+        println!(
+            "{name}.operation_id={}",
+            hex(operation.unsigned.operation_id.as_bytes())
+        );
+        println!(
+            "{name}.unsigned={}",
+            hex(&encode_canonical_body(&operation.unsigned).unwrap())
+        );
+    };
+    for (name, action, channel) in [
+        (
+            "revoke",
+            RoomScopedControlAction::denial(&revoke()).unwrap(),
+            false,
+        ),
+        (
+            "ban",
+            RoomScopedControlAction::denial(&ban()).unwrap(),
+            false,
+        ),
+        (
+            "leave",
+            RoomScopedControlAction::denial(&leave()).unwrap(),
+            false,
+        ),
+        (
+            "unban",
+            RoomScopedControlAction::observed_unban(&unban()).unwrap(),
+            false,
+        ),
+        (
+            "cutoff",
+            RoomScopedControlAction::revocation_cutoff(&inherited()).unwrap(),
+            true,
+        ),
+    ] {
+        print(name, action, channel);
+    }
+    for control in channel_access_controls() {
+        print(control.name, control.action, true);
+    }
+    for control in role_and_admin_controls() {
+        print(control.name, control.action, false);
+    }
+    print(
+        "invite",
+        RoomScopedControlAction::target_invite_created(&vector_target_invite()).unwrap(),
+        false,
+    );
+    println!(
+        "invite.payload={}",
+        hex(&encode_canonical_body(&vector_target_invite()).unwrap())
+    );
 }
 
 #[test]
@@ -221,6 +289,90 @@ fn replace_control(operation: &mut SignedRoomScopedOperation, action: &RoomScope
     operation.unsigned.id_body.operation_body = BoundedBytes::new(governance_body(action)).unwrap();
     operation.unsigned.operation_id =
         derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_target_invite_decision_vectors() {
+    let invite = envelope(
+        &RoomScopedControlAction::target_invite_created(&vector_target_invite()).unwrap(),
+        false,
+    );
+    let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
+        decode_canonical_body(&vector("invite_request.signed")).unwrap();
+    let accepted = RoomTargetInviteAcceptanceAction {
+        version: WireVersion::new(),
+        invite_operation_id: invite.unsigned.operation_id,
+        target_account_id: AccountId::from_bytes([8; 32]),
+        request,
+        ext: Default::default(),
+    };
+    let accepted_action = RoomScopedControlAction::target_invite_accepted(&accepted).unwrap();
+    println!(
+        "invite_accept.payload={}",
+        hex(&encode_canonical_body(&accepted).unwrap())
+    );
+    println!(
+        "invite_accept.wrapper={}",
+        hex(&encode_canonical_body(&accepted_action).unwrap())
+    );
+
+    let cancelled = RoomTargetInviteCancellationAction {
+        version: WireVersion::new(),
+        invite_operation_id: invite.unsigned.operation_id,
+        ext: Default::default(),
+    };
+    let cancelled_action = RoomScopedControlAction::target_invite_cancelled(&cancelled).unwrap();
+    println!(
+        "invite_cancel.payload={}",
+        hex(&encode_canonical_body(&cancelled).unwrap())
+    );
+    println!(
+        "invite_cancel.wrapper={}",
+        hex(&encode_canonical_body(&cancelled_action).unwrap())
+    );
+    for (name, action, actor, grant, created) in [
+        (
+            "invite_accept",
+            RoomScopedControlAction::target_invite_accepted(&accepted).unwrap(),
+            12,
+            RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+                operation_id: Some(RoomOperationId::from_bytes([14; 32])),
+            },
+            1002,
+        ),
+        (
+            "invite_cancel",
+            RoomScopedControlAction::target_invite_cancelled(&cancelled).unwrap(),
+            2,
+            RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+            1003,
+        ),
+    ] {
+        let mut operation = envelope(&action, false);
+        operation.unsigned.id_body.author_account_id = AccountId::from_bytes([actor; 32]);
+        operation.unsigned.id_body.authority.authorizing_grant = grant;
+        operation.unsigned.id_body.created_at_ms = created;
+        operation.unsigned.id_body.causal_parents =
+            BoundedVec::new(vec![invite.unsigned.operation_id]).unwrap();
+        replace_control(&mut operation, &action);
+        println!(
+            "{name}.body={}",
+            hex(&encode_canonical_body(&operation.unsigned.id_body).unwrap())
+        );
+        println!(
+            "{name}.operation_id={}",
+            hex(operation.unsigned.operation_id.as_bytes())
+        );
+        println!(
+            "{name}.unsigned={}",
+            hex(&encode_canonical_body(&operation.unsigned).unwrap())
+        );
+    }
 }
 
 #[test]
@@ -387,9 +539,7 @@ fn target_invite_decision_context_rejects_substitution_and_signed_time_mismatch(
     ));
     for mut other in [acceptance.clone(), invite_decision("invite_cancel")] {
         other.unsigned.id_body.scope.room_id = RoomId::from_bytes([22; 32]);
-        let proof = &mut other.unsigned.id_body.authority.space_proof;
-        proof.scope = other.unsigned.id_body.scope;
-        proof.generation.scope_id = derive_room_scope_id(&proof.scope).unwrap();
+        other.unsigned.id_body.authority.space_scope = other.unsigned.id_body.scope;
         other.unsigned.operation_id =
             derive_room_scoped_operation_id(&other.unsigned.id_body).unwrap();
         match decode_room_scoped_control_action(&other).unwrap() {
@@ -616,17 +766,6 @@ fn target_invite_rejects_zero_and_noncanonical_payload() {
     );
 }
 
-fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
-    RoomScopeProofReference {
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
-    }
-}
-
 /// The header no fixture here reads: no writes, no reads, no authority.
 fn empty_header() -> GovernanceHeader {
     GovernanceHeader {
@@ -704,8 +843,8 @@ fn envelope(action: &RoomScopedControlAction, channel: bool) -> SignedRoomScoped
         previous_operation_id: None,
         causal_parents: BoundedVec::new(vec![]).unwrap(),
         authority: RoomScopedOperationAuthority {
-            space_proof: proof(public),
-            channel_proof: channel.then(|| proof(scope)),
+            space_scope: public,
+            channel_scope: channel.then_some(scope),
             authorizing_grant: RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                 operation_id: None,
@@ -935,16 +1074,13 @@ fn scoped_denial_context_binds_a_leave_to_its_own_subject() {
     ));
 }
 
-/// Moves `operation` into `room`: its scope, both proofs and its id.
+/// Moves `operation` into `room`: its scope, both scopes and its id.
 fn move_to_room(operation: &mut SignedRoomScopedOperation, room: RoomId) {
     let body = &mut operation.unsigned.id_body;
     body.scope.room_id = room;
-    let space = &mut body.authority.space_proof;
-    space.scope.room_id = room;
-    space.generation.scope_id = derive_room_scope_id(&space.scope).unwrap();
-    if let Some(channel) = body.authority.channel_proof.as_mut() {
-        channel.scope.room_id = room;
-        channel.generation.scope_id = derive_room_scope_id(&channel.scope).unwrap();
+    body.authority.space_scope.room_id = room;
+    if let Some(channel) = body.authority.channel_scope.as_mut() {
+        channel.room_id = room;
     }
     operation.unsigned.operation_id =
         derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
@@ -1326,7 +1462,7 @@ fn channel_access_controls_match_independently_assembled_canonical_vectors() {
             Err(RoomScopedControlDecodeError::WrongScope)
         ));
         let mut no_proof = operation;
-        no_proof.unsigned.id_body.authority.channel_proof = None;
+        no_proof.unsigned.id_body.authority.channel_scope = None;
         no_proof.unsigned.operation_id =
             derive_room_scoped_operation_id(&no_proof.unsigned.id_body).unwrap();
         assert!(matches!(
@@ -1486,13 +1622,11 @@ fn a_grant_naming_a_newer_grantee_is_unknown_and_malformed_stays_malformed() {
 }
 
 /// Moves `operation`, a channel-scope operation, into `channel`: its scope,
-/// its channel proof and its id.
+/// its channel scope and its id.
 fn move_to_channel(operation: &mut SignedRoomScopedOperation, channel: RoomChannelId) {
     let body = &mut operation.unsigned.id_body;
     body.scope.channel_id = Some(channel);
-    let proof = body.authority.channel_proof.as_mut().unwrap();
-    proof.scope = body.scope;
-    proof.generation.scope_id = derive_room_scope_id(&proof.scope).unwrap();
+    *body.authority.channel_scope.as_mut().unwrap() = body.scope;
     operation.unsigned.operation_id =
         derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
 }
@@ -3463,11 +3597,6 @@ fn word_filter_controls_reject_malformed_bodies() {
             0,
             RoomScopedControlShapeError::InvalidWordFilterHoldDays,
         ),
-        (
-            Vec::new(),
-            91,
-            RoomScopedControlShapeError::InvalidWordFilterHoldDays,
-        ),
     ] {
         let invalid = RoomWordFilterSetAction {
             version: WireVersion::new(),
@@ -3479,6 +3608,14 @@ fn word_filter_controls_reject_malformed_bodies() {
         assert!(encode_canonical_body(&invalid).is_err());
         assert!(RoomScopedControlAction::word_filter_set(&invalid).is_err());
     }
+    let above_the_product_limit = RoomWordFilterSetAction {
+        version: WireVersion::new(),
+        presets: BoundedVec::new(Vec::new()).unwrap(),
+        hold_days: 91,
+        ext: Default::default(),
+    };
+    above_the_product_limit.validate_shape().unwrap();
+    encode_canonical_body(&above_the_product_limit).unwrap();
 
     let page_ten = RoomWordFilterEntriesSetAction {
         page: 10,
@@ -3530,7 +3667,7 @@ fn word_filter_controls_reject_malformed_bodies() {
         |input: &[u8]| decode_canonical_body::<RoomWordFilterSetAction>(input).is_err();
     let rejects_entries =
         |input: &[u8]| decode_canonical_body::<RoomWordFilterEntriesSetAction>(input).is_err();
-    for (at, byte) in [(0, 2), (2, 3), (3, 0), (3, 4), (6, 0), (6, 91)] {
+    for (at, byte) in [(0, 2), (2, 3), (3, 0), (3, 4), (6, 0)] {
         let mut malformed = settings.clone();
         malformed[at] = byte;
         assert!(rejects_settings(&malformed), "{at} {byte}");

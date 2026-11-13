@@ -297,7 +297,7 @@ impl IndexBatch<'_> {
         &mut self,
         position: LanePosition,
         created: u64,
-    ) -> Result<(u16, u16), ScopedRoomError> {
+    ) -> Result<(u32, u32), ScopedRoomError> {
         let state = self.state()?;
         let rules = state.moderation();
         let channel = position.chain.channel_id;

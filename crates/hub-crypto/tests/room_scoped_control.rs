@@ -8,7 +8,6 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, RoomChannelId, RoomOperationId},
     room_permissions::RoomHistoryEntitlement,
-    room_scope::derive_room_scope_id,
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomScopedControlAction,
@@ -60,6 +59,15 @@ struct FixedEntropy;
 impl EntropySource for FixedEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
         destination.fill(5);
+        Ok(())
+    }
+}
+
+/// Fixed entropy of a chosen byte, for finding a vector's original device key.
+struct FixedEntropySeed(u8);
+impl EntropySource for FixedEntropySeed {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
         Ok(())
     }
 }
@@ -230,15 +238,14 @@ fn channel_access_signatures_bind_grantee_history_mode_grant_and_channel() {
         // The very same action in another channel.
         let mut moved = signed.clone();
         moved.unsigned.id_body.scope.channel_id = Some(RoomChannelId::from_bytes([22; 32]));
-        let proof = moved
+        let channel_scope = moved
             .unsigned
             .id_body
             .authority
-            .channel_proof
+            .channel_scope
             .as_mut()
             .unwrap();
-        proof.scope = moved.unsigned.id_body.scope;
-        proof.generation.scope_id = derive_room_scope_id(&proof.scope).unwrap();
+        *channel_scope = moved.unsigned.id_body.scope;
         moved.unsigned.operation_id =
             derive_room_scoped_operation_id(&moved.unsigned.id_body).unwrap();
         rejects(&moved);
@@ -318,10 +325,7 @@ fn target_invite_signatures_bind_actor_target_nonce_window_and_permission_proof(
             9 => {
                 changed.unsigned.id_body.scope.room_id =
                     hub_core::ids::RoomId::from_bytes([22; 32]);
-                let proof = &mut changed.unsigned.id_body.authority.space_proof;
-                proof.scope = changed.unsigned.id_body.scope;
-                proof.generation.scope_id =
-                    hub_core::room_scope::derive_room_scope_id(&proof.scope).unwrap();
+                changed.unsigned.id_body.authority.space_scope = changed.unsigned.id_body.scope;
             }
             _ => unreachable!(),
         }
@@ -514,6 +518,91 @@ fn role_and_admin_signatures_bind_their_mask_subject_and_reference() {
     }
 }
 
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_room_scoped_control_signature_vectors() {
+    for name in [
+        "ban",
+        "revoke",
+        "leave",
+        "unban",
+        "cutoff",
+        "access_member",
+        "access_role",
+        "access_everyone",
+        "access_revoke",
+        "invite",
+        "invite_accept",
+        "invite_cancel",
+        "role_define",
+        "role_update",
+        "role_delete",
+        "role_assign",
+        "role_unassign",
+        "admin_appoint",
+        "admin_remove",
+    ] {
+        let (_, signed) = signed(name);
+        println!(
+            "{name}.transcript={}",
+            hex(&signature_preimage(
+                SignatureDomain::RoomScopedOperation,
+                &encode_canonical_body(&signed.unsigned).unwrap()
+            )
+            .unwrap())
+        );
+        println!(
+            "{name}.signature={}",
+            hex(signed.device_signature.as_bytes())
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_invite_request_vectors() {
+    let invite_operation_id =
+        RoomOperationId::from_bytes(vector("invite.operation_id").try_into().unwrap());
+    let mut unsigned: hub_core::room_target_join::RoomTargetJoinRequestUnsigned =
+        decode_canonical_body(&vector("invite_request.unsigned")).unwrap();
+    unsigned.invite_operation_id = invite_operation_id;
+    let device = (0u8..=32)
+        .find_map(|seed| {
+            let candidate = DeviceKeyBundle::generate(
+                unsigned.requester_device_generation,
+                &mut FixedEntropySeed(seed),
+            )
+            .unwrap();
+            (candidate.device_id() == unsigned.requester_device_id).then_some(candidate)
+        })
+        .expect("the request's device key");
+    let signed = device
+        .sign_room_target_join_request(unsigned.clone())
+        .unwrap();
+    let unsigned_bytes = encode_canonical_body(&unsigned).unwrap();
+    println!("invite_request.unsigned={}", hex(&unsigned_bytes));
+    println!(
+        "invite_request.digest={}",
+        hex(
+            hub_core::room_target_join::derive_room_target_join_request_digest(&unsigned)
+                .unwrap()
+                .as_bytes()
+        )
+    );
+    println!(
+        "invite_request.transcript={}",
+        hex(&signature_preimage(SignatureDomain::RoomTargetJoinRequest, &unsigned_bytes).unwrap())
+    );
+    println!(
+        "invite_request.signature={}",
+        hex(signed.device_signature.as_bytes())
+    );
+    println!(
+        "invite_request.signed={}",
+        hex(&encode_canonical_body(&signed).unwrap())
+    );
+}
+
 /// Regenerates the `invite_accept.*` lines for the shared vectors file after
 /// `RoomTargetInviteAcceptanceAction` moved from a request digest to the
 /// complete inline signed join request. Every input below except the
@@ -552,14 +641,7 @@ fn generate_invite_accept_vectors() {
         subject_account_id: None,
         authority_grant_id: None,
     };
-    let space_proof = hub_core::room_scoped_operation::RoomScopeProofReference {
-        scope,
-        generation: hub_core::room_scope::RoomScopeGenerationIdBody {
-            version: hub_core::wire::WireVersion::new(),
-            scope_id: hub_core::room_scope::derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [7; 32],
-        },
-    };
+    let space_scope = scope;
     let id_body = hub_core::room_scoped_operation::RoomScopedOperationIdBody {
         ext: Default::default(),
         version: hub_core::wire::WireVersion::new(),
@@ -572,8 +654,8 @@ fn generate_invite_accept_vectors() {
         previous_operation_id: None,
         causal_parents: hub_core::bounded::BoundedVec::new(vec![invite_operation_id]).unwrap(),
         authority: hub_core::room_scoped_operation::RoomScopedOperationAuthority {
-            space_proof,
-            channel_proof: None,
+            space_scope,
+            channel_scope: None,
             authorizing_grant: hub_core::room_scoped_operation::RoomScopedGrantReference {
                 kind: hub_core::room_scoped_operation::RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: Some(RoomOperationId::from_bytes([14; 32])),

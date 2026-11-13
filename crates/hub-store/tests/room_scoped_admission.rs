@@ -77,17 +77,9 @@ fn scope_log_scope(room_id: RoomId) -> RoomScopeIdBody {
 }
 
 fn scoped_operation_authority(room_id: RoomId) -> RoomScopedOperationAuthority {
-    let scope = scope_log_scope(room_id);
     RoomScopedOperationAuthority {
-        space_proof: RoomScopeProofReference {
-            scope,
-            generation: RoomScopeGenerationIdBody {
-                version: WireVersion::new(),
-                scope_id: derive_room_scope_id(&scope).unwrap(),
-                frontier_commitment: [7; 32],
-            },
-        },
-        channel_proof: None,
+        space_scope: scope_log_scope(room_id),
+        channel_scope: None,
         authorizing_grant: RoomScopedGrantReference {
             kind: RoomScopedGrantKind::PUBLIC_GENESIS,
             operation_id: None,
@@ -264,7 +256,7 @@ fn batch(
 }
 
 /// A `CHANNEL_AUTHORITY` scope for `channel_id`, the shape
-/// [`channel_operation_authority`]'s own `channel_proof` binds against.
+/// [`channel_operation_authority`]'s own `channel_scope` binds against.
 fn poke_operation_row(
     dir: &std::path::Path,
     scope_id: RoomScopeId,

@@ -192,15 +192,8 @@ impl Fixture {
             previous_operation_id,
             causal_parents: BoundedVec::new(causal_parents).unwrap(),
             authority: RoomScopedOperationAuthority {
-                space_proof: RoomScopeProofReference {
-                    scope: space_scope,
-                    generation: RoomScopeGenerationIdBody {
-                        version: WireVersion::new(),
-                        scope_id: derive_room_scope_id(&space_scope).unwrap(),
-                        frontier_commitment: [7; 32],
-                    },
-                },
-                channel_proof: None,
+                space_scope,
+                channel_scope: None,
                 authorizing_grant: RoomScopedGrantReference {
                     kind: RoomScopedGrantKind::PUBLIC_GENESIS,
                     operation_id: None,

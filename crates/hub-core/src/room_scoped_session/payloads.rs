@@ -472,11 +472,14 @@ pub type RoomScopedViewers = BoundedVec<AccountId, ROOM_SCOPED_SESSION_VIEWERS>;
 pub type RoomScopedObjectHaves = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS>;
 
 /// P-PRESENCE-SCALE section 3: one account whose card a
-/// [`RoomScopedFrameKind::MemberCardsRequest`] asks for, and the profile
-/// revision of the card the asker holds, 0 for none.
+/// [`RoomScopedFrameKind::MemberCardsRequest`] asks for, the manifest
+/// generation of the card the asker holds (0 for none), and its profile
+/// revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RoomScopedWantedCard {
     pub account_id: AccountId,
+    /// The manifest generation of the card the asker holds, 0 for none.
+    pub held_manifest_generation: u32,
     pub held_revision: u64,
 }
 

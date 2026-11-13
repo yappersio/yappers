@@ -108,8 +108,6 @@ impl DirectMessage {
     }
 
     pub fn validate_shape(&self) -> Result<(), DirectMessageError> {
-        crate::bounded::check_characters(self.text.as_str(), crate::limits::MESSAGE_TEXT_CHARS)
-            .map_err(|_| DirectMessageError::TextTooLong)?;
         if self
             .reply_to
             .is_some_and(|reply_to| reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN])
@@ -139,8 +137,6 @@ impl CanonicalBody for DirectMessage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DirectMessageError {
-    #[error("message text exceeds 4000 characters")]
-    TextTooLong,
     #[error("direct message answers no delivery")]
     InvalidTarget,
     #[error("direct message text is empty")]
@@ -284,8 +280,6 @@ pub struct DirectMessageAttachments {
 
 impl DirectMessageAttachments {
     pub fn validate_shape(&self) -> Result<(), DirectMessageAttachmentsError> {
-        crate::bounded::check_characters(self.text.as_str(), crate::limits::MESSAGE_TEXT_CHARS)
-            .map_err(|_| DirectMessageAttachmentsError::TextTooLong)?;
         if self
             .reply_to
             .is_some_and(|reply_to| reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN])
@@ -337,8 +331,6 @@ impl CanonicalBody for DirectMessageAttachments {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DirectMessageAttachmentsError {
-    #[error("message text exceeds 4000 characters")]
-    TextTooLong,
     #[error("direct message attachments answer no delivery")]
     InvalidTarget,
     #[error("direct message attachments carry no file")]
@@ -421,8 +413,6 @@ pub struct DirectMessageEdit {
 
 impl DirectMessageEdit {
     pub fn validate_shape(&self) -> Result<(), DirectMessageEditError> {
-        crate::bounded::check_characters(self.text.as_str(), crate::limits::MESSAGE_TEXT_CHARS)
-            .map_err(|_| DirectMessageEditError::TextTooLong)?;
         if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
             return Err(DirectMessageEditError::InvalidTarget);
         }
@@ -449,8 +439,6 @@ impl CanonicalBody for DirectMessageEdit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DirectMessageEditError {
-    #[error("message text exceeds 4000 characters")]
-    TextTooLong,
     #[error("direct message edit names no delivery")]
     InvalidTarget,
     #[error("direct message edit text is empty")]
