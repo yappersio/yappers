@@ -96,6 +96,8 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
+    #[error("salvage I/O failed: {0}")]
+    SalvageIo(#[from] io::Error),
 }
 
 impl From<redb::TableError> for StoreError {
@@ -134,7 +136,8 @@ impl StoreError {
             | Self::LockAcquire { .. }
             | Self::VaultIo { .. }
             | Self::IdentityInitIo { .. }
-            | Self::AccountBackupIo { .. } => StoreFailureKind::Io,
+            | Self::AccountBackupIo { .. }
+            | Self::SalvageIo(_) => StoreFailureKind::Io,
             Self::DatabaseOpen { source, .. } => match source {
                 redb::DatabaseError::Storage(storage) => storage_failure_kind(storage),
                 redb::DatabaseError::RepairAborted => StoreFailureKind::Corrupt,
