@@ -3425,12 +3425,20 @@ async fn run(
 
         inbound_endpoints.refresh(&app, local_account_id, &directory);
         // R-NET-1: the members' devices keep their handshake budget.
-        if let Some(members) = inbound_endpoints.take_changed() {
-            let members = members
-                .iter()
-                .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint.as_bytes()).ok());
+        // B12: only what changed, never the whole set again.
+        if let Some((added, removed)) = inbound_endpoints.take_changed() {
+            let convert = |endpoints: BTreeSet<hub_core::ids::IrohEndpointId>| {
+                endpoints
+                    .into_iter()
+                    .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint.as_bytes()).ok())
+                    .collect::<Vec<_>>()
+            };
             let known = app.scoped_room_runtime.known_peers();
-            known.replace(hub_net::KnownPeerGroup::Spaces, members);
+            known.update(
+                hub_net::KnownPeerGroup::Spaces,
+                convert(removed),
+                convert(added),
+            );
         }
 
         if sessions.values().all(|entry| entry.handle.is_finished()) {
