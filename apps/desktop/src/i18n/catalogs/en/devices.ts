@@ -7,6 +7,11 @@ export const deviceMessages = {
   thisDeviceRevokedShort: "Device revoked",
   thisDeviceRevoked: "This device was revoked",
   thisDeviceRevokedDetail: "This device can't connect anymore. Use your recovery words or another device to get back in.",
+  setUpAgain: "Set up this device again",
+  setUpAgainTitle: "Set up this device again?",
+  setUpAgainDetail:
+    "This device starts over at pairing or restoring from your words. The old data is kept aside on this computer, not deleted.",
+  setUpAgainConfirm: "Set up again",
   title: "Devices",
   backToSettings: "Back to Settings",
   adminState: "Admin access",

@@ -253,6 +253,69 @@ async fn recovering_and_recovery_required_invalidations_keep_the_existing_refres
     }
 }
 
+/// A reset is only for a device this account already revoked: on a live device it would throw
+/// away a working account.
+#[tokio::test]
+async fn resetting_an_active_device_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .create_seeded_account_fixture(SEED.into())
+        .await
+        .unwrap();
+    assert!(matches!(
+        state.confirm_revoked_device_reset().await,
+        Err(DesktopStateError::DeviceNotRevoked)
+    ));
+}
+
+/// The revoked device's reset is the startup Start fresh: the folder moves aside, nothing is
+/// deleted, and the next start opens onboarding rather than the old account.
+#[tokio::test]
+async fn a_revoked_device_reset_moves_the_data_aside_and_starts_onboarding() {
+    let (_root, state, _context) = revoked_on_sibling().await;
+    state.confirm_revoked_device_reset().await.unwrap();
+    let data_dir = state.app.store().data_dir().to_path_buf();
+    let parent = data_dir.parent().unwrap().to_path_buf();
+    let name = data_dir.file_name().unwrap().to_string_lossy().into_owned();
+    crate::startup_recovery::confirm_fresh_start(&data_dir).unwrap();
+    state.shutdown_network().await;
+    crate::log_capture::release();
+    drop(state);
+    // Match Ready: release the startup guard before consuming the reset request.
+    let guard = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(data_dir.join(crate::single_instance::STARTUP_LOCK_FILE))
+        .unwrap();
+    guard.lock().unwrap();
+    drop(guard);
+
+    crate::startup_recovery::finish_pending_fresh_start(&data_dir).unwrap();
+
+    assert!(!data_dir.exists());
+    let moved = std::fs::read_dir(&parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name().is_some_and(|entry| {
+                entry
+                    .to_string_lossy()
+                    .starts_with(&format!("{name}.moved-"))
+            })
+        })
+        .expect("the old data folder is kept aside");
+    assert!(moved.join("hub.redb").is_file());
+
+    let reopened = DesktopState::open(Some(&data_dir)).unwrap();
+    assert!(matches!(
+        reopened.snapshot().unwrap().account,
+        crate::state::AccountSnapshot::Uninitialized { .. }
+    ));
+}
+
 /// R2-04: the one-shot shutdown is not undone by a lazy start (the join preview, the scoped and
 /// short-code commands) or by the app's own network start.
 #[tokio::test]

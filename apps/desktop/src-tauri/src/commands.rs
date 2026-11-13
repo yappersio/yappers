@@ -242,6 +242,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DeviceGenerationNotActive => "device_generation_not_active",
             DesktopStateError::DeviceAdminRequired => "device_admin_required",
             DesktopStateError::DeviceAdminUnavailable => "device_admin_unavailable",
+            DesktopStateError::DeviceNotRevoked => "device_not_revoked",
             DesktopStateError::RootSeedMismatch => "root_seed_mismatch",
             DesktopStateError::DeviceAdminImport => "device_admin_import_failed",
             DesktopStateError::DeviceRevoke => "device_revoke_failed",

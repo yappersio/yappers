@@ -858,6 +858,8 @@ pub enum DesktopStateError {
     DeviceGenerationNotActive,
     DeviceAdminRequired,
     DeviceAdminUnavailable,
+    /// A reset of this device was asked for while it is not revoked.
+    DeviceNotRevoked,
     RootSeedMismatch,
     DeviceAdminImport,
     DeviceRevoke,

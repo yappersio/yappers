@@ -17,6 +17,7 @@ export const securityErrorCopy: readonly (readonly [string, string, string, stri
   ["devices.error","pairing_approval_failed","Device could not be authorized.","Cihaz yetkilendirilemedi."],
   ["devices.error","pairing_device_limit","This account has reached its device limit. Remove one first.","Bu hesap cihaz sınırına ulaştı. Önce birini kaldır."],
   ["devices.error","device_admin_required","This needs a device with admin access. Enable administration first.","Bunun için hesap yönetimi açık bir cihaz gerekiyor. Önce hesap yönetimini aç."],
+  ["devices.error","device_not_revoked","This device is not revoked, so there is nothing to set up again.","Bu cihaz kaldırılmamış; yeniden kurulacak bir şey yok."],
   ["devices.error","device_admin_unavailable","Secure storage couldn't be opened. Make sure you're signed in, then retry.","Güvenli depo açılamadı. Bilgisayarında oturumunun açık olduğundan emin olup tekrar dene."],
   ["devices.error","root_seed_mismatch","These recovery words belong to another account.","Bu kurtarma kelimeleri başka bir hesaba ait."],
   ["devices.error","invalid_seed_phrase","Those recovery words aren't valid.","Kurtarma kelimeleri geçersiz."],
