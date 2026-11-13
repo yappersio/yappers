@@ -262,7 +262,6 @@ impl Fixture {
                 events: std::slice::from_ref(&accepted),
                 freeze_openings: &[],
                 manifests: &local_catalog,
-                quarantine: Default::default(),
             })
             .unwrap();
             assert_eq!(own.accepted().len(), 1);
@@ -290,12 +289,6 @@ impl Fixture {
                 .snapshot(local, peer.root.account_id())
                 .unwrap()
                 .map(|snapshot| snapshot.frontier);
-            let quarantine = self
-                .app
-                .store()
-                .relationships()
-                .quarantine_frontier(local)
-                .unwrap();
             let usage = self
                 .app
                 .store()
@@ -320,7 +313,6 @@ impl Fixture {
                     )
                     .unwrap(),
                     expected_peer.as_ref(),
-                    &quarantine,
                     None,
                     &usage,
                     &mut document,

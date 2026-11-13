@@ -620,10 +620,6 @@ mod tests {
                 account_id,
                 governance_heads: BoundedVec::new(vec![]).unwrap(),
                 source_heads: base.snapshot().id_body.source_heads.clone(),
-                quarantine: hub_core::relationship_store::RelationshipQuarantineFrontier::empty(
-                    account_id,
-                )
-                .unwrap(),
                 documents: BoundedVec::new(documents).unwrap(),
                 peer_governance: BoundedVec::new(peer_frontiers).unwrap(),
             };

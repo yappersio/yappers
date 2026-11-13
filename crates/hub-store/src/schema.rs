@@ -285,12 +285,6 @@ pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_lane_index");
 pub(crate) const RELATIONSHIP_LANE_REDUCTION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_lane_reduction");
-pub(crate) const RELATIONSHIP_LANE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_lane_quarantine");
-pub(crate) const RELATIONSHIP_SELECTOR_QUARANTINE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_selector_quarantine");
-pub(crate) const RELATIONSHIP_QUARANTINE_FRONTIER: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_quarantine_frontier");
 pub(crate) const RELATIONSHIP_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_usage");
 pub(crate) const RELATIONSHIP_PEER_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
@@ -468,7 +462,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_ADMISSION_SCOPES,
@@ -481,9 +475,6 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     RELATIONSHIP_REQUEST_NODES,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
-    RELATIONSHIP_LANE_QUARANTINE,
-    RELATIONSHIP_SELECTOR_QUARANTINE,
-    RELATIONSHIP_QUARANTINE_FRONTIER,
     RELATIONSHIP_USAGE,
     RELATIONSHIP_PEER_RESERVATIONS,
     RELATIONSHIP_RETIREMENTS,

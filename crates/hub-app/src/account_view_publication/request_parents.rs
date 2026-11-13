@@ -63,8 +63,7 @@ fn reduce_directions(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
 ) -> Result<Option<ReducedDirections>, AccountViewPublicationError> {
     let evidence = store.account_views().load_checkpoint_candidate(local)?;
-    let frontier =
-        build_evidence_frontier(&evidence, checkpoint.frontier.source_heads.clone(), false)?;
+    let frontier = build_evidence_frontier(&evidence, checkpoint.frontier.source_heads.clone())?;
     if checkpoint.account_id != local || frontier != checkpoint.frontier {
         return Err(AccountViewPublicationError::EvidenceMismatch);
     }
@@ -119,7 +118,6 @@ fn reduce_directions(
     let lanes = reduce_relationship_lanes(
         local,
         peer,
-        &evidence,
         &governance,
         &manifests,
         &peers,
@@ -134,14 +132,12 @@ fn reduce_directions(
         peer_account: peer,
         lanes: &local_lanes,
         requests: &requests.local,
-        quarantine: direction_quarantine(&evidence, local, peer)?,
     })?;
     let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
         event_account: peer,
         peer_account: local,
         lanes: &peer_lanes,
         requests: &requests.peer,
-        quarantine: direction_quarantine(&evidence, peer, local)?,
     })?;
     Ok(Some(ReducedDirections {
         local: local_direction,

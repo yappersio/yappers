@@ -55,7 +55,6 @@ impl Actor {
                         request,
                         governance: Some(&self.governance),
                         manifests: &self.manifests,
-                        quarantine: Default::default(),
                     },
                 )),
                 Event::Lane(_) => None,
@@ -80,7 +79,6 @@ impl Actor {
             events: &events,
             freeze_openings: &[],
             manifests: &self.manifests,
-            quarantine: Default::default(),
         })
         .unwrap();
         assert!(lane.rejected().is_empty());
@@ -90,7 +88,6 @@ impl Actor {
             event_account: self.account,
             peer_account: peer,
             lanes: &[lane],
-            quarantine: Default::default(),
         })
         .unwrap()
     }

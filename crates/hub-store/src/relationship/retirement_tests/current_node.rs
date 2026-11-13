@@ -49,7 +49,6 @@ pub(super) fn publish(
         request,
         governance: Some(&f.governance),
         manifests: &f.catalog,
-        quarantine: Default::default(),
         freeze_openings: std::sync::Arc::from([]),
     });
     assert!(node.accepted().is_some());

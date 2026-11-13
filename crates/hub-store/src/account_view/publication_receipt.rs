@@ -74,7 +74,6 @@ mod tests {
         bounded::BoundedVec,
         governance::GovernanceRefs,
         ids::{IrohEndpointId, OperationId},
-        relationship_store::RelationshipQuarantineFrontier,
         wire::WireVersion,
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -149,7 +148,6 @@ mod tests {
                 governance_heads: BoundedVec::new(candidate.governance_frontier().to_vec())
                     .unwrap(),
                 source_heads: BoundedVec::new(vec![]).unwrap(),
-                quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
                 documents: BoundedVec::new(vec![]).unwrap(),
                 peer_governance: BoundedVec::new(vec![]).unwrap(),
             },

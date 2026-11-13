@@ -18,10 +18,7 @@ use hub_core::{
         derive_peer_governance_evidence_set_hash,
     },
     relationship_publication::{RelationshipPublication, RelationshipPublicationState},
-    relationship_store::{
-        RelationshipPeerHold, RelationshipQuarantineFrontier, RelationshipSelectorQuarantine,
-        StoredRelationshipLaneQuarantine,
-    },
+    relationship_store::RelationshipPeerHold,
     sender_authority::ArtifactSubject,
     wire::{ContactState, SyncDocumentDescriptorKind},
 };
@@ -37,7 +34,7 @@ use crate::{
     DocumentHead, DocumentStoreError, GovernanceStoreError, ManifestStoreError,
     RelationshipStoreError, SourceHead, SourceSelector, SourceStoreError, Store, StoreError,
     documents, governance, manifest, peer_governance,
-    relationship::{keys, quarantine, reservation},
+    relationship::{keys, reservation},
     schema, source_log,
 };
 
@@ -223,9 +220,6 @@ pub struct UntrustedAccountViewEvidence {
     manifests: Vec<DeviceManifest>,
     documents: Vec<AccountViewDocumentEvidence>,
     origin_descriptors: Vec<hub_core::governance::DocumentIdBody>,
-    quarantine_frontier: RelationshipQuarantineFrontier,
-    lane_quarantine: Vec<StoredRelationshipLaneQuarantine>,
-    selector_quarantine: Vec<RelationshipSelectorQuarantine>,
     peer_governance: Vec<AccountViewPeerGovernanceEvidence>,
     reservations: Vec<AccountViewRelationshipReservation>,
 }
@@ -263,15 +257,6 @@ impl UntrustedAccountViewEvidence {
     /// These rows carry no signature or acceptance authority.
     pub fn origin_descriptors(&self) -> &[hub_core::governance::DocumentIdBody] {
         &self.origin_descriptors
-    }
-    pub fn quarantine_frontier(&self) -> &RelationshipQuarantineFrontier {
-        &self.quarantine_frontier
-    }
-    pub fn lane_quarantine(&self) -> &[StoredRelationshipLaneQuarantine] {
-        &self.lane_quarantine
-    }
-    pub fn selector_quarantine(&self) -> &[RelationshipSelectorQuarantine] {
-        &self.selector_quarantine
     }
     pub fn peer_governance(&self) -> &[AccountViewPeerGovernanceEvidence] {
         &self.peer_governance
@@ -364,7 +349,6 @@ impl UntrustedAccountViewEvidence {
             || projected_peer_frontier.peer_account != peer_account
             || checkpoint.account_id != self.account_id
             || checkpoint.frontier.account_id != self.account_id
-            || checkpoint.frontier.quarantine != self.quarantine_frontier
             || validated.evidence_token() != self.evidence_token
             || checkpoint.validate_integrity().is_err()
             || validate_checkpoint_candidate_shape(checkpoint, &self).is_err()
@@ -1188,12 +1172,6 @@ impl<'store> AccountViewRepository<'store> {
                 reservation::encode(&target_reservation)?.as_slice(),
             )?;
 
-        let next_quarantine =
-            quarantine::advance_frontier(&write, candidate.quarantine_frontier.clone())?;
-        if next_quarantine != checkpoint.frontier.quarantine {
-            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
-        }
-
         let mut account_usage =
             crate::relationship::read_account_usage(&write, candidate.account_id)?;
         let mut directory_usage = crate::relationship::read_directory_usage(&write)?;
@@ -1272,7 +1250,6 @@ impl<'store> AccountViewRepository<'store> {
         if checkpoint.account_id != candidate.account_id
             || checkpoint.frontier.account_id != candidate.account_id
             || checkpoint.snapshot.id_body.account_id != candidate.account_id
-            || checkpoint.frontier.quarantine != candidate.quarantine_frontier
             || validated.evidence_token() != candidate.evidence_token
         {
             return Err(AccountViewCheckpointStoreError::CandidateMismatch);
@@ -1355,7 +1332,6 @@ impl<'store> AccountViewRepository<'store> {
         if checkpoint.account_id != candidate.account_id
             || checkpoint.frontier.account_id != candidate.account_id
             || checkpoint.snapshot.id_body.account_id != candidate.account_id
-            || checkpoint.frontier.quarantine != candidate.quarantine_frontier
             || validated.evidence_token() != candidate.evidence_token
         {
             return Err(AccountViewCheckpointStoreError::CandidateMismatch);
@@ -1551,7 +1527,6 @@ fn load_evidence_in_read_inner(
         })
         .collect::<Vec<_>>();
     let origin_descriptors = documents::origins::snapshot_in_read(read, account_id)?;
-    let quarantine = quarantine::account_snapshot_in_read(read, account_id)?;
     let reservations = reservation::account_snapshot_in_read(read, account_id)?
         .into_iter()
         .map(|reservation| AccountViewRelationshipReservation {
@@ -1625,9 +1600,6 @@ fn load_evidence_in_read_inner(
         manifests,
         documents,
         origin_descriptors,
-        quarantine_frontier: quarantine.frontier,
-        lane_quarantine: quarantine.lanes,
-        selector_quarantine: quarantine.selectors,
         peer_governance,
         reservations,
     })
@@ -2115,15 +2087,6 @@ fn derive_evidence_token(
         }
         hasher.update(blake3::hash(&document.bytes).as_bytes());
     }
-    hash_canonical(&mut hasher, &evidence.quarantine_frontier)?;
-    hash_len(&mut hasher, evidence.lane_quarantine.len());
-    for lane in &evidence.lane_quarantine {
-        hash_canonical(&mut hasher, lane)?;
-    }
-    hash_len(&mut hasher, evidence.selector_quarantine.len());
-    for selector in &evidence.selector_quarantine {
-        hash_canonical(&mut hasher, selector)?;
-    }
     hash_len(&mut hasher, evidence.peer_governance.len());
     for peer in &evidence.peer_governance {
         hash_peer_governance(&mut hasher, peer)?;
@@ -2559,7 +2522,6 @@ mod audit_tests {
         bounded::BoundedVec,
         governance::{GovernanceEnvelope, GovernanceRefs},
         ids::{AccountId, IrohEndpointId},
-        relationship_store::RelationshipQuarantineFrontier,
         view::SpaceDirectoryViews,
         wire::WireVersion,
     };
@@ -2625,7 +2587,6 @@ mod audit_tests {
                     account_id: account,
                     governance_heads: AccountGovernanceHeads::new(governance_heads).unwrap(),
                     source_heads: BoundedVec::new(Vec::new()).unwrap(),
-                    quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
                     documents: BoundedVec::new(Vec::new()).unwrap(),
                     peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
                 },

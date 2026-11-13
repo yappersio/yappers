@@ -12,7 +12,6 @@ use hub_core::{
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, ManifestId},
-    relationship_store::RelationshipQuarantineFrontier,
     view::{ContactView, SpaceDirectoryViews},
     wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
 };
@@ -164,7 +163,6 @@ impl Identity {
                 )
                 .unwrap(),
                 source_heads: BoundedVec::new(Vec::new()).unwrap(),
-                quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
                 documents: BoundedVec::new(documents).unwrap(),
                 peer_governance: AccountPeerGovernanceFrontiers::new(peer_governance).unwrap(),
             },

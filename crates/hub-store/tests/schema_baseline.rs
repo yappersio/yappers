@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 244] = [
+const EXPECTED_TABLES: [&str; 241] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -176,9 +176,6 @@ const EXPECTED_TABLES: [&str; 244] = [
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
-    "relationship_lane_quarantine",
-    "relationship_selector_quarantine",
-    "relationship_quarantine_frontier",
     "relationship_usage",
     "relationship_peer_reservations",
     "relationship_request_nodes",

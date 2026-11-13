@@ -5,11 +5,6 @@ use hub_core::{
     ids::AccountId,
     limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS,
     relationship::SignedRelationshipEvent,
-    relationship_policy::{
-        RelationshipLaneAuthorSelector, RelationshipPolicyError,
-        RelationshipSelectorOverflowWitnessBody,
-    },
-    relationship_store::RelationshipSelectorQuarantine,
     view::{RelationshipEventProvenance, TrustedRelationshipLaneHead},
     wire::WireVersion,
 };
@@ -25,83 +20,6 @@ pub struct RelationshipDirectionInput<'a> {
     pub lanes: &'a [RelationshipLaneReduction],
     /// Revalidated RequestPlain nodes; they consume no lane position or slot.
     pub requests: &'a [crate::relationship_lane::RelationshipRequestReduction],
-    pub quarantine: RelationshipDirectionQuarantine,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RelationshipDirectionQuarantine {
-    witness: Option<RelationshipSelectorOverflowWitnessBody>,
-    persisted_denial: Option<(AccountId, AccountId)>,
-}
-
-impl RelationshipDirectionQuarantine {
-    #[must_use]
-    pub fn from_overflow_reduction(reduction: &RelationshipDirectionReduction) -> Option<Self> {
-        reduction
-            .selector_overflow_witness()
-            .cloned()
-            .map(|witness| Self {
-                witness: Some(witness),
-                persisted_denial: None,
-            })
-    }
-
-    /// Restores a denial-only token from authenticated durable evidence.
-    ///
-    /// # Safety
-    /// Caller must prove the witness came from the exclusive local store and
-    /// passed its complete startup/transaction audit. Network or
-    /// caller-constructed values violate the authority boundary.
-    pub unsafe fn restore_trusted_persisted(
-        witness: RelationshipSelectorOverflowWitnessBody,
-    ) -> Result<Self, RelationshipPolicyError> {
-        witness.validate_shape()?;
-        Ok(Self {
-            witness: Some(witness),
-            persisted_denial: None,
-        })
-    }
-
-    /// Restores denial from a canonical durable-store row.
-    ///
-    /// # Safety
-    /// Caller must prove the row was loaded through the exclusive relationship
-    /// repository after key/value, reservation, usage, and frontier audit.
-    pub unsafe fn restore_trusted_store_record(
-        record: &RelationshipSelectorQuarantine,
-    ) -> Result<Self, RelationshipPolicyError> {
-        record
-            .validate_shape()
-            .map_err(|_| RelationshipPolicyError::InvalidSelectorWitnessSet)?;
-        Ok(Self {
-            witness: None,
-            persisted_denial: Some((record.event_account, record.peer_account)),
-        })
-    }
-
-    #[must_use]
-    pub fn witness(&self) -> Option<&RelationshipSelectorOverflowWitnessBody> {
-        self.witness.as_ref()
-    }
-
-    fn denies(
-        &self,
-        event_account: AccountId,
-        peer_account: AccountId,
-    ) -> Result<bool, RelationshipDirectionReduceError> {
-        match (self.witness.as_ref(), self.persisted_denial) {
-            (None, None) => Ok(false),
-            (None, Some(pair)) if pair == (event_account, peer_account) => Ok(true),
-            (None, Some(_)) => Err(RelationshipDirectionReduceError::QuarantineDirectionMismatch),
-            (Some(witness), _)
-                if (witness.event_account, witness.peer_account)
-                    == (event_account, peer_account) =>
-            {
-                Ok(true)
-            }
-            (Some(_), _) => Err(RelationshipDirectionReduceError::QuarantineDirectionMismatch),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,7 +58,6 @@ pub struct RelationshipDirectionReduction {
     accepted_requests: Vec<crate::relationship_pair::AcceptedPairRelationshipEvent>,
     historical_requests: Vec<crate::relationship_lane::HistoricalRequest>,
     heads: Vec<TrustedRelationshipLaneHead>,
-    selector_overflow_witness: Option<RelationshipSelectorOverflowWitnessBody>,
     denied: bool,
 }
 
@@ -159,7 +76,6 @@ impl RelationshipDirectionReduction {
             accepted_requests,
             historical_requests: Vec::new(),
             heads: Vec::new(),
-            selector_overflow_witness: None,
             denied: false,
         }
     }
@@ -195,11 +111,6 @@ impl RelationshipDirectionReduction {
     }
 
     #[must_use]
-    pub fn selector_overflow_witness(&self) -> Option<&RelationshipSelectorOverflowWitnessBody> {
-        self.selector_overflow_witness.as_ref()
-    }
-
-    #[must_use]
     pub fn denied(&self) -> bool {
         self.denied
     }
@@ -220,8 +131,6 @@ pub enum RelationshipDirectionReduceError {
     DuplicateLaneConflict,
     #[error("relationship lane provenance exceeds its bounded governance vectors")]
     InvalidProvenance,
-    #[error("relationship direction quarantine belongs to another account pair direction")]
-    QuarantineDirectionMismatch,
 }
 
 pub fn reduce_relationship_direction(
@@ -255,21 +164,11 @@ pub fn reduce_relationship_direction(
         }
     }
 
-    let verified_selectors: Vec<_> = lanes
-        .iter()
-        .filter(|(_, lane)| lane.selector_evidence_present())
-        .map(|(selector, _)| RelationshipLaneAuthorSelector {
-            device_id: selector.device_id,
-            device_generation: selector.device_generation,
-        })
-        .collect();
-    if verified_selectors.len() >= RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS {
-        let witness = RelationshipSelectorOverflowWitnessBody::from_candidate(
-            input.event_account,
-            input.peer_account,
-            &verified_selectors,
-        )
-        .map_err(|_| RelationshipDirectionReduceError::InvalidProvenance)?;
+    let verified_selector_count = lanes
+        .values()
+        .filter(|lane| lane.selector_evidence_present())
+        .count();
+    if verified_selector_count >= RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS {
         return Ok(RelationshipDirectionReduction {
             event_account: input.event_account,
             peer_account: input.peer_account,
@@ -277,23 +176,6 @@ pub fn reduce_relationship_direction(
             accepted_requests: Vec::new(),
             historical_requests: Vec::new(),
             heads: Vec::new(),
-            selector_overflow_witness: Some(witness),
-            denied: true,
-        });
-    }
-
-    if input
-        .quarantine
-        .denies(input.event_account, input.peer_account)?
-    {
-        return Ok(RelationshipDirectionReduction {
-            event_account: input.event_account,
-            peer_account: input.peer_account,
-            accepted: Vec::new(),
-            accepted_requests: Vec::new(),
-            historical_requests: Vec::new(),
-            heads: Vec::new(),
-            selector_overflow_witness: None,
             denied: true,
         });
     }
@@ -316,8 +198,7 @@ pub fn reduce_relationship_direction(
             device_id: node.author_device_id,
             device_generation: node.author_device_generation,
         };
-        if lanes.get(&selector).is_some_and(|lane| lane.overflowed()
-            || lane.rejected().iter().any(|event| event.reason == crate::relationship_lane::RelationshipLaneRejectionReason::LaneOverflowQuarantine)) {
+        if lanes.get(&selector).is_some_and(|lane| lane.overflowed()) {
             continue;
         }
         if let Some(history) = request.historical() {
@@ -400,7 +281,6 @@ pub fn reduce_relationship_direction(
         accepted_requests: accepted_requests.into_values().collect(),
         historical_requests: historical_requests.into_values().collect(),
         heads,
-        selector_overflow_witness: None,
         denied: false,
     })
 }
@@ -422,7 +302,7 @@ mod tests {
     use crate::relationship_lane::RelationshipLaneReduction;
 
     #[test]
-    fn selector_overflow_and_quarantine_never_select_a_subset() {
+    fn selector_overflow_denies_every_lane_in_any_order() {
         let account = AccountId::from_bytes([1; 32]);
         let peer = AccountId::from_bytes([2; 32]);
         let lanes: Vec<_> = (1..=34)
@@ -433,7 +313,6 @@ mod tests {
             event_account: account,
             peer_account: peer,
             lanes: &lanes,
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         let mut reversed = lanes;
@@ -443,48 +322,12 @@ mod tests {
             event_account: account,
             peer_account: peer,
             lanes: &reversed,
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         assert_eq!(forward, reverse_order);
         assert!(forward.denied());
         assert!(forward.accepted().is_empty());
-        assert_eq!(
-            forward.selector_overflow_witness().unwrap().selectors.len(),
-            33
-        );
-
-        let quarantine = RelationshipDirectionQuarantine::from_overflow_reduction(&forward)
-            .expect("overflow reduction creates quarantine token");
-        // SAFETY: test models a row authenticated by the durable store.
-        let restored = unsafe {
-            RelationshipDirectionQuarantine::restore_trusted_persisted(
-                quarantine.witness().unwrap().clone(),
-            )
-        }
-        .unwrap();
-        assert_eq!(restored, quarantine);
-        let allowed = vec![lane(account, peer, 1, true)];
-        let quarantined = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &[],
-            event_account: account,
-            peer_account: peer,
-            lanes: &allowed,
-            quarantine: quarantine.clone(),
-        })
-        .unwrap();
-        assert!(quarantined.denied());
-        assert!(quarantined.heads().is_empty());
-        assert_eq!(
-            reduce_relationship_direction(RelationshipDirectionInput {
-                requests: &[],
-                event_account: peer,
-                peer_account: account,
-                lanes: &[],
-                quarantine,
-            }),
-            Err(RelationshipDirectionReduceError::QuarantineDirectionMismatch)
-        );
+        assert!(forward.heads().is_empty());
     }
 
     #[test]
@@ -497,7 +340,6 @@ mod tests {
             event_account: account,
             peer_account: peer,
             lanes: &lanes,
-            quarantine: RelationshipDirectionQuarantine::default(),
         })
         .unwrap();
         assert!(!reduction.denied());
@@ -525,7 +367,6 @@ mod tests {
                 event_account: account,
                 peer_account: peer,
                 lanes: &wrong,
-                quarantine: RelationshipDirectionQuarantine::default(),
             }),
             Err(RelationshipDirectionReduceError::WrongLaneDirection)
         );
@@ -538,7 +379,6 @@ mod tests {
                 event_account: account,
                 peer_account: peer,
                 lanes: &[one, changed],
-                quarantine: RelationshipDirectionQuarantine::default(),
             }),
             Err(RelationshipDirectionReduceError::DuplicateLaneConflict)
         );
@@ -552,7 +392,6 @@ mod tests {
                 event_account: account,
                 peer_account: peer,
                 lanes: &too_many,
-                quarantine: RelationshipDirectionQuarantine::default(),
             }),
             Err(RelationshipDirectionReduceError::LaneLimit {
                 actual: 513,

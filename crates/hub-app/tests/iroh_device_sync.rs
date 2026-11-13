@@ -57,8 +57,8 @@ use hub_store::{
     DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot, RelationshipDocumentDescriptor, Store,
 };
 use hub_viewbase::{
-    ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
-    reduce_relationship_lane, validate_complete_governance,
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneSelector, reduce_relationship_lane,
+    validate_complete_governance,
 };
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -178,7 +178,6 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         events: std::slice::from_ref(&first),
         freeze_openings: &[],
         manifests: &manifests,
-        quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
     let first_record = RelationshipDocumentRecord::relationship_event(&first).unwrap();
@@ -207,7 +206,6 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         events: &[first, second.clone()],
         freeze_openings: &[],
         manifests: &manifests,
-        quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
     fixture
@@ -459,7 +457,6 @@ async fn relationship_document_push_reaches_a_sibling_without_the_document() {
         events: std::slice::from_ref(&event),
         freeze_openings: &[],
         manifests: &manifests,
-        quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
     fixture

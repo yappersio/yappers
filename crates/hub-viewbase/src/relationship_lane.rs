@@ -9,9 +9,7 @@ use hub_core::{
         RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
     },
     relationship::SignedRelationshipEvent,
-    relationship_policy::{RelationshipLaneOverflowWitnessBody, RelationshipPolicyError},
     relationship_smt::RelationshipLaneFreezeOpening,
-    relationship_store::StoredRelationshipLaneQuarantine,
     wire::SparseMerkleRoot,
 };
 use hub_crypto::verify_relationship_event_signature;
@@ -43,85 +41,6 @@ impl RelationshipLaneSelector {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RelationshipLaneQuarantine {
-    lane_overflow_witness: Option<RelationshipLaneOverflowWitnessBody>,
-    persisted_denial: Option<RelationshipLaneSelector>,
-}
-
-impl RelationshipLaneQuarantine {
-    #[must_use]
-    pub fn from_overflow_reduction(reduction: &RelationshipLaneReduction) -> Option<Self> {
-        reduction.overflow_witness().cloned().map(|witness| Self {
-            lane_overflow_witness: Some(witness),
-            persisted_denial: None,
-        })
-    }
-
-    /// Restores a denial-only token from authenticated durable evidence.
-    ///
-    /// # Safety
-    /// Caller must prove the witness came from the exclusive local store and
-    /// passed its complete startup/transaction audit. Network or
-    /// caller-constructed values violate the authority boundary.
-    pub unsafe fn restore_trusted_persisted(
-        witness: RelationshipLaneOverflowWitnessBody,
-    ) -> Result<Self, RelationshipPolicyError> {
-        witness.validate_shape()?;
-        Ok(Self {
-            lane_overflow_witness: Some(witness),
-            persisted_denial: None,
-        })
-    }
-
-    /// Restores denial from a canonical durable-store row.
-    ///
-    /// # Safety
-    /// Caller must prove the row was loaded through the exclusive relationship
-    /// repository after key/value, reservation, usage, and frontier audit.
-    pub unsafe fn restore_trusted_store_record(
-        record: &StoredRelationshipLaneQuarantine,
-    ) -> Result<Self, RelationshipPolicyError> {
-        record
-            .validate_shape()
-            .map_err(|_| RelationshipPolicyError::InvalidLaneWitnessSet)?;
-        Ok(Self {
-            lane_overflow_witness: None,
-            persisted_denial: Some(RelationshipLaneSelector {
-                event_account: record.event_account,
-                peer_account: record.peer_account,
-                device_id: record.device_id,
-                device_generation: record.device_generation,
-            }),
-        })
-    }
-
-    #[must_use]
-    pub fn witness(&self) -> Option<&RelationshipLaneOverflowWitnessBody> {
-        self.lane_overflow_witness.as_ref()
-    }
-
-    fn denies(
-        &self,
-        selector: RelationshipLaneSelector,
-    ) -> Result<bool, RelationshipLaneReduceError> {
-        match (self.lane_overflow_witness.as_ref(), self.persisted_denial) {
-            (None, None) => Ok(false),
-            (None, Some(persisted)) if persisted == selector => Ok(true),
-            (None, Some(_)) => Err(RelationshipLaneReduceError::QuarantineSelectorMismatch),
-            (Some(witness), _)
-                if witness.event_account == selector.event_account
-                    && witness.peer_account == selector.peer_account
-                    && witness.device_id == selector.device_id
-                    && witness.device_generation == selector.device_generation =>
-            {
-                Ok(true)
-            }
-            (Some(_), _) => Err(RelationshipLaneReduceError::QuarantineSelectorMismatch),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct RelationshipLaneInput<'a> {
     pub selector: RelationshipLaneSelector,
@@ -129,7 +48,6 @@ pub struct RelationshipLaneInput<'a> {
     pub events: &'a [SignedRelationshipEvent],
     pub freeze_openings: &'a [RelationshipLaneFreezeOpening],
     pub manifests: &'a ManifestCatalog,
-    pub quarantine: RelationshipLaneQuarantine,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +75,6 @@ pub enum RelationshipLaneRejectionReason {
     ChangedAuthorizationAnchor,
     InvalidPredecessor { predecessor: RelationshipEventId },
     Fork { divergence_seq: u16 },
-    LaneOverflowQuarantine,
     TooManyFreezeConstraints,
     InvalidFreezeOpening,
     FreezeHeadRejected { event_id: RelationshipEventId },
@@ -189,7 +106,6 @@ pub struct RelationshipLaneReduction {
     effective_freezes: Vec<EffectiveRelationshipFreeze>,
     verified_freeze_openings: Vec<RelationshipLaneFreezeOpening>,
     retained_freeze_openings: Vec<RelationshipLaneFreezeOpening>,
-    overflow_witness: Option<RelationshipLaneOverflowWitnessBody>,
     /// VB-4: the lane holds more events than a lane may; it is denied, every event refused.
     overflowed: bool,
     verified_event_count: usize,
@@ -218,7 +134,6 @@ impl RelationshipLaneReduction {
             effective_freezes: Vec::new(),
             verified_freeze_openings: Vec::new(),
             retained_freeze_openings: Vec::new(),
-            overflow_witness: None,
             overflowed: false,
             verified_event_count,
             selector_evidence_present,
@@ -347,11 +262,6 @@ impl RelationshipLaneReduction {
     }
 
     #[must_use]
-    pub fn overflow_witness(&self) -> Option<&RelationshipLaneOverflowWitnessBody> {
-        self.overflow_witness.as_ref()
-    }
-
-    #[must_use]
     pub fn verified_event_count(&self) -> usize {
         self.verified_event_count
     }
@@ -398,8 +308,6 @@ pub enum RelationshipLaneReduceError {
     FrozenCarrierBytes { actual: usize, limit: usize },
     #[error("relationship raw size measurement failed")]
     RawSize,
-    #[error("relationship lane quarantine belongs to another selector")]
-    QuarantineSelectorMismatch,
 }
 
 enum Candidate {
@@ -446,23 +354,6 @@ pub fn reduce_relationship_lane(
     let grouped = group_by_id(input.events);
 
     let mut output = empty_output(input.selector, input.governance);
-    let lane_quarantined = input.quarantine.denies(input.selector)?;
-    output.selector_evidence_present = lane_quarantined;
-    if lane_quarantined {
-        if !ordinary_raw_size {
-            enforce_raw_lane_bytes(raw_event_bytes)?;
-        }
-        output.rejected = grouped
-            .keys()
-            .copied()
-            .map(|event_id| RejectedRelationshipEvent {
-                event_id,
-                reason: RelationshipLaneRejectionReason::LaneOverflowQuarantine,
-            })
-            .collect();
-        return Ok(output);
-    }
-
     let generation = find_generation(input.governance, input.selector);
     let accepted_governance: BTreeSet<_> = input
         .governance
@@ -501,17 +392,6 @@ pub fn reduce_relationship_lane(
     output.selector_evidence_present |= !valid.is_empty();
 
     if valid.len() == RELATIONSHIP_LANE_OVERFLOW_EVENTS {
-        let ids: Vec<_> = valid.keys().copied().collect();
-        output.overflow_witness = Some(
-            RelationshipLaneOverflowWitnessBody::from_candidate(
-                input.selector.event_account,
-                input.selector.peer_account,
-                input.selector.device_id,
-                input.selector.device_generation,
-                &ids,
-            )
-            .expect("65 validated unique relationship events form an overflow witness"),
-        );
         output.overflowed = true;
         reject_all_valid(
             &mut output,
@@ -627,7 +507,6 @@ fn empty_output(
         effective_freezes: Vec::new(),
         verified_freeze_openings: Vec::new(),
         retained_freeze_openings: Vec::new(),
-        overflow_witness: None,
         overflowed: false,
         verified_event_count: 0,
         selector_evidence_present: false,

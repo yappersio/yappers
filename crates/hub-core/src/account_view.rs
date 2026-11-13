@@ -20,7 +20,6 @@ use crate::{
     },
     manifest::DeviceManifest,
     peer_governance::PeerGovernanceFrontier,
-    relationship_store::RelationshipQuarantineFrontier,
     view::{
         ContactView, ProfileView, SpaceDirectoryViews, TrustedRelationshipLaneHead,
         TrustedSourceHeads, validate_space_directory_views,
@@ -70,7 +69,6 @@ pub struct AccountEvidenceFrontier {
     pub account_id: AccountId,
     pub governance_heads: AccountGovernanceHeads,
     pub source_heads: TrustedSourceHeads,
-    pub quarantine: RelationshipQuarantineFrontier,
     pub documents: AccountDocumentFrontiers,
     pub peer_governance: AccountPeerGovernanceFrontiers,
 }
@@ -210,12 +208,6 @@ impl AccountEvidenceFrontier {
             return Err(AccountViewError::GovernanceHeadsNotSortedUnique);
         }
         validate_source_heads(&self.source_heads)?;
-        self.quarantine
-            .validate_shape()
-            .map_err(|_| AccountViewError::InvalidQuarantine)?;
-        if self.quarantine.local_account != self.account_id {
-            return Err(AccountViewError::AccountMismatch);
-        }
         if !self
             .documents
             .as_slice()
@@ -405,8 +397,6 @@ pub enum AccountViewError {
     DocumentsNotSortedUnique,
     #[error("governance heads are not sorted and unique")]
     GovernanceHeadsNotSortedUnique,
-    #[error("relationship quarantine frontier is invalid")]
-    InvalidQuarantine,
     #[error("peer-governance frontier is invalid")]
     InvalidPeerGovernance,
     #[error("peer-governance frontiers are not sorted and unique")]

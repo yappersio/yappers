@@ -24,7 +24,6 @@ use hub_core::{
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
         RequestIgnored,
     },
-    relationship_store::RelationshipQuarantineFrontier,
     wire::{
         ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, RelationshipEventKind,
         WireVersion,

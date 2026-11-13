@@ -34,8 +34,6 @@ pub struct RelationshipRequestInput<'a> {
     pub governance: Option<&'a CompleteGovernance>,
     /// Sender's retained, validated manifest anchors.
     pub manifests: &'a ManifestCatalog,
-    /// Existing denial evidence for this exact author selector.
-    pub quarantine: RelationshipLaneQuarantine,
     /// Shared document freeze evidence; only a matching accepted lane prefix may preserve old consent.
     pub freeze_openings: Arc<[RelationshipLaneFreezeOpening]>,
 }
@@ -188,15 +186,6 @@ fn validate(
         device_id: verified.device_id,
         device_generation: verified.device_generation,
     };
-    if input
-        .quarantine
-        .denies(selector)
-        .map_err(|_| rejected(RelationshipLaneRejectionReason::WrongSelector))?
-    {
-        return Err(rejected(
-            RelationshipLaneRejectionReason::LaneOverflowQuarantine,
-        ));
-    }
     let governance = input.governance.ok_or(RelationshipRequestStatus::Buffered(
         RelationshipLaneBufferReason::GovernanceUnavailable,
     ))?;

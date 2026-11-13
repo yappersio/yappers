@@ -4,7 +4,6 @@ use hub_viewbase::RelationshipLaneSelector;
 use super::RelationshipStoreError;
 
 pub(super) const EVENT_KEY_BYTES: usize = 64;
-pub(super) const SELECTOR_QUARANTINE_KEY_BYTES: usize = 96;
 pub(super) const LANE_SELECTOR_KEY_BYTES: usize = 132;
 pub(super) const LANE_INDEX_KEY_BYTES: usize = 166;
 const DOCUMENT_PREFIX_BYTES: usize = 96;
@@ -102,76 +101,6 @@ pub(super) fn lane_selector_key(
     key[96..128].copy_from_slice(selector.device_id.as_bytes());
     key[128..].copy_from_slice(&selector.device_generation.to_be_bytes());
     key
-}
-
-pub(super) fn lane_quarantine_account_range(
-    local_account: AccountId,
-) -> ([u8; LANE_SELECTOR_KEY_BYTES], [u8; LANE_SELECTOR_KEY_BYTES]) {
-    let mut start = [0_u8; LANE_SELECTOR_KEY_BYTES];
-    let mut end = [0xff_u8; LANE_SELECTOR_KEY_BYTES];
-    start[..32].copy_from_slice(local_account.as_bytes());
-    end[..32].copy_from_slice(local_account.as_bytes());
-    (start, end)
-}
-
-pub(super) fn lane_quarantine_direction_range(
-    local_account: AccountId,
-    event_account: AccountId,
-    peer_account: AccountId,
-) -> ([u8; LANE_SELECTOR_KEY_BYTES], [u8; LANE_SELECTOR_KEY_BYTES]) {
-    let mut start = [0_u8; LANE_SELECTOR_KEY_BYTES];
-    let mut end = [0xff_u8; LANE_SELECTOR_KEY_BYTES];
-    start[..32].copy_from_slice(local_account.as_bytes());
-    start[32..64].copy_from_slice(event_account.as_bytes());
-    start[64..96].copy_from_slice(peer_account.as_bytes());
-    end[..96].copy_from_slice(&start[..96]);
-    (start, end)
-}
-
-pub(super) fn selector_quarantine_key(
-    local_account: AccountId,
-    event_account: AccountId,
-    peer_account: AccountId,
-) -> [u8; SELECTOR_QUARANTINE_KEY_BYTES] {
-    let mut key = [0_u8; SELECTOR_QUARANTINE_KEY_BYTES];
-    key[..32].copy_from_slice(local_account.as_bytes());
-    key[32..64].copy_from_slice(event_account.as_bytes());
-    key[64..].copy_from_slice(peer_account.as_bytes());
-    key
-}
-
-pub(super) fn decode_selector_quarantine_key(
-    key: &[u8],
-) -> Result<(AccountId, AccountId, AccountId), RelationshipStoreError> {
-    if key.len() != SELECTOR_QUARANTINE_KEY_BYTES {
-        return Err(RelationshipStoreError::Corrupt(
-            "relationship selector quarantine key length is invalid",
-        ));
-    }
-    let local_account = AccountId::from_bytes(key[..32].try_into().expect("local account"));
-    let event_account = AccountId::from_bytes(key[32..64].try_into().expect("event account"));
-    let peer_account = AccountId::from_bytes(key[64..].try_into().expect("peer account"));
-    if event_account == peer_account
-        || (local_account != event_account && local_account != peer_account)
-    {
-        return Err(RelationshipStoreError::Corrupt(
-            "relationship selector quarantine key is invalid",
-        ));
-    }
-    Ok((local_account, event_account, peer_account))
-}
-
-pub(super) fn selector_quarantine_account_range(
-    local_account: AccountId,
-) -> (
-    [u8; SELECTOR_QUARANTINE_KEY_BYTES],
-    [u8; SELECTOR_QUARANTINE_KEY_BYTES],
-) {
-    let mut start = [0_u8; SELECTOR_QUARANTINE_KEY_BYTES];
-    let mut end = [0xff_u8; SELECTOR_QUARANTINE_KEY_BYTES];
-    start[..32].copy_from_slice(local_account.as_bytes());
-    end[..32].copy_from_slice(local_account.as_bytes());
-    (start, end)
 }
 
 pub(super) fn decode_lane_selector_key(

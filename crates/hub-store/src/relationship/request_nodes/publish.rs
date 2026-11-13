@@ -83,23 +83,8 @@ fn publish(
         return Err(RelationshipStoreError::EventCountQuotaExceeded);
     }
     super::super::admission::require_growth_in_write(write, local, peer, None, growth)?;
-    let certificate =
-        hub_crypto::mailbox::verify_live_request_signature(request, request.recipient)
-            .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
-    if author_denied_in_write(
-        write,
-        local,
-        hub_viewbase::RelationshipLaneSelector {
-            event_account: request.sender,
-            peer_account: request.recipient,
-            device_id: certificate.device_id,
-            device_generation: certificate.device_generation,
-        },
-    )? {
-        return Err(RelationshipStoreError::SyncedDocumentRejected(
-            "request pair has retained overflow denial",
-        ));
-    }
+    let _ = hub_crypto::mailbox::verify_live_request_signature(request, request.recipient)
+        .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
     if crate::account_blocks::is_blocked_in_write(write, local, peer)? {
         return Err(RelationshipStoreError::SyncedDocumentRejected(
             "request sender is blocked",
@@ -159,8 +144,6 @@ fn publish(
             .ok_or(RelationshipStoreError::InvalidDocumentPublication)?,
         created,
     )?;
-    quarantine::ensure_empty_frontier(write, local)?;
-    let frontier = quarantine::validate_frontier_in_write(write, local)?;
     let document = crate::documents::replace_relationship_document_in_transaction(
         write,
         &descriptor,
@@ -197,25 +180,6 @@ fn publish(
             reservation.is_retired() || growth.ended_pair,
         )?;
     }
-    quarantine::advance_frontier(write, frontier)?;
     repository::persist_usage(write, &account, &directory)?;
     Ok(document)
-}
-
-fn author_denied_in_write(
-    write: &WriteTransaction,
-    local: AccountId,
-    author: hub_viewbase::RelationshipLaneSelector,
-) -> Result<bool, RelationshipStoreError> {
-    Ok(write
-        .open_table(schema::RELATIONSHIP_LANE_QUARANTINE)?
-        .get(keys::lane_selector_key(local, author).as_slice())?
-        .is_some()
-        || write
-            .open_table(schema::RELATIONSHIP_SELECTOR_QUARANTINE)?
-            .get(
-                keys::selector_quarantine_key(local, author.event_account, author.peer_account)
-                    .as_slice(),
-            )?
-            .is_some())
 }

@@ -32,12 +32,11 @@ use hub_crypto::{
 };
 use hub_store::{
     AccountViewEvidenceStoreError, GovernanceStoreError, InboxReceiveContext, InitialIdentity,
-    PeerCommitAuthority, PeerSyncKey, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
-    RelationshipStoreError, Store, StoreError,
+    RelationshipDocumentDescriptor, RelationshipStoreError, Store, StoreError,
 };
 use hub_viewbase::{
-    ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneReduction,
-    RelationshipLaneSelector, prepare_relationship_document_publication, reduce_relationship_lane,
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneReduction, RelationshipLaneSelector,
+    prepare_relationship_document_publication, reduce_relationship_lane,
     validate_complete_governance,
 };
 
@@ -45,10 +44,7 @@ use crate::{
     HubApp, RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
     RelationshipPublicationRuntimeTrigger,
     account_initialization::set_after_relationship_publication_preflight_hook,
-    friend_test_hooks::{
-        set_force_unrelated_account_view_failure, set_recovery_before_publish_hook,
-        set_recovery_hook,
-    },
+    friend_test_hooks::{set_force_unrelated_account_view_failure, set_recovery_hook},
 };
 
 use super::{
@@ -319,7 +315,6 @@ impl TestPair {
             events: &events,
             freeze_openings: &[],
             manifests: &catalog,
-            quarantine: RelationshipLaneQuarantine::default(),
         })
         .unwrap();
         let request_id = hub_core::codec::decode_canonical_body::<RelationshipContactRemoved>(
@@ -528,7 +523,7 @@ impl TestPair {
     }
 }
 
-fn reservation_state(store: &Store, account: AccountId) -> (u32, bool, u64) {
+fn reservation_state(store: &Store, account: AccountId) -> (u32, bool) {
     let evidence = store
         .account_views()
         .load_checkpoint_candidate(account)
@@ -537,7 +532,6 @@ fn reservation_state(store: &Store, account: AccountId) -> (u32, bool, u64) {
     (
         reservation.publication_gate_count,
         reservation.hold.is_some(),
-        evidence.quarantine_frontier().revision,
     )
 }
 
@@ -708,13 +702,12 @@ fn missing_governance_activation_leaves_marker_for_the_network() {
             .account_id(),
         pair.local.account_id()
     );
-    let persisted = reopened
+    let _persisted = reopened
         .store()
         .relationships()
         .load_staged_publication(pair.local.account_id(), staged.packet_id)
         .unwrap()
         .unwrap();
-    assert_eq!(persisted.frontier.peer_gate_count, 1);
 }
 
 /// SW-23: a relationship publication in flight -- published, its account
@@ -1170,14 +1163,6 @@ fn staged_crash_reopen_recovers_document_checkpoint_and_gate_once() {
     pair.install_local(&app);
     pair.import_sender_governance(app.store());
     let staged = pair.stage(app.store(), 31);
-    let before_revision = app
-        .store()
-        .relationships()
-        .load_staged_publication(pair.local.account_id(), staged.packet_id)
-        .unwrap()
-        .unwrap()
-        .frontier
-        .revision;
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
@@ -1198,9 +1183,10 @@ fn staged_crash_reopen_recovers_document_checkpoint_and_gate_once() {
             .is_empty()
     );
     assert_eq!(
-        reservation_state(reopened.store(), pair.local.account_id()),
-        (0, false, before_revision + 1)
+        reservation_state(reopened.store(), pair.local.account_id()).0,
+        0
     );
+    assert!(!reservation_state(reopened.store(), pair.local.account_id()).1);
     assert!(
         reopened
             .store()
@@ -1214,10 +1200,6 @@ fn staged_crash_reopen_recovers_document_checkpoint_and_gate_once() {
             .reconcile_one(pair.local.account_id(), staged.packet_id)
             .unwrap(),
         RelationshipPublicationRecoveryOutcome::AlreadyReconciled
-    );
-    assert_eq!(
-        reservation_state(reopened.store(), pair.local.account_id()).2,
-        before_revision + 1
     );
 }
 
@@ -1283,14 +1265,6 @@ fn concurrent_live_publication_and_recovery_complete_once() {
     pair.install_local(&app);
     pair.import_sender_governance(app.store());
     let staged = pair.stage(app.store(), 51);
-    let before_revision = app
-        .store()
-        .relationships()
-        .load_staged_publication(pair.local.account_id(), staged.packet_id)
-        .unwrap()
-        .unwrap()
-        .frontier
-        .revision;
     let barrier = Arc::new(Barrier::new(3));
     std::thread::scope(|scope| {
         let live_barrier = Arc::clone(&barrier);
@@ -1322,7 +1296,7 @@ fn concurrent_live_publication_and_recovery_complete_once() {
         .unwrap();
     assert_eq!(
         reservation_state(app.store(), pair.local.account_id()),
-        (0, false, before_revision + 1)
+        (0, false)
     );
     assert!(
         app.store()
@@ -1547,88 +1521,6 @@ fn staged_recovery_accepts_benign_governance_advance() {
     assert_eq!(reservation_state(app.store(), pair.local.account_id()).0, 0);
 }
 
-#[test]
-fn concurrent_governance_advance_cas_conflict_is_retryable_and_effect_free() {
-    let directory = tempfile::tempdir().unwrap();
-    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 80);
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    pair.install_local(&app);
-    pair.import_sender_governance(app.store());
-    let staged = pair.stage(app.store(), 111);
-    let candidate = app
-        .store()
-        .relationships()
-        .load_staged_publication(pair.local.account_id(), staged.packet_id)
-        .unwrap()
-        .unwrap();
-    let recovered = reconstruct_current_lane(app.store(), &candidate).unwrap();
-    let publication = prepare_relationship_document_publication(
-        candidate.staging.relationship_descriptor.clone(),
-        candidate
-            .document
-            .as_ref()
-            .map(|document| hub_viewbase::RelationshipDocumentBaseline {
-                revision: document.revision,
-                heads: &document.heads,
-                bytes: &document.bytes,
-            }),
-        candidate.staging.records.as_slice(),
-    )
-    .unwrap();
-    let usage_before = app
-        .store()
-        .relationships()
-        .usage(pair.local.account_id())
-        .unwrap();
-    let frontier_before = app
-        .store()
-        .relationships()
-        .quarantine_frontier(pair.local.account_id())
-        .unwrap();
-    pair.advance_sender_benignly(app.store());
-
-    let error = app
-        .store()
-        .relationships()
-        .publish_recovered_staged_relationship(
-            &candidate,
-            &recovered.peer_governance,
-            &recovered.proof_lane,
-            &recovered.lane,
-            &publication,
-        )
-        .unwrap_err();
-    let classified = RelationshipPublicationError::from(error);
-    assert!(classified.is_retryable());
-    assert!(matches!(
-        classified,
-        RelationshipPublicationError::Store(RelationshipStoreError::PublicationCasConflict)
-    ));
-    assert_eq!(
-        app.store()
-            .relationships()
-            .usage(pair.local.account_id())
-            .unwrap(),
-        usage_before
-    );
-    assert_eq!(
-        app.store()
-            .relationships()
-            .quarantine_frontier(pair.local.account_id())
-            .unwrap(),
-        frontier_before
-    );
-    assert_eq!(
-        app.store()
-            .relationships()
-            .load_staged_publication(pair.local.account_id(), staged.packet_id)
-            .unwrap()
-            .unwrap()
-            .marker,
-        candidate.marker
-    );
-}
-
 /// P2 #2: a permanent failure to publish a published marker's view no longer keeps its gate
 /// shut until a restart: the marker ends with a hold.
 #[test]
@@ -1716,148 +1608,6 @@ fn activation_page_retryability_preserves_typed_store_classification() {
     assert!(unavailable.is_retryable());
     assert!(!corrupt.is_retryable());
     assert!(!malformed.is_retryable());
-}
-
-#[test]
-fn concurrent_same_event_count_document_update_is_retryable_then_recovers() {
-    let directory = tempfile::tempdir().unwrap();
-    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 100);
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    pair.install_local(&app);
-    pair.import_sender_governance(app.store());
-
-    let initial = pair.stage(app.store(), 131);
-    assert_eq!(
-        RelationshipPublicationRecovery::new(&app)
-            .reconcile_one(pair.local.account_id(), initial.packet_id)
-            .unwrap(),
-        RelationshipPublicationRecoveryOutcome::StagedCompleted
-    );
-    let staged = pair.stage_with_event_marker(app.store(), 132, 131);
-    let staged_before = app
-        .store()
-        .relationships()
-        .load_staged_publication(pair.local.account_id(), staged.packet_id)
-        .unwrap()
-        .unwrap();
-    let frontier_before = app
-        .store()
-        .relationships()
-        .quarantine_frontier(pair.local.account_id())
-        .unwrap();
-    let usage_before = app
-        .store()
-        .relationships()
-        .usage(pair.local.account_id())
-        .unwrap();
-    let descriptor =
-        RelationshipDocumentDescriptor::new(staged_before.staging.relationship_descriptor.clone())
-            .unwrap();
-    let document_before = app
-        .store()
-        .documents()
-        .get_relationship(&descriptor)
-        .unwrap()
-        .unwrap();
-    let authority = PeerCommitAuthority::new(
-        app.store()
-            .governance()
-            .frontier(pair.local.account_id())
-            .unwrap(),
-    )
-    .unwrap();
-    let peer_update = PeerSyncStateUpdate {
-        key: PeerSyncKey::new(
-            pair.local.account_id(),
-            descriptor.document_id,
-            pair.local.device.device_id(),
-            pair.local.device.generation(),
-        )
-        .unwrap(),
-        expected_revision: None,
-        bytes: vec![1],
-    };
-
-    let loaded = Arc::new(Barrier::new(2));
-    let resume = Arc::new(Barrier::new(2));
-    let hook_loaded = Arc::clone(&loaded);
-    let hook_resume = Arc::clone(&resume);
-    set_recovery_before_publish_hook(
-        staged.packet_id,
-        Box::new(move || {
-            hook_loaded.wait();
-            hook_resume.wait();
-        }),
-    );
-    let first_attempt = std::thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            RelationshipPublicationRecovery::new(&app)
-                .reconcile_one(pair.local.account_id(), staged.packet_id)
-        });
-        loaded.wait();
-        let update = app
-            .store()
-            .documents()
-            .compare_and_replace_relationship_with_peer_state(
-                &descriptor,
-                Some(document_before.revision),
-                &authority,
-                &document_before.heads,
-                &document_before.bytes,
-                &peer_update,
-            );
-        resume.wait();
-        let updated = update.unwrap();
-        assert_eq!(updated.document.revision, document_before.revision + 1);
-        worker.join().unwrap()
-    });
-
-    let error = first_attempt.unwrap_err();
-    assert!(error.is_retryable());
-    assert!(matches!(
-        error,
-        RelationshipPublicationError::Store(RelationshipStoreError::Document(
-            hub_store::DocumentStoreError::DocumentConflict { .. }
-        ))
-    ));
-    assert_eq!(
-        app.store()
-            .relationships()
-            .load_staged_publication(pair.local.account_id(), staged.packet_id)
-            .unwrap()
-            .unwrap()
-            .marker,
-        staged_before.marker
-    );
-    assert_eq!(
-        app.store()
-            .relationships()
-            .quarantine_frontier(pair.local.account_id())
-            .unwrap(),
-        frontier_before
-    );
-    assert_eq!(
-        app.store()
-            .relationships()
-            .usage(pair.local.account_id())
-            .unwrap()
-            .event_count,
-        usage_before.event_count
-    );
-
-    assert_eq!(
-        RelationshipPublicationRecovery::new(&app)
-            .reconcile_one(pair.local.account_id(), staged.packet_id)
-            .unwrap(),
-        RelationshipPublicationRecoveryOutcome::StagedCompleted
-    );
-    assert!(
-        app.store()
-            .relationships()
-            .load_staged_publication(pair.local.account_id(), staged.packet_id)
-            .unwrap()
-            .is_none()
-    );
 }
 
 /// SW-26 (seed 3): an unrelated write that moves the account's evidence

@@ -4,8 +4,7 @@ use super::*;
 use crate::mailbox::test_support::{Entropy, authorize};
 use hub_crypto::DeviceKeyBundle;
 use hub_viewbase::{
-    RelationshipLaneQuarantine, RelationshipRequestInput, RelationshipRequestStatus,
-    reduce_relationship_request,
+    RelationshipRequestInput, RelationshipRequestStatus, reduce_relationship_request,
 };
 fn latest(account: AccountId, ops: &[GovernanceEnvelope]) -> (CompleteGovernance, ManifestCatalog) {
     let current = hub_viewbase::validate_complete_governance(account, ops).unwrap();

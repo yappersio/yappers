@@ -78,9 +78,8 @@ pub use reducer::{
     reduce_account,
 };
 pub use relationship_direction::{
-    AcceptedRelationshipEvent, RelationshipDirectionInput, RelationshipDirectionQuarantine,
-    RelationshipDirectionReduceError, RelationshipDirectionReduction,
-    reduce_relationship_direction,
+    AcceptedRelationshipEvent, RelationshipDirectionInput, RelationshipDirectionReduceError,
+    RelationshipDirectionReduction, reduce_relationship_direction,
 };
 pub use relationship_document::{
     MAX_RELATIONSHIP_DOCUMENT_BYTES, MAX_RELATIONSHIP_EVENT_BYTES, MAX_RELATIONSHIP_EVENTS,
@@ -91,10 +90,10 @@ pub use relationship_document::{
 };
 pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,
-    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduceError, RelationshipLaneReduction, RelationshipLaneRejectionReason,
-    RelationshipLaneSelector, RelationshipRequestInput, RelationshipRequestReduction,
-    RelationshipRequestStatus, reduce_relationship_lane, reduce_relationship_request,
+    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneReduceError,
+    RelationshipLaneReduction, RelationshipLaneRejectionReason, RelationshipLaneSelector,
+    RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
+    reduce_relationship_lane, reduce_relationship_request,
 };
 pub use relationship_pair::{
     AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,

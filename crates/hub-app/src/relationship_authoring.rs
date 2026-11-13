@@ -33,10 +33,7 @@ use hub_crypto::{
     seal_outbox_payload, verify_hub_card,
 };
 use hub_store::{OutboxDelivery, OutboxStoreError, SenderSelector};
-use hub_viewbase::{
-    RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
-    reduce_relationship_lane,
-};
+use hub_viewbase::{RelationshipLaneInput, RelationshipLaneSelector, reduce_relationship_lane};
 
 use crate::{
     HubApp, LocalManifestAuthority, RebuildAccountViewError,
