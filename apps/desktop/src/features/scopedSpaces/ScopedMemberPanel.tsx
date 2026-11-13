@@ -307,7 +307,7 @@ export function ScopedMemberPanel({
       moderate,
       moderation,
       permissions,
-      presence,
+      presence?.sharing,
       relation.onRelation,
       relation.sending,
       relationOf,

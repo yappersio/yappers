@@ -126,9 +126,18 @@ export function ScopedSpaceMembersSection({
   );
   const naming = useScopedNaming(spaceId, members);
   const viewsOf = useMemo(() => createMemberViewCache(), []);
+  // F5: a presence answer that changes nothing visible keeps the views.
+  const presenceKey = useMemo(
+    () => presence === null ? "" : `${presence.sharing}:` + presence.members
+      .map((member) => `${member.accountId}:${member.online ? 1 : 0}:${member.lastSeenMs ?? ""}:${member.mirror ? 1 : 0}`)
+      .sort().join("|"),
+    [presence],
+  );
+  const presenceRef = useRef(presence);
+  presenceRef.current = presence;
   const allViews = useMemo(
-    () => viewsOf(members, presence, naming, roles),
-    [members, naming, presence, roles, viewsOf],
+    () => viewsOf(members, presenceRef.current, naming, roles),
+    [members, naming, presenceKey, roles, viewsOf],
   );
   const loadedIds = useMemo(() => new Set(loadedMembers.map((member) => member.accountId)), [loadedMembers]);
   const indexedIds = useMemo(() => new Set(search.members.map((member) => member.accountId)), [search.members]);
@@ -229,7 +238,7 @@ export function ScopedSpaceMembersSection({
       moderation,
       moderate,
       permissions,
-      presence,
+      presence?.sharing,
       rolesEntry,
       spaceId,
       standing,
