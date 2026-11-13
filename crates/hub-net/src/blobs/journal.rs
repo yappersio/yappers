@@ -19,6 +19,9 @@ pub(super) struct PinJournal {
     database: Mutex<Option<Arc<redb::Database>>>,
     pub(super) was_clean: bool,
 }
+/// The pin journal's redb page cache (B14).
+const PIN_JOURNAL_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
 impl std::fmt::Debug for PinJournal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PinJournal")
@@ -33,7 +36,13 @@ impl PinJournal {
             // A missing journal cannot certify an existing blob store. Open it as an
             // unclean session so the background audit rebuilds its derived pin state.
             let existing_blobs = root.join("blobs.db").exists();
-            let database = Arc::new(redb::Database::create(path)?);
+            // B14: redb's default page cache is 1 GiB; the journal is small and its reads are
+            // rare, so a few MiB hold all of it.
+            let database = Arc::new(
+                redb::Builder::new()
+                    .set_cache_size(PIN_JOURNAL_CACHE_BYTES)
+                    .create(path)?,
+            );
             let write = database.begin_write()?;
             let was_clean;
             {
