@@ -1540,15 +1540,21 @@ impl Book {
             .iter()
             .map(|topic| (*topic, room.topics.get(topic).map(|job| job.channel)))
             .collect();
-        let (topics, kept): (Vec<_>, Vec<_>) = channels.into_iter().partition(|(_, channel)| {
-            room.all_unavailable()
-                || channel.is_some_and(|channel| room.channel_unavailable(channel, Instant::now()))
-        });
-        room.fallback = kept.into_iter().map(|(topic, _)| topic).collect();
+        let (topics, recovered): (Vec<_>, Vec<_>) =
+            channels.into_iter().partition(|(_, channel)| {
+                room.all_unavailable()
+                    || channel
+                        .is_some_and(|channel| room.channel_unavailable(channel, Instant::now()))
+            });
+        room.fallback.clear();
         let topics: Vec<RoomScopeId> = topics.into_iter().map(|(topic, _)| topic).collect();
         for topic in &topics {
             room.topics.remove(topic);
             room.fell_back.insert(*topic);
+        }
+        // S9: a channel whose marks expired may take ranged history again.
+        for (topic, _) in recovered {
+            room.fell_back.remove(&topic);
         }
         topics
     }
