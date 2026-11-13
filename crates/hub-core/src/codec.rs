@@ -624,15 +624,10 @@ pub fn encode_wire_frame<T: WireBody>(value: &T) -> Result<Vec<u8>, CanonicalWir
     encode_frame(T::MESSAGE_TYPE, &body).map_err(CanonicalWireError::Frame)
 }
 
-/// A frame whose message code this build does not know is unknown, never malformed: the reader
-/// stops at the code.
+/// A frame whose message code, version or flags this build does not know is unknown, never
+/// malformed: the reader stops at the header field it cannot interpret.
 pub fn decode_wire_frame<T: WireBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
-    let frame = decode_frame(bytes).map_err(|error| match error {
-        FrameError::UnknownMessageType(code) => {
-            CanonicalWireError::Unknown(UnknownPart::Kind(code))
-        }
-        error => CanonicalWireError::Frame(error),
-    })?;
+    let frame = decode_frame(bytes).map_err(frame_error)?;
     if frame.header.message_type() != T::MESSAGE_TYPE {
         return Err(CanonicalWireError::UnexpectedMessageType {
             expected: T::MESSAGE_TYPE,
@@ -640,6 +635,23 @@ pub fn decode_wire_frame<T: WireBody>(bytes: &[u8]) -> Result<T, CanonicalWireEr
         });
     }
     decode_canonical_body(frame.body)
+}
+
+/// A frame error as the codec reports it: a message code, version or flag this build
+/// does not know is unknown, never malformed.
+pub(crate) fn frame_error(error: FrameError) -> CanonicalWireError {
+    match error {
+        FrameError::UnknownMessageType(code) => {
+            CanonicalWireError::Unknown(UnknownPart::Kind(code))
+        }
+        FrameError::UnsupportedVersion(version) => {
+            CanonicalWireError::Unknown(UnknownPart::FrameVersion(version))
+        }
+        FrameError::UnsupportedFlags(flags) => {
+            CanonicalWireError::Unknown(UnknownPart::FrameFlags(flags))
+        }
+        error => CanonicalWireError::Frame(error),
+    }
 }
 
 fn validate_canonical_body_len<T: CanonicalBody>(actual: usize) -> Result<(), CanonicalWireError> {
@@ -709,15 +721,21 @@ pub enum UnknownPart {
     Kind(u16),
     /// The lowest critical extension field this build does not know (D2).
     CriticalField(u16),
+    /// A frame of another wire version (ADR 0064): always critical.
+    FrameVersion(u16),
+    /// A frame with flags this build does not know (ADR 0064): always critical.
+    FrameFlags(u32),
 }
 
 impl UnknownPart {
     /// Whether the unknown part is critical: an odd kind code or an odd field. An ignorable
-    /// (even) kind goes no further than its own category.
+    /// (even) kind goes no further than its own category. Another frame version or unknown
+    /// frame flags are always critical.
     #[must_use]
     pub const fn is_critical(self) -> bool {
         match self {
             Self::Kind(code) | Self::CriticalField(code) => code % 2 == 1,
+            Self::FrameVersion(_) | Self::FrameFlags(_) => true,
         }
     }
 }

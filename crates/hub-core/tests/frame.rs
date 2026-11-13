@@ -1,12 +1,46 @@
 use hub_core::{
+    codec::{CanonicalWireError, UnknownPart, decode_wire_frame},
     frame::{
         FRAME_FLAGS, FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader, WIRE_VERSION,
         decode_frame, encode_frame,
     },
     limits::RECEIPT_CARRIER_BODY_BYTES,
     message::MessageType,
+    receipt::Receipt,
     wire::WireVersion,
 };
+
+#[test]
+fn a_frame_of_another_version_is_unknown_and_critical() {
+    let mut bytes = encode_frame(MessageType::Receipt, b"").unwrap();
+    bytes[4..6].copy_from_slice(&[0, 2]);
+    assert!(matches!(
+        decode_wire_frame::<Receipt>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::FrameVersion(2)))
+    ));
+    assert!(UnknownPart::FrameVersion(2).is_critical());
+}
+
+#[test]
+fn a_frame_with_a_flag_is_unknown_and_critical() {
+    let mut bytes = encode_frame(MessageType::Receipt, b"").unwrap();
+    bytes[11] = 1;
+    assert!(matches!(
+        decode_wire_frame::<Receipt>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::FrameFlags(1)))
+    ));
+    assert!(UnknownPart::FrameFlags(1).is_critical());
+}
+
+#[test]
+fn a_frame_with_bad_magic_stays_malformed() {
+    let mut bytes = encode_frame(MessageType::Receipt, b"").unwrap();
+    bytes[0] ^= 0xff;
+    assert!(matches!(
+        decode_wire_frame::<Receipt>(&bytes),
+        Err(CanonicalWireError::Frame(FrameError::InvalidMagic))
+    ));
+}
 
 #[test]
 fn the_generation_one_constants_are_pinned() {
