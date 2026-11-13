@@ -858,6 +858,11 @@ fn session_error_for(
         DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_error(error),
         DeviceSyncNetworkError::Authority(error) => authority_session_error(error),
         DeviceSyncNetworkError::UnexpectedDocument => (Code::INVALID_OPEN, Detail::InvalidOpen),
+        // An unknown critical extension field in the remote open is a newer sync format, not a
+        // malformed frame: the user is told to update.
+        DeviceSyncNetworkError::Wire(error) if is_unknown_critical_field(error) => {
+            (Code::PROTOCOL, Detail::UnsupportedSyncFormat)
+        }
         DeviceSyncNetworkError::Wire(_) | DeviceSyncNetworkError::UnexpectedRecordKind(_) => {
             (Code::PROTOCOL, Detail::Protocol)
         }
@@ -875,6 +880,17 @@ fn session_error_for(
         | DeviceSyncNetworkError::RemoteError { .. }
         | DeviceSyncNetworkError::ConnectionTimeout => return None,
     })
+}
+
+/// Whether a device-sync decode error is an unknown critical extension field, which announces a
+/// newer format rather than corruption.
+fn is_unknown_critical_field(error: &DeviceSyncError) -> bool {
+    matches!(
+        error,
+        DeviceSyncError::Canonical(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::CriticalField(_)
+        ))
+    )
 }
 
 fn authority_session_error(
@@ -1028,6 +1044,9 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
         | DeviceSyncNetworkError::Stream(HubStreamError::Resource(
             ProtocolResourceError::ConnectionLimit | ProtocolResourceError::StreamLimit,
         )) => LocalDiagnosticOutcome::RateLimited,
+        DeviceSyncNetworkError::Wire(error) if is_unknown_critical_field(error) => {
+            LocalDiagnosticOutcome::Rejected
+        }
         DeviceSyncNetworkError::Frame(
             FrameIoError::UnexpectedMessageType { .. }
             | FrameIoError::Frame(_)
@@ -1500,12 +1519,15 @@ pub enum DeviceSyncErrorDetail {
     /// A pushed relationship names a contact the receiver holds no authority for yet: it pulls
     /// the document itself (P-SIBLING-SYNC).
     PeerAuthorityMissing,
+    /// The remote open carries an unknown critical extension field: a newer sync format. The
+    /// reader refuses it as unsupported, not as malformed.
+    UnsupportedSyncFormat,
     Unknown,
 }
 
 /// Every detail: its wire name, then its local diagnostic names as a relationship-session
 /// failure and as a peer's answer.
-const DETAILS: [(DeviceSyncErrorDetail, &str, &str, &str); 12] = {
+const DETAILS: [(DeviceSyncErrorDetail, &str, &str, &str); 13] = {
     use DeviceSyncErrorDetail as D;
     [
         (
@@ -1573,6 +1595,12 @@ const DETAILS: [(DeviceSyncErrorDetail, &str, &str, &str); 12] = {
             "peer_authority_missing",
             "relationship_peer_authority_missing",
             "remote_peer_authority_missing",
+        ),
+        (
+            D::UnsupportedSyncFormat,
+            "unsupported_sync_format",
+            "relationship_unsupported_sync_format",
+            "remote_unsupported_sync_format",
         ),
         (
             D::Unknown,
@@ -1840,6 +1868,10 @@ mod tests {
             DeviceSyncErrorDetail::from_wire("peer supplied private detail"),
             DeviceSyncErrorDetail::Unknown
         );
+        assert_eq!(
+            DeviceSyncErrorDetail::from_wire("unsupported_sync_format"),
+            DeviceSyncErrorDetail::UnsupportedSyncFormat
+        );
     }
 
     const SYNC_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -2068,5 +2100,66 @@ mod tests {
 
         pair.endpoint_a.close().await;
         router.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn an_open_with_an_unknown_critical_field_is_unsupported_not_malformed() {
+        use hub_core::{
+            bounded::BoundedBytes,
+            codec::{OpaqueExtensions, encode_canonical_body},
+            device_sync::{DeviceSyncRecordKind, SyncBudget},
+            document::SyncDocumentDescriptor,
+            governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
+            ids::ManifestId,
+        };
+
+        let account_id = AccountId::from_bytes([1; 32]);
+        let document = SyncDocumentDescriptor::account(DocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        });
+        let open = SyncOpen {
+            version: hub_core::wire::WireVersion::new(),
+            account_id,
+            document_id: document.derive_document_id().unwrap(),
+            document,
+            manifest_id: ManifestId::from_bytes([2; 32]),
+            device_id: DeviceId::from_bytes([3; 32]),
+            device_generation: 1,
+            advertised_heads: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            budget: SyncBudget::profile_maximum(),
+            ext: OpaqueExtensions::empty(),
+        };
+        // The typed encoder refuses an odd unknown field, so a newer build's bytes are simulated
+        // by appending one region entry: field 3, five bytes.
+        let mut payload = encode_canonical_body(&open).unwrap();
+        payload.extend_from_slice(&[7, 3, 5, 7, 7, 7, 7, 7]);
+        let record = DeviceSyncRecord {
+            version: hub_core::wire::WireVersion::new(),
+            record_kind: DeviceSyncRecordKind::SYNC_OPEN,
+            schema_version: 1,
+            payload: BoundedBytes::new(payload).unwrap(),
+            ext: OpaqueExtensions::empty(),
+        };
+        let error = DeviceSyncNetworkError::Wire(record.decode_sync_open().unwrap_err());
+        assert_eq!(
+            session_error_for(&error),
+            Some((
+                DeviceSyncErrorCode::PROTOCOL,
+                DeviceSyncErrorDetail::UnsupportedSyncFormat
+            ))
+        );
+        assert!(error.is_refusal());
+        assert_eq!(
+            sync_diagnostic_outcome(&error),
+            LocalDiagnosticOutcome::Rejected
+        );
+        assert_eq!(
+            DeviceSyncErrorDetail::UnsupportedSyncFormat.wire_name(),
+            "unsupported_sync_format"
+        );
     }
 }
