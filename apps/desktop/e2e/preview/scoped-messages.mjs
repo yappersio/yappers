@@ -96,7 +96,8 @@ export function messageHandlers(context) {
 
   // #212: a capture may start one attachment in a holder wait (`?attachmentWait=paused|retrying`
   // with `?attachmentFile=`), so the card's paused and retrying states can be shot.
-  const waitParams = new URLSearchParams(window.location.search);
+  const waitParams = typeof window === "undefined"
+    ? new URLSearchParams() : new URLSearchParams(window.location.search);
   const waitMode = waitParams.get("attachmentWait");
   const waitFile = waitParams.get("attachmentFile");
   if ((waitMode === "paused" || waitMode === "retrying") && waitFile !== null) {

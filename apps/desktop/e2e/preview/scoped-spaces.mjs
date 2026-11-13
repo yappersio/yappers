@@ -778,7 +778,8 @@ export function spaceHandlers(context) {
     scoped_pending_join_requests(args) {
       const space = context.memberSpace(args.spaceId);
       // A capture may seed the refusals a full list caused (`?joinRefused=&joinRefusedAt=`).
-      const search = new URLSearchParams(window.location.search);
+      const search = typeof window === "undefined"
+        ? new URLSearchParams() : new URLSearchParams(window.location.search);
       const refused = Number.parseInt(search.get("joinRefused") ?? "", 10);
       const lastRefused = Number.parseInt(search.get("joinRefusedAt") ?? "", 10);
       return {
