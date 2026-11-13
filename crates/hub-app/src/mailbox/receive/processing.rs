@@ -280,6 +280,15 @@ pub(super) fn quarantine(
             }
             return Ok(Action::Done);
         }
+        // B1: the peer filled its own share of the receive metadata, so its copy is refused
+        // with a REJECTED ACK (as a peer filling its quarantine share is) and never fetched
+        // again.
+        MailboxError::Capacity(hub_store::mailbox::MailboxPool::PeerShare) => {
+            store
+                .mailbox()
+                .reject_received_copy(account, source, copy)?;
+            return Ok(Action::Done);
+        }
         MailboxError::Inbox(
             hub_store::InboxStoreError::CountQuotaExceeded
             | hub_store::InboxStoreError::ByteQuotaExceeded,

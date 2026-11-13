@@ -348,6 +348,14 @@ fn a_confirmed_rejected_ack_frees_its_row() {
             .is_none(),
         "the device-wide pool is empty again"
     );
+    drop(read);
+    // A2: the store lists the copy again; its tombstone answers with the same ACK, no GET.
+    let relisted = store
+        .mailbox()
+        .plan_receive(row.account, rejected.store, &[rejected.copy_id])
+        .unwrap();
+    assert!(relisted.missing.is_empty());
+    assert!(relisted.acknowledgements == pending);
 }
 
 /// MC-2: an own-history identity naming the same peer was charged to the device pool alone, so

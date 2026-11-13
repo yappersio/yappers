@@ -160,6 +160,16 @@ impl MailboxRepository<'_> {
             write.commit()?;
             return Ok(());
         }
+        // B1: a pool other friends filled defers the copy: it is not fetched again until
+        // the pool has room, so it is never downloaded on every turn.
+        if let Err(MailboxError::Capacity(_)) = &charged
+            && peer.is_some()
+        {
+            drop(table);
+            super::inbox_state::skips::defer(&write, account, store, id)?;
+            write.commit()?;
+            return Err(MailboxError::Capacity(super::MailboxPool::Quarantine));
+        }
         charged?;
         table.insert(key.as_slice(), encoded.as_slice())?;
         drop(table);

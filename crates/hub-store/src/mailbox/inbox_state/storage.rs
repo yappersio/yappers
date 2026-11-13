@@ -239,3 +239,31 @@ pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
     end.extend_from_slice(&[255; 96]);
     end
 }
+
+#[cfg(any(test, feature = "test-support"))]
+impl super::super::MailboxRepository<'_> {
+    #[allow(clippy::expect_used)]
+    /// Test fixtures: marks `peer`'s share of the receive metadata full, as a peer that filled
+    /// it would leave it.
+    pub fn fill_peer_share_for_test(
+        &self,
+        account: hub_core::ids::AccountId,
+        peer: hub_core::ids::AccountId,
+    ) {
+        let (limit, key) = peer_share(account, peer);
+        let tx = crate::durable_write(&self.store.database()).expect("write");
+        let usage = ClientReceiveUsage {
+            rows: limit.rows,
+            bytes: limit.bytes,
+            ext: Default::default(),
+        };
+        tx.open_table(limit.usage)
+            .expect("usage table")
+            .insert(
+                key.as_slice(),
+                encode_canonical_body(&usage).expect("usage").as_slice(),
+            )
+            .expect("insert");
+        tx.commit().expect("commit");
+    }
+}

@@ -277,3 +277,74 @@ fn only_a_peers_own_full_share_refuses_its_copy() {
     let (flood, key_len, bytes) = charge(6_000, flooder, QuarantineState::PENDING_KEYS);
     assert!(bounds::own_scope_full(&write, &flood, key_len, None, Some(bytes)).unwrap());
 }
+
+/// B1: a copy deferred because the shared quarantine pool is full is not fetched again until
+/// the pool has room.
+#[test]
+fn a_deferred_copy_waits_for_room_in_the_shared_pool() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let account = AccountId::from_bytes([1; 32]);
+    let server = StoreId::from_bytes([2; 16]);
+    let database = store.database();
+    let write = crate::durable_write(&database).unwrap();
+    let mut table = write.open_table(schema::MAILBOX_QUARANTINE).unwrap();
+    for id in 0..1024 {
+        let state = if id < 512 {
+            QuarantineState::PENDING_KEYS
+        } else {
+            QuarantineState::INTEGRITY_BLOCKED
+        };
+        let copy = copy(id);
+        let id = copy.decode().unwrap().header.decode().unwrap().copy_id;
+        let key = key(account, server, id);
+        let row = ClientQuarantineRow {
+            account,
+            store: server,
+            copy,
+            created_at_ms: 1,
+            next_retry_ms: 30001,
+            state,
+            format_level: hub_core::FORMAT_LEVEL,
+            ext: Default::default(),
+        };
+        let bytes = encode_canonical_body(&row).unwrap();
+        bounds::charge_row(&write, &row, key.len(), None, Some(bytes.len())).unwrap();
+        table.insert(key.as_slice(), bytes.as_slice()).unwrap();
+    }
+    drop(table);
+    let deferred = copy(4000)
+        .decode()
+        .unwrap()
+        .header
+        .decode()
+        .unwrap()
+        .copy_id;
+    crate::mailbox::inbox_state::skips::defer(&write, account, server, deferred).unwrap();
+    write.commit().unwrap();
+    for _ in 0..2 {
+        let plan = store
+            .mailbox()
+            .plan_receive(account, server, &[deferred])
+            .unwrap();
+        assert!(
+            plan.missing.is_empty(),
+            "no GET while the shared pool is full"
+        );
+        assert!(plan.acknowledgements.is_empty());
+    }
+    let first = copy(0).decode().unwrap().header.decode().unwrap().copy_id;
+    store
+        .mailbox()
+        .clear_quarantine(account, server, first)
+        .unwrap();
+    let plan = store
+        .mailbox()
+        .plan_receive(account, server, &[deferred])
+        .unwrap();
+    assert_eq!(
+        plan.missing,
+        vec![deferred],
+        "fetched once the pool has room"
+    );
+}

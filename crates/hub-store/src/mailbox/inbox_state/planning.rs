@@ -8,7 +8,7 @@ use hub_core::{
     mailbox::{
         ids::{CopyId, StoreId},
         inbox::AckEntry,
-        storage_types::client_receive::ReceiveAckState,
+        storage_types::client_receive::{ClientAckRow, ReceiveAckState},
     },
 };
 use redb::ReadableTable;
@@ -81,7 +81,39 @@ impl MailboxRepository<'_> {
                     );
                     true
                 }
-                Ok(None) => false,
+                Ok(None) => match super::skips::take(&write, account, store, *id)? {
+                    Some(super::skips::Skip::Tombstone {
+                        disposition,
+                        identity,
+                        not_after,
+                    }) => {
+                        super::acknowledgements::persist_ack(
+                            &write,
+                            &ClientAckRow {
+                                account,
+                                store,
+                                copy_id: *id,
+                                identity,
+                                not_after,
+                                disposition,
+                                state: ReceiveAckState::PENDING,
+                                catchup_pending: false,
+                                ext: Default::default(),
+                            },
+                        )?;
+                        observed.insert(
+                            *id,
+                            CanonicalBytes::from_value(&AckEntry {
+                                copy_id: *id,
+                                disposition,
+                                ext: Default::default(),
+                            })?,
+                        );
+                        true
+                    }
+                    Some(super::skips::Skip::Deferred) => true,
+                    None => false,
+                },
                 Err(error) => {
                     let failure = ack_scan::issue(error)?;
                     issues.push(failure);
