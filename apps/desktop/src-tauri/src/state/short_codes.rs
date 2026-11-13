@@ -471,8 +471,8 @@ impl DesktopState {
     }
 
     /// Stops sharing the Space code `code` and retires it: once the
-    /// retirement is written (at once while the network runs, else at the
-    /// republisher's next pass) the code reads as not found.
+    /// retirement is written (started at once while the network runs, else at
+    /// the republisher's next pass) the code reads as not found.
     pub async fn revoke_space_short_code(
         &self,
         code: String,
@@ -487,9 +487,12 @@ impl DesktopState {
         Ok(RevokeSpaceShortCodeResponse { revoked })
     }
 
-    /// Writes the retirement of the Space codes just forgotten, through the
-    /// running network; without it the republisher writes them at its next
-    /// pass.
+    /// Starts writing the retirement of the Space codes just forgotten,
+    /// through the running network; without it the republisher writes them
+    /// at its next pass. The caller does not wait for it: a relay that rate
+    /// limits the write keeps it in line for minutes
+    /// (`hub_net::short_code_registry::RATE_LIMIT_PATIENCE`), and a cancelled
+    /// invite or a revoked code must not hold its command that long.
     pub(super) async fn retire_forgotten_codes(&self) {
         let Ok(client) = self.short_code_client().await else {
             return;
@@ -497,9 +500,11 @@ impl DesktopState {
         let Ok(now) = now_ms() else {
             return;
         };
-        if let Err(error) = client.retire_pending(now).await {
-            tracing::warn!(?error, "short codes: forgotten codes were not retired yet");
-        }
+        tokio::spawn(async move {
+            if let Err(error) = client.retire_pending(now).await {
+                tracing::warn!(?error, "short codes: forgotten codes were not retired yet");
+            }
+        });
     }
 
     async fn resolve_code(&self, code: &str) -> Result<ResolvedShortCode, DesktopStateError> {

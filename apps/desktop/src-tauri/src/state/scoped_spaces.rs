@@ -1893,6 +1893,9 @@ impl DesktopState {
             now,
         );
         let cancellation_operation_id = result.map_err(map_scoped_room_error)?;
+        // The bound device holds `self.operations`, which retiring the code takes again:
+        // held across it, the cancel never ended (and every later command waited for it).
+        drop(device);
         // Plan slice FF1: a code of the cancelled invite is no longer
         // republished, and is retired at once.
         if let Err(error) = self
@@ -2830,26 +2833,39 @@ mod tests {
             );
         }
 
+        /// Each step ends or fails the test by name, never hangs the run.
+        async fn step<T>(name: &str, future: impl std::future::Future<Output = T>) -> T {
+            tokio::time::timeout(std::time::Duration::from_secs(60), future)
+                .await
+                .unwrap_or_else(|_| panic!("{name} did not end within 60 s"))
+        }
+
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(directory.path()),
             Some(DesktopNetworkConfig::local()),
         )
         .unwrap();
-        state.create_account().await.unwrap();
-        state.start_network().await.unwrap();
-
-        let created = state
-            .scoped_create_space("Linked Space".to_owned())
+        step("create_account", state.create_account())
             .await
             .unwrap();
+        step("start_network", state.start_network()).await.unwrap();
+
+        let created = step(
+            "scoped_create_space",
+            state.scoped_create_space("Linked Space".to_owned()),
+        )
+        .await
+        .unwrap();
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
 
-        let invite = state
-            .scoped_create_invite_link(space_id.clone(), "2".repeat(64))
-            .await
-            .unwrap();
+        let invite = step(
+            "scoped_create_invite_link",
+            state.scoped_create_invite_link(space_id.clone(), "2".repeat(64)),
+        )
+        .await
+        .unwrap();
         let invite = serde_json::to_value(invite).unwrap();
         let link_text = invite["linkText"].as_str().unwrap();
         assert_eq!(invite["inviteOperationId"].as_str().unwrap().len(), 64);
@@ -2858,34 +2874,51 @@ mod tests {
         assert_eq!(encode_id(link.room_id().as_bytes()), space_id);
         assert_carries_loopback(link.issuer_endpoint_hint(), &state);
 
-        state
-            .scoped_set_join_policy(space_id.clone(), "approval".to_owned())
-            .await
-            .unwrap();
-        let join = state
-            .scoped_create_join_link(space_id.clone(), None, None, false)
-            .await
-            .unwrap();
+        step(
+            "scoped_set_join_policy",
+            state.scoped_set_join_policy(space_id.clone(), "approval".to_owned()),
+        )
+        .await
+        .unwrap();
+        let join = step(
+            "scoped_create_join_link",
+            state.scoped_create_join_link(space_id.clone(), None, None, false),
+        )
+        .await
+        .unwrap();
         let join = serde_json::to_value(join).unwrap();
         let join_link =
             ScopedJoinLink::parse(join["linkText"].as_str().unwrap()).expect("join link parses");
         assert_eq!(join_link.room_id(), link.room_id());
         assert_carries_loopback(join_link.issuer_endpoint_hint(), &state);
 
-        let cancel = state
-            .scoped_cancel_invite(
-                space_id,
+        // Both retire a short code after signing: neither may wait on the operation lock its
+        // own signing holds.
+        let cancel = step(
+            "scoped_cancel_invite",
+            state.scoped_cancel_invite(
+                space_id.clone(),
                 invite["inviteOperationId"].as_str().unwrap().to_owned(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .unwrap();
+        step(
+            "scoped_revoke_join_link",
+            state.scoped_revoke_join_link(
+                space_id,
+                join["linkOperationId"].as_str().unwrap().to_owned(),
+            ),
+        )
+        .await
+        .unwrap();
         let cancel = serde_json::to_value(cancel).unwrap();
         assert_eq!(
             cancel["cancellationOperationId"].as_str().unwrap().len(),
             64
         );
 
-        state.shutdown_network().await;
+        step("shutdown_network", state.shutdown_network()).await;
     }
 
     /// ADR 0055 plan slice S17b: a device with no shareable address -- here
