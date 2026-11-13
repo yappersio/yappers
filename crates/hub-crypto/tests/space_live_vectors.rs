@@ -5,7 +5,13 @@ use hub_core::{
     codec::encode_canonical_body,
     domain::{ProfileDisplayName, ProfileText},
     domains::{SignatureDomain, signature_preimage},
-    ids::{AccountId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    governance::GovernanceRefs,
+    ids::{
+        AccountId, IrohEndpointId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+    },
+    manifest::{
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
+    },
     presence_state::{PresenceFlags, PresenceIncarnation, PresenceStateUnsigned},
     profile_card::{ProfileCardExt, ProfileCardUnsigned},
     room_join_link::{
@@ -21,9 +27,15 @@ use hub_core::{
     },
     typing_signal::{TypingFlags, TypingSignalUnsigned},
     voice_state::{VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
-    wire::{RoomScopedSessionExporterBinding, RoomScopedSessionNonce, WireVersion},
+    wire::{
+        Ed25519Signature, RoomScopedSessionExporterBinding, RoomScopedSessionNonce, WireVersion,
+    },
 };
-use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, verify_presence_state_signature,
+    verify_profile_card, verify_room_member_profile_card, verify_room_scoped_reaction_state,
+    verify_typing_signal_signature, verify_voice_state_signature,
+};
 
 struct PatternEntropy(u8);
 
@@ -51,6 +63,29 @@ fn scope() -> RoomScopeIdBody {
         channel_id: None,
         subject_account_id: None,
         authority_grant_id: None,
+    }
+}
+
+fn manifest(device: &DeviceKeyBundle) -> DeviceManifest {
+    let id_body = ManifestIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: AccountId::from_bytes(id(3)),
+        generation: 1,
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(id(13)),
+        }])
+        .unwrap(),
+    };
+    DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
     }
 }
 
@@ -140,13 +175,16 @@ fn reaction(device: &DeviceKeyBundle) -> RoomScopedReactionStateUnsigned {
     }
 }
 
-fn member_card(device: &DeviceKeyBundle) -> RoomMemberProfileCardUnsigned {
+fn member_card(
+    device: &DeviceKeyBundle,
+    manifest: &DeviceManifest,
+) -> RoomMemberProfileCardUnsigned {
     RoomMemberProfileCardUnsigned {
         version: WireVersion::new(),
         room_id: RoomId::from_bytes(id(1)),
         account_id: AccountId::from_bytes(id(3)),
-        manifest_id: ManifestId::from_bytes(id(6)),
-        manifest_generation: 1,
+        manifest_id: manifest.manifest_id,
+        manifest_generation: manifest.id_body.generation,
         signer_device_id: device.device_id(),
         signer_device_generation: device.generation(),
         signer_public_key: device.signing_key().public_key(),
@@ -157,12 +195,12 @@ fn member_card(device: &DeviceKeyBundle) -> RoomMemberProfileCardUnsigned {
     }
 }
 
-fn profile_card(device: &DeviceKeyBundle) -> ProfileCardUnsigned {
+fn profile_card(device: &DeviceKeyBundle, manifest: &DeviceManifest) -> ProfileCardUnsigned {
     ProfileCardUnsigned {
         version: WireVersion::new(),
         account_id: AccountId::from_bytes(id(3)),
-        manifest_id: ManifestId::from_bytes(id(6)),
-        manifest_generation: 1,
+        manifest_id: manifest.manifest_id,
+        manifest_generation: manifest.id_body.generation,
         signer_device_id: device.device_id(),
         signer_device_generation: device.generation(),
         signer_public_key: device.signing_key().public_key(),
@@ -226,6 +264,28 @@ where
     }
 }
 
+fn product_signed_vector<T>(
+    name: &'static str,
+    unsigned: &T,
+    signature: Ed25519Signature,
+    verifying_key: [u8; 32],
+    domain: SignatureDomain,
+) -> SignedVector
+where
+    T: hub_core::codec::CanonicalBody,
+{
+    let body = encode_canonical_body(unsigned).unwrap();
+    let preimage = signature_preimage(domain, &body).unwrap();
+    SignedVector {
+        name,
+        domain,
+        verifying_key,
+        body,
+        preimage,
+        signature: signature.as_bytes().to_vec(),
+    }
+}
+
 struct GoldenVectors {
     signed: Vec<SignedVector>,
     plain: Vec<(&'static str, Vec<u8>)>,
@@ -234,69 +294,88 @@ struct GoldenVectors {
 fn build_vectors() -> GoldenVectors {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(5)).unwrap();
     let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(6)).unwrap();
-    let signing = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
     let link_key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
     let mut signed = Vec::new();
     let mut plain = Vec::new();
 
     // Signed live records: body, preimage, signature.
+    let manifest = manifest(&device);
+    let signed_presence = device.sign_presence_state(presence(&device)).unwrap();
+    verify_presence_state_signature(device.signing_key().public_key(), &signed_presence).unwrap();
+    let signed_voice = device.sign_voice_state(voice(&device)).unwrap();
+    verify_voice_state_signature(device.signing_key().public_key(), &signed_voice).unwrap();
+    let signed_typing = device.sign_typing_signal(typing(&device)).unwrap();
+    verify_typing_signal_signature(device.signing_key().public_key(), &signed_typing).unwrap();
+    let signed_reaction = device
+        .sign_room_scoped_reaction_state(reaction(&device))
+        .unwrap();
+    verify_room_scoped_reaction_state(&signed_reaction, &manifest).unwrap();
+    let signed_member_card = device
+        .sign_room_member_profile_card(member_card(&device, &manifest))
+        .unwrap();
+    verify_room_member_profile_card(&signed_member_card, &manifest).unwrap();
+    let signed_profile_card = device
+        .sign_profile_card(profile_card(&device, &manifest))
+        .unwrap();
+    verify_profile_card(&signed_profile_card, &manifest).unwrap();
+    let device_key = *device.signing_key().public_key().as_bytes();
     signed.extend([
-        signed_vector(
+        product_signed_vector(
             "PRESENCE_STATE",
-            &signing,
-            &presence(&device),
+            &signed_presence.unsigned,
+            signed_presence.device_signature,
+            device_key,
             SignatureDomain::PresenceState,
         ),
-        signed_vector(
+        product_signed_vector(
             "VOICE_STATE",
-            &signing,
-            &voice(&device),
+            &signed_voice.unsigned,
+            signed_voice.device_signature,
+            device_key,
             SignatureDomain::VoiceState,
         ),
-        signed_vector(
+        product_signed_vector(
             "TYPING_SIGNAL",
-            &signing,
-            &typing(&device),
+            &signed_typing.unsigned,
+            signed_typing.device_signature,
+            device_key,
             SignatureDomain::TypingSignal,
         ),
-        signed_vector(
+        product_signed_vector(
             "REACTION_STATE",
-            &signing,
-            &reaction(&device),
+            &signed_reaction.unsigned,
+            signed_reaction.device_signature,
+            device_key,
             SignatureDomain::RoomScopedReactionState,
         ),
-        signed_vector(
+        product_signed_vector(
             "MEMBER_PROFILE_CARD",
-            &signing,
-            &member_card(&device),
+            &signed_member_card.unsigned,
+            signed_member_card.device_signature,
+            device_key,
             SignatureDomain::RoomMemberProfileCard,
         ),
-        signed_vector(
+        product_signed_vector(
             "PROFILE_CARD",
-            &signing,
-            &profile_card(&device),
+            &signed_profile_card.unsigned,
+            signed_profile_card.device_signature,
+            device_key,
             SignatureDomain::ProfileCard,
         ),
     ]);
     plain.push(("REACTION_SEAL_AAD", reaction(&device).seal_aad()));
 
-    // Session handshake.
+    // Session handshake: hellos are unsigned, so only their bodies are pinned.
     let initiator = hello(&device, 3, id(10), time(6));
     let responder = hello(&other, 4, id(11), time(7));
-    signed.extend([
-        signed_vector(
-            "ROOM_SCOPED_HELLO_INITIATOR",
-            &signing,
-            &initiator,
-            SignatureDomain::RoomScopedSessionInitiatorProof,
-        ),
-        signed_vector(
-            "ROOM_SCOPED_HELLO_RESPONDER",
-            &signing,
-            &responder,
-            SignatureDomain::RoomScopedSessionInitiatorProof,
-        ),
-    ]);
+    plain.push((
+        "ROOM_SCOPED_HELLO_INITIATOR",
+        encode_canonical_body(&initiator).unwrap(),
+    ));
+    plain.push((
+        "ROOM_SCOPED_HELLO_RESPONDER",
+        encode_canonical_body(&responder).unwrap(),
+    ));
     let transcript = hub_core::room_scoped_session::RoomScopedTranscript {
         version: WireVersion::new(),
         initiator: initiator.clone(),
@@ -323,7 +402,13 @@ fn build_vectors() -> GoldenVectors {
             exporter_binding: RoomScopedSessionExporterBinding::from_bytes(id(9)),
             ext: Default::default(),
         };
-        signed.push(signed_vector(name, &signing, &proof, domain));
+        let body = encode_canonical_body(&proof).unwrap();
+        let preimage = signature_preimage(domain, &body).unwrap();
+        plain.push((name, body));
+        plain.push((
+            Box::leak(format!("{name}_PREIMAGE").into_boxed_str()),
+            preimage,
+        ));
     }
     let heads = RoomScopedFrame {
         version: WireVersion::new(),
@@ -468,7 +553,7 @@ fn live_vectors_match_the_checked_in_file() {
 #[test]
 fn each_signature_fails_under_another_domain() {
     let signed = signed_vectors();
-    assert_eq!(signed.len(), 12, "signed vector count changed");
+    assert_eq!(signed.len(), 8, "signed vector count changed");
     let domains = [
         SignatureDomain::PresenceState,
         SignatureDomain::VoiceState,
@@ -476,8 +561,6 @@ fn each_signature_fails_under_another_domain() {
         SignatureDomain::RoomScopedReactionState,
         SignatureDomain::RoomMemberProfileCard,
         SignatureDomain::ProfileCard,
-        SignatureDomain::RoomScopedSessionInitiatorProof,
-        SignatureDomain::RoomScopedSessionResponderProof,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
     ];
