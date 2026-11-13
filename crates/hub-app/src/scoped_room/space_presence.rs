@@ -3651,6 +3651,7 @@ fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
         runtime.space_presence().note_members(room_id, members);
         runtime.authority_cache().note_members(room_id, members);
     }
+    runtime.member_profiles().expire_idle_word_index(room_id);
     if let Ok(topic) = derive_room_scope_id(&authoring::space_scope(room_id)) {
         let peers = space_readers(app, room_id, &topic);
         runtime

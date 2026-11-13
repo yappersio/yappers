@@ -271,6 +271,15 @@ const REPAIR_PULL_ROUND_TRIPS: u32 = 8;
 /// its session's round trips: a stalled pull gives its claim up within it.
 const REPAIR_PULL_PATIENCE_MAX: Duration = Duration::from_secs(60);
 
+/// H1: the longest one session holds a topic pull's claim, however its
+/// windows end: then the claim goes back to the room, and that session may
+/// not take it again for as long while another could.
+const REPAIR_PULL_CLAIM_BUDGET: Duration = Duration::from_secs(300);
+
+/// H1: how many windows of a topic pull in a row may end with nothing new
+/// stored before the pull loses its claim, whatever the peer says it sent.
+const REPAIR_PULL_IDLE_WINDOWS: u8 = 4;
+
 /// One session of a room, as its repairs know it.
 type SessionKey = u64;
 
@@ -778,6 +787,10 @@ struct PullHold {
     session: SessionKey,
     asked: u32,
     last: Instant,
+    /// H1: when the session took the claim ([`REPAIR_PULL_CLAIM_BUDGET`]).
+    granted: Instant,
+    /// H1: the windows in a row that ended with nothing new stored.
+    idle: u8,
 }
 
 impl PullHold {
@@ -793,7 +806,8 @@ impl PullHold {
         let patience = REPAIR_PULL_GRACE
             .max(srtt.saturating_mul(REPAIR_PULL_ROUND_TRIPS))
             .min(REPAIR_PULL_PATIENCE_MAX);
-        self.asked > 0 && now.saturating_duration_since(self.last) >= patience
+        (self.asked > 0 && now.saturating_duration_since(self.last) >= patience)
+            || now.saturating_duration_since(self.granted) >= REPAIR_PULL_CLAIM_BUDGET
     }
 }
 
@@ -835,6 +849,8 @@ pub(super) enum PullClaim {
     Granted,
     /// Another session of the room pulls it.
     Elsewhere,
+    /// S6: another session wants it, and this one lost the claim recently.
+    Barred,
     /// The room runs its most pulls; it waits for one to end.
     Full,
 }
@@ -867,6 +883,13 @@ struct RepairState {
     operations: u64,
     /// The topics pulled, each by one session.
     pulls: BTreeMap<RoomScopeId, PullHold>,
+    /// H1: each topic whose claim its session lost without ending the pull
+    /// (stale, out of budget or idle), with that session and when: it may not
+    /// claim the topic again within [`REPAIR_PULL_CLAIM_BUDGET`].
+    pull_losers: BTreeMap<RoomScopeId, (SessionKey, Instant)>,
+    /// S6: the sessions waiting to pull each topic. A loser is barred only
+    /// while another of them really wants it.
+    pull_wants: BTreeMap<RoomScopeId, BTreeSet<SessionKey>>,
     /// ADR 0062 R6: operations this device refused for good (a removed
     /// device's), the newest [`MAX_REMEMBERED_REFUSALS`], never wanted again.
     refused: VecDeque<RoomOperationId>,
@@ -1708,6 +1731,11 @@ impl RepairState {
     fn leave(&mut self, now: Instant, session: SessionKey) {
         let claims = self.pulls.len();
         self.pulls.retain(|_, hold| hold.session != session);
+        self.pull_losers.retain(|_, (loser, _)| *loser != session);
+        self.pull_wants.retain(|_, wanters| {
+            wanters.remove(&session);
+            !wanters.is_empty()
+        });
         if self.pulls.len() < claims {
             self.returned = true;
             // Joiner visibility (2026-10-13): a pull cut short by its
@@ -2249,13 +2277,28 @@ impl RepairState {
     /// room runs its most pulls; stale claims ([`PullHold::is_stale`]) go
     /// first.
     fn claim_pull(&mut self, session: SessionKey, topic: RoomScopeId, now: Instant) -> PullClaim {
-        let claims = self.pulls.len();
-        self.pulls
-            .retain(|_, hold| !hold.is_stale(now, &self.sessions));
-        self.returned |= self.pulls.len() < claims;
+        let stale: Vec<RoomScopeId> = self
+            .pulls
+            .iter()
+            .filter(|(_, hold)| hold.is_stale(now, &self.sessions))
+            .map(|(topic, _)| *topic)
+            .collect();
+        for stale in stale {
+            self.lose_pull(stale, now);
+        }
+        self.pull_losers
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < REPAIR_PULL_CLAIM_BUDGET);
+        let barred = self.pull_losers.get(&topic).is_some_and(|(loser, _)| {
+            *loser == session
+                && self
+                    .pull_wants
+                    .get(&topic)
+                    .is_some_and(|wanters| wanters.iter().any(|other| *other != session))
+        });
         match self.pulls.get(&topic) {
             Some(hold) if hold.session == session => PullClaim::Granted,
             Some(_) => PullClaim::Elsewhere,
+            None if barred => PullClaim::Barred,
             None if self.pulls.len() >= REPAIR_ROOM_PULLS => PullClaim::Full,
             None => {
                 self.pulls.insert(
@@ -2264,6 +2307,8 @@ impl RepairState {
                         session,
                         asked: 0,
                         last: now,
+                        granted: now,
+                        idle: 0,
                     },
                 );
                 #[cfg(test)]
@@ -2272,6 +2317,15 @@ impl RepairState {
                 }
                 PullClaim::Granted
             }
+        }
+    }
+
+    /// H1: `topic`'s claim goes back to the room without its pull ending,
+    /// and its session may not take it again for a while.
+    fn lose_pull(&mut self, topic: RoomScopeId, now: Instant) {
+        if let Some(hold) = self.pulls.remove(&topic) {
+            self.pull_losers.insert(topic, (hold.session, now));
+            self.returned = true;
         }
     }
 }
@@ -3008,6 +3062,25 @@ impl RepairSession {
             .change(|state, now| state.claim_pull(session, topic, now))
     }
 
+    /// S6: replaces what this session waits to pull, so another session's
+    /// claim knows whether it is wanted by anyone but its loser.
+    pub(super) fn set_pull_wants(&self, topics: impl IntoIterator<Item = RoomScopeId>) {
+        let session = self.key;
+        let topics: BTreeSet<RoomScopeId> = topics.into_iter().collect();
+        self.room.change(|state, _| {
+            state.pull_wants.retain(|topic, wanters| {
+                if topics.contains(topic) {
+                    return true;
+                }
+                wanters.remove(&session);
+                !wanters.is_empty()
+            });
+            for topic in topics {
+                state.pull_wants.entry(topic).or_default().insert(session);
+            }
+        });
+    }
+
     /// Whether this session's pull of `topic` still holds its claim; a stale
     /// one ([`PullHold::is_stale`]) loses it here, and its session gives the
     /// pull up.
@@ -3021,8 +3094,7 @@ impl RepairSession {
                 return false;
             }
             if hold.is_stale(now, &state.sessions) {
-                state.pulls.remove(topic);
-                state.returned = true;
+                state.lose_pull(*topic, now);
                 return false;
             }
             true
@@ -3044,17 +3116,32 @@ impl RepairSession {
         });
     }
 
-    /// One window of this session's pull of `topic` ended.
-    pub(super) fn pull_progress(&self, topic: &RoomScopeId) {
+    /// One window of this session's pull of `topic` ended, having stored
+    /// something new or not. H1: [`REPAIR_PULL_IDLE_WINDOWS`] in a row with
+    /// nothing new lose the claim, whatever the peer said it sent. Whether
+    /// the claim still holds.
+    pub(super) fn pull_progress(&self, topic: &RoomScopeId, stored: bool) -> bool {
         let session = self.key;
         self.room.change(|state, now| {
-            if let Some(hold) = state.pulls.get_mut(topic)
-                && hold.session == session
-            {
-                hold.asked = hold.asked.saturating_sub(1);
-                hold.last = now;
+            let Some(hold) = state.pulls.get_mut(topic) else {
+                return false;
+            };
+            if hold.session != session {
+                return false;
             }
-        });
+            hold.asked = hold.asked.saturating_sub(1);
+            hold.last = now;
+            hold.idle = if stored {
+                0
+            } else {
+                hold.idle.saturating_add(1)
+            };
+            if hold.idle >= REPAIR_PULL_IDLE_WINDOWS {
+                state.lose_pull(*topic, now);
+                return false;
+            }
+            true
+        })
     }
 
     /// The room's pending buffer takes nothing, so this session's pulls ask

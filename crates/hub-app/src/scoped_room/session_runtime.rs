@@ -3425,13 +3425,9 @@ async fn run(
 
         inbound_endpoints.refresh(&app, local_account_id, &directory);
         // R-NET-1: the members' devices keep their handshake budget.
-        if let Some(members) = inbound_endpoints.take_changed() {
-            let members = members
-                .iter()
-                .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint.as_bytes()).ok());
-            let known = app.scoped_room_runtime.known_peers();
-            known.replace(hub_net::KnownPeerGroup::Spaces, members);
-        }
+        // S5: the router's member group is replaced once at start; B12: only
+        // what changed after that, never the whole set again.
+        inbound_endpoints.sync_known_peers(app.scoped_room_runtime.known_peers());
 
         if sessions.values().all(|entry| entry.handle.is_finished()) {
             rotate_at = None;
@@ -3505,6 +3501,7 @@ async fn run(
                                     matches!(scope,
                                         StateInvalidationScope::SpaceList
                                             | StateInvalidationScope::Space { .. }
+                                            | StateInvalidationScope::SpaceMember { .. }
                                             | StateInvalidationScope::NetworkRoutes)
                                 }))
                             {

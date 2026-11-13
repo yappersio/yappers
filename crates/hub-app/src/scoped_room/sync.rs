@@ -4412,7 +4412,7 @@ async fn handle_heads_digest(
                 .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
         }
         if delivery.awaits_digest(topic, own) {
-            let scopes = known_topic_scopes(app.store(), room_id, topic)?;
+            let scopes = own_topic_lanes(app, room_id, topic)?;
             note_delivery_evidence(delivery.digest_matched(app, topic, own, &scopes));
         }
         return Ok(());
@@ -4460,12 +4460,13 @@ fn heads_digest_frame(
 /// ADR 0055 plan slice M11e: `topic`'s heads digest in `room_id`
 /// ([`derive_room_scoped_heads_digest`]) over the heads this device's store
 /// indexes for the topic's scopes -- the Space's governance scope, or a
-/// channel's authority scope and every writer lane this device knows in it
-/// -- without reading a single operation. A topic this device does not know
-/// digests as one without heads. The same for every peer that may read the
-/// topic, since a peer reads a topic whole (see
-/// [`visible_scopes_for_peer`]), and a scope without heads adds nothing, so
-/// both sides of a session agree once they hold the same heads.
+/// channel's authority scope and every writer lane this device knows in it.
+/// S3: a forked writer lane contributes a digest of its fork floor instead of
+/// its stored forks, so peers holding different forks of it compare equal.
+/// A topic this device does not know digests as one without heads. The same
+/// for every peer that may read the topic, since a peer reads a topic whole
+/// (see [`visible_scopes_for_peer`]), and a scope without heads adds nothing,
+/// so both sides of a session agree once they hold the same heads.
 /// `pub(super)` for the room's digest cache ([`gossip`]'s "Heads digests"),
 /// which calls it on a miss.
 pub(super) fn topic_heads_digest(
@@ -4480,6 +4481,11 @@ pub(super) fn topic_heads_digest(
         let heads = store
             .room_scoped_heads(scope_id, generation_id)
             .map_err(ScopedRoomError::from)?;
+        let heads = if scope.kind == RoomScopeKind::WRITER_LANE && heads.len() > 1 {
+            index::lane_sync_heads(store, room_id, scope_id)?.map_or(heads, |lane| lane.digest)
+        } else {
+            heads
+        };
         scope_heads.push((scope_id, heads));
     }
     let pairs = scope_heads
@@ -4520,6 +4526,32 @@ fn known_topic_scopes(
         ));
     }
     Ok(scopes)
+}
+
+/// L4: the local account's writer lanes on `topic` in `room_id`, the only
+/// scopes a matched digest is delivery evidence of: one point read of the
+/// topic and one range read of the account's lanes, never every member's.
+fn own_topic_lanes(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    topic: RoomScopeId,
+) -> Result<Vec<RoomScopeIdBody>, ScopedSyncError> {
+    let store = app.store();
+    let Some(channel_id) = store
+        .room_scoped_known_scope(room_id, topic)
+        .map_err(ScopedRoomError::from)?
+        .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
+        .and_then(|scope| scope.channel_id)
+    else {
+        return Ok(Vec::new());
+    };
+    let local = app.scoped_rooms().local_account_id()?;
+    Ok(
+        index::account_channel_lanes(store, room_id, channel_id, local)?
+            .into_iter()
+            .map(|membership| authoring::writer_scope(room_id, channel_id, local, membership))
+            .collect(),
+    )
 }
 
 /// Sends one [`RoomScopedFrameKind::Heads`] round for exactly `scopes`,
@@ -4567,6 +4599,10 @@ pub(super) fn frontier_frames(
     let mut heads = store
         .room_scoped_heads(scope_id, generation_id)
         .map_err(ScopedRoomError::from)?;
+    if scope.kind == RoomScopeKind::WRITER_LANE && heads.len() > 1 {
+        heads = index::lane_sync_heads(store, scope.room_id, scope_id)?
+            .map_or(heads, |lane| lane.listed);
+    }
     let parents = |operation_id| -> Result<Vec<RoomOperationId>, ScopedSyncError> {
         Ok(store
             .room_scoped_durable_operation(scope_id, operation_id)
@@ -4923,6 +4959,9 @@ fn advance_pulls(
     repair: &RepairSession,
     peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
+    // S6: the room's other sessions see what this one waits to pull, so a
+    // loser is barred only while one of them really wants its topic.
+    repair.set_pull_wants(peer.wanted_pulls.keys().copied());
     if peer.pulls.is_empty() && peer.wanted_pulls.is_empty() {
         return Ok(());
     }
@@ -4985,6 +5024,14 @@ fn advance_pulls(
             match repair.claim_pull(topic) {
                 PullClaim::Granted => {}
                 PullClaim::Elsewhere => continue,
+                PullClaim::Barred => {
+                    // S6: the want comes back, so the topic is pulled once
+                    // the session that displaced this one has ended.
+                    if let Some(wanted) = wanted {
+                        peer.wanted_pulls.insert(topic, wanted);
+                    }
+                    continue;
+                }
                 PullClaim::Full => {
                     if let Some(wanted) = wanted {
                         peer.wanted_pulls.insert(topic, wanted);
@@ -5007,6 +5054,7 @@ fn advance_pulls(
                         progressed: now,
                         drops: app.scoped_room_runtime.pending_drops(room_id),
                         opening_round: peer.opening.round_for_topic(topic),
+                        stored: 0,
                     },
                 );
             }
@@ -5327,9 +5375,17 @@ fn handle_topic_pull_end(
     if pull.windows.pop_front().is_none() {
         return;
     }
-    // SR-A1 (M5): a window that ended keeps the pull's claim alive.
-    repair.pull_progress(&topic);
-    pull.progressed = tokio::time::Instant::now();
+    // SR-A1 (M5): a window that ended keeps the pull's claim alive. H1: only
+    // while windows store something new; a peer declaring `sent` without
+    // sending anything new loses the claim after a few windows.
+    let stored = std::mem::take(&mut pull.stored) > 0 || (sent == 0 && complete);
+    if pull.part != RoomScopedTopicPullPart::OBJECTS && !repair.pull_progress(&topic, stored) {
+        peer.pulls.remove(&topic);
+        return;
+    }
+    if stored {
+        pull.progressed = tokio::time::Instant::now();
+    }
     pull.complete |= complete;
     if !pull.windows.is_empty() || !pull.complete {
         return;
@@ -6347,6 +6403,11 @@ async fn serve_want_ops(
                 "want_source_no_content_place",
                 &crate::swarm_hooks::sync_trace_hex(operation_id.as_bytes()),
             );
+        }
+        // L3: an id no governance record of the Space has is no governance
+        // scope's: one map lookup, never a read of every scope.
+        if state.created_at(*operation_id).is_none() {
+            continue;
         }
         for (scope_id, _) in &governance {
             if let Some(operation) = store
@@ -7591,6 +7652,14 @@ async fn handle_ops_push(
             .collect();
         gossip.note_nudge_pulls(&brought);
     }
+    // S6: an operation waiting in the pending buffer that this push lets in
+    // is progress too, though the push did not carry it.
+    let pending_before = app.scoped_room_runtime.update_pending(room_id, |entries| {
+        entries
+            .iter()
+            .map(|entry| entry.operation.unsigned.operation_id)
+            .collect::<BTreeSet<_>>()
+    });
     let arrival = admission::ScopedArrival::Pulled {
         origin: Some(peer_account_id),
     };
@@ -7624,6 +7693,7 @@ async fn handle_ops_push(
     }
     want_missing(app, gossip, repair, peer, &outcome)?;
     repair.arrived(&received);
+    note_pull_stored(peer, &received, &pending_before, &outcome.report)?;
     // ADR 0055 plan slice S27a: this session's own peer is exactly who
     // delivered the operations that just landed on `unknown_author_authorities`
     // -- see the module doc's "Account authority relay" for why that makes
@@ -7636,6 +7706,74 @@ async fn handle_ops_push(
         authority_relay,
     )?;
     Ok(())
+}
+
+/// H1: counts, for the topic pull each belongs to, the operations of
+/// `received` that `report` newly admitted: a window's progress. S6: an
+/// operation that was pending before this push and is admitted now counts
+/// too, since the push did not have to carry it to make it progress.
+fn note_pull_stored(
+    peer: &mut PeerKnowledge,
+    received: &[RoomOperationId],
+    pending_before: &BTreeSet<RoomOperationId>,
+    report: &admission::ScopedAdmissionReport,
+) -> Result<(), ScopedSyncError> {
+    if peer.pulls.is_empty() {
+        return Ok(());
+    }
+    let received: BTreeSet<&RoomOperationId> = received.iter().collect();
+    for admitted in &report.newly_admitted {
+        if !received.contains(&admitted.operation_id)
+            && !pending_before.contains(&admitted.operation_id)
+        {
+            continue;
+        }
+        if let Some(topic) = derive_room_scoped_gossip_topic(&admitted.scope)?
+            && let Some(pull) = peer.pulls.get_mut(&topic)
+        {
+            pull.stored = pull.stored.saturating_add(1);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pull_progress_tests {
+    use super::*;
+
+    /// S6: an operation that waited in the pending buffer and is admitted by
+    /// a push that did not carry it still counts as its pull's progress.
+    #[test]
+    fn newly_left_pending_counts_as_pull_progress() {
+        let room_id = RoomId::from_bytes([0x31; 32]);
+        let channel_id = RoomChannelId::from_bytes([0x32; 32]);
+        let scope = authoring::channel_scope(room_id, channel_id);
+        let topic = derive_room_scoped_gossip_topic(&scope).unwrap().unwrap();
+        let operation_id = RoomOperationId::from_bytes([0x33; 32]);
+        let mut peer = PeerKnowledge::default();
+        peer.pulls.insert(
+            topic,
+            OutgoingPull {
+                part: RoomScopedTopicPullPart::ALL,
+                opening_round: None,
+                windows: VecDeque::from([1]),
+                complete: false,
+                progressed: tokio::time::Instant::now(),
+                drops: 0,
+                stored: 0,
+            },
+        );
+        let report = admission::ScopedAdmissionReport {
+            newly_admitted: vec![admission::ScopedNewlyAdmitted {
+                operation_id,
+                scope,
+                author_account_id: AccountId::from_bytes([0x34; 32]),
+            }],
+            ..Default::default()
+        };
+        note_pull_stored(&mut peer, &[], &BTreeSet::from([operation_id]), &report).unwrap();
+        assert_eq!(peer.pulls[&topic].stored, 1);
+    }
 }
 
 /// ADR 0055 plan slice S46g (O3): of `ops`, the publications this device
@@ -8146,6 +8284,10 @@ struct OutgoingPull {
     /// How many operations the room's pending buffer had dropped as it
     /// started ([`registry::ScopedRoomRuntime::pending_drops`]).
     drops: u64,
+    /// H1: how many operations of its topic this session's peer brought and
+    /// this device newly stored since a window last ended: what a window's
+    /// progress is judged by, never the `sent` its end declares.
+    stored: usize,
 }
 
 /// ADR 0055 plan slice S46g: one lane or governance chain a served pull goes
@@ -9615,16 +9757,15 @@ fn serve_history_pull(
     let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
     let mut work = HISTORY_SERVE_WORK;
     // The last position served: the request's cursor, then this page's.
+    // M8: a continuation this device does not hold -- another peer's
+    // position, or one of a fork no honest peer has -- is answered from the
+    // window's start, never refused: the requester's pass goes on, its seeds
+    // and runs again, rather than giving every session up.
     let mut current = match pull.before {
         None => None,
-        Some((seq, operation_id)) => {
-            let place = index::content_place(store, operation_id)?
-                .filter(|place| place.channel_id == channel && place.seq == seq)
-                .ok_or(ScopedSyncError::Protocol(
-                    "history continuation is no position of the channel",
-                ))?;
-            Some((index::HistoryChain::of(&place), seq, operation_id))
-        }
+        Some((seq, operation_id)) => index::content_place(store, operation_id)?
+            .filter(|place| place.channel_id == channel && place.seq == seq)
+            .map(|place| (index::HistoryChain::of(&place), seq, operation_id)),
     };
     let mut operations = Vec::new();
     let mut seeds = Vec::new();
@@ -10356,9 +10497,9 @@ fn drive_ranged_history_store(
             Err(error) => return Err(error),
         };
         // A peer that keeps serving a run below a floor this device cannot
-        // link serves this Space no ranged history; the session goes on.
+        // link serves this channel no ranged history; the session goes on.
         if admissible.stalled {
-            book.unsupported(room, id);
+            book.unsupported_channel(room, id, request.channel, request.topic);
             return Ok(());
         }
         let objects = held

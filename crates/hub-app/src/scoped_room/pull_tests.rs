@@ -2848,7 +2848,7 @@ async fn a_slow_media_sized_pull_keeps_its_claim() {
     // operations.
     for _ in 0..12 {
         tokio::time::sleep(Duration::from_secs(8)).await;
-        first.pull_progress(&topic);
+        assert!(first.pull_progress(&topic, true));
         first.pull_asked(&topic);
         assert_eq!(second.claim_pull(topic), PullClaim::Elsewhere);
         assert!(second.pulls_elsewhere().contains(&topic));
@@ -2867,6 +2867,76 @@ async fn a_slow_media_sized_pull_keeps_its_claim() {
     assert!(!first.pull_holds(&topic));
     drop(first);
     drop(second);
+}
+
+/// H1: a peer whose every window "ends" with a declared `sent` but nothing new
+/// stored keeps no topic claim: after a few such windows the claim goes back,
+/// another session of the room takes the topic, and the idle session may not
+/// claim it again while that one could. A claim that keeps storing loses it
+/// too once its budget ran out, and the room's other session takes over.
+#[tokio::test(start_paused = true)]
+async fn a_peer_declaring_sent_without_storing_anything_loses_its_pull_claim() {
+    let member = TestAccount::create("h1-idle-pull").await;
+    let room_id = RoomId::from_bytes([0x73; 32]);
+    let topic = RoomScopeId::from_bytes([0x74; 32]);
+    let repairs = member.app.scoped_room_runtime.repairs();
+    let (first_queue, _first_frames) = sync::WriterQueue::new_for_test();
+    let (second_queue, _second_frames) = sync::WriterQueue::new_for_test();
+    let liar = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x67; 32]),
+        &first_queue,
+        None,
+    );
+    let honest = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x68; 32]),
+        &second_queue,
+        None,
+    );
+    assert_eq!(liar.claim_pull(topic), PullClaim::Granted);
+    // Every window ends at once, claiming operations were sent; none stored.
+    let mut held = true;
+    let mut windows = 0;
+    while held {
+        liar.pull_asked(&topic);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        held = liar.pull_progress(&topic, false);
+        windows += 1;
+        assert!(windows <= 8, "an idle pull keeps its claim");
+    }
+    assert!(!liar.pull_holds(&topic));
+    assert!(
+        !honest.pulls_elsewhere().contains(&topic),
+        "no heads stay parked"
+    );
+    // S6: a loser is barred only while another session wants the topic.
+    assert_eq!(
+        liar.claim_pull(topic),
+        PullClaim::Granted,
+        "without another waiter the idle session may retry"
+    );
+    assert!(liar.pull_holds(&topic));
+    liar.release_pull(&topic);
+    honest.set_pull_wants([topic]);
+    assert_eq!(
+        liar.claim_pull(topic),
+        PullClaim::Barred,
+        "the idle session is barred while another wants the topic"
+    );
+    assert_eq!(honest.claim_pull(topic), PullClaim::Granted);
+
+    // The honest pull stores every window, but its claim has a budget.
+    let mut minutes = 0;
+    while honest.pull_holds(&topic) {
+        honest.pull_asked(&topic);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(honest.pull_progress(&topic, true) || !honest.pull_holds(&topic));
+        minutes += 1;
+        assert!(minutes <= 200, "a claim outlives its budget");
+    }
+    drop(liar);
+    drop(honest);
 }
 
 /// SR-A1 (M1): a range asked for again, farther -- the peer lost what the
@@ -6621,6 +6691,302 @@ async fn a_peer_ending_chains_above_the_window_leaves_the_pass_to_another_peer()
             full: false,
         })
     );
+}
+
+/// M7: a peer that never answers a `HistoryPull` keeps the request only a few
+/// tries: its session then serves this Space no ranged history, and another
+/// peer's session takes the request over and completes the backfill.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_never_answers_history_hands_the_request_to_another() {
+    let owner = TestAccount::create("m7-silent-owner").await;
+    let member = TestAccount::create("m7-silent-member").await;
+    let silent = TestAccount::create("m7-silent-peer").await;
+    let (room_id, channel_id) =
+        space_written_over_days_after(&owner, &[&member, &silent], &[(1100, 20)], &OVER_DAYS);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    // Both peers are connected; the silent one is asked first.
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let mut mute = sync::HistoryReadProbe::new(&member.app, room_id, silent.account_id());
+    let (mute_queue, mut mute_requests) = sync::WriterQueue::new_for_test();
+    mute.select(&member.app, room_id, channel_id, &mute_queue)
+        .unwrap();
+    let mut asked = 0;
+    for _ in 0..64 {
+        while let Ok(frame) = mute_requests.try_recv() {
+            if matches!(
+                mute_queue.written_for_test(frame).kind,
+                RoomScopedFrameKind::HistoryPull(_)
+            ) {
+                asked += 1;
+            }
+        }
+        let Some(due) = mute.due(&member.app, room_id) else {
+            break;
+        };
+        let wait = due.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::advance(wait.max(Duration::from_secs(1))).await;
+        mute.drive(&member.app, room_id, &mute_queue).unwrap();
+    }
+    assert!(
+        (1..=4).contains(&asked),
+        "the silent peer was asked {asked} times"
+    );
+    assert!(
+        mute.due(&member.app, room_id).is_none(),
+        "it is asked no more"
+    );
+
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let pages = land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    assert!(pages >= 1, "the owner's session served {pages} pages");
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap()
+            .map(|cursor| cursor.done),
+        Some(true)
+    );
+}
+
+/// M8: a continuation the serving peer does not hold -- a position another
+/// peer named, a fork no honest peer has -- is no protocol failure: the page
+/// is served from the window's start, every run seeded, so the requester's
+/// pass goes on with any honest peer.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_history_continuation_is_served_from_the_start() {
+    let owner = TestAccount::create("m8-unknown-owner").await;
+    let member = TestAccount::create("m8-unknown-member").await;
+    let (room_id, channel_id) =
+        space_written_over_days_after(&owner, &[&member], &[(1100, 20)], &OVER_DAYS);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (mut pull, fresh) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    pull.before = Some((7, RoomOperationId::from_bytes([0xEE; 32])));
+    let page = served_page(&owner, &member, room_id, pull);
+    assert!(!page.floors.as_slice().is_empty(), "the runs are seeded");
+    assert_eq!(
+        page.operations, fresh.operations,
+        "served as from the start"
+    );
+}
+
+/// L1: a moderator's deletions keep their effect when its lane is later
+/// found forked below them: the fork never brings a deleted message back.
+#[tokio::test]
+async fn a_moderator_forking_below_its_deletions_never_undeletes() {
+    let owner = TestAccount::create("l1-moderator").await;
+    let observer = TestAccount::create("l1-observer").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&observer], 1_000);
+    import_scope(&owner, &observer, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &observer,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .send_text(&owner.device, room_id, channel_id, "before", 5_000)
+        .unwrap();
+    let doomed = rooms
+        .send_text(&owner.device, room_id, channel_id, "doomed", 5_100)
+        .unwrap()
+        .operation_id;
+    rooms
+        .delete_message(&owner.device, room_id, channel_id, doomed, 5_200)
+        .unwrap();
+    let owner_lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    import_scope(&owner, &observer, room_id, owner_lane);
+    assert!(
+        !message_texts(&observer, room_id, channel_id).contains(&"doomed".to_owned()),
+        "deleted"
+    );
+    assert!(message_texts(&observer, room_id, channel_id).contains(&"before".to_owned()));
+
+    // The moderator's device signs another operation at the position of
+    // its message before the deletion: its lane is forked below it.
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), owner_lane).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let before = chain
+        .iter()
+        .find(|operation| {
+            operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+                && operation.unsigned.id_body.created_at_ms == 5_000
+        })
+        .expect("the message before the deletion");
+    let fork = resigned(&owner, before, 7);
+    let fork_id = fork.unsigned.operation_id;
+    observer
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            vec![fork],
+            object_of(&owner, before).into_iter().collect(),
+        )
+        .unwrap();
+    assert!(holds(
+        &observer,
+        derive_room_scope_id(&owner_lane).unwrap(),
+        fork_id
+    ));
+    assert!(
+        !message_texts(&observer, room_id, channel_id).contains(&"doomed".to_owned()),
+        "a fork below the deletion must not bring the message back"
+    );
+}
+
+/// M9: the seed found by halving the chain's positions is, for every window
+/// start, the highest anchor made at or before it -- what a walk over every
+/// anchor found -- and never one made after it.
+#[tokio::test(start_paused = true)]
+async fn the_halving_seed_search_matches_the_highest_anchor_within_the_window() {
+    let owner = TestAccount::create("m9-seed-owner").await;
+    let member = TestAccount::create("m9-seed-member").await;
+    let days: Vec<(u64, String)> = (1..=9).map(|day| (day, format!("day {day}"))).collect();
+    let day_texts: Vec<(u64, &str)> = days
+        .iter()
+        .map(|(day, text)| (*day, text.as_str()))
+        .collect();
+    let (room_id, channel_id) =
+        space_written_over_days_after(&owner, &[&member], &[(1100, 5)], &day_texts);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (template, _) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    for since_ms in (2..=9).flat_map(|day| [day * DAY_MS, day * DAY_MS + DAY_MS / 2]) {
+        let (_, seed) = owner_chain_and_seed(&owner, room_id, channel_id, since_ms);
+        let mut pull = template.clone();
+        pull.since_ms = since_ms;
+        pull.before = None;
+        let page = served_page(&owner, &member, room_id, pull);
+        let floor = page
+            .floors
+            .as_slice()
+            .iter()
+            .find(|floor| {
+                page.operations.as_slice().iter().any(|operation| {
+                    operation.unsigned.operation_id == floor.operation_id
+                        && operation.unsigned.id_body.author_account_id == owner.account_id()
+                })
+            })
+            .expect("the owner's chain is seeded");
+        assert_eq!(
+            floor.operation_id, seed.unsigned.operation_id,
+            "the seed for a window from {since_ms}"
+        );
+        assert!(seed.unsigned.id_body.created_at_ms <= since_ms);
+    }
+}
+
+/// L9: a peer holding nothing of a channel answers a windowed joiner's pass
+/// with an empty page and no continuation. The pass does not count as
+/// complete: another peer's session, connecting later, gets a round and the
+/// joiner ends holding the channel's chain.
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_leaves_no_chain_held_is_asked_of_another_peer() {
+    let owner = TestAccount::create("l9-empty-owner").await;
+    let member = TestAccount::create("l9-empty-member").await;
+    let empty = TestAccount::create("l9-empty-peer").await;
+    let (room_id, channel_id) =
+        space_written_over_days_after(&owner, &[&member, &empty], &[(1100, 10)], &OVER_DAYS);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, empty.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let pages = land_every_page(&empty, &member, room_id, &mut reader, &queue, &mut requests).await;
+    assert_eq!(pages, 1, "the empty peer is asked once");
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    assert!(
+        authoring::fetch_scope_operations(member.app.store(), lane)
+            .unwrap()
+            .is_empty(),
+        "nothing held yet"
+    );
+    drop(reader);
+
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let pages = land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    assert!(pages >= 1, "the owner's round served {pages} pages");
+    assert!(
+        !authoring::fetch_scope_operations(member.app.store(), lane)
+            .unwrap()
+            .is_empty(),
+        "the owner's chain is held"
+    );
+}
+
+/// L3: a `WantOps` naming an id no governance record has, beside one it has,
+/// answers the known one alone.
+#[tokio::test]
+async fn want_ops_with_an_unknown_id_answers_the_known_ones() {
+    let owner = TestAccount::create("l3-want-owner").await;
+    let member = TestAccount::create("l3-want-member").await;
+    let (room_id, _channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let space = authoring::space_scope(room_id);
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), space).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.created_at_ms);
+    let known = chain.last().unwrap().unsigned.operation_id;
+    let unknown = RoomOperationId::from_bytes([0xD3; 32]);
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    sync::serve_want_ops_for_test(
+        &owner.app,
+        room_id,
+        member.account_id(),
+        &queue,
+        &[],
+        &[unknown, known],
+    )
+    .await
+    .unwrap();
+    let mut sent = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        if let RoomScopedFrameKind::OpsPush { ops, .. } = queue.written_for_test(frame).kind {
+            sent.extend(
+                ops.as_slice()
+                    .iter()
+                    .map(|operation| operation.unsigned.operation_id),
+            );
+        }
+    }
+    assert!(sent.contains(&known), "{sent:?}");
+    assert!(!sent.contains(&unknown));
 }
 
 /// Slice D (review finding 4): an interrupted widening leaves a lower

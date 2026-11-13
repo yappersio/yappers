@@ -86,6 +86,22 @@ pub(crate) fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<
     dependencies
 }
 
+/// M3: of `operation`'s dependencies, those a walk may meet missing by design:
+/// a writer-lane operation's causal parents other than its previous one, which
+/// order content and never block its admission (P-RANGED-HISTORY).
+pub(crate) fn optional_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    if body.scope.kind != hub_core::room_scope::RoomScopeKind::WRITER_LANE {
+        return Vec::new();
+    }
+    body.causal_parents
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|parent| Some(*parent) != body.previous_operation_id)
+        .collect()
+}
+
 /// The scope's canonical GENESIS generation: `derive_room_scope_generation_id`
 /// over the scope and the commitment of the EMPTY frontier manifest for that
 /// scope (an ADR-specified derivation).
@@ -211,6 +227,7 @@ impl Store {
             .map_err(redb::Error::from)?;
 
         let mut results: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
+        let mut optional: BTreeSet<RoomOperationId> = BTreeSet::new();
         scratch::traverse(
             &scratch_database,
             &roots,
@@ -222,12 +239,15 @@ impl Store {
                 let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
                 let key = operation_key(scope_id, operation_id);
                 let Some(raw) = table.get(key.as_slice())? else {
-                    if room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)? {
+                    if optional.contains(&operation_id)
+                        || room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)?
+                    {
                         return Ok(Vec::new());
                     }
                     return Err(RoomScopedDurableStoreError::MissingOperation { operation_id });
                 };
                 let operation = decode_operation_row(raw.value(), scope_id, operation_id)?;
+                optional.extend(optional_dependencies(&operation));
                 let dependencies = direct_dependencies(&operation);
                 results.insert(operation_id, operation);
                 Ok(dependencies)

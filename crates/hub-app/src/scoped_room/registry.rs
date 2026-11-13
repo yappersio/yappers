@@ -112,6 +112,9 @@ const MAX_PENDING_IMPORT_OBJECT_BYTES: usize =
 /// admitted exactly like any other operation.
 #[derive(Clone, Debug)]
 pub(super) struct PendingScopedOperation {
+    /// L2: when it first went pending, kept across the admissions that
+    /// judge it again ([`super::admission::SCOPED_PENDING_REFERENCE_WAIT`]).
+    pub(super) since: tokio::time::Instant,
     pub(super) operation: SignedRoomScopedOperation,
     /// ADR 0055 plan slice S46d (design section 4.1, "one signature check
     /// per operation"): the proof its signature verified, once it did, so a
@@ -824,6 +827,7 @@ impl ScopedRoomRuntime {
         let gossip_rooms = rooms.len();
         let (presence_rooms, presence_held, presence_last_seen, presence_shown) =
             self.space_presence.swarm_entries();
+        let (governance_rooms, governance_records) = self.governances.swarm_entries();
         vec![
             ("authorities", len(&self.authorities, |map| map.len())),
             (
@@ -883,6 +887,10 @@ impl ScopedRoomRuntime {
             ("presence_device_states", presence_held),
             ("presence_last_seen", presence_last_seen),
             ("presence_shown", presence_shown),
+            // B2: the Spaces whose governance graph and state are loaded,
+            // and the records their evaluators hold.
+            ("governance_rooms", governance_rooms),
+            ("governance_records", governance_records),
         ]
     }
 

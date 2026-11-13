@@ -147,7 +147,7 @@ use super::{
     index::{self, ContentJudgment},
     objects, registry,
 };
-use crate::{MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
+use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 #[cfg(test)]
 mod pending_tests;
@@ -293,6 +293,12 @@ pub(super) const SCOPED_STALE_AUTHORITY_ATTEMPTS: u32 = 8;
 /// intervals, every session of this device asking its peer each time.
 pub(super) const SCOPED_STALE_AUTHORITY_WAIT: std::time::Duration =
     std::time::Duration::from_secs(300);
+
+/// L2: how long an operation whose signature verified may wait in the
+/// pending buffer on references no peer brings before an authority round
+/// drops it, with what rests on it. Not a verdict: a peer may offer it again.
+pub(super) const SCOPED_PENDING_REFERENCE_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(1_800);
 
 /// One rejected operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -649,6 +655,47 @@ fn object_for_operation(
 /// one, appoints or removes a system Admin (ADR 0055 plan slice S33a, owner
 /// decision 30), or hands the Space's ownership on (plan slice S38): what
 /// changes a member's permissions.
+/// B4: what part of its Space a governance record changes, for the scope its
+/// admission publishes: one member, the roles, the channels, the moderation
+/// settings, or anything else of the Space.
+enum SpacePart {
+    Member(AccountId),
+    Roles,
+    Channels,
+    Moderation,
+    Other,
+}
+
+fn space_part(action: &DecodedRoomScopedControlAction) -> SpacePart {
+    use DecodedRoomScopedControlAction as Action;
+    match action {
+        Action::Denial(action) => SpacePart::Member(action.subject_account_id),
+        Action::ObservedUnban(action) => SpacePart::Member(action.subject_account_id),
+        Action::MemberPurged(action) => SpacePart::Member(action.subject_account_id),
+        Action::TargetInviteAccepted(action) => SpacePart::Member(action.target_account_id),
+        Action::SpaceEveryonePermissionsSet(_) => SpacePart::Roles,
+        action if is_role_action(action) => SpacePart::Roles,
+        Action::ChannelCreated(_)
+        | Action::ChannelUpdated(_)
+        | Action::ChannelArchived(_)
+        | Action::CategoryCreated(_)
+        | Action::CategoryUpdated(_)
+        | Action::CategoryArchived(_)
+        | Action::CategoryPermissionOverrideSet(_)
+        | Action::ChannelPlacementSet(_)
+        | Action::ChannelAccessGranted(_)
+        | Action::ChannelAccessRevoked(_)
+        | Action::ChannelPermissionOverrideSet(_)
+        | Action::ChannelPermissionSyncSet(_) => SpacePart::Channels,
+        Action::WordFilterSet(_)
+        | Action::WordFilterEntriesSet(_)
+        | Action::ChannelSlowModeSet(_)
+        | Action::NewMemberWaitSet(_)
+        | Action::MessageApproved(_) => SpacePart::Moderation,
+        _ => SpacePart::Other,
+    }
+}
+
 fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
         action,
@@ -781,6 +828,84 @@ fn trim_pending(
     report
         .pending
         .retain(|pending| !dropped.contains(&pending.operation_id));
+}
+
+/// H2 (governance scopes): of the governance `candidates`, those to judge,
+/// and the ids of those refused because the scope's heads -- the stored
+/// ones, with every candidate added and what the candidates name retired, as
+/// the store computes them -- would pass its bound (1,024). Each refusal
+/// takes the largest id among the candidates left as heads, one at a time,
+/// so what is kept is the smallest ids, whatever the arrival order; a
+/// candidate another candidate rests on is never a head, so no refusal
+/// strands one. The scope's stored heads are read once per call.
+fn bound_governance_heads(
+    app: &HubApp,
+    candidates: Vec<SignedRoomScopedOperation>,
+) -> Result<(Vec<SignedRoomScopedOperation>, Vec<RoomOperationId>), ScopedRoomError> {
+    let bound = super::index::governance_head_bound(app);
+    let mut by_scope: BTreeMap<RoomScopeId, Vec<usize>> = BTreeMap::new();
+    for (position, operation) in candidates.iter().enumerate() {
+        by_scope
+            .entry(derive_room_scope_id(&operation.unsigned.id_body.scope)?)
+            .or_default()
+            .push(position);
+    }
+    let mut refused: BTreeSet<usize> = BTreeSet::new();
+    for (scope_id, positions) in by_scope {
+        let stored: BTreeSet<RoomOperationId> = app
+            .store()
+            .room_scoped_heads(scope_id, super::authoring::genesis_generation_id(scope_id)?)?
+            .into_iter()
+            .collect();
+        if stored.len() + positions.len() <= bound {
+            continue;
+        }
+        loop {
+            let kept: Vec<usize> = positions
+                .iter()
+                .copied()
+                .filter(|position| !refused.contains(position))
+                .collect();
+            let mut heads = stored.clone();
+            heads.extend(
+                kept.iter()
+                    .map(|position| candidates[*position].unsigned.operation_id),
+            );
+            for position in &kept {
+                let body = &candidates[*position].unsigned.id_body;
+                for dependency in body
+                    .causal_parents
+                    .as_slice()
+                    .iter()
+                    .chain(body.previous_operation_id.iter())
+                {
+                    heads.remove(dependency);
+                }
+            }
+            if heads.len() <= bound {
+                break;
+            }
+            let Some(largest) = kept
+                .iter()
+                .copied()
+                .filter(|position| heads.contains(&candidates[*position].unsigned.operation_id))
+                .max_by_key(|position| candidates[*position].unsigned.operation_id)
+            else {
+                break;
+            };
+            refused.insert(largest);
+        }
+    }
+    let mut kept = Vec::with_capacity(candidates.len());
+    let mut over = Vec::new();
+    for (position, operation) in candidates.into_iter().enumerate() {
+        if refused.contains(&position) {
+            over.push(operation.unsigned.operation_id);
+        } else {
+            kept.push(operation);
+        }
+    }
+    Ok((kept, over))
 }
 
 /// SR-A1: the writer-lane operations of `pending_operations` that `report`
@@ -1017,6 +1142,7 @@ impl ScopedRoomUseCases {
         let runtime = &self.app.scoped_room_runtime;
         let mut waited_on = BTreeSet::new();
         let mut expired = Vec::new();
+        let mut dangling = Vec::new();
         let unverified = runtime.update_pending(room_id, |entries| {
             let unverified = entries.iter().any(|entry| entry.token.is_none());
             if !counts {
@@ -1029,10 +1155,23 @@ impl ScopedRoomUseCases {
                 );
                 return unverified;
             }
-            if entries.iter().all(|entry| entry.stale.is_none()) {
+            let dangling_due = |entry: &registry::PendingScopedOperation| {
+                entry.stale.is_none()
+                    && now.saturating_duration_since(entry.since) >= SCOPED_PENDING_REFERENCE_WAIT
+            };
+            if entries
+                .iter()
+                .all(|entry| entry.stale.is_none() && !dangling_due(entry))
+            {
                 return unverified;
             }
             entries.retain_mut(|entry| {
+                // L2: an operation whose references no peer brought in that
+                // time leaves the buffer; a peer may offer it again.
+                if dangling_due(entry) {
+                    dangling.push(entry.operation.unsigned.operation_id);
+                    return false;
+                }
                 let Some(wait) = entry.stale.as_mut() else {
                     return true;
                 };
@@ -1056,7 +1195,8 @@ impl ScopedRoomUseCases {
             });
             // What rests on a dropped operation in its own scope goes with it:
             // it could be admitted only once that one is offered again.
-            let mut gone: BTreeSet<RoomOperationId> = expired.iter().copied().collect();
+            let mut gone: BTreeSet<RoomOperationId> =
+                expired.iter().chain(&dangling).copied().collect();
             loop {
                 let before = entries.len();
                 entries.retain(|entry| {
@@ -1347,6 +1487,11 @@ impl ScopedRoomUseCases {
             .filter_map(|entry| Some((entry.operation.unsigned.operation_id, entry.stale?)))
             .collect();
         let mut stale_waits: BTreeMap<RoomOperationId, registry::PendingWait> = BTreeMap::new();
+        // L2: when each buffered operation first went pending.
+        let buffered_since: BTreeMap<RoomOperationId, tokio::time::Instant> = existing_pending
+            .iter()
+            .map(|entry| (entry.operation.unsigned.operation_id, entry.since))
+            .collect();
         let mut carried_objects: BTreeMap<
             ChannelObjectCommitmentDigest,
             RoomScopedAdmissionObject,
@@ -1647,6 +1792,17 @@ impl ScopedRoomUseCases {
         let mut changed_epochs = BTreeSet::new();
         let mut governance_admitted = false;
         let mut governance_charges = None;
+        // H2 (governance scopes): what would take a scope past the store's
+        // head bound is refused alone, before the evaluator sees it.
+        let (governance_candidates, over_heads) =
+            bound_governance_heads(&self.app, governance_candidates)?;
+        for operation_id in over_heads {
+            report.rejected.push(ScopedAdmissionRejection {
+                operation_id,
+                reason: ScopedAdmissionRejectReason::HostileChainCapacity,
+            });
+            dropped.insert(operation_id);
+        }
         if !governance_candidates.is_empty() {
             let admitted = governance::admit(&self.app, room_id, governance_candidates, &origins)?;
             for (operation, outcome) in admitted.outcomes {
@@ -2463,7 +2619,9 @@ impl ScopedRoomUseCases {
             let stale = stale_waits.get(&operation_id).copied();
             let origin = origins.get(&operation_id).copied();
             let waits_on = waits.get(&operation_id).cloned().unwrap_or_default();
+            let since = buffered_since.get(&operation_id).copied().unwrap_or(now);
             pending_entries.push(registry::PendingScopedOperation {
+                since,
                 operation,
                 token,
                 objects: pending_objects,
@@ -2921,6 +3079,9 @@ impl ScopedRoomUseCases {
         let mut space_summary_changed = false;
         // MC3 F1-d: whether anything outside a writer lane landed.
         let mut space_changed = false;
+        // B4: the parts of the Space the batch changed, published in place of
+        // the whole Space when nothing else of it did.
+        let mut space_parts: BTreeSet<StateInvalidationScope> = BTreeSet::new();
         // Batch 15: another account's channel message, a push catch-up's progress.
         let mut foreign_message = false;
         for operation in newly_admitted {
@@ -2948,15 +3109,36 @@ impl ScopedRoomUseCases {
             }
             if let Some(channel_id) = scope.channel_id {
                 channel_ids.insert(channel_id);
-                space_changed |= scope.kind != RoomScopeKind::WRITER_LANE;
+                // B4: a channel's governance changes the Space's channels.
+                if scope.kind != RoomScopeKind::WRITER_LANE {
+                    space_parts.insert(StateInvalidationScope::SpaceChannels { room_id });
+                }
                 // ADR 0055 plan slice S41c: the Space list counts the
                 // channels that exist, are not deleted and the local account
                 // reads.
                 space_summary_changed |= changes_space_summary(operation, local_account_id);
                 continue;
             }
-            space_changed = true;
-            match decode_room_scoped_control_action(operation) {
+            let decoded = decode_room_scoped_control_action(operation);
+            match decoded.as_ref().map(space_part) {
+                Ok(SpacePart::Member(account_id)) => {
+                    space_parts.insert(StateInvalidationScope::SpaceMember {
+                        room_id,
+                        account_id,
+                    });
+                }
+                Ok(SpacePart::Roles) => {
+                    space_parts.insert(StateInvalidationScope::SpaceRoles { room_id });
+                }
+                Ok(SpacePart::Channels) => {
+                    space_parts.insert(StateInvalidationScope::SpaceChannels { room_id });
+                }
+                Ok(SpacePart::Moderation) => {
+                    space_parts.insert(StateInvalidationScope::SpaceModeration { room_id });
+                }
+                Ok(SpacePart::Other) | Err(_) => space_changed = true,
+            }
+            match decoded {
                 Ok(DecodedRoomScopedControlAction::Denial(action)) => {
                     every_channel = true;
                     local_account_denied |= action.subject_account_id == local_account_id;
@@ -3024,20 +3206,39 @@ impl ScopedRoomUseCases {
                 ],
             );
         }
-        if channel_ids.is_empty() {
-            let scopes = [StateInvalidationScope::Space { room_id }];
-            let _ = self
-                .app
-                .publish_state_invalidation(local_account_id, scopes);
-            return;
-        }
-        const CHANNELS_PER_EVENT: usize = MAX_STATE_INVALIDATION_SCOPES - 1;
-        let channel_ids: Vec<RoomChannelId> = channel_ids.into_iter().collect();
-        for chunk in channel_ids.chunks(CHANNELS_PER_EVENT) {
-            let mut scopes = Vec::with_capacity(chunk.len() + 1);
-            if space_changed {
+        // B4: the whole Space only when something besides its members, roles,
+        // channels and moderation changed; else just the parts that did.
+        // S1: until the desktop consumes the four part scopes, the Space is
+        // published beside them too.
+        let mut space_scopes: Vec<StateInvalidationScope> = if space_changed {
+            vec![StateInvalidationScope::Space { room_id }]
+        } else {
+            let mut scopes: Vec<StateInvalidationScope> = space_parts.into_iter().collect();
+            if !scopes.is_empty() {
                 scopes.push(StateInvalidationScope::Space { room_id });
             }
+            scopes
+        };
+        if channel_ids.is_empty() {
+            if space_scopes.is_empty() {
+                space_scopes.push(StateInvalidationScope::Space { room_id });
+            }
+            for scopes in space_scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+                let _ = self
+                    .app
+                    .publish_state_invalidation(local_account_id, scopes.iter().copied());
+            }
+            return;
+        }
+        for scopes in space_scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+            let _ = self
+                .app
+                .publish_state_invalidation(local_account_id, scopes.iter().copied());
+        }
+        const CHANNELS_PER_EVENT: usize = MAX_STATE_INVALIDATION_SCOPES;
+        let channel_ids: Vec<RoomChannelId> = channel_ids.into_iter().collect();
+        for chunk in channel_ids.chunks(CHANNELS_PER_EVENT) {
+            let mut scopes = Vec::with_capacity(chunk.len());
             scopes.extend(chunk.iter().copied().map(|channel_id| {
                 StateInvalidationScope::SpaceChannel {
                     room_id,
