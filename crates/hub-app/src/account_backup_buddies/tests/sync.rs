@@ -193,3 +193,110 @@ async fn sync_pass(
     .await
     .unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn account_sync_responder_rebuilds_once_when_a_connection_ends() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use crate::sync::{
+        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncRuntimeConfig, DeviceSyncTarget,
+        DocumentActor, DocumentLimits,
+    };
+    use hub_core::{
+        governance::{
+            DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id,
+        },
+        wire::{DeviceOperationKind, WireVersion},
+    };
+
+    let (first, _first_dir) = account();
+    let (second, _second_dir) = fresh_sibling(&first);
+    let first_server = bounded(BuddyServer::start(first.clone())).await;
+    let second_server = bounded(BuddyServer::start(second.clone())).await;
+    let account_id = second_server.node.identity().account_id();
+    let device = second_server.node.signing_device();
+    let mut descriptors = Vec::new();
+    for partition in 0..1 {
+        let descriptor = AccountDocumentDescriptor::note(account_id, partition, 1).unwrap();
+        let id_body = OperationIdBody {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id,
+            scope_id: descriptor.body.scope_id,
+            document_id: descriptor.document_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: second
+                .current_manifest_authority(account_id)
+                .unwrap()
+                .manifest()
+                .manifest_id,
+            source_seq: 1,
+            previous_operation_id: None,
+            created_at_ms: u64::from(partition) + 1,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: DomainOperationPayload::new(vec![partition as u8 + 1]).unwrap(),
+        };
+        let operation = device
+            .sign_operation(SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap();
+        second
+            .local_documents()
+            .publish(
+                &operation,
+                None,
+                descriptor.clone(),
+                DocumentActor::new(device.device_id(), device.generation()).unwrap(),
+                DocumentLimits::production(),
+            )
+            .unwrap();
+        descriptors.push(descriptor);
+    }
+    let rebuilds = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&rebuilds);
+    crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+        first.as_ref(),
+        Box::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let client = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production());
+    let target = DeviceSyncTarget::new(
+        first_server.node.identity().device_id(),
+        first_server.node.identity().device_generation(),
+        first_server.node.endpoint().addr(),
+    )
+    .unwrap();
+    let mut pass = client.open_pass(target.clone());
+    for descriptor in descriptors {
+        client
+            .sync_managed_document(
+                &second,
+                second_server.node.endpoint(),
+                target.clone(),
+                device,
+                descriptor,
+                &mut pass,
+            )
+            .await
+            .unwrap();
+    }
+    drop(pass);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rebuilds.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the responder rebuilds the view when the connection ends");
+    assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+
+    bounded(second_server.shutdown()).await;
+    bounded(first_server.shutdown()).await;
+}

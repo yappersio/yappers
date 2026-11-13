@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use hub_core::time::unix_now_ms_saturating;
@@ -82,6 +83,7 @@ impl DeviceSyncHandler {
         connection: &HubConnection,
         mut stream: HubBiStream,
         report: &mut DeviceSyncReport,
+        invalidation: &mut ConnectionInvalidation,
     ) -> Result<(), DeviceSyncNetworkError> {
         let peer = AuthenticatedTransportPeer::from_connection(connection);
         let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
@@ -92,15 +94,33 @@ impl DeviceSyncHandler {
                 .await?
                 .decode_sync_open()?;
             let descriptor = descriptor_from_open(&remote_open)?;
-            let invalidation = SyncInvalidationBaseline::capture(self.app.as_ref(), &descriptor)?;
             // An account-core session rebuilds the responder's view before its final record, so
-            // the initiator sees the view current once the session closes.
+            // the initiator sees the view current once the session closes. Every other session
+            // shares the connection's one baseline and rebuild.
             let rebuild_view = matches!(
                 &descriptor,
                 SelectedDocument::Account(descriptor)
                     if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
             );
             let account_id = descriptor.account_id();
+            let relationship_peer = match &descriptor {
+                SelectedDocument::Relationship(descriptor) => Some(descriptor.id_body.peer_account),
+                _ => None,
+            };
+            let core_invalidation = if rebuild_view {
+                Some(SyncInvalidationBaseline::capture(
+                    self.app.as_ref(),
+                    &descriptor,
+                )?)
+            } else {
+                if invalidation.baseline.is_none() {
+                    invalidation.baseline = Some(SyncInvalidationBaseline::capture(
+                        self.app.as_ref(),
+                        &descriptor,
+                    )?);
+                }
+                None
+            };
             let context = self.app.authorize_sync_peer(
                 descriptor.account_id(),
                 remote_open.device_id,
@@ -190,11 +210,29 @@ impl DeviceSyncHandler {
             {
                 rebuilt = self.app.rebuild_account_view(account_id).ok();
             }
-            let finalization =
-                invalidation.finalize(self.app.as_ref(), account_id, rebuilt, report);
-            if result.is_ok() {
-                finalization?;
-                session.finish_mailbox().await?;
+            match core_invalidation {
+                Some(invalidation) => {
+                    let finalization =
+                        invalidation.finalize(self.app.as_ref(), account_id, rebuilt, &[], report);
+                    if result.is_ok() {
+                        finalization?;
+                        session.finish_mailbox().await?;
+                    }
+                }
+                None => {
+                    // The connection's single rebuild and publication wait for its end.
+                    publish_mailbox_changes(self.app.as_ref(), account_id, report);
+                    invalidation.account_id = Some(account_id);
+                    invalidation.applied_changes = invalidation
+                        .applied_changes
+                        .saturating_add(report.applied_changes);
+                    if let Some(peer) = relationship_peer {
+                        invalidation.relationship_peers.insert(peer);
+                    }
+                    if result.is_ok() {
+                        session.finish_mailbox().await?;
+                    }
+                }
             }
             result
         }
@@ -254,6 +292,20 @@ impl std::fmt::Debug for DeviceSyncHandler {
 
 impl HubProtocolHandler for DeviceSyncHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        let mut invalidation = ConnectionInvalidation::default();
+        let result = self.accept_streams(&connection, &mut invalidation).await;
+        let finished = crate::run_store_work(|| invalidation.finish(self.app.as_ref()));
+        finished.map_err(ProtocolAcceptError::from_err)?;
+        result
+    }
+}
+
+impl DeviceSyncHandler {
+    async fn accept_streams(
+        &self,
+        connection: &HubConnection,
+        invalidation: &mut ConnectionInvalidation,
+    ) -> Result<(), ProtocolAcceptError> {
         let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
         let mut report = DeviceSyncReport::default();
         let result = async {
@@ -261,7 +313,7 @@ impl HubProtocolHandler for DeviceSyncHandler {
                 Ok(result) => result.map_err(DeviceSyncNetworkError::from)?,
                 Err(_) => return Err(DeviceSyncNetworkError::ConnectionTimeout),
             };
-            self.run_responder_stream(&connection, stream, &mut report)
+            self.run_responder_stream(connection, stream, &mut report, invalidation)
                 .await
         }
         .await;
@@ -280,7 +332,7 @@ impl HubProtocolHandler for DeviceSyncHandler {
                 Ok(Ok(stream)) => {
                     let mut report = DeviceSyncReport::default();
                     let result = self
-                        .run_responder_stream(&connection, stream, &mut report)
+                        .run_responder_stream(connection, stream, &mut report, invalidation)
                         .await;
                     if let Some(account_id) = self.diagnostic_account_id {
                         record_sync_diagnostic(
@@ -548,7 +600,7 @@ impl DeviceSyncClient {
         }
         outbound(&result, report.total_bytes());
         let finalization = invalidation
-            .map(|invalidation| invalidation.finalize(app, account_id, None, &mut report));
+            .map(|invalidation| invalidation.finalize(app, account_id, None, &[], &mut report));
         if result.is_ok()
             && let Some(finalization) = finalization
         {
@@ -1218,13 +1270,49 @@ impl SelectedDocument {
 
 struct SyncInvalidationBaseline {
     applied_document: DeviceSyncAppliedDocument,
-    relationship_peer: Option<AccountId>,
     checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
     /// ADR 0055 plan slice S37f: the local account's Space directory before
     /// an account-core sync, left records included, which the checkpoint
     /// does not show; `None` for any other document, or when it could not
     /// be read.
     directory: Option<std::sync::Arc<hub_viewbase::SpaceDirectoryReduction>>,
+}
+
+/// What one sibling connection's relationship and other non-core sessions changed, so the
+/// view is rebuilt and its invalidations published once when the connection ends (P-3).
+#[derive(Default)]
+struct ConnectionInvalidation {
+    baseline: Option<SyncInvalidationBaseline>,
+    relationship_peers: BTreeSet<AccountId>,
+    applied_changes: u32,
+    account_id: Option<AccountId>,
+}
+
+impl ConnectionInvalidation {
+    /// Rebuilds the view once and publishes what this connection's non-core sessions changed.
+    fn finish(&mut self, app: &HubApp) -> Result<(), DeviceSyncNetworkError> {
+        let Some(account_id) = self.account_id else {
+            return Ok(());
+        };
+        if self.applied_changes == 0 {
+            return Ok(());
+        }
+        let rebuilt = app.rebuild_account_view(account_id)?;
+        let baseline = SyncInvalidationBaseline {
+            applied_document: DeviceSyncAppliedDocument::Relationship,
+            checkpoint: self
+                .baseline
+                .take()
+                .and_then(|baseline| baseline.checkpoint),
+            directory: None,
+        };
+        let peers: Vec<_> = self.relationship_peers.iter().copied().collect();
+        let mut report = DeviceSyncReport {
+            applied_changes: self.applied_changes,
+            ..DeviceSyncReport::default()
+        };
+        baseline.finalize(app, account_id, Some(rebuilt), &peers, &mut report)
+    }
 }
 
 impl SyncInvalidationBaseline {
@@ -1238,10 +1326,6 @@ impl SyncInvalidationBaseline {
             .flatten();
         Ok(Self {
             applied_document,
-            relationship_peer: match descriptor {
-                SelectedDocument::Relationship(descriptor) => Some(descriptor.id_body.peer_account),
-                _ => None,
-            },
             checkpoint: app
                 .store()
                 .account_views()
@@ -1251,23 +1335,16 @@ impl SyncInvalidationBaseline {
     }
 
     /// `rebuilt` is the view this session already rebuilt, if any; only without one is it
-    /// rebuilt here.
+    /// rebuilt here. `peers` are the relationship peers this pass changed, if any.
     fn finalize(
         self,
         app: &HubApp,
         account_id: AccountId,
         rebuilt: Option<hub_core::account_view::AccountViewCheckpoint>,
+        peers: &[AccountId],
         report: &mut DeviceSyncReport,
     ) -> Result<(), DeviceSyncNetworkError> {
-        if report.mailbox_changed {
-            app.signal_mailbox_work(account_id);
-            app.wake_mailbox_receive(account_id, crate::MailboxPollTrigger::ConfigurationChanged);
-            app.wake_account_sync_from_sibling(account_id);
-            let _ = app.publish_state_invalidation(
-                account_id,
-                [crate::StateInvalidationScope::NetworkRoutes],
-            );
-        }
+        publish_mailbox_changes(app, account_id, report);
         if report.applied_changes == 0 {
             return Ok(());
         }
@@ -1352,15 +1429,15 @@ impl SyncInvalidationBaseline {
             });
         }
         if routes_changed {
-            if let Some(peer) = self.relationship_peer {
-                app.network_route_changes.peer(account_id, peer);
+            for peer in peers {
+                app.network_route_changes.peer(account_id, *peer);
             }
             scopes.push(crate::StateInvalidationScope::NetworkRoutes);
         }
         if directory_changed {
             scopes.push(crate::StateInvalidationScope::SpaceList);
         }
-        if routes_changed && self.relationship_peer.is_some() {
+        if routes_changed && !peers.is_empty() {
             // One precise hint and one combined event. Sending a separate
             // NetworkRoutes event first would expose an incomplete invalidation
             // batch and the generic publisher would schedule an unrelated audit.
@@ -1372,6 +1449,17 @@ impl SyncInvalidationBaseline {
             let _ = app.publish_state_invalidation(account_id, scopes);
         }
         Ok(())
+    }
+}
+
+/// The mailbox wake block both the core path and the per-connection accumulator run at once.
+fn publish_mailbox_changes(app: &HubApp, account_id: AccountId, report: &DeviceSyncReport) {
+    if report.mailbox_changed {
+        app.signal_mailbox_work(account_id);
+        app.wake_mailbox_receive(account_id, crate::MailboxPollTrigger::ConfigurationChanged);
+        app.wake_account_sync_from_sibling(account_id);
+        let _ = app
+            .publish_state_invalidation(account_id, [crate::StateInvalidationScope::NetworkRoutes]);
     }
 }
 
@@ -1715,7 +1803,6 @@ mod tests {
         );
         let baseline = || SyncInvalidationBaseline {
             applied_document: DeviceSyncAppliedDocument::OtherAccount,
-            relationship_peer: None,
             checkpoint: Some(rebuilt.clone()),
             directory: None,
         };
@@ -1724,11 +1811,11 @@ mod tests {
             ..DeviceSyncReport::default()
         };
         baseline()
-            .finalize(app, account, Some(rebuilt.clone()), &mut report)
+            .finalize(app, account, Some(rebuilt.clone()), &[], &mut report)
             .unwrap();
         assert_eq!(rebuilds.load(std::sync::atomic::Ordering::SeqCst), 0);
         baseline()
-            .finalize(app, account, None, &mut report)
+            .finalize(app, account, None, &[], &mut report)
             .unwrap();
         assert_eq!(rebuilds.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
