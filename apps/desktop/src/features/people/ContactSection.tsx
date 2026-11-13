@@ -378,7 +378,7 @@ export function ContactSection({
           };
       }
     });
-    if (contact.state === "accepted") secondaryItems.unshift({ id: "backup-buddy", label: backupText.action, onSelect: () => openBackupBuddy(contact.accountId, displayName) });
+    if (contact.state === "accepted") secondaryItems.unshift({ id: "backup-buddy", label: backupText.action(displayName), onSelect: () => openBackupBuddy(contact.accountId, displayName) });
     const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
     const content = mobile ? <MobileContactRow contact={contact} name={displayName}
       status={contact.state === "accepted" ? shown.label : null} presence={contact.state === "accepted" ? shown.dot : null}

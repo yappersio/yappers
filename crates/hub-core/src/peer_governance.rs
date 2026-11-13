@@ -86,7 +86,8 @@ impl PeerGovernanceFrontier {
 pub fn derive_peer_governance_envelope_digest(
     envelope: &GovernanceEnvelope,
 ) -> Result<PeerGovernanceEnvelopeDigest, CanonicalWireError> {
-    let bytes = encode_canonical_body(envelope)?;
+    // Identity bytes: devices that keep different copies of a re-signed operation agree.
+    let bytes = envelope.identity_bytes()?;
     Ok(PeerGovernanceEnvelopeDigest::from_bytes(
         blake3::derive_key("hub.peer-governance-envelope-digest.v1", &bytes),
     ))

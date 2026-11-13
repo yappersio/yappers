@@ -48,15 +48,21 @@ fn reserved_lanes_and_execution_leases_enforce_exact_limits() {
         .unwrap()
         .bind(Some(id))
         .unwrap();
+    let third = admission
+        .acquire(direct(3), Class::Ordinary, true)
+        .unwrap()
+        .bind(Some(id))
+        .unwrap();
     assert!(
         admission
-            .acquire(direct(3), Class::Ordinary, false)
+            .acquire(direct(4), Class::Ordinary, true)
             .unwrap()
             .bind(Some(id))
             .is_err()
     );
     drop(first);
     drop(second);
+    drop(third);
     assert!(
         admission
             .acquire(direct(3), Class::Ordinary, false)
@@ -200,4 +206,42 @@ fn one_grant_cannot_use_both_allocation_permits_before_another_grant_progresses(
         .unwrap();
     drop((held, other));
     assert_eq!(admission.0.lock().unwrap().total, 0);
+}
+
+/// MS-5: requests not yet authorized never take the last of an allocation's
+/// slots; the account's own authenticated session always finds it.
+#[test]
+fn unauthenticated_requests_leave_the_owner_a_slot() {
+    let admission = Admission::default();
+    let id = AllocationId::from_bytes([4; 32]);
+    let held = (0..policy::MAX_ALLOCATION_UNAUTHENTICATED)
+        .map(|index| {
+            admission
+                .acquire(
+                    direct(u8::try_from(index).unwrap() + 10),
+                    Class::Ordinary,
+                    false,
+                )
+                .unwrap()
+                .bind(Some(id))
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        admission
+            .acquire(direct(30), Class::Ordinary, false)
+            .unwrap()
+            .bind(Some(id))
+            .is_err(),
+        "another unauthenticated request waits"
+    );
+    let owner = admission
+        .acquire(Source::Relayed, Class::Control, true)
+        .unwrap()
+        .bind(Some(id))
+        .unwrap();
+    drop((held, owner));
+    let counts = admission.0.lock().unwrap();
+    assert!(counts.allocations.is_empty());
+    assert!(counts.unauthenticated.is_empty());
 }

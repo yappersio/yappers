@@ -417,6 +417,12 @@ impl DesktopState {
         }
     }
 
+    /// Whether the UI is locked now, without a store read: the command
+    /// boundary asks this for every guarded command (`app_lock_guard.rs`).
+    pub(crate) fn app_ui_locked(&self) -> bool {
+        self.app_lock.locked()
+    }
+
     pub(crate) fn require_app_unlocked(&self) -> Result<(), DesktopStateError> {
         if self.app_lock_status()?.locked {
             Err(DesktopStateError::AppLock(AppLockErrorKind::Locked))

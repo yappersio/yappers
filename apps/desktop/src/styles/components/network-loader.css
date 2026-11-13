@@ -286,6 +286,42 @@
 }
 
 /* -------------------------------------------------------------------------------------------- */
+/* Terminal: a command line whose block cursor steps across the row. */
+
+.hub-scope-network-loader[data-look="terminal"] .hub-part-frame,
+.hub-scope-network-loader[data-look="terminal"] .hub-part-prompt,
+.hub-scope-network-loader[data-look="terminal"] .hub-part-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: square;
+}
+
+.hub-scope-network-loader[data-look="terminal"] .hub-part-frame {
+  opacity: 0.35;
+}
+
+.hub-scope-network-loader[data-look="terminal"] .hub-part-prompt {
+  stroke: var(--hub-accent);
+  stroke-width: 2;
+}
+
+.hub-scope-network-loader[data-look="terminal"] .hub-part-line {
+  opacity: 0.35;
+}
+
+.hub-scope-network-loader[data-look="terminal"] .hub-part-cursor {
+  fill: var(--hub-accent);
+  transform-box: view-box;
+  animation: hub-network-terminal-cursor 2.4s steps(8) infinite;
+}
+
+@keyframes hub-network-terminal-cursor {
+  from { transform: translateX(0); }
+  to { transform: translateX(96px); }
+}
+
+/* -------------------------------------------------------------------------------------------- */
 /* Reduced motion: every look rests at one still frame, never mid-step. */
 
 :root[data-hub-motion="reduced"] .hub-scope-network-loader .hub-part-art * {
@@ -342,4 +378,8 @@
 
 :root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="sky"] .hub-part-plane {
   transform: translateY(-19px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="terminal"] .hub-part-cursor {
+  transform: translateX(48px);
 }

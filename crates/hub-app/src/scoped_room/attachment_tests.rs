@@ -71,6 +71,7 @@ mod commit_point_tests;
 mod custody_race_tests;
 mod mirror_busy_tests;
 mod mirror_fetch_tests;
+mod release_tests;
 
 struct TestAccount {
     _dir: tempfile::TempDir,
@@ -471,7 +472,9 @@ async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
 }
 
 /// A full book answers `BUSY` and a file not held here `NOT_CUSTODIED`, and the serving
-/// device's stats tell them apart, the full book by the quota that was full.
+/// device's stats tell them apart, the full book by the quota that was full. P6-S1: a full
+/// book answers before anything is resolved, so the file not held is asked for once the
+/// book's permits expired.
 #[tokio::test]
 async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
     use hub_core::{
@@ -507,7 +510,7 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
         .await
         .unwrap();
     let origin_operation_id = sent_attachment_origin(&owner, room_id, channel_id);
-    let grant = |start_chunk: u64| {
+    let grant_at = |start_chunk: u64, now_ms: u64| {
         let range = SpaceBlobChunkRange::new(start_chunk, None).unwrap();
         let ranges = SpaceBlobChunkRanges::new(vec![range]).unwrap();
         owner
@@ -520,10 +523,11 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
                 origin_operation_id,
                 ranges,
                 owner.device(),
-                2_000,
+                now_ms,
             )
             .unwrap()
     };
+    let grant = |start_chunk: u64| grant_at(start_chunk, 2_000);
     let refused = RoomScopedAttachmentPermitResult::Refused;
 
     for start_chunk in 0..ENDPOINT_PERMITS {
@@ -545,7 +549,10 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
     let reference = message_reference(&owner, room_id, channel_id, sent.operation_id);
     remove_fetch_test_custody(&owner, &reference);
     assert_eq!(
-        grant(ENDPOINT_PERMITS + 1),
+        grant_at(
+            ENDPOINT_PERMITS + 1,
+            2_000 + hub_net::SCOPED_ATTACHMENT_PERMIT_TTL_MS
+        ),
         refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
         "no copy is held here"
     );
@@ -593,12 +600,24 @@ async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled()
         create_operation_id: sent.operation_id,
         origin_operation_id: origin,
         content_id: reference.content_id,
+        ciphertext_blob_hash: reference.ciphertext_blob_hash,
         uploader_account_id: reference.origin_account_id,
         intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference)),
     };
     let book = owner.app.scoped_room_runtime.attachment_retries();
-    assert!(book.wait(request, tokio::time::Instant::now()).waits());
-    assert_eq!(state(), ScopedAttachmentState::Waiting);
+    let progress = super::WaitProgress {
+        interrupted: true,
+        received_bytes: 7,
+    };
+    assert!(
+        book.wait(request, progress, tokio::time::Instant::now())
+            .waits()
+    );
+    let waiting = ScopedAttachmentState::Waiting(super::ScopedAttachmentWait {
+        received_bytes: 7,
+        retrying: false,
+    });
+    assert_eq!(state(), waiting, "it reads how far it got");
     // A waiting file is still one a person may fetch.
     assert!(
         !preflight_scoped_attachment_fetch(
@@ -615,12 +634,26 @@ async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled()
 
     let scoped = owner.app.scoped_rooms();
     assert!(!scoped.cancel_attachment_wait(room, RoomChannelId::from_bytes([9; 32]), origin));
-    assert_eq!(state(), ScopedAttachmentState::Waiting);
+    assert_eq!(state(), waiting);
+    assert!(scoped.retry_attachment_wait(room, channel, origin));
+    assert!(!scoped.retry_attachment_wait(room, RoomChannelId::from_bytes([9; 32]), origin));
     assert!(scoped.cancel_attachment_wait(room, channel, origin));
     assert_eq!(state(), ScopedAttachmentState::NotDownloaded);
     assert!(!scoped.cancel_attachment_wait(room, channel, origin));
+    assert!(
+        !scoped.retry_attachment_wait(room, channel, origin),
+        "it waits no more"
+    );
     let stats = scoped.attachment_retry_stats();
-    assert_eq!((stats.queued, stats.cancelled, stats.waiting), (1, 1, 0));
+    assert_eq!(
+        (
+            stats.queued,
+            stats.cancelled,
+            stats.waiting,
+            stats.retried_by_person
+        ),
+        (1, 1, 0, 1)
+    );
 }
 
 /// R6-I-06: two copies whose cards a channel showed available, released by the cache limits,
@@ -749,6 +782,7 @@ fn waiting_file(
         create_operation_id: RoomOperationId::from_bytes([0x31; 32]),
         origin_operation_id: RoomOperationId::from_bytes([0x32; 32]),
         content_id: ContentId::from_bytes([0x33; 32]),
+        ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x34; 32]),
         uploader_account_id: Some(uploader),
         intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata {
             file_name: "itinerary.pdf".into(),
@@ -758,8 +792,35 @@ fn waiting_file(
     };
     let book = owner.app.scoped_room_runtime.attachment_retries();
     let now = tokio::time::Instant::now();
-    assert!(book.wait(request.clone(), now).waits());
+    assert!(
+        book.wait(request.clone(), super::WaitProgress::default(), now)
+            .waits()
+    );
     request
+}
+
+/// #212: a Space session starting with the uploader wakes its waiting download, one with
+/// anyone else in that Space or with the uploader in another Space leaves it waiting.
+#[tokio::test]
+async fn a_session_with_the_uploader_wakes_its_waiting_file() {
+    use hub_core::ids::AccountId;
+
+    let owner = TestAccount::create("b-files-holder-linked").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let uploader = AccountId::from_bytes([0x61; 32]);
+    waiting_file(&owner, room, channel, uploader);
+    let woken = || {
+        owner
+            .app
+            .scoped_rooms()
+            .attachment_retry_stats()
+            .woken_early
+    };
+    super::attachment_retries::holder_linked(&owner.app, room, AccountId::from_bytes([0x62; 32]));
+    super::attachment_retries::holder_linked(&owner.app, RoomId::from_bytes([0x63; 32]), uploader);
+    assert_eq!(woken(), 0, "no holder of it linked in its Space");
+    super::attachment_retries::holder_linked(&owner.app, room, uploader);
+    assert_eq!(woken(), 1);
 }
 
 /// A session peer's `ObjectHave` wakes a waiting download of the same file, as the session
@@ -1612,6 +1673,7 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
             owner.device(),
             &mut staged,
             "staged, then sent",
+            &[],
             None,
             1_200,
         )
@@ -1696,7 +1758,7 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
         .send_text(owner.device(), room_id, channel_id, "sent between", 1_200)
         .unwrap();
     let sent = scoped
-        .commit_staged_attachments(owner.device(), &mut staged, "", None, 1_300)
+        .commit_staged_attachments(owner.device(), &mut staged, "", &[], None, 1_300)
         .unwrap();
     scoped
         .finish_staged_attachments(&owner.blobs, staged)
@@ -1782,7 +1844,7 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
         .unwrap()
         .len();
     let result =
-        scoped.commit_staged_attachments(owner.device(), &mut staged, "too late", None, 1_300);
+        scoped.commit_staged_attachments(owner.device(), &mut staged, "too late", &[], None, 1_300);
     scoped
         .finish_staged_attachments(&owner.blobs, staged)
         .await
@@ -2365,6 +2427,7 @@ async fn editing_a_message_keeps_its_attachments() {
             channel_id,
             sent.operation_id,
             "after",
+            &[],
             1_200,
         )
         .unwrap();
@@ -2502,6 +2565,7 @@ async fn a_stored_text_only_edit_still_shows_the_creates_attachments() {
             channel_id,
             sent.operation_id,
             "caption 2",
+            &[],
             1_300,
         )
         .unwrap();
@@ -4266,7 +4330,7 @@ async fn later_origin_failure_preserves_first_committed_origin_only_and_retry_cu
         .unwrap();
     super::attachment_authoring::damage_second_staged_binding(&mut staged);
     let result =
-        scoped.commit_staged_attachments(owner.device(), &mut staged, "partial", None, 1200);
+        scoped.commit_staged_attachments(owner.device(), &mut staged, "partial", &[], None, 1200);
     assert!(
         matches!(
             result,

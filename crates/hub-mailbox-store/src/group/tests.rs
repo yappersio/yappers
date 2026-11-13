@@ -188,3 +188,53 @@ fn group_bounds_are_checked_before_any_admission() {
         0
     );
 }
+
+/// MS-3: one record page short of the protected reserve fails alone; the
+/// message put in the same group still commits.
+#[test]
+fn a_protected_member_short_of_the_reserve_fails_alone() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    let available = Arc::new(AtomicU64::new(u64::MAX));
+    let probe = Arc::clone(&available);
+    let fixture = Fixture::with_config(1, |config| {
+        config.capacity_probe = Some(Arc::new(move |_| Ok(probe.load(Ordering::SeqCst))));
+    });
+    let record = crate::records::fixtures::publication(
+        &fixture,
+        hub_core::mailbox::records::RecordKind::RECOVERY,
+        1,
+        1,
+        None,
+        &[vec![1; 49]],
+    )
+    .remove(0);
+    available.store(
+        fixture.store.config().inbox_reserve_bytes / 2,
+        Ordering::SeqCst,
+    );
+    let group = vec![
+        ReadyMutation {
+            context: fixture.context(0, 20),
+            actor: Some(fixture.actors[0].clone()),
+            request: MutationRequest::Record(record),
+        },
+        put(&fixture, 21, SizeClass::KIB_1),
+    ];
+    let results = fixture
+        .store
+        .commit_group(fixture.clock, &group)
+        .unwrap()
+        .into_outcome();
+    assert!(matches!(&results[0], Err(StoreError::Full)));
+    assert!(matches!(&results[1], Ok(MutationReply::Put(_))));
+    fixture
+        .store
+        .read(|tx| {
+            assert!(tables::raw_get(tx, schema::COPY_BODIES, &[21; 32])?.is_some());
+            Ok(())
+        })
+        .unwrap();
+}

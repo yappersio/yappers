@@ -510,6 +510,28 @@ pub enum GenericFrameIoError {
     Io(std::io::Error),
 }
 
+/// The application code an endpoint ends a connection or one stream with when its peer sent a
+/// message, kind or critical field this build does not know: the peer runs a newer build, so the
+/// exchange is unsupported rather than broken, and retrying it changes nothing until this build is
+/// updated.
+pub const PEER_UNSUPPORTED_CODE: u32 = 0x4e57;
+
+impl FrameIoError {
+    /// Whether the peer sent a message, kind or critical field this build does not know (a newer
+    /// peer), as opposed to a malformed or failed exchange.
+    #[must_use]
+    pub const fn is_unknown_to_this_build(&self) -> bool {
+        matches!(
+            self,
+            Self::Frame(FrameError::UnknownMessageType(_))
+                | Self::Canonical(
+                    CanonicalWireError::Unknown(_)
+                        | CanonicalWireError::Frame(FrameError::UnknownMessageType(_))
+                )
+        )
+    }
+}
+
 fn frame_abort_code() -> VarInt {
     VarInt::from_u32(0x100)
 }

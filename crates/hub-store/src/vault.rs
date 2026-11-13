@@ -633,25 +633,19 @@ fn load_bundle(path: &Path, key: VaultKey) -> StoreResult<VaultSnapshot> {
     decode_bundle(key, &read_bundle(path)?)
 }
 
+/// Reads at most one byte past the size limit: the decoder tells a newer bundle (whose header it
+/// reads first) from an oversized one.
 fn read_bundle(path: &Path) -> StoreResult<Vec<u8>> {
-    let mut file = File::open(path).map_err(|source| {
+    let file = File::open(path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             StoreError::VaultNotFound
         } else {
             vault_io("open", path, source)
         }
     })?;
-    let length = file
-        .metadata()
-        .map_err(|source| vault_io("metadata", path, source))?
-        .len();
-    if length > MAX_BUNDLE_BYTES as u64 {
-        return Err(StoreError::VaultCorrupt {
-            reason: "bundle exceeds size limit",
-        });
-    }
-    let mut encoded = Vec::with_capacity(length as usize);
-    file.read_to_end(&mut encoded)
+    let mut encoded = Vec::new();
+    file.take(MAX_BUNDLE_BYTES as u64 + 1)
+        .read_to_end(&mut encoded)
         .map_err(|source| vault_io("read", path, source))?;
     Ok(encoded)
 }
@@ -663,15 +657,21 @@ fn decode_bundle(key: VaultKey, encoded: &[u8]) -> StoreResult<VaultSnapshot> {
 }
 
 fn decode_bundle_body(encoded: &[u8]) -> StoreResult<VaultSnapshot> {
-    if encoded.len() < HEADER_BYTES || encoded.len() > MAX_BUNDLE_BYTES || &encoded[..8] != MAGIC {
+    if encoded.len() < 10 || &encoded[..8] != MAGIC {
         return Err(StoreError::VaultCorrupt {
             reason: "invalid vault bundle header",
         });
     }
+    // The version is the bundle's reader level: a newer app's bundle is good data this build
+    // cannot read, never a damaged vault, whatever its length.
     let version = u16::from_be_bytes(encoded[8..10].try_into().expect("fixed slice"));
-    if version != FORMAT_VERSION {
+    if version > FORMAT_VERSION {
+        return Err(StoreError::NeedsNewerApp("a vault file"));
+    }
+    if version != FORMAT_VERSION || encoded.len() < HEADER_BYTES || encoded.len() > MAX_BUNDLE_BYTES
+    {
         return Err(StoreError::VaultCorrupt {
-            reason: "unsupported vault bundle version",
+            reason: "invalid vault bundle header",
         });
     }
     let revision = u64::from_be_bytes(encoded[10..18].try_into().expect("fixed slice"));

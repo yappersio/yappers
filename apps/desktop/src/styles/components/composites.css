@@ -35,8 +35,6 @@
 
 .hub-scope-timeline.hub-part-content {
   display: flow-root;
-  max-inline-size: var(--hub-layout-reading-max);
-  margin-inline: auto;
   padding-block-end: var(--hub-space-3);
   animation: hub-timeline-fade var(--hub-motion-control) var(--hub-ease-standard) both;
 }
@@ -387,13 +385,15 @@
   align-items: baseline;
   gap: var(--hub-space-2);
   min-inline-size: 0;
-  pointer-events: none;
+  /* The header is part of the first row's hover band (#141): it takes the pointer itself, so an
+   * empty header area lights the band with no generic group hover (test 0.0.1 #219). The row's
+   * toolbar (a higher local layer) stays clickable where it overlaps the header. */
+  pointer-events: auto;
 }
 
 .hub-scope-message-group.hub-part-author {
   min-inline-size: 0;
   color: var(--hub-message-author);
-  /* The header passes the pointer through; the name takes it, for its full-name tooltip. */
   pointer-events: auto;
 }
 
@@ -448,8 +448,21 @@ button.hub-scope-message-group.hub-part-author:hover {
   grid-template-columns: var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
   column-gap: var(--hub-message-gap, var(--hub-layout-msg-gap));
   align-items: start;
-  padding: var(--hub-space-0-5) var(--hub-message-pad-inline, var(--hub-space-4));
+  /* Follow-ups sit one line apart plus 2 px (test 0.0.1 #203): the line height carries the
+   * rhythm, and only author groups keep a clear gap. */
+  padding-block: var(--hub-space-px);
+  padding-inline: var(--hub-message-pad-inline, var(--hub-space-4));
   isolation: isolate;
+}
+
+/* The gutter's hover time shares the first text line's baseline (test 0.0.1 #218): the items
+ * baseline-align, so the time follows whatever font, line height or Canvas panel the look puts
+ * on the first line, without a per-look offset. A row that opens with attachments or an embed has
+ * no text line to share, so its time stays at the row's start. */
+.hub-scope-message-row.hub-part-row:not(
+    :has(> .hub-part-main > :is(.hub-part-attachments, .hub-part-embeds):first-child)
+  ) {
+  align-items: baseline;
 }
 
 /* The hover fill and the jump highlight are pre-painted layers that fade with opacity only. They
@@ -481,24 +494,28 @@ button.hub-scope-message-group.hub-part-author:hover {
   opacity: 1;
 }
 
-/* The hover unit (#54, #141): a group's header belongs to its first message. That row's fill and
- * highlight reach up over the header (`--hub-message-lead`, the first row's offset in the group,
- * which HubMessageGroup reads), so hovering the header or the message lights one band with the
- * row's own edges and radius; a follow-up message lights only its own row. */
+/* A group's first row carries the author header in its hover band (#141, #203): the band reaches
+ * up over the header by one line of the message font (capped, so an emoji-only row cannot cover a
+ * neighbour), and keeps the row's own edges and radius. The band is therefore one tight rectangle
+ * for header and first message, while a follow-up lights only its own row; the header sits above
+ * the fill, so its text stays readable. */
 .hub-scope-message-group.hub-part-group {
   isolation: isolate;
 }
 
-.hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before,
-.hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::after {
-  inset-block-start: calc(-1 * var(--hub-message-lead, 0px));
+.hub-scope-message-group.hub-part-rows
+  > .hub-scope-message-row.hub-part-row:first-child::before {
+  inset-block-start: calc(-1 * min(1lh, var(--hub-space-6)));
 }
 
-.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
-    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
-  )
+/* The header and the first row are one band (#141), and it lights only when the pointer is on
+ * one of them (test 0.0.1 #219): no generic group hover, so the group's own spacing never lights
+ * a band for a message the pointer is not over. A follow-up lights only its own row. */
+.hub-scope-message-group.hub-part-group:has(> .hub-part-header:is(:hover, :focus-within))
+  > .hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before,
+.hub-scope-message-group.hub-part-group
   > .hub-part-rows
-  > .hub-scope-message-row.hub-part-row:first-child::before {
+  > .hub-scope-message-row.hub-part-row:first-child:is(:hover, :focus-within)::before {
   opacity: 1;
 }
 
@@ -526,7 +543,6 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-message-row.hub-part-gutter {
   display: flex;
   justify-content: flex-end;
-  padding-block-start: var(--hub-space-0-5);
 }
 
 .hub-scope-message-row.hub-part-time {
@@ -891,9 +907,11 @@ button.hub-scope-message-group.hub-part-author:hover {
 
 .hub-scope-attachment-card.hub-part-progress .hub-part-progress-range {
   display: block;
+  inline-size: 100%;
   block-size: 100%;
+  transform-origin: left center;
   background: var(--hub-accent);
-  transition: inline-size var(--hub-motion-control) var(--hub-ease-standard);
+  transition: transform var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 /* An error or why the file waits, under the name; nothing at all when there is no note. The live
@@ -1449,10 +1467,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-clock-help:is(.hub-part-lead, .hub-part-steps) { margin: 0 0 var(--hub-space-2); color: var(--hub-text-primary); overflow-wrap: anywhere; }
 .hub-scope-clock-help.hub-part-steps { font-weight: var(--hub-type-strong-weight); user-select: text; }
 
-/* #32/#34: the restore step's backup search and its device list. */
-.hub-scope-restore-step.hub-part-body { display: grid; justify-items: center; gap: var(--hub-space-3); padding-block: var(--hub-space-6); text-align: center; }
-.hub-scope-restore-step.hub-part-heading { margin: 0; color: var(--hub-text-primary); font: var(--hub-type-panel-title, 600 18px/24px var(--hub-font-ui)); overflow-wrap: anywhere; }
-.hub-scope-restore-step.hub-part-detail { max-inline-size: 44ch; margin: 0; color: var(--hub-text-secondary); overflow-wrap: anywhere; }
+/* #32/#34: the restore step's device list. */
 .hub-scope-restore-devices.hub-part-list { display: grid; margin: 0; padding: 0; list-style: none; }
 /* #59: "Get your backup from a trusted friend": the code field, then the friends to pick from. */
 /* The owner's wording is longer than a phone's line in Turkish: this one title wraps, never cuts. */
@@ -1462,7 +1477,6 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-restore-ask.hub-part-list { display: grid; max-block-size: min(40vh, 320px); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .hub-scope-restore-ask.hub-part-list > .hub-list-row { border-bottom: var(--hub-line-width) solid var(--hub-line-subtle); }
 .hub-scope-restore-ask.hub-part-list > .hub-list-row:last-child { border-bottom: none; }
-.hub-scope-restore-step.hub-part-body > .hub-stepper { inline-size: min(100%, 360px); }
 /* #64: when the found copy was made and what it holds, labels left, values right. */
 .hub-scope-restore-confirm.hub-part-facts { display: grid; gap: var(--hub-space-2); margin: 0; }
 .hub-scope-restore-confirm.hub-part-fact { display: flex; align-items: baseline; justify-content: space-between; gap: var(--hub-space-3); }

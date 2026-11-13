@@ -13,9 +13,7 @@ use hub_crypto::{
 use hub_net::{
     EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey,
 };
-use hub_store::{
-    CopiedArchiveMessage, InitialIdentity, LocalIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE,
-};
+use hub_store::{CopiedArchiveMessage, InitialIdentity, LocalIdentity};
 use hub_viewbase::validate_complete_governance;
 
 use super::*;
@@ -161,8 +159,12 @@ impl Fixture {
                     delivery_id: target,
                     packet_id: PacketId::from_bytes([marker; 32]),
                     created_at_ms: 1_000 + u64::from(marker),
-                    content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                    body: b"history test message",
+                    content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &hub_core::direct_message::DirectMessage::encode_text(
+                        "history test message",
+                        None,
+                    )
+                    .unwrap(),
                 },
                 2_000,
                 &mut Entropy(marker),
@@ -533,8 +535,12 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
                 delivery_id: conflict,
                 packet_id: PacketId::from_bytes([111; 32]),
                 created_at_ms: 1_111,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"conflicting local body",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "conflicting local body",
+                    None,
+                )
+                .unwrap(),
             },
             2_000,
             &mut Entropy(112),
@@ -797,8 +803,12 @@ async fn a_row_the_server_cannot_open_is_left_out_of_its_page() {
                 delivery_id: unreadable,
                 packet_id: PacketId::from_bytes([131; 32]),
                 created_at_ms: 1_131,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"sealed for another device",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "sealed for another device",
+                    None,
+                )
+                .unwrap(),
             },
             2_000,
             &mut Entropy(131),
@@ -1037,8 +1047,12 @@ async fn runtime_startup_pulls_offline_history_and_resumes_after_restart() {
                     delivery_id: DeliveryId::from_bytes([marker; 16]),
                     packet_id: PacketId::from_bytes([marker; 32]),
                     created_at_ms: 1_000 + u64::from(marker),
-                    content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                    body: b"offline runtime message",
+                    content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &hub_core::direct_message::DirectMessage::encode_text(
+                        "offline runtime message",
+                        None,
+                    )
+                    .unwrap(),
                 },
                 2_000,
                 &mut Entropy(marker),
@@ -1313,8 +1327,15 @@ fn enqueue_pending_dm(
                 .current_manifest_authority(fixture.local.account_id())
                 .unwrap(),
             fixture.peer.account_id(),
-            hub_core::wire::ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"pending copied delete test",
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "pending copied delete test",
+                None,
+            )
+            .unwrap(),
             3_000,
             &mut Entropy(marker),
         )
@@ -1345,8 +1366,12 @@ fn delete_on_sibling(
                 delivery_id: envelope.delivery_id,
                 packet_id: envelope.packet_id,
                 created_at_ms: envelope.created_at_ms,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"pending copied delete test",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "pending copied delete test",
+                    None,
+                )
+                .unwrap(),
             },
             3_500,
             &mut Entropy(200),
@@ -1551,8 +1576,12 @@ async fn sibling_delete_preserves_terminal_wrong_route_and_incoming_outboxes() {
                 delivery_id: incoming,
                 packet_id: PacketId::from_bytes([214; 32]),
                 created_at_ms: 4_500,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"incoming sibling delete test",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "incoming sibling delete test",
+                    None,
+                )
+                .unwrap(),
             },
             4_500,
             &mut Entropy(214),

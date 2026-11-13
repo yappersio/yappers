@@ -4,10 +4,14 @@
 use super::super::*;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, CanonicalBytes, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalBody, CanonicalBytes, decode_canonical_body, encode_canonical_body,
+        encode_canonical_body_preserving_unknown,
+    },
     frame::FRAME_HEADER_LEN,
     mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake},
+        error::{ErrorCode, ErrorReply},
         frame_decode::DecodedMailboxFrame,
         ids::{CopyId, GrantId, StoreId},
         inbox::{Ack, AckDisposition, AckEntry, Get, Pending, PendingEntry},
@@ -52,11 +56,14 @@ pub struct Store {
     pub copies: Vec<CanonicalBytes<Copy, 278762>>,
     pub gets: Arc<AtomicUsize>,
     pub unknown: BTreeSet<CopyId>,
+    pub unknown_entries: BTreeSet<CopyId>,
     pub malformed: BTreeSet<CopyId>,
     pub failed: bool,
     pub slow: bool,
     pub wrong_index: bool,
     pub whole_refusal: Option<bool>,
+    /// Raw error code and retry hint refusing every Pending scan.
+    pub pending_refusal: Option<(u16, u32)>,
 }
 impl Store {
     pub fn new(id: u8, ids: &[u8], large: bool) -> Self {
@@ -90,11 +97,13 @@ impl Store {
                 .collect(),
             gets: Arc::new(AtomicUsize::new(0)),
             unknown: BTreeSet::new(),
+            unknown_entries: BTreeSet::new(),
             malformed: BTreeSet::new(),
             failed: false,
             slow: false,
             wrong_index: false,
             whole_refusal: None,
+            pending_refusal: None,
         }
     }
 }
@@ -112,6 +121,24 @@ fn future_critical(frame: &mut DecodedMailboxFrame) {
     bytes.extend_from_slice(&[3, 3, 1, 9]);
     frame.frame.payload = BoundedBytes::new(bytes).unwrap();
     frame.payload = frame.frame.payload_status();
+}
+fn refusal(id: [u8; 16], code: u16, retry_after_ms: u32) -> DecodedMailboxFrame {
+    let refusal = ErrorReply {
+        code: ErrorCode::from_code(code).unwrap(),
+        retry_after_ms,
+        current_revision: 0,
+        unsupported_kind: FrameKind::NONE,
+        ext: Default::default(),
+    };
+    // A future code without a retry hint only encodes as retained evidence.
+    let frame = MailboxFrame {
+        kind: FrameKind::ERROR,
+        request_id: id,
+        payload: BoundedBytes::new(encode_canonical_body_preserving_unknown(&refusal).unwrap())
+            .unwrap(),
+        ext: Default::default(),
+    };
+    MailboxFrame::decode_with_payload_status(&encode_canonical_body(&frame).unwrap()).unwrap()
 }
 impl FetchTransport for Store {
     type Reply = Reply;
@@ -131,6 +158,11 @@ impl FetchTransport for Store {
             return Err(ClientError::Timeout);
         }
         let frames = match request.kind {
+            FrameKind::PENDING if self.pending_refusal.is_some() => self
+                .pending_refusal
+                .map(|(code, retry_after_ms)| refusal(request.request_id, code, retry_after_ms))
+                .into_iter()
+                .collect(),
             FrameKind::PENDING => {
                 let query: Pending = decode_canonical_body(request.payload.as_slice()).unwrap();
                 let items = self
@@ -140,17 +172,25 @@ impl FetchTransport for Store {
                     .filter(|(i, _)| (*i as u64) + 1 > query.after_seq)
                     .take(usize::from(query.limit))
                     .map(|(i, copy)| {
-                        CanonicalBytes::from_value(&PendingEntry {
+                        let header = copy.decode().unwrap().header;
+                        let id = header.decode().unwrap().copy_id;
+                        let mut entry = encode_canonical_body(&PendingEntry {
                             seq: i as u64 + 1,
-                            header: copy.decode().unwrap().header,
+                            header,
                             ext: Default::default(),
                         })
-                        .unwrap()
+                        .unwrap();
+                        if self.unknown_entries.contains(&id) {
+                            // A future critical entry field (odd number 3).
+                            entry.extend_from_slice(&[3, 3, 1, 9]);
+                        }
+                        CanonicalBytes::<PendingEntry, 209>::from_bytes_preserving_unknown(entry)
+                            .unwrap()
                     })
                     .collect::<Vec<_>>();
-                let last = items
-                    .last()
-                    .map_or(query.after_seq, |entry| entry.decode().unwrap().seq);
+                let last = items.last().map_or(query.after_seq, |entry| {
+                    entry.decode_preserving_unknown().unwrap().0.seq
+                });
                 vec![frame(
                     FrameKind::PENDING_REPLY,
                     request.request_id,

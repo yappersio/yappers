@@ -7,8 +7,9 @@ fn pending_consent_has_no_ack_and_the_original_packet_is_visible_after_acceptanc
     let case = PacketCase::new(
         &f,
         145,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"arrived before decision",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("arrived before decision", None)
+            .unwrap(),
     );
     let attempt = || {
         f.store.mailbox().prepare_receive(
@@ -73,9 +74,10 @@ fn pending_consent_cannot_ack_a_sibling_only_packet_as_not_addressed() {
         f.peer.manifest(),
         f.local.manifest(),
         std::slice::from_ref(target),
-        metadata(147, crate::MESSAGE_ARCHIVE_CONTENT_TYPE),
+        metadata(147, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
         hub_core::wire::PacketNonce::from_bytes([7; 24]),
-        b"sibling only before decision",
+        &hub_core::direct_message::DirectMessage::encode_text("sibling only before decision", None)
+            .unwrap(),
         &mut Entropy(148),
     )
     .unwrap();

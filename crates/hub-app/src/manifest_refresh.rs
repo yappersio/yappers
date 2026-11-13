@@ -115,6 +115,9 @@ impl HubApp {
         let assembled = assemble_manifest_refresh_pages(request, pages)?;
         let governance =
             validate_complete_governance(unsigned.responder_account, &assembled.envelopes)?;
+        if governance.reduction().needs_newer_app() {
+            return Err(AcceptedContactManifestRefreshError::NeedsNewerApp);
+        }
         let target = governance.authority_snapshot()?;
         if target.manifest().manifest_id != assembled.closure.target_manifest_id
             || target.governance_heads() != assembled.closure.target_governance_heads.as_slice()
@@ -260,6 +263,9 @@ impl HubApp {
         let assembled = assemble_manifest_refresh_pages(request, pages)?;
         let governance =
             validate_complete_governance(unsigned.responder_account, &assembled.envelopes)?;
+        if governance.reduction().needs_newer_app() {
+            return Err(SameAccountManifestRefreshError::NeedsNewerApp);
+        }
         let target = governance.authority_snapshot()?;
         if target.manifest().manifest_id != assembled.closure.target_manifest_id
             || target.governance_heads() != assembled.closure.target_governance_heads.as_slice()
@@ -376,6 +382,10 @@ pub enum AcceptedContactManifestRefreshError {
     EndpointMismatch,
     #[error("manifest refresh target authority does not match the assembled closure")]
     TargetAuthorityMismatch,
+    /// The responder's governance holds an operation this build cannot read and may not ignore:
+    /// the account needs a newer app, and its authority stays at what this build last accepted.
+    #[error("manifest refresh needs a newer app")]
+    NeedsNewerApp,
     #[error("manifest refresh responder is not active in the target manifest")]
     ResponderNotActive,
     #[error("manifest refresh committed durably but account-view rebuild failed: {source}")]
@@ -433,6 +443,10 @@ pub enum SameAccountManifestRefreshError {
     EndpointMismatch,
     #[error("manifest refresh target authority does not match the assembled closure")]
     TargetAuthorityMismatch,
+    /// The responder's governance holds an operation this build cannot read and may not ignore:
+    /// the account needs a newer app, and its authority stays at what this build last accepted.
+    #[error("manifest refresh needs a newer app")]
+    NeedsNewerApp,
     #[error("manifest refresh requester is revoked in the target manifest")]
     RequesterRevoked,
     #[error("manifest refresh requester keys changed within one device generation")]

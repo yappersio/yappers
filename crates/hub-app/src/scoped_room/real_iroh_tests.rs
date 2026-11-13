@@ -461,13 +461,13 @@ fn collect_all_message_texts(
 /// unique, orderable marker (used both to filter
 /// [`collect_all_message_texts`]'s result down to this batch and to prove
 /// ordering, since two calls with the same `index` always produce the
-/// identical string) padded with filler up to exactly
-/// [`LARGE_MESSAGE_TEXT_BYTES`].
+/// identical string) padded with filler to the largest text a message holds,
+/// within a few bytes of [`LARGE_MESSAGE_TEXT_BYTES`].
 fn flow_control_message_text(index: usize) -> String {
-    super::test_support::text_of_bytes(
-        &format!("{FLOW_CONTROL_MESSAGE_PREFIX}{index:04}-"),
-        LARGE_MESSAGE_TEXT_BYTES,
-    )
+    let text =
+        super::test_support::largest_text(&format!("{FLOW_CONTROL_MESSAGE_PREFIX}{index:04}-"));
+    assert!(text.len() <= LARGE_MESSAGE_TEXT_BYTES);
+    text
 }
 
 /// ADR 0055 plan slice S14. Owner creates a Space and a channel, invites a

@@ -52,13 +52,73 @@
 }
 
 /* A DM call's surface sits above the conversation, which stays the surface's direct child; on a
- * desktop the call's own row heads it (0.0.1 test #140). */
+ * desktop the call's own row heads it (0.0.1 test #140). Expanded, the stage takes the chat area
+ * and the conversation folds to the side; its Chat key opens it again. */
 .hub-scope-messages-surface.hub-part-root:has(> .call-expansion) {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
 .hub-scope-messages-surface.hub-part-root:has(> .call-place-bar) {
   grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+:root:not([data-mobile-runtime])
+  .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"]) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, var(--hub-layout-aside-w));
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+:root:not([data-mobile-runtime])
+  .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"])
+  > .call-place-bar {
+  grid-column: 1 / -1;
+}
+
+:root:not([data-mobile-runtime])
+  .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"])
+  > .call-expansion {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+:root:not([data-mobile-runtime])
+  .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"])
+  > .hub-scope-messages-conversation {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+  border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
+}
+
+:root:not([data-mobile-runtime])
+  .hub-scope-messages-surface.hub-part-root:has(
+    > .call-expansion[data-expanded="true"][data-chat="closed"]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root:not([data-mobile-runtime])
+  .hub-scope-messages-surface.hub-part-root:has(
+    > .call-expansion[data-expanded="true"][data-chat="closed"])
+  > .hub-scope-messages-conversation {
+  display: none;
+}
+
+:root[data-mobile-runtime]
+  .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"]) {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+:root[data-mobile-runtime]
+  .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"])
+  > .call-expansion {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+:root[data-mobile-runtime]
+  .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"])
+  > .hub-scope-messages-conversation {
+  display: none;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -173,8 +233,6 @@
   box-sizing: border-box;
   inline-size: 100%;
   block-size: 100%;
-  max-inline-size: var(--hub-layout-reading-max);
-  margin-inline: auto;
   padding: var(--hub-space-4) var(--hub-space-5) calc(var(--hub-layout-composer-h) + var(--hub-space-6));
   overflow: hidden;
   animation: messages-skeleton-in var(--hub-motion-control) var(--hub-ease-standard) var(--hub-delay-skeleton-show) both;

@@ -35,7 +35,7 @@ use hub_net::{
 };
 use hub_store::{
     CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, InitialIdentity,
-    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome,
+    MessageArchiveInsertOutcome,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
@@ -393,8 +393,12 @@ fn incoming(
                 delivery_id: DeliveryId::from_bytes([marker; 16]),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms: 1_000 + u64::from(marker),
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"carrier test message",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "carrier test message",
+                    None,
+                )
+                .unwrap(),
             },
             2_000,
             &mut Entropy(marker),
@@ -810,7 +814,12 @@ async fn single_device_account_writes_and_submits_nothing() {
             .delivery_id
     };
     // With the sibling still active, a sent DM notes its intent.
-    send(MESSAGE_ARCHIVE_CONTENT_TYPE, b"two devices", 3_000, 1);
+    send(
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("two devices", None).unwrap(),
+        3_000,
+        1,
+    );
     let carried = own_sends(&fixture.app, account);
     assert_eq!(carried.len(), 1);
     assert_eq!(
@@ -840,7 +849,12 @@ async fn single_device_account_writes_and_submits_nothing() {
         1
     );
 
-    let second = send(MESSAGE_ARCHIVE_CONTENT_TYPE, b"one device", 3_100, 2);
+    let second = send(
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("one device", None).unwrap(),
+        3_100,
+        2,
+    );
     let edit = encode_canonical_body(&DirectMessageEdit {
         version: WireVersion::new(),
         target: second,
@@ -1576,8 +1590,9 @@ async fn a_future_own_marker_remains_pending_until_the_carrier_clock_catches_up(
                 delivery_id: DeliveryId::from_bytes([213; 16]),
                 packet_id: PacketId::from_bytes([213; 32]),
                 created_at_ms: marker_at,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"future marker",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text("future marker", None)
+                    .unwrap(),
             },
             marker_at,
             &mut Entropy(213),
@@ -1667,7 +1682,13 @@ fn a_reaction_after_clock_correction_supersedes_the_observed_emoji_winner() {
             .unwrap()
             .envelope
     };
-    let target = send(MESSAGE_ARCHIVE_CONTENT_TYPE, b"clock", 3_000, 80).delivery_id;
+    let target = send(
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("clock", None).unwrap(),
+        3_000,
+        80,
+    )
+    .delivery_id;
     let mut reaction = DirectMessageReaction {
         version: WireVersion::new(),
         target,

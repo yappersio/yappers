@@ -154,7 +154,7 @@ impl ScopedRoomUseCases {
                     account_id,
                 ),
             };
-            let scope_wait = rank_wait(rank);
+            let scope_wait = rank_wait(rank, account_id.as_bytes());
             wait = Some(wait.map_or(scope_wait, |earlier| earlier.min(scope_wait)));
         }
         Ok(wait)

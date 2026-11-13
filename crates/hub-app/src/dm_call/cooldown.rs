@@ -6,7 +6,10 @@
 //! up to 5 min. A ring its caller cancelled is an honest mistake until it is
 //! the third in a row within 5 min (ring-and-cancel spam): only from then on
 //! does each one count as a missed ring. The caller's own book never cools
-//! down after its own cancel. A connected
+//! down after its own cancel. A ring answered busy while this device is in
+//! a DM call holds its caller off like a missed ring, so after the first busy
+//! answer its next rings are refused until that hold or the call ends (L4).
+//! A connected
 //! call, or an hour without a ring, forgets the peer. The callee enforces it
 //! (a ring inside it is answered `DECLINE` before `RINGING`, before any
 //! notification); the caller keeps the same book for the peers it calls, so
@@ -22,7 +25,8 @@ use hub_core::ids::AccountId;
 use tokio::time::Instant;
 
 const DECLINE_BASE: Duration = Duration::from_secs(60);
-const DECLINE_MAX: Duration = Duration::from_secs(15 * 60);
+/// Also the longest a sibling device's hold is taken for (F4).
+pub(super) const DECLINE_MAX: Duration = Duration::from_secs(15 * 60);
 const MISS_BASE: Duration = Duration::from_secs(30);
 const MISS_MAX: Duration = Duration::from_secs(5 * 60);
 /// The caller-cancelled ring in a row that starts counting as missed.
@@ -56,6 +60,10 @@ struct PeerCooldown {
     /// Caller-cancelled rings in a row, the first of them at `cancels_since`.
     cancels: u32,
     cancels_since: Instant,
+    /// L4: rings answered busy during this device's current DM call, and
+    /// until when they hold the peer off; both end with that call.
+    busies: u32,
+    busy_until: Option<Instant>,
     last_ring: Instant,
 }
 
@@ -66,20 +74,43 @@ impl RingCooldowns {
         self.forget_stale(now);
         let cooldown = self.peers.get_mut(&peer)?;
         cooldown.last_ring = now;
-        (cooldown.until > now).then_some(cooldown.until)
+        let until = cooldown
+            .busy_until
+            .map_or(cooldown.until, |busy| busy.max(cooldown.until));
+        (until > now).then_some(until)
+    }
+
+    /// L4: a ring from `peer` was answered busy, as this device is in a DM
+    /// call: each one holds the peer off like a missed ring (30 s, doubling
+    /// up to 5 min), so after the first busy answer the next rings are
+    /// refused before they ring, until the hold ends or the call does.
+    pub(super) fn busy(&mut self, peer: AccountId, now: Instant) {
+        self.forget_stale(now);
+        let cooldown = self
+            .peers
+            .entry(peer)
+            .or_insert_with(|| PeerCooldown::new(now));
+        cooldown.last_ring = now;
+        cooldown.busies = cooldown.busies.saturating_add(1);
+        let until = now + doubled(MISS_BASE, cooldown.busies, MISS_MAX);
+        cooldown.busy_until = Some(cooldown.busy_until.map_or(until, |busy| busy.max(until)));
+    }
+
+    /// L4: this device's DM call ended: what its busy answers held ends with it.
+    pub(super) fn call_ended(&mut self) {
+        for cooldown in self.peers.values_mut() {
+            cooldown.busies = 0;
+            cooldown.busy_until = None;
+        }
     }
 
     /// Records how a ring with `peer` ended.
     pub(super) fn ended(&mut self, peer: AccountId, end: RingEnd, now: Instant) {
         self.forget_stale(now);
-        let cooldown = self.peers.entry(peer).or_insert(PeerCooldown {
-            until: now,
-            declines: 0,
-            misses: 0,
-            cancels: 0,
-            cancels_since: now,
-            last_ring: now,
-        });
+        let cooldown = self
+            .peers
+            .entry(peer)
+            .or_insert_with(|| PeerCooldown::new(now));
         cooldown.last_ring = now;
         if end != RingEnd::CallerCancelled {
             cooldown.cancels = 0;
@@ -108,6 +139,26 @@ impl RingCooldowns {
         cooldown.until = cooldown.until.max(now + hold);
     }
 
+    /// F4: a sibling device of this account refuses `peer` until `until`: this device holds
+    /// it off as long, without counting another decline or miss.
+    pub(super) fn hold_until(&mut self, peer: AccountId, until: Instant, now: Instant) {
+        self.forget_stale(now);
+        let cooldown = self
+            .peers
+            .entry(peer)
+            .or_insert_with(|| PeerCooldown::new(now));
+        cooldown.last_ring = now;
+        cooldown.until = cooldown.until.max(until);
+    }
+
+    /// F4: every peer still held off after `now`, with when its hold ends.
+    pub(super) fn holds(&self, now: Instant) -> impl Iterator<Item = (AccountId, Instant)> + '_ {
+        self.peers
+            .iter()
+            .filter(move |(_, cooldown)| cooldown.until > now)
+            .map(|(peer, cooldown)| (*peer, cooldown.until))
+    }
+
     /// A connected call, or this device calling `peer` itself: forgets it.
     pub(super) fn forget(&mut self, peer: AccountId) {
         self.peers.remove(&peer);
@@ -120,6 +171,19 @@ impl RingCooldowns {
 }
 
 impl PeerCooldown {
+    fn new(now: Instant) -> Self {
+        Self {
+            until: now,
+            declines: 0,
+            misses: 0,
+            cancels: 0,
+            cancels_since: now,
+            busies: 0,
+            busy_until: None,
+            last_ring: now,
+        }
+    }
+
     /// One more missed ring: how long it holds the peer off.
     fn missed(&mut self) -> Duration {
         self.misses = self.misses.saturating_add(1);

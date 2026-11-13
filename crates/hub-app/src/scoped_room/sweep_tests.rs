@@ -948,11 +948,21 @@ fn rank_is_the_same_on_every_device_for_one_trigger() {
 /// forty's ten minutes, so every gap closes by then.
 #[test]
 fn every_gap_closes_by_rank_forty() {
-    assert_eq!(rank_wait(0), Duration::ZERO);
-    assert_eq!(rank_wait(1), Duration::from_secs(15));
-    assert_eq!(rank_wait(40), Duration::from_secs(600));
-    assert_eq!(rank_wait(41), Duration::from_secs(600));
-    assert_eq!(rank_wait(u32::MAX), Duration::from_secs(600));
+    let device = [7; 32];
+    assert_eq!(rank_wait(0, &device), Duration::ZERO);
+    assert_eq!(rank_wait(1, &device), Duration::from_secs(15));
+    assert_eq!(rank_wait(40, &device), Duration::from_secs(600));
+    // Past rank 40 each device waits up to as long again, by its own hash
+    // (verified-6 H3), and the same device always alike.
+    for rank in [41, u32::MAX] {
+        let wait = rank_wait(rank, &device);
+        assert!(wait >= Duration::from_secs(600) && wait < Duration::from_secs(1_200));
+        assert_eq!(wait, rank_wait(rank, &device));
+    }
+    let spread: BTreeSet<Duration> = (0..16_u8)
+        .map(|marker| rank_wait(41, &[marker; 32]))
+        .collect();
+    assert!(spread.len() > 8, "devices past rank 40 spread out");
 }
 
 /// The two `manage_channels` holders of `two_sweeping_devices_converge_on_one_current_epoch`,
@@ -1113,7 +1123,13 @@ fn fallback_rank_waits_for_an_equal_digest() {
     let exchanges = runtime.equal_exchanges(room_id, topic);
     ranked.insert(
         staff,
-        RankedSweep::new(&deferred, Some(BTreeSet::new()), 3_100, exchanges),
+        RankedSweep::new(
+            &deferred,
+            Some(BTreeSet::new()),
+            3_100,
+            exchanges,
+            DeviceId::from_bytes([3; 32]),
+        ),
     );
 
     run_ranked(&bob.app, bob.device(), room_id, &mut ranked);

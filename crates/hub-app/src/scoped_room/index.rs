@@ -1699,7 +1699,18 @@ impl<'a> Rows<'a> {
         self.written += 1;
     }
 
-    fn into_delta(self) -> RoomScopedIndexDelta {
+    /// The delta that commits these rows. Noting the room when they drop an
+    /// attachment reference (`super::attachment_release`) before the commit
+    /// is safe: the release takes the room lock, which the commit holds.
+    fn into_delta(self, app: &HubApp) -> RoomScopedIndexDelta {
+        let (start, end) = derived::release_range(self.room_id);
+        if self
+            .writes
+            .range((Table::DecryptQueue, start.to_vec())..=(Table::DecryptQueue, end.to_vec()))
+            .any(|(_, value)| value.is_some())
+        {
+            super::attachment_release::note(app, self.room_id);
+        }
         let mut delta = RoomScopedIndexDelta::for_room(self.room_id);
         for ((table, key), value) in self.writes {
             match value {
@@ -5590,7 +5601,7 @@ impl<'a> IndexBatch<'a> {
         self.settle_counters()?;
         self.note_pin_changes();
         Ok(IndexFinish {
-            rows: self.rows.into_delta(),
+            rows: self.rows.into_delta(self.app),
             fallout_left,
             own_read_candidates: self.own_read_candidates.into_iter().collect(),
         })
@@ -5717,7 +5728,7 @@ impl<'a> IndexBatch<'a> {
     pub(super) fn into_delta(mut self) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
         self.settle_counters()?;
         self.note_pin_changes();
-        Ok(self.rows.into_delta())
+        Ok(self.rows.into_delta(self.app))
     }
 
     /// Plaintext validity is deterministic. Recompute it whenever content can be opened;
@@ -7129,7 +7140,7 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
         let emptied = batch.run_fallout(drain_chunk_rows(app))?;
         batch.settle_counters()?;
         own_read_candidates.extend(batch.own_read_candidates);
-        let delta = batch.rows.into_delta();
+        let delta = batch.rows.into_delta(app);
         #[cfg(test)]
         app.scoped_room_runtime
             .index_knobs()
@@ -7326,7 +7337,7 @@ pub(super) fn release_due_held(app: &HubApp, room_id: RoomId) -> Result<(), Scop
             batch.rows.delete(Table::IndexMeta, &key);
         }
         batch.settle_counters()?;
-        let delta = batch.rows.into_delta();
+        let delta = batch.rows.into_delta(app);
         app.store().commit_room_scoped_index(&delta)?;
         if !more {
             break;
@@ -7394,7 +7405,7 @@ pub(super) fn reconcile_permission_chunk(
         .copied()
         .collect::<Vec<_>>();
     app.store()
-        .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+        .commit_room_scoped_index_deferred(&batch.rows.into_delta(app))?;
     if !pending {
         // A room-wide marker can finish without changing a channel row. History
         // waiters still need to learn that their permission fence is now clear.
@@ -8194,11 +8205,19 @@ pub(super) fn carries_anchor(operation: &SignedRoomScopedOperation) -> bool {
     anchor_of(operation).is_some()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only (P6-S1): how many times this thread listed a channel's lanes.
+    pub(super) static CHANNEL_LANES_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn channel_lanes(
     store: &Store,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<BTreeSet<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    #[cfg(test)]
+    CHANNEL_LANES_READS.with(|reads| reads.set(reads.get() + 1));
     let topic = channel_topic(room_id, channel_id)?;
     let (start, end) = (
         lanes_key(
@@ -8309,6 +8328,17 @@ pub(super) fn attachment_origin_device(
     store: &Store,
     origin_operation_id: RoomOperationId,
 ) -> Result<Option<DeviceId>, ScopedRoomError> {
+    Ok(attachment_origin(store, origin_operation_id)?
+        .map(|origin| origin.unsigned.id_body.author_device_id))
+}
+
+/// The attachment origin `origin_operation_id`, when this device stores it
+/// as one, whatever its standing: one point read of its content row and one
+/// of the operation. What it binds names the file; never an authorization.
+pub(super) fn attachment_origin(
+    store: &Store,
+    origin_operation_id: RoomOperationId,
+) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
     let Some(raw) =
         store.room_scoped_index_get(Table::Content, &content_key(origin_operation_id))?
     else {
@@ -8318,9 +8348,7 @@ pub(super) fn attachment_origin_device(
     if row.kind != ContentKind::Attachment {
         return Ok(None);
     }
-    Ok(store
-        .room_scoped_durable_operation(row.chain.lane_scope, origin_operation_id)?
-        .map(|origin| origin.unsigned.id_body.author_device_id))
+    Ok(store.room_scoped_durable_operation(row.chain.lane_scope, origin_operation_id)?)
 }
 
 /// The channel the operation `operation_id` lies in, when this device stores
@@ -9418,7 +9446,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         }
                         batch.settle_counters()?;
                         app.store()
-                            .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+                            .commit_room_scoped_index_deferred(&batch.rows.into_delta(app))?;
                         if let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) {
                             let _ = app.publish_state_invalidation(
                                 account,
@@ -9438,7 +9466,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
     }
     batch.settle_counters()?;
     app.store()
-        .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+        .commit_room_scoped_index_deferred(&batch.rows.into_delta(app))?;
     Ok(false)
 }
 

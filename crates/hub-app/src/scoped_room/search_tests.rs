@@ -178,6 +178,7 @@ fn edited_message_matches_current_text_only_and_deleted_never_matches() {
             channel_id,
             edited.operation_id,
             "gamma version",
+            &[],
             2_100,
         )
         .unwrap();

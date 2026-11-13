@@ -119,26 +119,3 @@ impl Matcher {
         found
     }
 }
-
-/// `text` with every byte range of `matches` -- merged where they overlap
-/// or touch -- replaced by `***`.
-pub(super) fn masked(text: &str, matches: &[(usize, usize)]) -> String {
-    let mut ranges = matches.to_vec();
-    ranges.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for (start, end) in merged {
-        out.push_str(&text[at..start]);
-        out.push_str("***");
-        at = end;
-    }
-    out.push_str(&text[at..]);
-    out
-}

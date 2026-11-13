@@ -208,6 +208,21 @@ const CARD_REQUEST_PEERS: usize = 3;
 /// one shared Space may hold before that Space no longer lets a request in without work.
 pub(crate) const SPACE_REQUEST_SHARE: usize = 32;
 
+/// F3: the most waiting requests the members of all shared Spaces together may hold before
+/// no Space lets a request in without work.
+pub(crate) const SPACE_REQUEST_TOTAL: usize = 64;
+
+/// F3: the no-work Space path closes once this many requests wait in all, whoever made them,
+/// so the last 32 slots of the 128-slot window only ever take a request with work: a full
+/// window can never be filled without work and refuse a request that brings it.
+pub(crate) const SPACE_REQUEST_WINDOW: usize = 96;
+
+/// F3: whether the no-work Space path still has room with `waiting` requests waiting, of which
+/// `space_waiting` were made by members of Spaces shared with this account.
+fn space_path_has_room(waiting: usize, space_waiting: usize) -> bool {
+    space_waiting < SPACE_REQUEST_TOTAL && waiting < SPACE_REQUEST_WINDOW
+}
+
 /// US-01: whether the accounts `waiting` here of which `is_member` holds -- one Space's
 /// members -- hold fewer than [`SPACE_REQUEST_SHARE`] of the waiting requests.
 fn space_has_request_room(
@@ -840,7 +855,9 @@ impl ScopedRoomUseCases {
     /// it one from a Space we share. US-01: only a Space whose members hold
     /// fewer than [`SPACE_REQUEST_SHARE`] of the requests `waiting` here
     /// counts, so the members of one Space can never fill the pending
-    /// window without work. A Space whose governance cannot be read counts
+    /// window without work; and none does once the members of all shared
+    /// Spaces hold [`SPACE_REQUEST_TOTAL`], or [`SPACE_REQUEST_WINDOW`]
+    /// requests wait in all (F3). A Space whose governance cannot be read counts
     /// as not shared. It reads each known Space's governance, so a caller
     /// asks only when the answer can change its verdict.
     pub(crate) fn shares_space_with_room(
@@ -850,17 +867,32 @@ impl ScopedRoomUseCases {
         waiting: &BTreeSet<AccountId>,
         now_ms: u64,
     ) -> bool {
+        if !space_path_has_room(waiting.len(), 0) {
+            return false;
+        }
         let Ok(room_ids) = self.app.store().room_scoped_known_rooms() else {
             return false;
         };
-        room_ids.into_iter().any(|room_id| {
-            governance::state(&self.app, room_id).is_ok_and(|state| {
-                state.is_member(local)
-                    && state.is_member(peer)
-                    && !on_newcomer_probation(&state, peer, now_ms)
-                    && space_has_request_room(waiting, |account| state.is_member(account))
-            })
-        })
+        let mut space_waiting = BTreeSet::new();
+        let mut admits = false;
+        for room_id in room_ids {
+            let Ok(state) = governance::state(&self.app, room_id) else {
+                continue;
+            };
+            if !state.is_member(local) {
+                continue;
+            }
+            space_waiting.extend(
+                waiting
+                    .iter()
+                    .copied()
+                    .filter(|account| state.is_member(*account)),
+            );
+            admits |= state.is_member(peer)
+                && !on_newcomer_probation(&state, peer, now_ms)
+                && space_has_request_room(waiting, |account| state.is_member(account));
+        }
+        admits && space_path_has_room(waiting.len(), space_waiting.len())
     }
 
     /// Backlog item 7h: whether the local account may send a friend request
@@ -1918,6 +1950,15 @@ mod tests {
         assert!(
             !space_has_request_room(&waiting, is_member),
             "with 32 of the Space waiting, the next member does not come in through it"
+        );
+        assert!(space_path_has_room(63, 63));
+        assert!(
+            !space_path_has_room(64, SPACE_REQUEST_TOTAL),
+            "64 from shared Spaces close the no-work path"
+        );
+        assert!(
+            !space_path_has_room(SPACE_REQUEST_WINDOW, 0),
+            "the last 32 slots of the window are only for work"
         );
         let sources = FriendRequestSources::default();
         assert_eq!(sources.verdict(true, 9), SourceVerdict::Admit);

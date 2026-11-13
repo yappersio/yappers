@@ -47,9 +47,12 @@ pub struct AccountBackupMetadata {
 }
 
 impl AccountBackupMetadata {
+    /// A newer build's AEAD is unknown, never malformed: a backup this build cannot open.
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.aead != ACCOUNT_BACKUP_XCHACHA20_POLY1305 {
+            return Err(CanonicalShapeError::unknown(self.aead));
+        }
         if self.payload_schema == 0
-            || self.aead != ACCOUNT_BACKUP_XCHACHA20_POLY1305
             || self.ciphertext_len < ACCOUNT_BACKUP_TAG_BYTES as u32
             || self.ciphertext_len as usize > MAX_ACCOUNT_BACKUP_BYTES
         {
@@ -76,13 +79,11 @@ crate::codec::extensions! {
 
 impl AccountBackupExt {
     /// Whether this copy may replace a held copy of `held` version: it builds on a version at
-    /// least as new, or the owner chose a fresh start.
+    /// least as new (the whole version: counter, then the sealing device), or the owner chose a
+    /// fresh start. RS-2: a copy built on another device's equal counter is no descendant.
     #[must_use]
     pub fn may_replace(&self, held: AccountBackupVersion) -> bool {
-        self.fresh_start.is_some()
-            || self
-                .based_on
-                .is_some_and(|based_on| based_on.counter >= held.counter)
+        self.fresh_start.is_some() || self.based_on.is_some_and(|based_on| based_on >= held)
     }
 }
 

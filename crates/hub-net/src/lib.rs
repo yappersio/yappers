@@ -60,7 +60,9 @@ pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use address_policy::{is_public_address, may_dial_unasked, without_private_addresses};
 pub use authenticated_peer::AuthenticatedTransportPeer;
-pub use blob_protocol::BlobProtocol;
+#[cfg(any(test, feature = "test-support"))]
+pub use blob_protocol::BlobStreamLimits;
+pub use blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_STREAMS};
 pub use blobs::providers::{
     MAX_PROVIDER_CANDIDATES, ProviderCandidate, ProviderCandidateKey, ProviderHealth,
     ProviderHealthSnapshot, ProviderSelectionError,
@@ -86,10 +88,11 @@ pub use endpoint::{
     endpoint_addr_from_id, wait_until_reachable, wait_until_reachable_or_last_resort,
 };
 pub use frame_io::{
-    AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame, read_frame,
-    read_frame_generic, read_frame_or_eof, read_frame_with_authority_exchange_admission,
-    read_frame_with_authority_exchange_budget, read_frame_with_byte_budget, read_wire_body,
-    write_frame, write_frame_generic, write_frame_until, write_wire_body,
+    AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame,
+    PEER_UNSUPPORTED_CODE, read_frame, read_frame_generic, read_frame_or_eof,
+    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
+    read_frame_with_byte_budget, read_wire_body, write_frame, write_frame_generic,
+    write_frame_until, write_wire_body,
 };
 pub use mailbox_probe::{
     ProbeError as MailboxProbeError, ProbeOutcome, ProbeRequest, probe_mailbox,

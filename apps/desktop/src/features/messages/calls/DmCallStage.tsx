@@ -19,7 +19,8 @@ export function DmCallStageSlot({ accountId, peerAccountId }: {
   const name = usePeerName(peerAccountId);
   const { messages } = useI18n();
   useStageNotices(starting !== null);
-  useSuspendContextColumn(held || starting !== null);
+  // A running call keeps the stage, not the side column: the DM header still opens the profile.
+  useSuspendContextColumn(starting !== null);
   if (starting) return <StageNoticeSlot>
     <div className="call-starting" role="status">
       <span dir="auto">{messages.calls.callingThem(name)}</span>

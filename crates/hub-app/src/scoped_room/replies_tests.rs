@@ -319,6 +319,7 @@ fn a_reply_follows_its_target_through_an_edit_and_a_delete() {
             channel_id,
             target,
             "  \nplan b\nwith details",
+            &[],
             2_300,
         )
         .expect("edit the target");
@@ -334,7 +335,15 @@ fn a_reply_follows_its_target_through_an_edit_and_a_delete() {
 
     // Editing the reply keeps what it answers.
     scoped
-        .edit_text(owner.device(), room_id, channel_id, reply, "ok!", 2_400)
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            reply,
+            "ok!",
+            &[],
+            2_400,
+        )
         .expect("edit the reply");
     let edited = view_of(&owner, room_id, channel_id, reply);
     assert!(edited.edited);

@@ -29,8 +29,8 @@ fn copied(
                 delivery_id: DeliveryId::from_bytes([marker; 16]),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms: created,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"clock bounded",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &text_body("clock bounded"),
             },
             admitted,
             &mut TestEntropy(marker),
@@ -100,7 +100,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
                 account,
                 LocalMessageDirection::Outgoing,
                 &outgoing,
-                b"new own send",
+                &text_body("new own send"),
                 1_001 + u64::from(marker)
             )
             .unwrap(),
@@ -144,7 +144,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
             account,
             LocalMessageDirection::Outgoing,
             &outgoing,
-            b"explicitly tombstoned",
+            &text_body("explicitly tombstoned"),
             1_021
         )
         .unwrap(),
@@ -211,13 +211,20 @@ fn imported_clock_bounds_and_floors_past_a_clock_rollback_are_tolerated() {
             .read_through_created_at_ms,
         None
     );
-    assert!(
-        archive
-            .history_page_at(account, 0, 64, usize::MAX, 1_000)
-            .unwrap()
-            .entries
-            .is_empty()
-    );
+    // DH-3: the read marker past this clock still goes to the siblings, clamped to it,
+    // instead of being skipped by a cursor that then never returns to it.
+    let entries = archive
+        .history_page_at(account, 0, 64, usize::MAX, 1_000)
+        .unwrap()
+        .entries;
+    assert!(entries.iter().all(|entry| matches!(
+        entry,
+        crate::MessageArchiveHistoryEntry::Read {
+            through_created_at_ms,
+            ..
+        } if *through_created_at_ms == 1_000 + ALLOWED_CLOCK_SKEW_MS
+    )));
+    assert!(!entries.is_empty());
     assert!(matches!(
         copied(
             &store,

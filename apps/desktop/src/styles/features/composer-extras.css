@@ -109,6 +109,11 @@
   place-items: center;
 }
 
+.hub-scope-combobox.hub-part-item-channel {
+  color: var(--hub-text-link);
+  font-weight: var(--hub-type-strong-weight);
+}
+
 .hub-scope-combobox[data-variant="mention"] .hub-part-item-text {
   color: var(--hub-text-primary);
 }

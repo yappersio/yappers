@@ -29,7 +29,7 @@ use hub_core::{
         AccountId, CiphertextBlobHash, ContentId, IrohEndpointId, RoomChannelId, RoomId,
         RoomOperationId, SpaceBlobGetIntentDigest,
     },
-    space_blob_get::SpaceBlobGetIntentV1,
+    space_blob_get::{SpaceBlobChunkRange, SpaceBlobGetIntentV1},
 };
 
 /// How long a reserved permit stays consumable by its serve-time GET.
@@ -201,6 +201,45 @@ impl ScopedAttachmentPermitBook {
             return Err(ScopedAttachmentPermitError::Mismatch);
         }
         state.remove(&key).map(|record| record.authority)
+    }
+
+    /// Whether a [`Self::reserve`] for this requester could succeed now, checked before the
+    /// grant resolves anything so a full book costs no resolve: `Ok` when the four quotas
+    /// [`Self::reserve`] enforces have room, or when the requester already holds an outstanding
+    /// permit for the same origin and exact ranges (that one is answered again, see
+    /// [`ScopedAttachmentPermitError::Duplicate`]). Otherwise the first full quota, in
+    /// [`Self::reserve`]'s order. Reserves nothing; only expired permits leave.
+    pub fn has_room(
+        &self,
+        endpoint_id: IrohEndpointId,
+        account_id: AccountId,
+        room_id: RoomId,
+        origin_operation_id: RoomOperationId,
+        chunk_ranges: &[SpaceBlobChunkRange],
+        now_ms: u64,
+    ) -> Result<(), ScopedAttachmentPermitError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| ScopedAttachmentPermitError::Unavailable)?;
+        state.prune(now_ms)?;
+        let full = match state.require_capacity(endpoint_id, account_id, room_id) {
+            Ok(()) => return Ok(()),
+            Err(full) => full,
+        };
+        // A requester's permits sit under its own endpoint, at most the endpoint quota of them.
+        let first = (endpoint_id, SpaceBlobGetIntentDigest::from_bytes([0; 32]));
+        let last = (
+            endpoint_id,
+            SpaceBlobGetIntentDigest::from_bytes([u8::MAX; 32]),
+        );
+        let outstanding = state.entries.range(first..=last).any(|(_, record)| {
+            record.authority.requester_account_id == account_id
+                && record.authority.room_id == room_id
+                && record.authority.origin_operation_id == origin_operation_id
+                && record.intent.chunk_ranges.as_slice() == chunk_ranges
+        });
+        if outstanding { Ok(()) } else { Err(full) }
     }
 
     #[cfg(test)]
@@ -485,6 +524,58 @@ mod tests {
             .unwrap();
         book.reserve(endpoint, intent(100), authority(100, endpoint), 100, 100)
             .unwrap();
+    }
+
+    /// P6-S1: the read-only capacity check answers what a reservation would, before anything is
+    /// resolved: room, a full quota, or the requester's own outstanding permit for the same
+    /// origin and ranges; it reserves nothing, and expired permits free their quota.
+    #[test]
+    fn has_room_tells_a_full_book_from_an_outstanding_permit() {
+        let book = ScopedAttachmentPermitBook::default();
+        let endpoint = IrohEndpointId::from_bytes([1; 32]);
+        let account = AccountId::from_bytes([7; 32]);
+        let room = RoomId::from_bytes([8; 32]);
+        let whole = [SpaceBlobChunkRange::new(0, None).unwrap()];
+        let has_room = |origin: RoomOperationId, ranges: &[SpaceBlobChunkRange], now_ms| {
+            book.has_room(endpoint, account, room, origin, ranges, now_ms)
+        };
+        assert_eq!(
+            has_room(RoomOperationId::from_bytes([1; 32]), &whole, 100),
+            Ok(())
+        );
+        for marker in 0..SCOPED_ATTACHMENT_PERMIT_ENDPOINT_LIMIT as u8 {
+            let mut permit = authority(10, endpoint);
+            permit.requester_account_id = account;
+            permit.room_id = room;
+            permit.origin_operation_id = RoomOperationId::from_bytes([marker + 1; 32]);
+            permit.ciphertext_blob_hash = CiphertextBlobHash::from_bytes([marker + 1; 32]);
+            book.reserve(endpoint, intent(marker + 1), permit, 100, 100)
+                .unwrap();
+        }
+        assert_eq!(book.len(), SCOPED_ATTACHMENT_PERMIT_ENDPOINT_LIMIT);
+        assert_eq!(
+            has_room(RoomOperationId::from_bytes([200; 32]), &whole, 100),
+            Err(ScopedAttachmentPermitError::EndpointQuota),
+            "a new origin finds the endpoint quota full"
+        );
+        assert_eq!(
+            has_room(RoomOperationId::from_bytes([1; 32]), &whole, 100),
+            Ok(()),
+            "an outstanding permit for the same origin and ranges is answered again"
+        );
+        let other_ranges = [SpaceBlobChunkRange::new(4, None).unwrap()];
+        assert_eq!(
+            has_room(RoomOperationId::from_bytes([1; 32]), &other_ranges, 100),
+            Err(ScopedAttachmentPermitError::EndpointQuota),
+            "other ranges of the same origin are a new permit"
+        );
+        assert_eq!(book.len(), SCOPED_ATTACHMENT_PERMIT_ENDPOINT_LIMIT);
+        assert_eq!(
+            has_room(RoomOperationId::from_bytes([200; 32]), &whole, 200),
+            Ok(()),
+            "expired permits free their quota"
+        );
+        assert_eq!(book.len(), 0);
     }
 
     /// One range permit of `requester`'s `range`th concurrent fetch, all in one Space: every

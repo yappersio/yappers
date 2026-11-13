@@ -100,6 +100,17 @@ impl WriteTransaction {
         }
         Ok(())
     }
+    /// Whether the current request alone grows protected data.
+    pub(crate) fn request_protected(&self) -> Result<bool> {
+        if self.restrictive_control.get() {
+            return Ok(false);
+        }
+        let request = self
+            .request
+            .try_borrow()
+            .map_err(|_| StoreError::Poisoned)?;
+        Ok(request.protected || request.rows.values().any(|change| change.protected))
+    }
     pub(crate) fn protects_headroom(&self) -> Result<bool> {
         if self.restrictive_control.get() {
             return Ok(false);

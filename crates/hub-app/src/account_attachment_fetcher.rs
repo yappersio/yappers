@@ -11,14 +11,17 @@
 //! whether the network it started on is still the current one.
 //!
 //! Every fetch a person asks for counts as a foreground fetch while it runs
-//! ([`crate::scoped_attachment_fetch::ForegroundFetches`]); the Space mirror's
-//! own fetches ([`MirrorFileSource`]) and the retries of Space files waiting
-//! for a holder ([`RetrySource`], [`AccountAttachmentFetcher::wait_for_holder`])
-//! wait them out.
+//! ([`crate::scoped_attachment_fetch::ForegroundFetches`]), and so does the
+//! retry of a Space file a person asked for that waits for a holder; the Space
+//! mirror's own fetches ([`MirrorFileSource`]) and the retries of automatic
+//! downloads ([`RetrySource`], [`AccountAttachmentFetcher::wait_for_holder`])
+//! wait them out. A fetch that gets a file ends any wait of it.
 
 use std::sync::Arc;
 
-use hub_core::ids::{AccountId, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId};
+use hub_core::ids::{
+    AccountId, CiphertextBlobHash, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId,
+};
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{FilesystemBlobStore, IrohEndpoint};
 
@@ -35,7 +38,7 @@ use crate::scoped_attachment_fetch::{
 use crate::scoped_room::{
     MirrorFetchFailure, MirrorFetchFuture, MirrorFetched, MirrorFileRequest, MirrorFileSource,
     RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient,
-    WaitAdmission, waits_for_holder,
+    WaitAdmission, WaitProgress, fetched_elsewhere, interrupted, waits_for_holder,
 };
 use crate::{AttachmentFetchIntent, AttachmentFetchMetadata, HubApp};
 
@@ -97,7 +100,7 @@ impl AccountAttachmentFetcher {
             .blobs
             .as_ref()
             .ok_or(ScopedAttachmentFetchError::ContentUnavailable)?;
-        fetch_scoped_attachment_ciphertext(
+        let result = fetch_scoped_attachment_ciphertext(
             Arc::clone(&self.app),
             &self.endpoint,
             blobs,
@@ -110,7 +113,16 @@ impl AccountAttachmentFetcher {
             origin_operation_id,
             intent,
         )
-        .await
+        .await;
+        // Test 0.0.1 #212: the person's fetch got it (pressing Play on a waiting card does): a
+        // wait of it ends now, not at its next retry.
+        if matches!(
+            result,
+            Ok(_) | Err(ScopedAttachmentFetchError::AlreadyAvailable)
+        ) {
+            fetched_elsewhere(&self.app, origin_operation_id);
+        }
+        result
     }
 
     /// After the person cancelled a [`Self::fetch_scoped_attachment`] of this
@@ -145,10 +157,11 @@ impl AccountAttachmentFetcher {
     /// After `error` ended a [`Self::fetch_scoped_attachment`] of this attachment under
     /// `intent`, makes it wait for a holder when a holder coming online may cure `error` and
     /// the bound leaves it a place (see `crate::scoped_room`'s attachment retries):
-    /// it is then fetched again, under the same intent, without anyone asking, and its
-    /// projection reads [`crate::ScopedAttachmentState::Waiting`] until it settles. Whether it
-    /// waits now -- also when it waited already; otherwise `error` stands.
-    pub fn wait_for_holder(
+    /// it is then fetched again, under the same intent, without anyone asking, from the bytes
+    /// already here, and its projection reads [`crate::ScopedAttachmentState::Waiting`] with
+    /// how far it got until it settles. Whether it waits now -- also when it waited already;
+    /// otherwise `error` stands.
+    pub async fn wait_for_holder(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
@@ -157,7 +170,10 @@ impl AccountAttachmentFetcher {
         intent: &AttachmentFetchIntent,
         error: &ScopedAttachmentFetchError,
     ) -> bool {
-        if self.blobs.is_none() || !waits_for_holder(error) {
+        let Some(blobs) = self.blobs.as_ref() else {
+            return false;
+        };
+        if !waits_for_holder(error) {
             return false;
         }
         let Ok(reference) = crate::run_store_work(|| {
@@ -172,6 +188,7 @@ impl AccountAttachmentFetcher {
         }) else {
             return false;
         };
+        let progress = wait_progress(blobs, reference.ciphertext_blob_hash, error).await;
         let admission = self.app.scoped_room_runtime.attachment_retries().wait(
             RetryRequest {
                 room_id,
@@ -179,16 +196,25 @@ impl AccountAttachmentFetcher {
                 create_operation_id,
                 origin_operation_id,
                 content_id: reference.content_id,
+                ciphertext_blob_hash: reference.ciphertext_blob_hash,
                 uploader_account_id: reference.origin_account_id,
                 intent: intent.clone(),
             },
+            progress,
             tokio::time::Instant::now(),
         );
         if let WaitAdmission::Displaced(displaced) = &admission {
             wake_projection(&self.app, displaced.room_id, displaced.channel_id);
         }
         let waits = admission.waits();
-        tracing::info!(waits, ?error, "scoped attachment fetch: a holder is wanted");
+        tracing::info!(
+            waits,
+            ?error,
+            interrupted = progress.interrupted,
+            received = progress.received_bytes,
+            bytes = reference.ciphertext_bytes,
+            "scoped attachment fetch: a holder is wanted"
+        );
         if waits {
             wake_projection(&self.app, room_id, channel_id);
         }
@@ -306,7 +332,7 @@ impl AccountAttachmentFetcher {
             return Err(MirrorFetchFailure::Unavailable);
         }
         let intent = AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference));
-        mirror_fetched(
+        let fetched = mirror_fetched(
             fetch_scoped_attachment_ciphertext(
                 Arc::clone(&self.app),
                 &self.endpoint,
@@ -321,15 +347,25 @@ impl AccountAttachmentFetcher {
                 &intent,
             )
             .await,
-        )
+        );
+        match &fetched {
+            Ok(_) => fetched_elsewhere(&self.app, request.origin_operation_id),
+            // Test 0.0.1 #211: why a mirror holds no copy shows in the log.
+            Err(failure) => tracing::info!(
+                ?failure,
+                bytes = request.ciphertext_bytes,
+                "mirror fetch: the file did not come"
+            ),
+        }
+        fetched
     }
 
     /// A retry of a Space file waiting for a holder: the ordinary scoped attachment fetch under
-    /// the intent its first fetch ran under, with no person waiting on it, so not a foreground
-    /// fetch.
+    /// the intent its first fetch ran under, from the verified bytes already here. The retry
+    /// runtime counts one a person asked for as a foreground fetch itself.
     async fn fetch_for_retry(&self, request: RetryRequest) -> RetryOutcome {
         let Some(blobs) = self.blobs.as_ref() else {
-            return RetryOutcome::HoldersOffline;
+            return RetryOutcome::HoldersOffline(WaitProgress::default());
         };
         match fetch_scoped_attachment_ciphertext(
             Arc::clone(&self.app),
@@ -347,9 +383,11 @@ impl AccountAttachmentFetcher {
         .await
         {
             Ok(_) | Err(ScopedAttachmentFetchError::AlreadyAvailable) => RetryOutcome::Fetched,
-            Err(error) if waits_for_holder(&error) => RetryOutcome::HoldersOffline,
+            Err(error) if waits_for_holder(&error) => RetryOutcome::HoldersOffline(
+                wait_progress(blobs, request.ciphertext_blob_hash, &error).await,
+            ),
             Err(error) => {
-                tracing::debug!(
+                tracing::info!(
                     ?error,
                     "space file retry: the file is not fetchable any more"
                 );
@@ -359,12 +397,26 @@ impl AccountAttachmentFetcher {
     }
 }
 
+/// Where a Space file whose fetch ended with `error`, one that waits for a holder, stands: how
+/// many verified bytes of `hash` are here, and whether a holder was reached
+/// ([`crate::scoped_room::interrupted`]).
+async fn wait_progress(
+    blobs: &FilesystemBlobStore,
+    hash: CiphertextBlobHash,
+    error: &ScopedAttachmentFetchError,
+) -> WaitProgress {
+    WaitProgress {
+        interrupted: interrupted(error),
+        received_bytes: blobs.space_blob_local_bytes(hash).await.unwrap_or(0),
+    }
+}
+
 impl RetrySource for AccountAttachmentFetcher {
     fn fetch(&self, request: RetryRequest) -> RetryFetchFuture<'_> {
         Box::pin(self.fetch_for_retry(request))
     }
 
-    fn settled(&self, request: &RetryRequest) {
+    fn changed(&self, request: &RetryRequest) {
         wake_projection(&self.app, request.room_id, request.channel_id);
     }
 }
@@ -397,7 +449,7 @@ fn mirror_failure(error: ScopedAttachmentFetchError) -> MirrorFetchFailure {
         | ScopedAttachmentFetchError::EveryTransferFailed(_)
         | ScopedAttachmentFetchError::Stalled(_) => MirrorFetchFailure::HoldersOffline,
         error => {
-            tracing::debug!(?error, "mirror fetch: the file is not fetchable now");
+            tracing::info!(?error, "mirror fetch: the file is not fetchable now");
             MirrorFetchFailure::Unavailable
         }
     }

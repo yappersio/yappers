@@ -27,8 +27,13 @@ export function recoveryWordsAvailable(): Promise<boolean> {
   return invoke<boolean>("recovery_words_available");
 }
 
-export function revealRecoveryWords(password?: string): Promise<string[]> {
-  return invoke<string[]>("reveal_recovery_words", { password: password ?? null, uiConfirmed: true });
+/**
+ * M1: the host confirms a reveal itself (the app password, the platform prompt, or a native
+ * dialog in `language`); the webview cannot. `recovery_confirmation_required`: the person
+ * declined; `recovery_password_required`: this platform needs an app password first.
+ */
+export function revealRecoveryWords(password?: string, language: "en" | "tr" = "en"): Promise<string[]> {
+  return invoke<string[]>("reveal_recovery_words", { password: password ?? null, language });
 }
 import { listen } from "@tauri-apps/api/event";
 import type { NativeSessionBinding } from "./sessionBinding";
@@ -1115,10 +1120,10 @@ export async function getConversationPlaceholders(
 }
 
 /**
- * Sends a DM saying `text` (test round 1, T20); `replyTo`, a DM's
- * `deliveryId` in this conversation, makes it a reply. A DM that answers
- * nothing goes out exactly as a `text/plain` `sendPacket` would. A reply to a
- * DM of another conversation is `direct_message_reply_outside_conversation`.
+ * Sends a DM saying `text`; `replyTo`, a DM's `deliveryId` in this
+ * conversation, makes it a reply (test round 1, T20). Every text DM goes out
+ * this way, as one structured direct message. A reply to a DM of another
+ * conversation is `direct_message_reply_outside_conversation`.
  */
 export function sendDirectMessage(
   peerAccountId: string,

@@ -1598,10 +1598,9 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
                 .unwrap()
         );
         assert!(restored.restore_backup_preferences().is_none(), "finished");
-        assert!(
-            !restored.restore_backup_search_open(identity),
-            "an install ends it"
-        );
+        // RS-2: an install no longer ends the search: a higher version found later in its
+        // window installs too. The installed copy releases the backups at once.
+        assert!(restored.restore_backup_search_open(identity));
         assert!(!restored.backups_held_back_for_restore());
         search.shutdown().await;
         router.shutdown().await.unwrap();

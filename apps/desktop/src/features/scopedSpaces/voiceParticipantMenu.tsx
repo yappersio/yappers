@@ -1,11 +1,12 @@
 // What right-clicking a voice participant offers (test round 1, T12), pure:
-// a volume slider (`0..=200` percent of their own level, kept on this device
-// only), Mute for me, and below them the person actions every Space member
-// menu has (Message, Add friend, Block, ...). The menu is built from what the
-// participant's row already knows; `ScopedVoiceParticipantMenu.tsx` supplies
-// the stores and the actions.
+// the person's profile where the app can show one, a volume slider (`0..=200`
+// percent of their own level, kept on this device only), Mute for me, and
+// below them the person actions every Space member menu has (Message, Add
+// friend, Block, ...). The menu is built from what the participant's row
+// already knows; `ScopedVoiceParticipantMenu.tsx` supplies the stores and the
+// actions.
 
-import { Volume2, VolumeX } from "lucide-react";
+import { UserRound, Volume2, VolumeX } from "lucide-react";
 
 import { MAX_VOICE_PEER_GAIN_PERCENT } from "../../bridge/scopedVoiceBridge";
 import type { MessageCatalog } from "../../i18n/types";
@@ -24,6 +25,8 @@ export interface VoiceParticipantMenuInput {
   relationItems: readonly HubMenuEntry[];
   /** The person's link in words ("Direct · 37 ms"), the menu's first line; none without a link. */
   detail?: string | null;
+  /** Opens the person's profile; omitted when the app cannot show one. */
+  onOpenProfile?: (() => void) | null;
   onVolumeChange(gainPercent: number): void;
   onVolumeCommit(gainPercent: number): void;
   onToggleMute(): void;
@@ -36,7 +39,19 @@ export function volumeFailureText(code: string, text: VoiceText): string {
 
 export function voiceParticipantMenuEntries(input: VoiceParticipantMenuInput): HubMenuEntry[] {
   const { text, volume, failureCode, relationItems, detail } = input;
+  const profile: HubMenuEntry[] =
+    input.onOpenProfile == null
+      ? []
+      : [
+          {
+            id: "profile",
+            label: text.viewProfile,
+            icon: <UserRound aria-hidden="true" size={15} />,
+            onSelect: input.onOpenProfile,
+          },
+        ];
   const own: HubMenuEntry[] = [
+    ...profile,
     {
       kind: "slider",
       id: "volume",

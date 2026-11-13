@@ -12,6 +12,8 @@ const primitives = new Set([
   "features/calls/CallStrip.tsx",
   // A member's role pills are one presentation on every member list, phone and desktop (#145).
   "features/scopedSpaces/RolePills.tsx",
+  // A mirrored Space's mark is one leaf on its dock tile and list row, phone and desktop (#171).
+  "features/scopedSpaces/SpaceMirrorBadge.tsx",
   "features/dock/FolderArt.tsx",
   "features/profile/ProfileBannerArt.tsx",
   // A profile photo that opens larger is one presentation on every profile (#144).

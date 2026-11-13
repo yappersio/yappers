@@ -31,10 +31,6 @@ const OUTCOME_TOO_LARGE: u64 = 2;
 /// [`OUTCOME`]: checked, with too little unused space to compact.
 const OUTCOME_NOT_WORTH: u64 = 3;
 
-pub(crate) fn is_meta_key(key: &str) -> bool {
-    matches!(key, ATTEMPT | SUCCESS | OUTCOME)
-}
-
 /// The bytes of a `file_bytes` long database file that no allocated page holds: what
 /// compaction can give back.
 pub(crate) fn free_bytes(file_bytes: u64, stats: &redb::DatabaseStats) -> u64 {

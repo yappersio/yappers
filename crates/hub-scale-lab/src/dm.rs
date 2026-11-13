@@ -17,6 +17,7 @@ use std::{
 use hub_app::{FriendPacketIngress, HubApp};
 use hub_core::{
     codec::encode_canonical_body,
+    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
     friend::{FriendDisplayName, FriendPacketBody},
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
@@ -40,7 +41,7 @@ use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohEndpoint,
 };
-use hub_store::{InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE};
+use hub_store::InitialIdentity;
 use iroh::{SecretKey, protocol::Router};
 
 use crate::{LabContext, LabEntropy, LabError, LabResult, device::LabDevice, disk};
@@ -388,8 +389,9 @@ impl DmSender<'_> {
         let sequence = *self.sent;
         let proof = self.local.proof_bytes()?;
         let content_type =
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).lab("the DM content type")?;
-        let text = format!("lab dm out {sequence}");
+            ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).lab("the DM content type")?;
+        let text = DirectMessage::encode_text(&format!("lab dm out {sequence}"), None)
+            .lab("frame the DM")?;
         let mut entropy = LabEntropy::new("dm send", sequence);
         let start = Instant::now();
         app.friend_packet_authoring()
@@ -398,7 +400,7 @@ impl DmSender<'_> {
                 proof,
                 self.peer.account_id(),
                 content_type,
-                text.as_bytes(),
+                &text,
                 RECEIVE_TIME_MS + sequence,
                 &mut entropy,
             )
@@ -415,8 +417,9 @@ impl DmSender<'_> {
         delivery_id[..8].copy_from_slice(&sequence.to_be_bytes());
         delivery_id[8..].fill(0x5a);
         let content_type =
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).lab("the DM content type")?;
-        let text = format!("lab dm in {sequence}");
+            ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).lab("the DM content type")?;
+        let text = DirectMessage::encode_text(&format!("lab dm in {sequence}"), None)
+            .lab("frame the DM")?;
         let packet = encrypt_packet(
             &self.peer.device,
             &self.peer.manifest,
@@ -432,7 +435,7 @@ impl DmSender<'_> {
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
-            text.as_bytes(),
+            &text,
             &mut LabEntropy::new("dm receive", sequence),
         )
         .lab("encrypt a DM")?;

@@ -54,6 +54,14 @@ pub(super) async fn run_page(
     let recovery = crate::recover_content_gc_claims(app, blobs, now).await?;
     page.report.unrepaired += recovery.failures.len();
     page.deferred |= !recovery.failures.is_empty();
+    // P6-S4: the files deleted messages referenced leave this device's custody; the
+    // first page after a start reads every room.
+    if let Err(error) =
+        crate::scoped_room::attachment_release::release_deleted_attachments(app, now).await
+    {
+        tracing::warn!(?error, "deleted attachment release deferred");
+        page.report.unrepaired += 1;
+    }
     let (pins, next) = blobs.dirty_content_pin_page(state.dirty_pin).await?;
     state.dirty_pin = next;
     for pin in pins {

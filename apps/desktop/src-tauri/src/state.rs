@@ -192,7 +192,10 @@ mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
 mod connection_privacy;
 use connection_privacy::DesktopConnectionPrivacy;
+mod link_previews;
 pub use connection_privacy::{ConnectionPrivacy, ConnectionPrivacyResponse};
+use link_previews::DesktopLinkPreviews;
+pub use link_previews::LinkPreviewsResponse;
 mod last_resort_rebind;
 pub(crate) mod network_change;
 mod relay_settings;
@@ -235,7 +238,7 @@ pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
-    ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
+    ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
@@ -266,7 +269,7 @@ pub use scoped_spaces::{
     ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse, ScopedMessagePageResponse,
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse,
+    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -403,6 +406,8 @@ pub struct DesktopState {
     /// The relay choice (plan slice N1; see `state/relay_settings.rs`).
     relay_settings: DesktopRelaySettings,
     connection_privacy: DesktopConnectionPrivacy,
+    /// Whether link previews may fetch (see `state/link_previews.rs`).
+    link_previews: DesktopLinkPreviews,
     /// What the account endpoint's relays do, for this whole process.
     relay_status: RelayStatusPublisher,
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
@@ -681,6 +686,7 @@ pub enum DesktopStateError {
     PushSettingsUnavailable,
     ConnectionPrivacyUnavailable,
     ConnectionPrivacyRestart,
+    LinkPreviewsUnavailable,
     InvalidPushToken,
     AccountExists,
     InvalidSeedPhrase,
@@ -1106,6 +1112,8 @@ fn device_vault_is_unreadable(error: &hub_app::LocalDeviceUnlockError) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DesktopStartupFailure {
     SchemaResetRequired,
+    /// A newer app wrote the local data: it is good, and only updating the app opens it.
+    NewerAppRequired,
     /// A deadhand wipe could not finish before the store opens (test round 1,
     /// T44): nothing opens, and the next start tries again.
     WipeUnfinished,
@@ -1147,6 +1155,7 @@ impl DesktopStartupFailure {
     fn from_store_error(error: &StoreError) -> Self {
         match error.failure_kind() {
             StoreFailureKind::Schema => Self::SchemaResetRequired,
+            StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
             StoreFailureKind::Io => Self::StoreIo,
             StoreFailureKind::Corrupt => Self::StoreCorrupt,
             StoreFailureKind::Other => Self::StoreOpen,
@@ -1156,6 +1165,7 @@ impl DesktopStartupFailure {
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::SchemaResetRequired => "store_schema_reset_required",
+            Self::NewerAppRequired => "store_needs_newer_app",
             Self::WipeUnfinished => "deadhand_wipe_unfinished",
             Self::StoreIo => "store_io_failed",
             Self::StoreCorrupt => "store_corrupt",
@@ -1167,6 +1177,7 @@ impl DesktopStartupFailure {
     /// Whether startup may offer to keep the data folder aside and recreate the store files.
     /// A stuck pairing journal belongs to a device that is still joining an account and holds no
     /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
+    /// Data a newer app wrote is never moved aside: updating the app opens it.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
@@ -1566,6 +1577,7 @@ impl DesktopState {
             DesktopMailboxSettings::open(app.store().data_dir(), Default::default());
         let mut connection_privacy = DesktopConnectionPrivacy::open(app.store().data_dir());
         connection_privacy.mode_override = network_config.as_ref().map(DesktopNetworkConfig::mode);
+        let link_previews = DesktopLinkPreviews::open(app.store().data_dir());
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
         let push_settings =
@@ -1672,6 +1684,7 @@ impl DesktopState {
             mailbox_settings,
             relay_settings,
             connection_privacy,
+            link_previews,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
             push_settings,
@@ -2945,8 +2958,12 @@ impl DesktopState {
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
             return Err(DesktopStateError::PairingCodeTooLong);
         }
-        let qr = decode_pairing_qr(pairing_code.trim())
-            .map_err(|_| DesktopStateError::InvalidPairingCode)?;
+        let qr = decode_pairing_qr(pairing_code.trim()).map_err(|error| match error {
+            hub_core::pairing_code::PairingCodeError::Unsupported => {
+                DesktopStateError::CodeUnsupported
+            }
+            _ => DesktopStateError::InvalidPairingCode,
+        })?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(self.pairing_context_unavailable("shutdown"));
         }

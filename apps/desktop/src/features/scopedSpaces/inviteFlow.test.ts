@@ -6,6 +6,7 @@ import { detectSpaceInviteLinkMessage } from "../messages/messagePresentation";
 import type { InviteEligibility, InvitePerson } from "./inviteCandidates";
 import {
   createInviteFlow,
+  INVITE_LIFETIME_MS,
   INVITE_REUSE_MS,
   INVITE_REVOKED_CODE,
   inviteStatusFromActivity,
@@ -90,6 +91,7 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
   const watchers = new Map<string, () => void>();
   const released: string[] = [];
   const notified: InviteSummary[] = [];
+  const notifiedFailures: { name: string; errorCode: string }[] = [];
   const adopted: unknown[] = [];
   const deps: InviteFlowDeps = {
     localAccountId: LOCAL,
@@ -119,6 +121,7 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
     adoptSnapshot: (snapshot) => adopted.push(snapshot),
     now: () => now,
     notify: (summary) => notified.push(summary),
+    notifyPersonFailure: (name, errorCode) => notifiedFailures.push({ name, errorCode }),
     ...overrides,
   };
   const flow = createInviteFlow(deps);
@@ -131,6 +134,7 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
     watchers,
     released,
     notified,
+    notifiedFailures,
     adopted,
     setActivity: (items: ActivityItemSnapshot[]) => {
       activity = items;
@@ -243,6 +247,122 @@ describe("a run: each person gets their own invite, as a direct message", () => 
     await settle();
     expect(gates).toHaveLength(4);
     expect(peak).toBe(4);
+  });
+});
+
+describe("one friend at a time from the picker (#74)", () => {
+  it("invites one person without leaving the picker, and says Sent once the outbox holds it", async () => {
+    const { flow, created, sent } = harness();
+    expect(flow.invitePerson(AIKO)).toBe("started");
+    expect(flow.store.getState().phase).toBe("compose");
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "sending" });
+    await settle();
+    expect(created).toEqual([AIKO.accountId]);
+    expect(sent).toHaveLength(1);
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "queued" });
+    expect(flow.store.getState().phase).toBe("compose");
+  });
+
+  it("does not send a second invite while one is in flight or already out", async () => {
+    const gates: (() => void)[] = [];
+    let made = 0;
+    const { flow, sent } = harness({
+      async createInvite(accountId) {
+        made += 1;
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return {
+          ok: true,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
+      },
+    });
+    expect(flow.invitePerson(AIKO)).toBe("started");
+    expect(flow.invitePerson(AIKO)).toBe("busy");
+    gates[0]?.();
+    await settle();
+    expect(flow.invitePerson(AIKO)).toBe("busy");
+    expect(made).toBe(1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not start a multi-person run while a row's own invite is in flight", async () => {
+    const gates: (() => void)[] = [];
+    const { flow } = harness({
+      async createInvite(accountId) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return {
+          ok: true,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
+      },
+    });
+    flow.invitePerson(AIKO);
+    choose(flow, KENJI);
+    expect(flow.start()).toBe("busy");
+    gates[0]?.();
+    await settle();
+    expect(flow.start()).toBe("started");
+    expect(flow.store.getState().rows.map((row) => row.person.name)).toEqual(["Kenji"]);
+    await settle();
+  });
+
+  it("leaves a friend who joined meanwhile out, and says why on their row", () => {
+    const { flow, created } = harness({ eligibility: () => "member" });
+    expect(flow.invitePerson(AIKO)).toBe("nothing");
+    expect(statusOf(flow, AIKO)).toEqual({
+      kind: "failed",
+      errorCode: "invite_already_member",
+      retryable: false,
+    });
+    expect(created).toEqual([]);
+  });
+
+  it("retries a failed row from the picker without making a second invite", async () => {
+    let refuse = true;
+    const texts: string[] = [];
+    const { flow, created } = harness({
+      async sendMessage(accountId, text) {
+        texts.push(text);
+        if (refuse) throw { code: "packet_delivery_failed" };
+        return response(accountId);
+      },
+    });
+    flow.invitePerson(AIKO);
+    await settle();
+    expect(statusOf(flow, AIKO)).toEqual({
+      kind: "failed",
+      errorCode: "packet_delivery_failed",
+      retryable: true,
+    });
+    refuse = false;
+    expect(flow.retry(AIKO.accountId)).toBe("retrying");
+    await settle();
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "queued" });
+    expect(created).toEqual([AIKO.accountId]);
+    expect(texts).toHaveLength(2);
+    expect(texts[1]).toBe(texts[0]);
+  });
+
+  it("turns a row from Sent to failed, with the reason, when the outbox gives up", async () => {
+    const { flow, setActivity, announce } = harness();
+    flow.invitePerson(AIKO);
+    await settle();
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "queued" });
+    setActivity([activityItem(AIKO, "expired")]);
+    await announce();
+    expect(statusOf(flow, AIKO)).toEqual({
+      kind: "failed",
+      errorCode: "delivery_expired",
+      retryable: true,
+    });
+  });
+
+  it("gives a targeted invite the owner's thirty days, and reuses it while a day is left", () => {
+    const day = 24 * 60 * 60 * 1000;
+    expect(INVITE_LIFETIME_MS).toBe(30 * day);
+    expect(INVITE_REUSE_MS).toBe(29 * day);
   });
 });
 
@@ -388,6 +508,18 @@ describe("failures and retry", () => {
     await settle();
     expect(statusOf(flow, AIKO)).toEqual({ kind: "queued" });
     expect(made).toBe(2);
+  });
+
+  it("surfaces a row's failure as a toast when the dialog is closed", async () => {
+    const { flow, close, notifiedFailures } = harness({
+      async createInvite() {
+        return { ok: false, errorCode: "scoped_internal" };
+      },
+    });
+    flow.invitePerson(AIKO);
+    close();
+    await settle();
+    expect(notifiedFailures).toEqual([{ name: "Aiko", errorCode: "scoped_internal" }]);
   });
 
   it("fails a refused message, and the retry sends the same invite again, not a second one", async () => {
@@ -674,6 +806,53 @@ describe("the morph back", () => {
     flow.start();
     expect(released).toEqual([AIKO.accountId]);
     expect(flow.store.getState().rows.map((row) => row.person.name)).toEqual(["Kenji"]);
+  });
+});
+
+describe("the dialog closed during a row's own send (#74)", () => {
+  it("lets the invite finish, and lets go of its delivery watcher", async () => {
+    const gates: (() => void)[] = [];
+    const { flow, close, released } = harness({
+      async createInvite(accountId) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return {
+          ok: true,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
+      },
+    });
+    flow.invitePerson(AIKO);
+    await settle();
+    close();
+    expect(released).toEqual([]);
+    gates[0]?.();
+    await settle();
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "queued" });
+    expect(released).toEqual([AIKO.accountId]);
+  });
+
+  it("finds the row's spinner when the dialog opens again mid-send", async () => {
+    const gates: (() => void)[] = [];
+    const { flow, close } = harness({
+      async createInvite(accountId) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return {
+          ok: true,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
+      },
+    });
+    flow.invitePerson(AIKO);
+    await settle();
+    close();
+    flow.attach();
+    expect(flow.store.getState().phase).toBe("compose");
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "sending" });
+    gates[0]?.();
+    await settle();
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "queued" });
   });
 });
 

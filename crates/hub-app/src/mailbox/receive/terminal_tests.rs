@@ -16,8 +16,8 @@ fn quarantined(error: MailboxError) {
         &f,
         1,
         101,
-        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"terminal evidence",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("terminal evidence", None).unwrap(),
     )
     .remove(0);
     let source = Fixture::stores()[0];
@@ -78,8 +78,8 @@ fn lost_race_is_retried_and_lands(error: MailboxError) {
         &f,
         1,
         101,
-        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"a friend's message",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("a friend's message", None).unwrap(),
     )
     .remove(0);
     let source = Fixture::stores()[0];
@@ -162,7 +162,7 @@ fn outbox_conflict_is_durable_integrity_custody() {
 }
 
 #[tokio::test]
-async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_download() {
+async fn unaccepted_contact_two_copies_are_rejected_and_their_confirmed_acks_freed() {
     let f = Fixture::new();
     install(&f);
     f.remove_peer_acceptance();
@@ -171,8 +171,8 @@ async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_do
         &f,
         1,
         102,
-        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"removed contact",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("removed contact", None).unwrap(),
     );
     let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
     let mut receiver = RepositoryFetchReceiver::new(
@@ -206,13 +206,15 @@ async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_do
             .mailbox()
             .acknowledge_entries(account, source, &plan.acknowledgements)
             .unwrap();
-        assert!(
+        // MC-2: a confirmed REJECTED ACK frees its row, so only a store relisting a copy it
+        // already dropped (a store fault) would bring it back for another rejection.
+        assert_eq!(
             app.store()
                 .mailbox()
                 .plan_receive(account, source, &[id])
                 .unwrap()
-                .missing
-                .is_empty()
+                .missing,
+            vec![id]
         );
     }
     assert!(

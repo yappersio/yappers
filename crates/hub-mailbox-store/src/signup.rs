@@ -226,14 +226,17 @@ fn approved_plan(
         .map(|value| value.decode())
         .transpose()?
         .unwrap_or_else(|| baseline.clone());
+    // MS-1: a request alone never raises the plan. A larger plan comes from
+    // the operator's configuration (the baseline), never from the client, so
+    // no account can lift itself out of the fair share by asking.
     if !within_plan(&desired, &config.supported_plan)
         || desired.retention_days != baseline.retention_days
         || desired.max_items != baseline.max_items
         || desired.max_bytes != baseline.max_bytes
         || desired.max_grants != baseline.max_grants
-        || desired.recovery_budget_bytes < baseline.recovery_budget_bytes
-        || desired.authority_budget_bytes < baseline.authority_budget_bytes
-        || desired.authority_max_snapshots < baseline.authority_max_snapshots
+        || desired.recovery_budget_bytes != baseline.recovery_budget_bytes
+        || desired.authority_budget_bytes != baseline.authority_budget_bytes
+        || desired.authority_max_snapshots != baseline.authority_max_snapshots
     {
         return Err(StoreError::Quota);
     }

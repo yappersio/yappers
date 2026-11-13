@@ -1330,6 +1330,7 @@ fn an_attach_files_role_vouches_for_a_newcomer_from_its_assignment_on() {
             channel_id,
             before_id,
             "https://example.org",
+            &[],
             at + 29
         ),
         Err(ScopedRoomError::NewcomerProbation { .. })
@@ -1385,6 +1386,7 @@ fn an_attach_files_role_vouches_for_a_newcomer_from_its_assignment_on() {
             channel_id,
             vouched_id,
             "vouched https://example.org",
+            &[],
             at + 55,
         )
         .unwrap();
@@ -1559,7 +1561,7 @@ async fn p8_probation_attachments_and_rejoins_use_the_signed_incarnation() {
         .unwrap();
     sync_governance(&owner, &member, room, channel);
     assert!(matches!(
-        sender.commit_staged_attachments(member.device(), &mut staged, "file", None, 70_050),
+        sender.commit_staged_attachments(member.device(), &mut staged, "file", &[], None, 70_050),
         Err(ScopedRoomError::NewcomerProbation {
             restriction: ScopedNewcomerRestriction::Attachments,
             ..

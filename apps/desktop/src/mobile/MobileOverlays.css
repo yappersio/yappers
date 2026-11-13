@@ -1,4 +1,7 @@
 @layer hub.mobile {
+  /* A phone's toast stays above an open dialog: the invite flow reports its run there while the
+     dialog remains open (m43). */
+  :root[data-mobile-runtime] [data-hub-layer-root="toast"] { z-index: var(--hub-layer-transition); }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:focus { outline: none; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:has([data-pairing-sheet]) { inset: 0; block-size: var(--hub-mobile-viewport-height, 100dvh); box-sizing: border-box; display: flex; align-items: end; justify-content: stretch; overflow: hidden; padding: var(--hub-mobile-safe-top, 0px) 0 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-pairing-sheet] { margin: 0; border-radius: var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0; padding-block-end: var(--hub-mobile-safe-bottom, 0px); max-inline-size: none; }
@@ -21,6 +24,11 @@
     scroll-padding-block: 16px; touch-action: pan-y;
   }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { padding: 8px 16px; align-items: center; gap: 8px; }
+  /* m50: the restore-from-a-friend dialog reads as a titled sheet, never a bare corner label. */
+  :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header { padding: var(--hub-space-4); }
+  :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header .hub-part-title { white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
+  /* The per-friend Ask key keeps its 48 px phone target; the list row grows to hold it. */
+  :root[data-mobile-runtime] [data-restore-ask] .hub-scope-restore-ask.hub-part-list .hub-list-row { min-block-size: 56px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
   /* On a phone a dialog's or sheet's dismiss is a Back arrow: it leads, directly left of the title (#46). */
   :root[data-mobile-runtime] :is(.hub-scope-dialog, .hub-scope-sheet).hub-part-close { order: -1; }
@@ -72,4 +80,74 @@
   :root[data-mobile-runtime] .mobile-settings-group-rows { display: grid; gap: 16px; min-inline-size: 0; }
   /* Notices in a row of their own sit closer, as on desktop (#134). */
   :root[data-mobile-runtime] .mobile-settings-group-rows > .hub-scope-callout.hub-part-root + .hub-scope-callout.hub-part-root { margin-block-start: -8px; }
+
+  /* Toasts on the phone stack down from under the header, never over the bottom nav or composer
+     (m59). The deck enters from above; the collapsed desktop deck gives way to the full stack. */
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-viewport {
+    --_bottom: 0px;
+    inset-block-start: calc(var(--hub-mobile-safe-top, 0px) + var(--m-header-h, 60px) + var(--mobile-header-after-space, 0px) + var(--hub-space-2));
+    inset-block-end: auto;
+    inset-inline: var(--mobile-inset, var(--hub-space-4));
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 0;
+    inline-size: auto;
+    max-inline-size: none;
+    border-radius: var(--hub-radius-lg);
+    background: var(--hub-surface-overlay);
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root {
+    --_travel: calc(-1 * var(--hub-space-3));
+    align-items: center;
+    align-self: stretch;
+    min-block-size: var(--hub-control-sm);
+    padding-block: 0;
+    transform-origin: 50% 0;
+    transform: translate(var(--toast-drag, 0px), var(--_enter-y)) scale(var(--_enter-s));
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root[data-behind] > * { opacity: 1; }
+
+  /* m57: an action toast stacks on the phone: the icon, its title and the close key on the first
+     line, the body across the full width, and the action below it with the whole row to press. */
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--hub-space-2-5);
+    row-gap: var(--hub-space-1-5);
+    min-block-size: 0;
+    padding: var(--hub-space-3);
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-icon {
+    order: 1;
+    padding-block-start: var(--hub-space-0-5);
+  }
+  /* The text host holds the title and the body; let both join the toast's own flex line. */
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-text {
+    display: contents;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-text > .hub-part-title {
+    order: 2;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    padding-block-start: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-text > .hub-part-description {
+    order: 4;
+    flex: 1 0 100%;
+    padding-block-start: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-close {
+    order: 3;
+  }
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root:has(> .hub-part-action) > .hub-part-action {
+    order: 5;
+    flex: 1 0 100%;
+    align-self: stretch;
+    block-size: auto;
+    min-block-size: var(--hub-control-sm);
+    padding-block: var(--hub-space-1-5);
+    text-align: end;
+  }
 }

@@ -7,6 +7,14 @@ pub const MAX_ANCESTRY_STEPS: usize = 10_000_000;
 pub(super) const COMPLETE_GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str =
     "hub.complete-governance-envelope-digest.v1";
 
+/// Whether two copies of one governance operation id are the same operation: the same signed
+/// body by the same signer. Only the signature may differ (a re-signed copy, finding #5); a caller
+/// treats them as one only when both copies' signatures verified.
+#[must_use]
+pub fn same_governance_operation(left: &GovernanceEnvelope, right: &GovernanceEnvelope) -> bool {
+    left.unsigned == right.unsigned && left.signer == right.signer
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedGovernanceNode {
     pub governance_op_id: GovernanceOpId,
@@ -74,7 +82,21 @@ pub struct GovernanceReduction {
     pub rejected: Vec<RejectedGovernanceNode>,
     pub governance_heads: Vec<GovernanceOpId>,
     pub devices: Vec<DeviceGovernanceState>,
+    /// Accepted activations the whole set voids: they never activate their generation
+    /// (security finding #4).
+    pub void_activations: Vec<GovernanceOpId>,
     pub manifest: Result<DeviceManifest, ManifestError>,
+}
+
+impl GovernanceReduction {
+    /// Whether the account holds an operation this build cannot read and may not ignore. Its
+    /// authority stays at what this build can read: the account needs a newer app.
+    #[must_use]
+    pub fn needs_newer_app(&self) -> bool {
+        self.rejected
+            .iter()
+            .any(|node| node.reason == GovernanceRejectionReason::NeedsNewerApp)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +138,7 @@ impl CompleteGovernance {
                 rejected: Vec::new(),
                 governance_heads: Vec::new(),
                 devices: Vec::new(),
+                void_activations: Vec::new(),
                 manifest: Ok(manifest),
             },
             trusted_digests: Arc::new(BTreeMap::new()),

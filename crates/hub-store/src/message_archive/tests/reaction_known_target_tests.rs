@@ -33,7 +33,7 @@ pub(super) fn fixture() -> (
         account,
         LocalMessageDirection::Outgoing,
         &packet,
-        b"target",
+        &text_body("target"),
         1000,
     )
     .unwrap();
@@ -379,7 +379,7 @@ fn known_reaction_delete_cleanup_is_atomic_and_local_clear_cleans_other_targets(
         account,
         LocalMessageDirection::Outgoing,
         &second,
-        b"second",
+        &text_body("second"),
         1000,
     )
     .unwrap();
@@ -750,7 +750,7 @@ fn reaction_pending_survives_target_and_restart_until_prepared_settlement_then_d
         account,
         LocalMessageDirection::Outgoing,
         &packet,
-        b"late",
+        &text_body("late"),
         20_000,
     )
     .unwrap();
@@ -827,7 +827,7 @@ fn matching_pending_delete_removes_retained_reaction_atomically() {
         account,
         LocalMessageDirection::Outgoing,
         &packet,
-        b"late",
+        &text_body("late"),
         20_001,
     )
     .unwrap();
@@ -863,7 +863,7 @@ fn wrong_conversation_target_discards_both_pending_twins() {
         account,
         LocalMessageDirection::Outgoing,
         &packet,
-        b"other",
+        &text_body("other"),
         20_000,
     )
     .unwrap();
@@ -951,7 +951,7 @@ fn malformed_reaction_pending_stays_byte_exact_and_its_target_admits() {
         account,
         LocalMessageDirection::Outgoing,
         &packet,
-        b"late",
+        &text_body("late"),
         20_000,
     )
     .unwrap();
@@ -1107,7 +1107,7 @@ fn prepared_target_settles_matching_pending_lww_and_publishes_only_sealed_winner
             ),
         );
     }
-    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
     commit_target(&store, &plan).unwrap();
     assert!(pending_bytes(&store).is_empty());
     let kept = read(
@@ -1174,7 +1174,7 @@ fn settlement_never_opens_wrong_conversation_ciphertext_and_discards_its_twins()
         10,
     );
     queue(&store, &right);
-    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
     commit_target(&store, &plan).unwrap();
     drain_pending_cleanup(&store, account);
     assert!(pending_bytes(&store).is_empty());
@@ -1222,7 +1222,7 @@ fn matching_pending_change_after_prepare_rejects_without_partial_target_or_consu
             9,
         ),
     );
-    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
     queue(
         &store,
         &prepared(
@@ -1253,7 +1253,7 @@ fn matching_pending_change_after_prepare_rejects_without_partial_target_or_consu
     );
     commit_target(
         &store,
-        &prepare_target(&store, &device, account, &packet, b"late"),
+        &prepare_target(&store, &device, account, &packet, &text_body("late")),
     )
     .unwrap();
     assert!(pending_bytes(&store).is_empty());
@@ -1289,7 +1289,7 @@ fn existing_target_group_change_rejects_pending_plan_without_consuming_originals
     .unwrap();
     write.commit().unwrap();
     let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 1);
-    let plan = prepare_target(&store, &device, account, &packet, b"target");
+    let plan = prepare_target(&store, &device, account, &packet, &text_body("target"));
     let newer = prepared(
         &store, &device, account, peer, target, peer, "👍", false, 101, 10,
     );
@@ -1332,8 +1332,8 @@ fn copied_target_settlement_and_reaction_history_log_survive_restart_and_repair(
                 delivery_id: target,
                 packet_id: PacketId::from_bytes([77; 32]),
                 created_at_ms: 1000,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"copied",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &text_body("copied"),
             },
             20_000,
             &mut TestEntropy(102),
@@ -1469,7 +1469,7 @@ fn pending_settlement_emoji_cap_keeps_the_folded_removal_and_other_reactor_indep
     );
     commit_target(
         &store,
-        &prepare_target(&store, &device, account, &packet, b"late"),
+        &prepare_target(&store, &device, account, &packet, &text_body("late")),
     )
     .unwrap();
     assert!(pending_bytes(&store).is_empty());
@@ -1577,7 +1577,7 @@ fn author_delete_added_after_reaction_prepare_wins_atomic_settlement() {
             9,
         ),
     );
-    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
     let write = store.database().begin_write().unwrap();
     apply_delete_in_write(
         &write,
@@ -1670,7 +1670,7 @@ fn valid_pending_author_delete_suppresses_before_bad_reaction_aead_is_opened() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"late",
+            &text_body("late"),
             20_000,
             &mut TestEntropy(101)
         )
@@ -1691,7 +1691,7 @@ fn valid_pending_author_delete_suppresses_before_bad_reaction_aead_is_opened() {
     )
     .unwrap();
     write.commit().unwrap();
-    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
     assert!(matches!(
         commit_target(&store, &plan).unwrap(),
         MessageArchiveInsertOutcome::Deleted
@@ -1750,7 +1750,7 @@ fn removed_pending_author_delete_proof_retries_without_opening_or_exposing_targe
     )
     .unwrap();
     write.commit().unwrap();
-    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
     let write = store.database().begin_write().unwrap();
     {
         let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING).unwrap();
@@ -1825,7 +1825,7 @@ fn wrong_pending_author_does_not_skip_bad_reaction_crypto() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"late",
+            &text_body("late"),
             20_000,
             &mut TestEntropy(101)
         )
@@ -1901,7 +1901,7 @@ fn decoded_native_and_copied_suppression_skip_bad_reaction_aead_and_revalidate_e
             .unwrap();
             write.commit().unwrap();
         }
-        let plan = prepare_target(&store, &device, account, &packet, b"late");
+        let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
         let key = super::super::keys::delivery_index_key(account, packet.delivery_id);
         let original_proof = {
             let read = store.database().begin_read().unwrap();
@@ -1953,7 +1953,7 @@ fn decoded_native_and_copied_suppression_skip_bad_reaction_aead_and_revalidate_e
             .insert(key.as_slice(), original_proof.as_slice())
             .unwrap();
         write.commit().unwrap();
-        let fresh = prepare_target(&store, &device, account, &packet, b"late");
+        let fresh = prepare_target(&store, &device, account, &packet, &text_body("late"));
         assert!(matches!(
             commit_target(&store, &fresh).unwrap(),
             MessageArchiveInsertOutcome::Deleted
@@ -2043,7 +2043,7 @@ fn corrupted_native_marker_cannot_grant_suppression_authority() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"late",
+            &text_body("late"),
             20_000,
             &mut TestEntropy(101)
         )
@@ -2097,7 +2097,7 @@ fn clear_suppression_skips_bad_reaction_only_for_incoming_below_cutoff() {
             account,
             direction,
             &packet,
-            b"late",
+            &text_body("late"),
             20_000,
             &mut TestEntropy(101),
         );
@@ -2145,8 +2145,8 @@ fn copied_outgoing_below_clear_cutoff_suppresses_before_bad_reaction_crypto() {
                 delivery_id: target,
                 packet_id: PacketId::from_bytes([77; 32]),
                 created_at_ms: 10_000,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"copied",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &text_body("copied"),
             },
             20_000,
             &mut TestEntropy(102),
@@ -2206,7 +2206,7 @@ fn valid_target_is_admitted_without_cross_peer_prefix_scan_and_cleanup_resumes_s
     write.commit().unwrap();
     commit_target(
         &store,
-        &prepare_target(&store, &device, account, &packet, b"valid"),
+        &prepare_target(&store, &device, account, &packet, &text_body("valid")),
     )
     .unwrap();
     assert!(
@@ -2259,7 +2259,7 @@ fn cleanup_authority_disappearing_preserves_all_original_pending_twins() {
     );
     commit_target(
         &store,
-        &prepare_target(&store, &device, account, &packet, b"valid"),
+        &prepare_target(&store, &device, account, &packet, &text_body("valid")),
     )
     .unwrap();
     let before = pending_bytes(&store);
@@ -2310,7 +2310,7 @@ fn cleanup_does_not_blind_remove_malformed_pair_and_does_not_block_valid_target(
     let before = pending_bytes(&store);
     commit_target(
         &store,
-        &prepare_target(&store, &device, account, &packet, b"valid"),
+        &prepare_target(&store, &device, account, &packet, &text_body("valid")),
     )
     .unwrap();
     let progress = store
@@ -2373,7 +2373,7 @@ fn cleanup_terminal_marker_removes_foreign_pairs_without_opening_their_ciphertex
     assert!(matches!(
         commit_target(
             &store,
-            &prepare_target(&store, &device, account, &packet, b"late")
+            &prepare_target(&store, &device, account, &packet, &text_body("late"))
         )
         .unwrap(),
         MessageArchiveInsertOutcome::Deleted
@@ -2397,7 +2397,7 @@ fn cleanup_includes_malformed_short_long_and_oversized_suffixes_without_blind_re
         write.commit().unwrap();
         commit_target(
             &store,
-            &prepare_target(&store, &device, account, &packet, b"valid"),
+            &prepare_target(&store, &device, account, &packet, &text_body("valid")),
         )
         .unwrap();
         let progress = store

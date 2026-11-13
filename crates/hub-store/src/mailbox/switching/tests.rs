@@ -246,3 +246,52 @@ fn three_thousand_friend_updates_are_signed_once_paced_and_resume_at_the_next_fr
         .unwrap();
     }
 }
+
+/// MC-7: a closed store's final read stops being due once the longest retention has passed
+/// since this device first wanted it; a new closing revision starts the wait afresh.
+#[test]
+fn a_closed_store_read_expires_after_the_longest_retention() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let mailbox = store.mailbox();
+    let (account, device, service) = (
+        AccountId::from_bytes([1; 32]),
+        DeviceId::from_bytes([2; 32]),
+        StoreId::from_bytes([3; 16]),
+    );
+    let retention = u64::from(hub_core::mailbox::provisioning::MAX_RETENTION_SECONDS) * 1_000;
+    let start = 1_000_000;
+    assert!(
+        !mailbox
+            .closed_mailbox_read_expired(account, device, service, 4, start)
+            .unwrap()
+    );
+    assert!(
+        !mailbox
+            .closed_mailbox_read_expired(account, device, service, 4, start + retention - 1)
+            .unwrap()
+    );
+    assert!(
+        mailbox
+            .closed_mailbox_read_expired(account, device, service, 4, start + retention)
+            .unwrap()
+    );
+    assert!(
+        !mailbox
+            .closed_mailbox_read_expired(account, device, service, 5, start + retention)
+            .unwrap(),
+        "another closing revision waits afresh"
+    );
+}
+
+/// MC-8: a pace written before the clock moved back does not hold the queue until the clock
+/// catches up; a pace within one spacing still waits.
+#[test]
+fn a_pace_from_before_a_clock_step_back_is_due() {
+    assert!(!pace_due(1_000 + MAILBOX_UPDATE_SPACING_MS, 1_000));
+    assert!(pace_due(
+        1_000 + MAILBOX_UPDATE_SPACING_MS,
+        1_000 + MAILBOX_UPDATE_SPACING_MS
+    ));
+    assert!(pace_due(10_000_000, 1_000), "a day-old clock step back");
+}

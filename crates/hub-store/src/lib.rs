@@ -181,6 +181,8 @@ pub use room_scoped_history_window::{
 };
 mod room_scoped_lane_floor;
 pub use room_scoped_lane_floor::{RoomScopedLaneFloor, RoomScopedLowerSegment};
+mod room_scoped_pending_leave;
+pub use room_scoped_pending_leave::{MAX_PENDING_LEAVES, RoomScopedPendingLeaveError};
 mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
@@ -288,10 +290,9 @@ pub use message_archive::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
     ArchivedMessageBody, ArchivedReaction, AttachmentIndexBackfill, CopiedArchiveMessage,
     DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, DmSiblingCarrierSubject,
-    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE,
-    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
+    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
+    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     PendingArchiveCleanupProgress,
 };
 pub use mirror_bookkeeping::{
@@ -398,7 +399,7 @@ pub use relationship::{
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
-pub use schema_init::CURRENT_SCHEMA_VERSION;
+pub use schema_init::{CURRENT_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION};
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,
     ScopedAttachmentReferenceCursor, ScopedAttachmentReferencePage,

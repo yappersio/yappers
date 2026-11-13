@@ -8,8 +8,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection};
 use hub_store::{
-    CopiedArchiveMessage, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome,
-    MessageArchiveStoreError, OutboxDelivery, OutboxState, OutboxStoreError, Store,
+    CopiedArchiveMessage, MessageArchiveInsertOutcome, MessageArchiveStoreError, OutboxDelivery,
+    OutboxState, OutboxStoreError, Store,
 };
 use support::outbox::{
     TwoFillEntropy, build_envelope, open_store_with_accepted_contact, recipient, sender,
@@ -24,8 +24,10 @@ fn pending(store: &Store, marker: u8) -> OutboxDelivery {
             &mut TwoFillEntropy::new(marker, marker + 10),
             |allocation, entropy| {
                 let mut envelope = build_envelope(allocation, entropy)?;
-                envelope.content_type =
-                    ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap();
+                envelope.content_type = ContentType::new(
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                )
+                .unwrap();
                 envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
                 Ok(envelope)
             },
@@ -60,8 +62,12 @@ fn archive_copy(
                     queued.envelope.packet_id
                 },
                 created_at_ms: queued.envelope.created_at_ms,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"original message",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "original message",
+                    None,
+                )
+                .unwrap(),
             },
             2_000,
             &mut TwoFillEntropy::new(72, 82),

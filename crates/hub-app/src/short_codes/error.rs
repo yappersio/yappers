@@ -6,7 +6,8 @@ use hub_net::short_code_registry::ShortCodeRegistryError;
 /// Local lookup, canonical payload or registry failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShortCodeUseError {
-    /// A discovery family or critical field needs a later interpreter.
+    /// A discovery family, critical field, code body version or ticket kind needs a later
+    /// interpreter.
     #[error("the friend discovery requires a newer application")]
     UnsupportedDiscovery,
     /// Text does not identify a supported lookup reference.
@@ -54,6 +55,7 @@ pub enum ShortCodeUseError {
 impl From<ShortCodeError> for ShortCodeUseError {
     fn from(error: ShortCodeError) -> Self {
         match error {
+            ShortCodeError::Unsupported => Self::UnsupportedDiscovery,
             ShortCodeError::Malformed => Self::Malformed,
             ShortCodeError::TooLarge => Self::TooLarge,
             ShortCodeError::Unreadable => Self::Unreadable,

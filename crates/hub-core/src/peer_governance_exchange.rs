@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{
-        CanonicalBody, CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
+        encode_canonical_body,
     },
     governance::GovernanceEnvelope,
     ids::{
@@ -241,6 +242,16 @@ impl PeerGovernanceBody {
         Ok(decode_canonical_body(self.payload.as_slice())?)
     }
 
+    /// [`Self::validate_shape`] at the canonical boundary, where a kind this build does not know
+    /// is unknown, never malformed.
+    fn validate_canonical(&self) -> Result<(), CanonicalShapeError> {
+        if !self.kind.is_known() {
+            return Err(CanonicalShapeError::unknown(self.kind.code()));
+        }
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid peer-governance-body-v1"))
+    }
+
     pub fn validate_shape(&self) -> Result<(), PeerGovernanceExchangeShapeError> {
         if self.schema_version != 1 {
             return Err(PeerGovernanceExchangeShapeError::UnsupportedVersion);
@@ -325,6 +336,8 @@ fn validate_targets(targets: &[GovernanceOpId]) -> Result<(), PeerGovernanceExch
     Ok(())
 }
 
+/// A carrier checks structure only: an operation this build does not know passes through for
+/// the governance reducer to judge.
 fn validate_envelopes(
     peer_account: AccountId,
     envelopes: &[GovernanceEnvelope],
@@ -335,7 +348,9 @@ fn validate_envelopes(
             .any(|pair| pair[0].unsigned.governance_op_id >= pair[1].unsigned.governance_op_id)
         || envelopes.iter().any(|envelope| {
             envelope.unsigned.id_body.account_id != peer_account
-                || envelope.validate_integrity().is_err()
+                || envelope
+                    .validate_integrity()
+                    .is_err_and(|error| error.unknown_part().is_none())
         })
     {
         return Err(PeerGovernanceExchangeShapeError::InvalidEnvelopes);
@@ -387,7 +402,7 @@ canonical_body!(
     PeerGovernanceBody,
     "peer-governance-body-v1",
     MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES,
-    PeerGovernanceBody::validate_shape;
+    PeerGovernanceBody::validate_canonical => |error| error;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &PeerGovernanceBody| {
 if let Some(nested_0) = &value.manifest_authority {

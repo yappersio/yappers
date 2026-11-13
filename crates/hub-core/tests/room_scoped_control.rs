@@ -194,6 +194,18 @@ fn target_invite() -> RoomTargetInviteAction {
     }
 }
 
+/// The invite the wire vectors were written with. They pin the encoding, not today's product
+/// default, so a default-lifetime decision does not rewrite every signature.
+fn vector_target_invite() -> RoomTargetInviteAction {
+    RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: AccountId::from_bytes([8; 32]),
+        invite_nonce: [9; 32],
+        expires_at_ms: 604_801_000,
+        ext: Default::default(),
+    }
+}
+
 fn invite_decision(name: &str) -> SignedRoomScopedOperation {
     let unsigned = decode_canonical_body(&vector(&format!("{name}.unsigned"))).unwrap();
     SignedRoomScopedOperation {
@@ -468,7 +480,7 @@ fn target_invite_acceptance_allows_validation_delay_after_prompt_intake() {
 
 #[test]
 fn target_invite_matches_independent_vector_and_public_scope() {
-    let payload = target_invite();
+    let payload = vector_target_invite();
     assert_eq!(
         encode_canonical_body(&payload).unwrap(),
         vector("invite.payload")
@@ -519,7 +531,7 @@ fn target_invite_acceptance_time_is_strict_and_default_lifetime_is_not_a_limit()
     let payload = target_invite();
     let action = RoomScopedControlAction::target_invite_created(&payload).unwrap();
     let operation = envelope(&action, false);
-    assert_eq!(default_room_target_invite_expiry(1000), Some(604_801_000));
+    assert_eq!(default_room_target_invite_expiry(1000), Some(2_592_001_000));
     assert_eq!(default_room_target_invite_expiry(u64::MAX), None);
     assert!(matches!(
         validate_target_invite_acceptance_time(&operation, 999),
@@ -1394,13 +1406,12 @@ fn channel_access_controls_reject_zero_selectors_and_noncanonical_payloads() {
             Err(RoomScopedControlShapeError::ZeroIdentifier)
         );
     }
-    // The version, the grantee's tag, the history entitlement and the mode
-    // are all closed: 0 and the next unassigned code fail to decode.
+    // The version, the history entitlement and the mode are all closed: 0 and
+    // the next unassigned code fail to decode. The grantee's tag is open (see
+    // `a_grant_naming_a_newer_grantee_is_unknown_and_malformed_stays_malformed`).
     for (index, value) in [
         (0, 0),
         (0, 2),
-        (1, 0),
-        (1, 4),
         (66, 0),
         (66, 3),
         (67, 0),
@@ -1435,6 +1446,43 @@ fn channel_access_controls_reject_zero_selectors_and_noncanonical_payloads() {
         ext: Default::default(),
     };
     assert!(encode_canonical_body(&wrapper).is_err());
+}
+
+#[test]
+fn a_grant_naming_a_newer_grantee_is_unknown_and_malformed_stays_malformed() {
+    let member = vector("access_member.payload");
+    assert_eq!(
+        RoomChannelAccessGrantedAction::decode(&member).unwrap(),
+        decode_canonical_body::<RoomChannelAccessGrantedAction>(&member).unwrap()
+    );
+    let unknown = |bytes: &[u8]| match RoomChannelAccessGrantedAction::decode(bytes) {
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(tag))) => Some(tag),
+        _ => None,
+    };
+    for tag in [0_u8, 4, 127] {
+        let mut newer = member.clone();
+        newer[1] = tag;
+        assert_eq!(unknown(&newer), Some(u16::from(tag)));
+        // What follows a newer tag is that grantee's own, whatever its length.
+        assert_eq!(unknown(&newer[..2]), Some(u16::from(tag)));
+    }
+    // A wrong version, an overlong tag and an oversized body stay malformed.
+    let mut version = member.clone();
+    version[0] = 2;
+    version[1] = 4;
+    let mut overlong = member.clone();
+    overlong[1] = 0x84;
+    overlong.insert(2, 0);
+    let mut oversized = vec![
+        0;
+        <RoomChannelAccessGrantedAction as hub_core::codec::CanonicalBody>::MAX_BODY_BYTES
+            + 1
+    ];
+    oversized[..2].copy_from_slice(&[1, 4]);
+    for malformed in [version, overlong, oversized] {
+        assert!(RoomChannelAccessGrantedAction::decode(&malformed).is_err());
+        assert_eq!(unknown(&malformed), None);
+    }
 }
 
 /// Moves `operation`, a channel-scope operation, into `channel`: its scope,

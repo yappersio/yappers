@@ -298,6 +298,27 @@ fn an_ignored_accounts_new_request_stays_silent_for_7_days() {
     assert!(result.pending_inbound());
 }
 
+/// F1 (US-05): the stock "send again" withdraws the ignored request and makes a new one. The
+/// withdrawal closes the ignored request, but the ignore still holds: the new request made
+/// within 7 days stays silent.
+#[test]
+fn withdraw_and_send_again_during_the_hold_stays_silent() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(peer, local, 1);
+    let ignore = ignore(local, peer, &first, 2);
+    let withdrawal = withdrawn(peer, local, &first, 3);
+    let again = requested_at(peer, local, 4, 2 + IGNORE_COOLDOWN_MS - 1);
+    let pair = pair_with(local, peer, &[&first, &withdrawal, &again]);
+
+    let result = project(&pair, policies(local, peer, &[&ignore], &pair));
+    assert!(!result.pending_inbound());
+    assert_ne!(
+        result.contact().map(|contact| contact.state),
+        Some(ContactState::PENDING)
+    );
+}
+
 fn pair_with(
     local: AccountId,
     peer: AccountId,
@@ -745,8 +766,59 @@ fn pair(
 }
 
 use crate::relationship_test_support::{
-    accepted, account, direction, event_id, request_id, requested, requested_at,
+    accepted, accepted_after, account, direction, event_id, removed, removed_after, request_id,
+    requested, requested_at, withdrawn,
 };
+
+/// The pair reduction and the projection share one definition of closed: a removal that rests
+/// on a refused revival is refused with it, yet still closes its own request in both.
+#[test]
+fn a_closure_refused_with_a_revival_still_closes_its_request_in_both() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(local, peer, 1);
+    let first_acceptance = accepted(peer, local, &first, 2);
+    let first_removal = removed(local, peer, &first_acceptance, 3);
+    let revival = accepted_after(peer, local, &first, &[&first_removal], 4);
+    let second = requested(local, peer, 5);
+    let second_acceptance = accepted(peer, local, &second, 6);
+    let second_removal = removed_after(peer, local, &second_acceptance, &[&revival], 7);
+    let pair = pair(
+        local,
+        peer,
+        vec![first, first_removal, second],
+        vec![
+            first_acceptance,
+            revival,
+            second_acceptance,
+            second_removal.clone(),
+        ],
+    );
+    assert!(pair.rejected_event(event_id(&second_removal)).is_some());
+    assert!(pair.contact().is_none());
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert!(projection.contact().is_none());
+}
+
+/// Finding #3: a removed friendship stays removed in the contact projection when the ex-friend
+/// signs a new acceptance of the old request on top of the removal.
+#[test]
+fn a_revived_acceptance_after_a_removal_projects_no_contact() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(local, peer, 1);
+    let acceptance = accepted(peer, local, &request, 2);
+    let removal = removed(local, peer, &acceptance, 3);
+    let revival = accepted_after(peer, local, &request, &[&removal], 4);
+    let pair = pair(
+        local,
+        peer,
+        vec![request, removal],
+        vec![acceptance, revival],
+    );
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert!(projection.contact().is_none());
+}
 
 #[test]
 fn an_outgoing_display_winner_cannot_hide_an_inbound_pending_slot() {

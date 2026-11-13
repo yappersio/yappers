@@ -1,5 +1,5 @@
 use hub_core::{
-    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         ROOM_SCOPE_BODY_BYTES, ROOM_SCOPE_GENERATION_BODY_BYTES, ROOM_SCOPED_WRITER_LANE_BODY_BYTES,
@@ -207,9 +207,13 @@ fn scope_decoder_rejects_unknown_noncanonical_and_oversized_bodies() {
     let mut future = encoded.clone();
     future[0] = 2;
     assert!(decode_canonical_body::<RoomScopeIdBody>(&future).is_err());
+    // P-FORWARD-COMPAT D3: a kind this build does not know is unknown, never malformed.
     future = encoded.clone();
     future[1] = 6;
-    assert!(decode_canonical_body::<RoomScopeIdBody>(&future).is_err());
+    assert!(matches!(
+        decode_canonical_body::<RoomScopeIdBody>(&future),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(6)))
+    ));
     future = encoded.clone();
     future.push(0);
     assert!(matches!(
@@ -236,8 +240,8 @@ fn scope_decoder_rejects_unknown_noncanonical_and_oversized_bodies() {
         decode_canonical_body::<RoomScopedWriterLaneIdBody>(&lane_oversize),
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
-    assert!(RoomScopeKind::from_code(0).is_err());
-    assert!(RoomScopeKind::from_code(6).is_err());
+    assert!(!RoomScopeKind::from_code(0).unwrap().is_known());
+    assert!(!RoomScopeKind::from_code(6).unwrap().is_known());
     for field in 0..4 {
         let mut writer = scope(RoomScopeKind::WRITER_LANE);
         match field {

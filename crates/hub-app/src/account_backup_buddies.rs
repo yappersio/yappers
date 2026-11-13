@@ -94,10 +94,14 @@ impl HubApp {
             return Err(BackupBuddyError::NotAFriend);
         }
         let standing = self.store().backup_buddies().trust(local, peer)?;
+        // RS-8: a restored device does not hold its earlier statements; a sequence that
+        // restarted at 1 would lose to them at the friend. The wall clock in milliseconds
+        // carries it past any earlier one, and the stored statement keeps it rising.
         let sequence = standing
             .own
             .as_ref()
-            .map_or(1, |own| own.unsigned.sequence.saturating_add(1));
+            .map_or(1, |own| own.unsigned.sequence.saturating_add(1))
+            .max(hub_core::time::unix_now_ms_saturating());
         let statement = root.root().sign_backup_trust(BackupTrustUnsigned {
             version: WireVersion::new(),
             grantor: local,
@@ -199,6 +203,30 @@ impl HubApp {
             });
         }
         Ok(status)
+    }
+
+    /// RS-6: the friends this account has not ended: accepted or pending (a re-link after a
+    /// restore), never ignored or blocked, read once.
+    pub(crate) fn backup_friends(
+        &self,
+        local: AccountId,
+    ) -> Result<std::collections::BTreeSet<AccountId>, BackupBuddyError> {
+        let blocks = self.store().account_blocks(local)?;
+        let view = self.current_account_view(local)?;
+        Ok(view
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| {
+                matches!(
+                    contact.state,
+                    ContactState::ACCEPTED | ContactState::PENDING
+                ) && !blocks.contains_key(&contact.peer_account)
+            })
+            .map(|contact| contact.peer_account)
+            .collect())
     }
 
     /// An accepted friend this account has not blocked.

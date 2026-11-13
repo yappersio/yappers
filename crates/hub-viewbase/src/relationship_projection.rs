@@ -169,7 +169,7 @@ impl RequestEvent {
     /// a request still waiting, and an ignored request last, so a new request that arrives after
     /// an ignore shows as pending instead of hiding behind the old ignored one. Within one
     /// request [`Self::precedence`] still lets its ignore close it. A new request inside an
-    /// ignore's cooldown ranks [`FILED_WITH_IGNORE_RANK`], below the ignore.
+    /// ignore's cooldown is no candidate at all ([`ignore_cooldown_end`]).
     fn contact_rank(self) -> u8 {
         match self {
             Self::Accepted { .. } => 3,
@@ -179,25 +179,40 @@ impl RequestEvent {
     }
 }
 
-/// US-05: the rank of a request the peer made within [`IGNORE_COOLDOWN_MS`] of this account
-/// ignoring one of its requests: below that ignore, so the contact stays the ignored request
-/// and the new one makes no pending row (no notification, no slot of the pending window).
-const FILED_WITH_IGNORE_RANK: u8 = 0;
-
-/// US-05: until when the peer's new requests are filed with its ignored one: the latest live
-/// ignore of a request the peer made, by its signed time, plus [`IGNORE_COOLDOWN_MS`].
+/// US-05: until when the peer's new requests are filed silently with its ignored one: the
+/// latest ignore, by its signed time, plus [`IGNORE_COOLDOWN_MS`], of every live ignore policy
+/// of a request the peer made -- not inert, and not taken off the Ignored list by this
+/// account's own expire of it. What a later closure of the ignored request selected does not
+/// matter (F1): the peer withdrawing it and sending again keeps the hold. A pending request the
+/// peer made before that end is no candidate: no pending row, no notification, no slot of the
+/// pending window.
 fn ignore_cooldown_end(
     peer_account: AccountId,
-    selected: impl Iterator<Item = (RequestKey, RequestEvent)>,
+    public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
+    inert: &BTreeSet<NodeId>,
 ) -> Option<u64> {
-    selected
-        .filter_map(|(key, event)| match event {
-            RequestEvent::Ignored { operation_id, .. } if key.requester == peer_account => private
-                .get(&operation_id)
-                .map(|policy| policy.created_at_ms.saturating_add(IGNORE_COOLDOWN_MS)),
-            _ => None,
+    let live = |policy: &&&AcceptedPrivateRelationshipPolicy| {
+        !inert.contains(&NodeId::Private(policy.operation_id))
+    };
+    let removed: BTreeSet<OperationId> = private
+        .values()
+        .filter(live)
+        .filter(|policy| policy.kind == PrivateRelationshipPolicyKind::Expire)
+        .filter_map(|policy| policy.operation_reference)
+        .collect();
+    private
+        .values()
+        .filter(live)
+        .filter(|policy| {
+            policy.kind == PrivateRelationshipPolicyKind::Ignore
+                && !removed.contains(&policy.operation_id)
+                && policy
+                    .relationship_reference
+                    .and_then(|requested| public.get(&requested))
+                    .is_some_and(|request| request.event_account == peer_account)
         })
+        .map(|policy| policy.created_at_ms.saturating_add(IGNORE_COOLDOWN_MS))
         .max()
 }
 
@@ -241,6 +256,7 @@ pub fn project_relationship_contact(
             ),
             None => project_request_contact(
                 peer_account,
+                input.public_pair,
                 &public,
                 &private,
                 &parents,
@@ -515,6 +531,7 @@ fn block_ancestors(
 
 fn project_request_contact(
     peer_account: AccountId,
+    public_pair: &RelationshipPairReduction,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
@@ -648,11 +665,22 @@ fn project_request_contact(
         }
     }
 
-    let mut selections = Vec::new();
+    let cooldown_end = ignore_cooldown_end(peer_account, public, private, inert);
+    let mut candidates = Vec::new();
     for (key, events) in requests {
+        // A public closure is terminal for its request, whatever the causality: the pair
+        // reduction's definition of closed decides (security finding #3).
+        if public_pair.is_request_closed(key.request_id, key.requester) {
+            continue;
+        }
+        let key_nodes = events
+            .iter()
+            .map(|event| event.node())
+            .collect::<BTreeSet<_>>();
         let frontier = frontier_nodes(
-            events.iter().map(|event| event.node()),
+            key_nodes.iter().copied(),
             parents,
+            Some(&key_nodes),
             traversal_steps,
         )?;
         let Some(precedence) = events
@@ -671,23 +699,21 @@ fn project_request_contact(
         let Some(selected) = selected else {
             continue;
         };
-        selections.push((key, selected));
-    }
-    let cooldown_end = ignore_cooldown_end(peer_account, selections.iter().copied(), private);
-    let mut candidates = Vec::new();
-    for (key, selected) in selections {
+        let filed_with_ignore = matches!(selected, RequestEvent::Pending { .. })
+            && key.requester == peer_account
+            && cooldown_end.is_some_and(|end| {
+                public
+                    .get(&selected.requested())
+                    .is_some_and(|request| request.created_at_ms < end)
+            });
+        if filed_with_ignore {
+            continue;
+        }
         let Some(view) = request_view(peer_account, key, selected, public) else {
             continue;
         };
-        let filed_with_ignore = matches!(selected, RequestEvent::Pending { .. })
-            && key.requester == peer_account
-            && cooldown_end.is_some_and(|end| public[&selected.requested()].created_at_ms < end);
         let tuple = (
-            if filed_with_ignore {
-                FILED_WITH_IGNORE_RANK
-            } else {
-                selected.contact_rank()
-            },
+            selected.contact_rank(),
             selected.node().bytes(),
             selected.requested(),
             key,
@@ -699,6 +725,7 @@ fn project_request_contact(
     let frontier = frontier_nodes(
         candidates.iter().map(|(_, node, _)| *node),
         parents,
+        None,
         traversal_steps,
     )?;
     let candidates = candidates
@@ -775,27 +802,34 @@ fn request_view(
     }
 }
 
+/// The candidates no other candidate has in its causal past. One walk from all of them with a
+/// shared visited set (VB-2), bounded by the nodes and edges walked; with `within` (one
+/// request's nodes), the walk stays inside it.
 fn frontier_nodes(
     candidates: impl Iterator<Item = NodeId>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
+    within: Option<&BTreeSet<NodeId>>,
     traversal_steps: &mut usize,
 ) -> Result<BTreeSet<NodeId>, RelationshipContactProjectionError> {
     let candidates: BTreeSet<_> = candidates.collect();
     let mut ancestors = BTreeSet::new();
-    for descendant in &candidates {
-        let mut pending = parents.get(descendant).cloned().unwrap_or_default();
-        let mut visited = BTreeSet::new();
-        while let Some(node) = pending.pop() {
-            if !visited.insert(node) {
-                continue;
-            }
-            bump_traversal(traversal_steps)?;
-            if candidates.contains(&node) {
-                ancestors.insert(node);
-            }
-            if let Some(node_parents) = parents.get(&node) {
-                pending.extend(node_parents.iter().copied());
-            }
+    let mut visited = BTreeSet::new();
+    let mut pending = candidates
+        .iter()
+        .filter_map(|candidate| parents.get(candidate))
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    while let Some(node) = pending.pop() {
+        if within.is_some_and(|within| !within.contains(&node)) || !visited.insert(node) {
+            continue;
+        }
+        bump_traversal(traversal_steps)?;
+        if candidates.contains(&node) {
+            ancestors.insert(node);
+        }
+        if let Some(node_parents) = parents.get(&node) {
+            pending.extend(node_parents.iter().copied());
         }
     }
     Ok(candidates.difference(&ancestors).copied().collect())

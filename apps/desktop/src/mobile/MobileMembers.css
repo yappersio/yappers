@@ -3,8 +3,13 @@
   .mobile-context-body:has(.mobile-members-panel),
   .mobile-context-body [data-mobile-host="context"]:has(.mobile-members-panel),
   .mobile-context-body [data-mobile-retained-region="context"]:has(.mobile-members-panel) { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; }
-  .mobile-members-tools { flex: none; display: flex; align-items: center; gap: 8px; padding-block-end: 8px; min-inline-size: 0; }
-  .mobile-members-tools > .hub-scope-search-field.hub-part-root { flex: 1; min-inline-size: 0; }
+  /* m30: the find field and the add-person key are one row of one height; the key's glyph
+     matches the channel tools above. */
+  .mobile-members-tools { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 48px; align-items: center; gap: 8px; padding-block-end: 8px; min-inline-size: 0; }
+  .mobile-members-tools > .hub-scope-search-field.hub-part-root { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 48px; min-block-size: 48px; }
+  .mobile-members-tools > .hub-scope-search-field .hub-part-control { inline-size: 100%; block-size: 48px; min-block-size: 48px; }
+  .mobile-members-tools > button { inline-size: 48px; min-inline-size: 48px; block-size: 48px; min-block-size: 48px; }
+  .mobile-members-tools > button svg { inline-size: var(--hub-icon-2xl); width: var(--hub-icon-2xl); height: var(--hub-icon-2xl); stroke-width: var(--hub-icon-stroke); }
   .mobile-members-scroll { flex: 1; min-block-size: 0; min-inline-size: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
   .mobile-members-heading { display: flex; align-items: center; gap: 8px; min-block-size: 40px; margin: 0; font: var(--hub-type-section-label); font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case);
     font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case);
@@ -25,6 +30,8 @@
   .mobile-member-copy .hub-scope-space-members.hub-part-role-more { position: relative; }
   .mobile-member-copy .hub-scope-space-members.hub-part-role-more::after { content: ""; position: absolute; inset: calc((100% - var(--hub-hit-min)) / 2); }
   .mobile-members-empty { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); margin: 16px 0; color: var(--hub-text-secondary); }
+  /* m30: the alone note is an info caption under the member rows, not a second body sentence. */
+  .mobile-members-alone { margin: 12px 0 16px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); font-style: italic; color: var(--hub-text-tertiary); }
   .mobile-members-loading { display: grid; gap: 32px; padding: 24px 0; }
   .mobile-selection-sheet:has(.mobile-member-roles) > header { flex: none; }
   .mobile-member-roles { flex: 1 1 auto; min-block-size: 0; margin: 0; padding: 12px; list-style: none; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }

@@ -294,7 +294,7 @@ impl SignedRoomJoinLinkRequest {
     fn binds_activation(&self, activation: &GovernanceEnvelope) -> bool {
         let body = &activation.unsigned.id_body;
         matches!(activation.signer, GovernanceSigner::Device { .. })
-            && body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED
+            && body.is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
             && body.account_id == self.statement.requester_account_id
             && decode_canonical_body::<DeviceActivatedPayload>(body.action_payload.as_slice())
                 .is_ok_and(|payload| {

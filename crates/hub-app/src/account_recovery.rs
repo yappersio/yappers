@@ -161,7 +161,7 @@ pub(crate) async fn recover_from_endpoint(
         &mut stream,
         &mut budget,
         &current,
-        RecoveryClaimKind::Response,
+        RecoveryClaimKind::RESPONSE,
         destination_id,
         nonce,
     )
@@ -170,7 +170,7 @@ pub(crate) async fn recover_from_endpoint(
         &mut stream,
         &mut budget,
         &current,
-        RecoveryClaimKind::Request,
+        RecoveryClaimKind::REQUEST,
         local_endpoint_id,
         nonce,
     )
@@ -237,7 +237,7 @@ async fn respond(
         stream,
         budget,
         &context,
-        RecoveryClaimKind::Response,
+        RecoveryClaimKind::RESPONSE,
         local_endpoint,
         probe.body.nonce,
     )
@@ -246,7 +246,7 @@ async fn respond(
         stream,
         budget,
         &context,
-        RecoveryClaimKind::Request,
+        RecoveryClaimKind::REQUEST,
         remote_endpoint,
         probe.body.nonce,
     )

@@ -850,7 +850,12 @@ async fn pull<'a>(
                 let authority = match pulled.stale.get(&account_id) {
                     Some(held) => match held.extended_by(&authority) {
                         Ok(extended) => extended,
-                        Err(_) => break 'pull Stop::Refuse("unverified_authority"),
+                        // An answer that does not extend the held authority gives up this
+                        // author's operations for the attempt, not the whole pull.
+                        Err(_) => {
+                            pulled.give_up(account_id);
+                            continue;
+                        }
                     },
                     None => authority,
                 };

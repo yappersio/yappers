@@ -240,6 +240,10 @@ impl CanonicalBody for RecoveryReadUnsigned {
 }
 impl private::Sealed for RecoveryReadRequest {}
 impl CanonicalBody for RecoveryReadRequest {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
+    }
+
     const BODY_NAME: &'static str = "recovery-read-request-v1";
     const MAX_BODY_BYTES: usize = 8192;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -253,6 +257,8 @@ impl CanonicalBody for RecoveryReadSnapshot {
         if let Some(discovery) = &self.ext.friend_discovery {
             discovery.decode()?;
         }
+        crate::codec::validate_nested_body(&value.manifest)?;
+        crate::codec::validate_nested_body(&value.commitment)?;
         crate::codec::validate_nested_body(&value.card)?;
         for nested_0 in value.routes.as_slice() {
             crate::codec::validate_nested_body(nested_0)?;

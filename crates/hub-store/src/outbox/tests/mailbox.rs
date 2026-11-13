@@ -67,7 +67,11 @@ impl Fixture {
                 peer: self.peer,
                 expected_frontier: &[],
                 local_device: &self.device,
-                plaintext: b"one atomic message",
+                plaintext: &hub_core::direct_message::DirectMessage::encode_text(
+                    "one atomic message",
+                    None,
+                )
+                .unwrap(),
                 admitted_at_ms: 1000,
                 completes: None,
                 carry_to_siblings: true,
@@ -90,14 +94,18 @@ impl Fixture {
                         expires_at_ms: None,
                         kind: PacketKind::GENERIC,
                         content_type: ContentType::new(
-                            crate::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned(),
+                            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
                         )
                         .unwrap(),
                         schema_version: 1,
                         payload_class: PayloadClass::INLINE,
                     },
                     allocation.nonce,
-                    b"one atomic message",
+                    &hub_core::direct_message::DirectMessage::encode_text(
+                        "one atomic message",
+                        None,
+                    )
+                    .unwrap(),
                     entropy,
                 )?;
                 Ok((packet, b"sealed source".to_vec()))

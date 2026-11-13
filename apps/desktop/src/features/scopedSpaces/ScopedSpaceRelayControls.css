@@ -16,3 +16,30 @@
   user-select: text;
 }
 .space-relay-close { margin-inline-start: auto; }
+.space-cover-relays.hub-scope-info-tip.hub-part-trigger {
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
+  margin: 0;
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+.space-cover-relays.hub-scope-info-tip.hub-part-trigger > svg {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+}
+.hub-exp-night .space-cover-relays.hub-scope-info-tip.hub-part-trigger {
+  inline-size: var(--hub-control-sm);
+  block-size: var(--hub-control-sm);
+}
+.space-cover-relays-list {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.space-cover-relays-list li {
+  overflow-wrap: anywhere;
+  font: var(--hub-type-mono);
+  text-transform: none;
+}

@@ -108,15 +108,21 @@ pub(super) fn verify(
                 head_binding(key, allocation, kind, &head)?;
                 if candidate_id.replace(head.record_id).is_some()
                     || head.expected_current != pointer.current
-                    || row.reserved_charge != policy::charge(&head)?
                     || tables::raw_get(tx, schema::RECORD_HEADS, key)?.is_some()
                 {
                     return Err(StoreError::Integrity);
                 }
                 let (count, bytes) = pages(tx, key, &head, 0, false)?;
+                // A candidate holds its head and the pages it received (MS-1).
+                let received_charge = u64::from(count)
+                    .checked_mul(policy::PAGE_CHARGE)
+                    .and_then(|pages| pages.checked_add(bytes))
+                    .and_then(|charge| charge.checked_add(policy::HEAD_CHARGE))
+                    .ok_or(StoreError::Integrity)?;
                 if count != row.received_pages
                     || bytes != row.received_bytes
                     || count >= head.page_count
+                    || row.reserved_charge != received_charge
                 {
                     return Err(StoreError::Integrity);
                 }

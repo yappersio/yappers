@@ -20,6 +20,7 @@ import {
   scopedDeliveryTick,
   scopedExcerpt,
   scopedGroupKeyOf,
+  scopedKeyPendingRunStarts,
   scopedLastEditable,
   scopedMemberIndex,
   scopedNewDividerId,
@@ -92,6 +93,66 @@ describe("groupScopedMessages", () => {
     const newestFirst = [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)];
     const dayOf = (timeMs: number) => (timeMs >= BASE + MINUTE ? "day-2" : "day-1");
     expect(ids(groupScopedMessages(newestFirst, null, NONE_BLOCKED, dayOf))).toEqual([["m1"], ["m2"]]);
+  });
+});
+
+describe("scopedKeyPendingRunStarts", () => {
+  const locked = (id: string, atMs: number) =>
+    message(id, PEER, atMs, { content: { kind: "keyPending" } });
+
+  it("marks the oldest message of one run, not the rest", () => {
+    const newestFirst = [
+      message("m4", PEER, BASE + 3 * MINUTE),
+      locked("m3", BASE + 2 * MINUTE),
+      locked("m2", BASE + MINUTE),
+      locked("m1", BASE),
+    ];
+    expect([...scopedKeyPendingRunStarts(newestFirst)]).toEqual(["m1"]);
+  });
+
+  it("marks each run, split by an available or a deleted message", () => {
+    const newestFirst = [
+      locked("m6", BASE + 5 * MINUTE),
+      message("m5", PEER, BASE + 4 * MINUTE),
+      locked("m4", BASE + 3 * MINUTE),
+      message("m3", PEER, BASE + 2 * MINUTE, { content: { kind: "deleted" } }),
+      locked("m2", BASE + MINUTE),
+      locked("m1", BASE),
+    ];
+    expect([...scopedKeyPendingRunStarts(newestFirst)]).toEqual(["m1", "m4", "m6"]);
+  });
+
+  it("marks a run that reaches the newest end on its oldest message", () => {
+    const newestFirst = [
+      locked("m3", BASE + 2 * MINUTE),
+      locked("m2", BASE + MINUTE),
+      message("m1", PEER, BASE),
+    ];
+    expect([...scopedKeyPendingRunStarts(newestFirst)]).toEqual(["m2"]);
+    expect([...scopedKeyPendingRunStarts([locked("m2", BASE + MINUTE), locked("m1", BASE)])]).toEqual(["m1"]);
+  });
+
+  it("is empty for no messages", () => {
+    expect(scopedKeyPendingRunStarts([]).size).toBe(0);
+  });
+
+  it("moves the run start to the next message when the first unlocks", () => {
+    expect([...scopedKeyPendingRunStarts([
+      locked("m3", BASE + 2 * MINUTE),
+      locked("m2", BASE + MINUTE),
+    ])]).toEqual(["m2"]);
+    // m2 unlocked (now available): the run now starts at m3.
+    expect([...scopedKeyPendingRunStarts([
+      locked("m3", BASE + 2 * MINUTE),
+      message("m2", PEER, BASE + MINUTE),
+    ])]).toEqual(["m3"]);
+  });
+
+  it("moves the run start back when an older page adds a locked message before it", () => {
+    const page = [locked("m2", BASE + MINUTE), locked("m1", BASE)];
+    expect([...scopedKeyPendingRunStarts(page)]).toEqual(["m1"]);
+    const withOlder = [locked("m2", BASE + MINUTE), locked("m1", BASE), locked("m0", BASE - MINUTE)];
+    expect([...scopedKeyPendingRunStarts(withOlder)]).toEqual(["m0"]);
   });
 });
 
@@ -445,6 +506,68 @@ describe("reuseScopedGroups", () => {
     const first = groupScopedMessages([m3, m2, m1], null, NONE_BLOCKED);
     const again = groupScopedMessages([m3, m2, m1], null, NONE_BLOCKED);
     expect(reuseScopedGroups(first, again)).toBe(first);
+  });
+
+  it("keeps an unchanged older group when a new message arrives at the newest end", () => {
+    const locked = (id: string, atMs: number) =>
+      message(id, PEER, atMs, { content: { kind: "keyPending" } });
+    const m2 = locked("m2", BASE + MINUTE);
+    const m1 = locked("m1", BASE);
+    const first = groupScopedMessages([m2, m1], null, NONE_BLOCKED);
+    const m4 = message("m4", LOCAL, BASE + 20 * MINUTE);
+    const next = reuseScopedGroups(first, groupScopedMessages([m4, m2, m1], null, NONE_BLOCKED));
+    expect(next[0]).toBe(first[0]);
+    expect([...(next[0].keyPendingStarts ?? [])]).toEqual(["m1"]);
+    expect(next[1].messages[0]).toBe(m4);
+  });
+
+  it("re-renders exactly the groups whose run start an unlock moves", () => {
+    const locked = (id: string, atMs: number) =>
+      message(id, PEER, atMs, { content: { kind: "keyPending" } });
+    const m5 = message("m5", LOCAL, BASE + 30 * MINUTE);
+    const m3 = locked("m3", BASE + 3 * MINUTE);
+    const m2 = locked("m2", BASE + 2 * MINUTE);
+    const m1 = locked("m1", BASE + MINUTE);
+    const m0 = locked("m0", BASE - 10 * MINUTE);
+    const first = groupScopedMessages([m5, m3, m2, m1, m0], null, NONE_BLOCKED);
+    expect(ids(first)).toEqual([["m0"], ["m1", "m2", "m3"], ["m5"]]);
+    const next = reuseScopedGroups(first, groupScopedMessages([
+      m5,
+      m3,
+      // m2 unlocked: the run now starts at m3, while m0 keeps its run.
+      message("m2", PEER, BASE + 2 * MINUTE),
+      m1,
+      m0,
+    ], null, NONE_BLOCKED));
+    expect(next[0]).toBe(first[0]);
+    expect(next[1]).not.toBe(first[1]);
+    expect([...(next[1].keyPendingStarts ?? [])]).toEqual(["m3"]);
+    expect(next[2]).toBe(first[2]);
+  });
+
+  it("re-renders an unchanged group when an earlier run start moves into it", () => {
+    const locked = (id: string, atMs: number, author: string) =>
+      message(id, author, atMs, { content: { kind: "keyPending" } });
+    const m4 = locked("m4", BASE + 4 * MINUTE, LOCAL);
+    const m3 = locked("m3", BASE + 3 * MINUTE, LOCAL);
+    const m2 = locked("m2", BASE + 2 * MINUTE, PEER);
+    const m1 = locked("m1", BASE + MINUTE, PEER);
+    const first = groupScopedMessages([m4, m3, m2, m1], null, NONE_BLOCKED);
+    expect(ids(first)).toEqual([["m1", "m2"], ["m3", "m4"]]);
+    expect([...(first[0].keyPendingStarts ?? [])]).toEqual(["m1"]);
+    expect([...(first[1].keyPendingStarts ?? [])]).toEqual([]);
+    const next = reuseScopedGroups(first, groupScopedMessages([
+      m4,
+      m3,
+      // m1 and m2 unlock: the run now starts at m3, in the group whose messages did not change.
+      message("m2", PEER, BASE + 2 * MINUTE),
+      message("m1", PEER, BASE + MINUTE),
+    ], null, NONE_BLOCKED));
+    expect(next[0]).not.toBe(first[0]);
+    expect(next[1].messages[0]).toBe(m3);
+    expect(next[1].messages[1]).toBe(m4);
+    expect(next[1]).not.toBe(first[1]);
+    expect([...(next[1].keyPendingStarts ?? [])]).toEqual(["m3"]);
   });
 
   it("replaces only the groups a new or edited message touched", () => {

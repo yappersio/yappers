@@ -254,3 +254,109 @@ fn retired_governance_action_is_a_hard_decode_error() {
     let error = decode_canonical_body::<GovernanceOpIdBody>(&bytes).unwrap_err();
     assert!(!matches!(error, CanonicalWireError::Unknown(_)));
 }
+
+#[test]
+fn governance_signer_golden_vectors() {
+    let key = Ed25519PublicKey::from_bytes([0xab; 32]);
+    let device = GovernanceSigner::Device {
+        signing_public_key: key,
+    };
+    // Device and Root keep their v1 bytes: the code implies the key.
+    let mut device_bytes = vec![0x00];
+    device_bytes.extend([0xab; 32]);
+    let unknown_keyed = GovernanceSigner::Unknown {
+        code: 300,
+        key: Some(key),
+    };
+    let mut unknown_keyed_bytes = vec![0xac, 0x02, 0x01];
+    unknown_keyed_bytes.extend([0xab; 32]);
+    let vectors = [
+        (device, device_bytes),
+        (GovernanceSigner::Root, vec![0x01]),
+        (
+            GovernanceSigner::Unknown { code: 2, key: None },
+            vec![0x02, 0x00],
+        ),
+        (unknown_keyed, unknown_keyed_bytes),
+    ];
+    for (signer, bytes) in vectors {
+        assert_eq!(postcard::to_allocvec(&signer).unwrap(), bytes);
+        assert_eq!(
+            postcard::from_bytes::<GovernanceSigner>(&bytes).unwrap(),
+            signer
+        );
+    }
+    // A device code without its key, or an unknown code without its key tag, is malformed.
+    assert!(postcard::from_bytes::<GovernanceSigner>(&[0x00; 31]).is_err());
+    assert!(postcard::from_bytes::<GovernanceSigner>(&[0x02]).is_err());
+    // An unknown signer can never take a known code.
+    for code in [0, 1] {
+        assert!(postcard::to_allocvec(&GovernanceSigner::Unknown { code, key: None }).is_err());
+    }
+}
+
+fn with_action(kind: u16, schema: u16) -> GovernanceEnvelope {
+    let mut envelope = authorization(1);
+    let body = &mut envelope.unsigned.id_body;
+    body.action_kind = GovernanceActionKind::from_code(kind).unwrap();
+    body.action_schema_version = schema;
+    body.action_payload = GovernanceActionPayload::new(vec![0x5a; 5]).unwrap();
+    envelope.unsigned.governance_op_id = derive_governance_op_id(body).unwrap();
+    envelope
+}
+
+#[test]
+fn governance_actions_follow_the_even_odd_rule() {
+    use crate::governance::GovernanceSemantics;
+    // An even unknown kind, or an even kind at an unknown schema, is ignorable: it decodes with
+    // its payload opaque, under either known signer.
+    for (kind, schema) in [(6, 1), (0x1000, 3), (4, 2)] {
+        let mut envelope = with_action(kind, schema);
+        for signer in [
+            GovernanceSigner::Root,
+            GovernanceSigner::Device {
+                signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
+            },
+        ] {
+            envelope.signer = signer;
+            let bytes = encode_canonical_body(&envelope).unwrap();
+            assert_eq!(
+                decode_canonical_body::<GovernanceEnvelope>(&bytes).unwrap(),
+                envelope
+            );
+            assert_eq!(envelope.semantics(), GovernanceSemantics::Ignorable);
+        }
+    }
+    // An odd unknown kind or an odd kind at an unknown schema needs a newer app.
+    for (kind, schema) in [(7, 1), (1, 3), (3, 2)] {
+        let envelope = with_action(kind, schema);
+        assert_eq!(envelope.semantics(), GovernanceSemantics::NeedsNewerApp);
+        assert!(matches!(
+            encode_canonical_body(&envelope),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == kind
+        ));
+    }
+    // An unknown signer cannot be verified here, even on an ignorable kind.
+    let mut envelope = with_action(6, 1);
+    envelope.signer = GovernanceSigner::Unknown { code: 5, key: None };
+    assert_eq!(envelope.semantics(), GovernanceSemantics::NeedsNewerApp);
+    assert!(matches!(
+        encode_canonical_body(&envelope),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(5)))
+    ));
+    // A known kind keeps its signer rule and is known.
+    let known = authorization(2);
+    assert_eq!(known.semantics(), GovernanceSemantics::Known);
+    assert!(
+        known
+            .unsigned
+            .id_body
+            .is_known_action(GovernanceActionKind::AUTHORIZE)
+    );
+    assert!(
+        !with_action(4, 2)
+            .unsigned
+            .id_body
+            .is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
+    );
+}

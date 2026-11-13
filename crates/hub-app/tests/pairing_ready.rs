@@ -69,7 +69,10 @@ async fn recovery_words_paired_device_is_not_admin() {
         .unwrap();
     assert!(!app.recovery_words_available());
     assert!(matches!(
-        app.reveal_recovery_words(None, true, 1_000).await,
+        app.reveal_recovery_words(None, 1_000, || async {
+            hub_app::HostConfirmation::Confirmed
+        })
+        .await,
         Err(hub_app::RecoveryWordsError::NotAdminDevice)
     ));
 }

@@ -7,7 +7,7 @@
   .mobile-contact-unblock.hub-scope-button.hub-part-root { padding-inline: var(--hub-space-2); }
   .mobile-contact-menu { display: grid; place-items: center; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0; border: 0; border-radius: var(--hub-radius-control); background: transparent; color: var(--hub-text-body); }
   .mobile-contact-menu:active { background: var(--hub-surface-pressed); }
-  .mobile-person-card { display: grid; gap: 16px; min-inline-size: 0; inline-size: 100%; padding: 16px; box-sizing: border-box; }
+  .mobile-person-card { --profile-banner-bleed: 16px; --profile-banner-radius: 0; display: grid; gap: 16px; min-inline-size: 0; inline-size: 100%; padding: 16px; box-sizing: border-box; }
   .mobile-person-card :is(h2, h3, p) { margin: 0; text-align: start; text-transform: none; letter-spacing: normal; }
   /* Headings are one line (UI polish pass); paragraphs wrap. */
   .mobile-person-card :is(h2, h3) { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -15,7 +15,7 @@
   .mobile-person-card h2 { font: var(--hub-type-dialog-title); font-stretch: var(--hub-type-dialog-title-stretch); letter-spacing: var(--hub-type-dialog-title-tracking); }
   .mobile-person-card h3 { font: var(--hub-type-panel-title); font-stretch: var(--hub-type-panel-title-stretch); letter-spacing: var(--hub-type-panel-title-tracking); }
   .mobile-person-card p { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); }
-  .mobile-person-card .hub-scope-profile-banner.hub-part-root { block-size: 112px; min-block-size: 0; inline-size: 100%; }
+  .mobile-person-card .hub-scope-profile-banner.hub-part-root { block-size: 112px; min-block-size: 0; }
   .mobile-person-identity { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 16px; }
   .mobile-person-identity > div { min-inline-size: 0; }
   /* The actions share one row in equal widths; a label never wraps (UI polish pass). */

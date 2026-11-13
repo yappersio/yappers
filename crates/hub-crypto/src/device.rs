@@ -90,6 +90,27 @@ impl DeviceSigningKey {
             },
         )
     }
+
+    /// Test fixtures only: signs any governance operation as this device, under the device
+    /// governance domain, so tests can build device-signed actions this build does not read.
+    #[cfg(any(test, feature = "internal-test-hooks"))]
+    pub fn sign_governance_for_test(
+        &self,
+        unsigned: hub_core::governance::GovernanceUnsigned,
+    ) -> Result<hub_core::governance::GovernanceEnvelope, CryptoError> {
+        let signature = crate::signing::sign_canonical(
+            &self.0,
+            hub_core::domains::SignatureDomain::DeviceActivation,
+            &unsigned,
+        )?;
+        Ok(hub_core::governance::GovernanceEnvelope {
+            signer: hub_core::governance::GovernanceSigner::Device {
+                signing_public_key: self.0.public_key(),
+            },
+            unsigned,
+            signature,
+        })
+    }
 }
 
 impl fmt::Debug for DeviceSigningKey {

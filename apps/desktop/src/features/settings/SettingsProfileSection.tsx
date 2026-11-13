@@ -355,7 +355,7 @@ export function SettingsProfileSection({
           </FieldsGroup>
         </div>
         <SettingsGroup>
-          <SettingsRow label={messages.settings.profileAccountId} info={<HubTermTip term="accountId" />}>
+          <SettingsRow wide label={messages.settings.profileAccountId} info={<HubTermTip term="accountId" />}>
             <HubCopyField value={accountId} label={messages.settings.profileAccountId}
               copyLabel={messages.settings.profileAccountIdCopy} copiedLabel={messages.settings.profileAccountIdCopied}
               failedLabel={messages.settings.profileAccountIdCopyFailed} format="middle" />

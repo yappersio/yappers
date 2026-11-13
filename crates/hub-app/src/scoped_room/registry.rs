@@ -86,13 +86,15 @@ const MAX_STALE_EXPIRED_PER_ROOM: usize = 1_024;
 /// after its own object first arrived would have that ciphertext silently
 /// and permanently dropped, since a later "chase" `WantOps`/`OpsPush` round
 /// names only the missing reference and never re-supplies it). Computed as
-/// G10's inline ciphertext cap (16 KiB) times
+/// G10's inline ciphertext cap
+/// ([`hub_core::limits::ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`]) times
 /// [`MAX_PENDING_IMPORT_OPERATIONS`], the worst case where every pending
 /// entry carries one maximum-size object. Exceeding it evicts the oldest
 /// whole entry (operation plus its own objects) rather than erroring: a
 /// room that is simply behind on causal history should keep making room for
 /// its newest pending work, not refuse it outright.
-const MAX_PENDING_IMPORT_OBJECT_BYTES: usize = 16 * 1024 * MAX_PENDING_IMPORT_OPERATIONS;
+const MAX_PENDING_IMPORT_OBJECT_BYTES: usize =
+    hub_core::limits::ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES * MAX_PENDING_IMPORT_OPERATIONS;
 
 /// One still-pending operation, together with the exact companion channel
 /// objects it was supplied alongside on the `admit_batch` call that most
@@ -663,6 +665,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-ATTACHMENT-SWARM: the attachments session peers announced they
     /// hold; see [`Self::attachment_holders`].
     attachment_holders: super::attachment_holders::ScopedAttachmentHolders,
+    /// P6-S4: the rooms whose dropped attachment references wait to be
+    /// released; see `super::attachment_release`.
+    pub(super) attachment_releases: super::attachment_release::Releases,
     /// How this device answered the attachment permit requests it served;
     /// see [`Self::attachment_permit_answers`].
     attachment_permit_answers: super::attachment_permit::PermitAnswers,

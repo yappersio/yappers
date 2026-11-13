@@ -282,6 +282,7 @@ impl ScopedRoomUseCases {
                                 channel,
                                 current,
                                 body.payload.text.map(|text| text.into_inner()),
+                                &[],
                             )?;
                             if let Some(review) = &filtered.review
                                 && review.expires_at_ms > now

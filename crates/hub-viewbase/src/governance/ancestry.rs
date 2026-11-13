@@ -6,14 +6,13 @@ pub(super) fn generation_roots<F: Family>(
     candidates: &[(GovernanceOpId, F::Authorization)],
     reachability: &mut Reachability<'_, '_, F>,
 ) -> Result<Vec<(GovernanceOpId, F::Authorization)>, GovernanceReduceError> {
-    let query = reachability.query(candidates.iter().map(|(id, _)| *id).collect());
-    let mut roots = Vec::new();
-    for candidate in candidates {
-        if !reachability.has_ancestor_matching_query(candidate.0, query)? {
-            roots.push(candidate.clone());
-        }
-    }
-    Ok(roots)
+    let ids = candidates.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let roots = reachability.roots(&ids)?;
+    Ok(candidates
+        .iter()
+        .filter(|(id, _)| roots.contains(id))
+        .cloned()
+        .collect())
 }
 
 struct AncestorQuery {
@@ -108,6 +107,21 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
             }
         }
         Ok(memo.get(&descendant) == Some(&true))
+    }
+
+    /// The candidates none of the other candidates is an ancestor of.
+    pub(super) fn roots(
+        &mut self,
+        candidates: &[GovernanceOpId],
+    ) -> Result<Vec<GovernanceOpId>, GovernanceReduceError> {
+        let query = self.query(candidates.to_vec());
+        let mut roots = Vec::new();
+        for candidate in candidates {
+            if !self.has_ancestor_matching_query(*candidate, query)? {
+                roots.push(*candidate);
+            }
+        }
+        Ok(roots)
     }
 
     pub(super) fn contains_all_ancestors(

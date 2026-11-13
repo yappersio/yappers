@@ -27,9 +27,14 @@ fn build(
     archive: bool,
 ) -> (PacketEnvelope, Vec<u8>) {
     let content = if archive {
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE
     } else {
         hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE
+    };
+    let body = if archive {
+        hub_core::direct_message::DirectMessage::encode_text("control source", None).unwrap()
+    } else {
+        b"control source".to_vec()
     };
     let packet = hub_crypto::encrypt_packet_with_nonce(
         &f.local.device,
@@ -47,7 +52,7 @@ fn build(
             payload_class: PayloadClass::INLINE,
         },
         allocation.nonce,
-        b"control source",
+        &body,
         entropy,
     )
     .unwrap();
@@ -55,7 +60,7 @@ fn build(
         &f.local.device,
         f.local.account(),
         allocation.delivery_id,
-        b"control source",
+        &body,
         entropy,
     )
     .unwrap()
@@ -170,7 +175,11 @@ fn archived_effect_still_commits_history_and_compact_intent_together() {
                 peer: f.peer.account(),
                 expected_frontier: &frontier,
                 local_device: &f.local.device,
-                plaintext: b"control source",
+                plaintext: &hub_core::direct_message::DirectMessage::encode_text(
+                    "control source",
+                    None,
+                )
+                .unwrap(),
                 admitted_at_ms: 1000,
                 completes: None,
                 carry_to_siblings: false,

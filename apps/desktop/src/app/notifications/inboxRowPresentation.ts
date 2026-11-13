@@ -25,7 +25,7 @@ export function inboxRowActions(
   const table: Record<NonNullable<typeof action>, InboxActionPresentation> = {
     friend: { icon: "check", label: text.accept },
     join: { icon: "check", label: text.approve },
-    buddy: { icon: "check", label: text.add },
+    buddy: { icon: "check", label: text.accept },
     call: videoCallBack
       ? { icon: "video", label: text.videoCall } : { icon: "phone", label: text.call },
     recheck: { icon: "shield", label: text.recheck },
@@ -35,7 +35,7 @@ export function inboxRowActions(
   const primary = action && !outcome ? table[action] : undefined;
   const secondary: InboxActionPresentation | undefined = primary
     && (action === "friend" || action === "join" || action === "buddy")
-    ? { icon: "close", label: action === "buddy" ? text.later : text.decline }
+    ? { icon: "close", label: text.decline }
     : undefined;
   return { action, primary, secondary };
 }

@@ -224,7 +224,7 @@ impl std::fmt::Debug for PairingConfirmation {
 impl PairingSessionOffer {
     pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
         if self.mode != PairingMode::QR {
-            return Err(PairingShapeError::UnsupportedMode);
+            return Err(PairingShapeError::UnknownMode(self.mode.code()));
         }
         if all_zero(self.session_id.as_bytes()) {
             return Err(PairingShapeError::ZeroSessionId);
@@ -341,7 +341,7 @@ impl PairingApproverChallenge {
         self.known_slot_targets()
             .map_err(|_| PairingShapeError::AuthorizationTranscriptMismatch)?;
         if self.mode != PairingMode::QR {
-            return Err(PairingShapeError::UnsupportedMode);
+            return Err(PairingShapeError::UnknownMode(self.mode.code()));
         }
         if all_zero(self.session_id.as_bytes()) {
             return Err(PairingShapeError::ZeroSessionId);
@@ -610,8 +610,8 @@ fn all_zero(bytes: &[u8]) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PairingShapeError {
-    #[error("pairing mode is not enabled")]
-    UnsupportedMode,
+    #[error("pairing mode {0} is unknown to this build")]
+    UnknownMode(u16),
     #[error("pairing session id must not be zero")]
     ZeroSessionId,
     #[error("pairing expiry must be nonzero")]
@@ -682,6 +682,18 @@ pub enum PairingShapeError {
     InvalidRelayUrls,
 }
 
+impl PairingShapeError {
+    /// This error at a canonical boundary: a mode this build does not know is unknown, anything
+    /// else is `invalid`.
+    #[must_use]
+    pub const fn into_canonical(self, invalid: &'static str) -> CanonicalShapeError {
+        match self {
+            Self::UnknownMode(code) => CanonicalShapeError::unknown(code),
+            _ => CanonicalShapeError::new(invalid),
+        }
+    }
+}
+
 impl private::Sealed for PairingSessionOffer {}
 
 impl CanonicalBody for PairingSessionOffer {
@@ -690,7 +702,7 @@ impl CanonicalBody for PairingSessionOffer {
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid pairing session offer"))
+            .map_err(|error| error.into_canonical("invalid pairing session offer"))
     }
 }
 
@@ -707,7 +719,7 @@ impl CanonicalBody for PairingQrPayload {
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid pairing QR payload"))
+            .map_err(|error| error.into_canonical("invalid pairing QR payload"))
     }
 }
 
@@ -733,7 +745,7 @@ impl CanonicalBody for PairingApproverChallenge {
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid pairing approver challenge"))
+            .map_err(|error| error.into_canonical("invalid pairing approver challenge"))
     }
 }
 
@@ -755,7 +767,7 @@ impl CanonicalBody for PairingPreAuthorizationTranscript {
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid pairing pre-authorization transcript"))
+            .map_err(|error| error.into_canonical("invalid pairing pre-authorization transcript"))
     }
 }
 

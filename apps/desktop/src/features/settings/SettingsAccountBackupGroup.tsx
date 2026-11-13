@@ -22,6 +22,7 @@ import {
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
+import { buddyProtection } from "../backup/backupBuddyModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
@@ -141,14 +142,27 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   // A friend trusted earlier but no longer a contact still shows, so trust can be withdrawn.
   const others = (status?.buddies ?? []).filter((buddy) => buddy.trusted && !friends.some((friend) => friend.accountId === buddy.accountId));
   const friendBackups = status?.enabled ?? false;
-  const describe = (buddy: BackupBuddyStatus | undefined): string | undefined => {
+  const describe = (buddy: BackupBuddyStatus | undefined, name: string): string | undefined => {
     if (buddy === undefined) return undefined;
     const parts: string[] = [];
-    if (buddy.trusted && buddy.trustsBack) {
-      const ago = buddy.verifiedAtMs === null ? undefined : relativeAgo(nowMs, buddy.verifiedAtMs, localeTag);
-      parts.push(ago === undefined ? text.accountBackupBuddyMutual : ago === null ? text.accountBackupBuddyVerifiedNow : text.accountBackupBuddyVerified(ago));
-    } else if (buddy.trusted) parts.push(text.accountBackupBuddyWaiting);
-    else if (buddy.trustsBack) parts.push(text.accountBackupBuddyTrustsYou);
+    switch (buddyProtection(buddy)) {
+      case "verified": {
+        const ago = relativeAgo(nowMs, buddy.verifiedAtMs!, localeTag);
+        parts.push(ago === null ? text.accountBackupBuddyVerifiedNow : text.accountBackupBuddyVerified(ago));
+        break;
+      }
+      case "mutual":
+        parts.push(text.accountBackupBuddyMutual(name));
+        break;
+      case "trusted":
+        parts.push(text.accountBackupBuddyWaiting(name));
+        break;
+      case "requested":
+        parts.push(text.accountBackupBuddyTrustsYou(name));
+        break;
+      case "none":
+        break;
+    }
     if (buddy.holdingBytes !== null) parts.push(text.accountBackupBuddyHolding(formatBytes(buddy.holdingBytes, localeTag, messages.common.units)));
     return parts.length === 0 ? undefined : parts.join(". ");
   };
@@ -156,7 +170,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     const buddy = status?.buddies.find((entry) => entry.accountId === peer);
     const trusted = buddy?.trusted ?? false;
     return (
-      <HubSwitch key={peer} checked={trusted} busy={busy === "buddy"} label={name} description={describe(buddy)}
+      <HubSwitch key={peer} checked={trusted} busy={busy === "buddy"} label={name} description={describe(buddy, name)}
         disabled={status === null || busy !== null}
         onCheckedChange={() => openBackupBuddy(peer, name)} />
     );

@@ -68,7 +68,10 @@ pub fn verify_activation(
     crate::canonical::understood_body(rule)?;
     let encoded = crate::canonical::understood_body(activation)?;
     if encoded.len() > 2048
-        || activation.unsigned.id_body.action_kind != GovernanceActionKind::DEVICE_ACTIVATED
+        || !activation
+            .unsigned
+            .id_body
+            .is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
     {
         return Err(CryptoError::InvalidProtocolBody);
     }

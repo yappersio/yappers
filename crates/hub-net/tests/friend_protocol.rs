@@ -296,3 +296,110 @@ async fn friend_packet_handler_rejects_trailing_bytes_before_service_effects() {
     client.close().await;
     router.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_newer_packet_resets_only_its_stream_and_the_connection_goes_on() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[25; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let called = Arc::new(AtomicBool::new(false));
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(PacketMustNotRun(Arc::clone(&called))),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[26; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::FriendPacket)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+
+    // A frame of a message code this build does not know: a newer sender's packet.
+    let unknown_code: u16 = 0x7ff0;
+    assert!(hub_core::message::MessageType::from_code(unknown_code).is_none());
+    assert!(!hub_core::message::MessageType::is_reserved(unknown_code));
+    let mut header = Vec::from(hub_core::frame::FRAME_MAGIC);
+    header.extend_from_slice(&hub_core::frame::WIRE_VERSION.to_be_bytes());
+    header.extend_from_slice(&unknown_code.to_be_bytes());
+    header.extend_from_slice(&hub_core::frame::FRAME_FLAGS.to_be_bytes());
+    header.extend_from_slice(&0_u32.to_be_bytes());
+    // Twice on one connection: the second answer proves the first left the connection up.
+    for _ in 0..2 {
+        let mut newer = connection.open_bi().await.unwrap();
+        newer.send_mut().write_all(&header).await.unwrap();
+        newer.finish_request().unwrap();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            newer.recv_mut().read_to_end(1),
+        )
+        .await
+        .expect("the handler answers a newer packet at once");
+        match read {
+            Err(iroh::endpoint::ReadToEndError::Read(iroh::endpoint::ReadError::Reset(code))) => {
+                assert_eq!(code.into_inner(), u64::from(hub_net::PEER_UNSUPPORTED_CODE));
+            }
+            other => panic!("expected the stream reset as unsupported, got {other:?}"),
+        }
+    }
+    assert!(!called.load(Ordering::SeqCst));
+
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_one_shot_exchange_closes_a_newer_peer_as_unsupported() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[29; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let called = Arc::new(AtomicBool::new(false));
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(RequestMustNotRun(Arc::clone(&called))),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[30; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::FriendRequest)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let mut header = Vec::from(hub_core::frame::FRAME_MAGIC);
+    header.extend_from_slice(&hub_core::frame::WIRE_VERSION.to_be_bytes());
+    header.extend_from_slice(&0x7ff0_u16.to_be_bytes());
+    header.extend_from_slice(&hub_core::frame::FRAME_FLAGS.to_be_bytes());
+    header.extend_from_slice(&0_u32.to_be_bytes());
+    let mut stream = connection.open_bi().await.unwrap();
+    stream.send_mut().write_all(&header).await.unwrap();
+    stream.finish_request().unwrap();
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(2), connection.closed())
+        .await
+        .expect("the responder ends the exchange at once");
+    match closed {
+        iroh::endpoint::ConnectionError::ApplicationClosed(close) => {
+            assert_eq!(
+                close.error_code.into_inner(),
+                u64::from(hub_net::PEER_UNSUPPORTED_CODE)
+            );
+        }
+        other => panic!("expected an unsupported close, got {other:?}"),
+    }
+    assert!(!called.load(Ordering::SeqCst));
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}

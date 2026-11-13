@@ -467,7 +467,10 @@ fn decode_row(key: &[u8], value: &[u8]) -> Result<PacketActivityRecord, PacketAc
     let packet_kind = PacketKind::from_code(u16::from_be_bytes(
         field(105, 2).try_into().expect("fixed packet kind"),
     ))
-    .map_err(|_| PacketActivityStoreError::Corrupt("packet activity row is invalid"))?;
+    .filter(|kind| kind.is_known())
+    .ok_or(PacketActivityStoreError::Corrupt(
+        "packet activity row is invalid",
+    ))?;
     let content_type = std::str::from_utf8(&value[FIXED_VALUE_BYTES..])
         .ok()
         .and_then(|content_type| ContentType::new(content_type.to_owned()).ok())

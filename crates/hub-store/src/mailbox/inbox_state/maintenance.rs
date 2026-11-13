@@ -142,6 +142,19 @@ impl MailboxRepository<'_> {
                         continue;
                     }
                 }
+                if now_ms
+                    > row
+                        .not_after
+                        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+                {
+                    storage::release_peer_share(
+                        &write,
+                        row.account,
+                        row.peer,
+                        key.len(),
+                        bytes.len(),
+                    )?;
+                }
                 row.not_after
             };
             if now_ms <= deadline.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS) {

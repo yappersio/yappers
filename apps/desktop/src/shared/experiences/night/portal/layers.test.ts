@@ -143,12 +143,24 @@ describe("Night world pixels", () => {
     expect(placeTextureKey({ ...world, kind: "box" })).toMatch(/@2$/);
   });
 
+  it("clearing a fresh container skips the empty animation query's style flush", () => {
+    const getAnimations = vi.fn(() => []);
+    const container = {
+      childElementCount: 0,
+      querySelectorAll: () => [],
+      getAnimations,
+      replaceChildren: vi.fn(),
+    } as unknown as HTMLElement;
+    clearPlace(container);
+    expect(getAnimations).not.toHaveBeenCalled();
+  });
+
   it("clearing the container invalidates pending paint before releasing its canvas backing", async () => {
     const { node, transfer } = canvas();
     let finish!: (value: ImageBitmap) => void;
     vi.spyOn(textures, "cloneForRenderer").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const animation = { cancel: vi.fn() };
-    const container = { querySelectorAll: () => [node], getAnimations: () => [animation], replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const container = { childElementCount: 1, querySelectorAll: () => [node], getAnimations: () => [animation], replaceChildren: vi.fn() } as unknown as HTMLElement;
     const pending = showTexture(node, "old");
     clearPlace(container);
     const stale = bitmap();

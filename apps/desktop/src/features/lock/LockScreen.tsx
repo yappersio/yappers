@@ -8,7 +8,7 @@
 // The layer renders in a root of its own above every layer root (`lockDom.ts`), and nothing of the
 // app shows beneath it.
 
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Palette } from "lucide-react";
 import { Component, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -26,6 +26,7 @@ import { OnboardingCard } from "../onboarding/OnboardingCard";
 import { OnboardingStage as PreProductRoot } from "../onboarding/visual/OnboardingStage";
 import type { AppLockPhase } from "./appLockStore";
 import { LockPrompt } from "./LockPrompt";
+import { nextLockBackground, readLockBackground, writeLockBackground } from "./lockBackground";
 import { refreshAppLockStatus } from "./lockRuntime";
 
 // The only way back into the app must show whatever else has loaded: the stage's default is
@@ -35,21 +36,47 @@ registerDefaultDecor("OnboardingStage", DefaultOnboardingStage);
 
 /**
  * The pre-product frame (strip, then the pack's stage) around the lock's content. `plain` draws
- * the default stage instead of the pack's.
+ * the default stage instead of the pack's. `chooser` adds the backdrop picker (#155): the look's
+ * art, black, or the look's flat colour, remembered on this device.
  */
-export function LockFrame({ children, plain = false }: { children: ReactNode; plain?: boolean }) {
+export function LockFrame({ children, plain = false, chooser = false }: {
+  children: ReactNode;
+  plain?: boolean;
+  chooser?: boolean;
+}) {
   const Themed = useDecor("OnboardingStage");
   const Stage = plain ? DefaultOnboardingStage : Themed;
+  const { messages } = useI18n();
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const [background, setBackground] = useState(() => readLockBackground());
+  function cycleBackground(): void {
+    const next = nextLockBackground(background);
+    setBackground(next);
+    writeLockBackground(next);
+  }
   return (
     <PreProductRoot role="lock">
-      <main className="shell onboarding-shell-frame">
+      <main className="shell onboarding-shell-frame" data-lock-background={background}>
         <PreProductChrome />
+        {background !== "art" && (
+          <div data-scope="lock" data-part="background-fill" data-fill={background} aria-hidden="true"
+            className="hub-has-scope hub-scope-lock hub-has-part hub-part-background-fill"
+          />
+        )}
         <section className="content">
           <Stage step="lock" place={onboardingPlace(look)}>
             {children}
           </Stage>
         </section>
+        {chooser && (
+          <button type="button" data-scope="lock" data-part="background"
+            aria-label={messages.lock.backgroundChange}
+            onClick={cycleBackground}
+            className="hub-has-scope hub-scope-lock hub-has-part hub-part-background"
+          >
+            <Palette aria-hidden="true" size={20} />
+          </button>
+        )}
       </main>
     </PreProductRoot>
   );
@@ -120,10 +147,10 @@ export class LockBoundary extends Component<
 }
 
 /** A prompt in the lock frame, drawn again on the default stage if the look's art fails. */
-function Framed({ children }: { children: ReactNode }) {
+function Framed({ children, chooser = false }: { children: ReactNode; chooser?: boolean }) {
   return (
-    <LockBoundary fallback={<LockFrame plain>{children}</LockFrame>}>
-      <LockFrame>{children}</LockFrame>
+    <LockBoundary fallback={<LockFrame plain chooser={chooser}>{children}</LockFrame>}>
+      <LockFrame chooser={chooser}>{children}</LockFrame>
     </LockBoundary>
   );
 }
@@ -150,7 +177,7 @@ export function LockScreen({ phase }: { phase: AppLockPhase }) {
   if (phase === "unknown") return <LockCover />;
   if (phase === "failed") return <LockUnreadable />;
   return (
-    <Framed>
+    <Framed chooser>
       <div data-scope="lock" data-part="root" data-kind={phase}
         className="hub-has-scope hub-scope-lock hub-has-part hub-part-root"
       >

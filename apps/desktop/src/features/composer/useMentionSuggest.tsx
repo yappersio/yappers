@@ -24,6 +24,12 @@ import {
   mentionMatches,
   type MentionCandidate,
 } from "./mentionModel";
+import {
+  applyChannel,
+  channelMatches,
+  findChannelToken,
+  type ChannelCandidate,
+} from "./channelModel";
 import { MentionSuggestionList, type SuggestionCandidate } from "./MentionSuggestionList";
 import { currentSelection } from "./useDraftEditor";
 import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
@@ -95,6 +101,7 @@ export function useMentionSuggest({
   value,
   inputRef,
   candidates,
+  channels = [],
   edit,
   contextKey = "",
 }: {
@@ -103,6 +110,8 @@ export function useMentionSuggest({
   value: string;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   candidates: readonly MentionCandidate[];
+  /** The text channels this Space shows the reader; a "#" offers them (#220). */
+  channels?: readonly ChannelCandidate[];
   /** Writes a picked name into the draft (`useDraftEditor`). */
   edit(next: string, caret: number): void;
   contextKey?: string;
@@ -128,13 +137,22 @@ export function useMentionSuggest({
   }, [inputRef]);
 
   const mention = enabled ? findMentionToken(value, caret) : null;
+  const channel = enabled ? findChannelToken(value, caret) : null;
   const emoji = enabled && !composing.current ? findEmojiShortcodeToken(value, caret) : null;
   const catalogState = useEmojiCatalog(emoji !== null);
   const graphics = useEmojiGraphic(emoji !== null ? "\u{1F600}" : "");
   const { catalog } = catalogState;
-  const token = emoji !== null && (!emoji.closed || catalog === null) && (mention === null || emoji.start > mention.start)
-    ? { ...emoji, kind: "emoji" as const } : mention === null ? null :
-      { ...mention, kind: "mention" as const };
+  const typed = emoji !== null && (!emoji.closed || catalog === null)
+    ? { ...emoji, kind: "emoji" as const } : null;
+  const marked = [
+    ...(mention === null ? [] : [{ ...mention, kind: "mention" as const }]),
+    ...(channel === null ? [] : [{ ...channel, kind: "channel" as const }]),
+    ...(typed === null ? [] : [typed]),
+  ];
+  const token = marked.reduce<(typeof marked)[number] | null>(
+    (latest, next) => latest === null || next.start > latest.start ? next : latest,
+    null,
+  );
   const query = token?.query ?? null;
   const kind = token?.kind ?? null;
   const tokenKey = token === null ? null : `${token.kind}:${token.start}:${token.query}`;
@@ -142,6 +160,7 @@ export function useMentionSuggest({
   const matches = useMemo<readonly SuggestionCandidate[]>(
     () => {
       if (query === null) return [];
+      if (kind === "channel") return channelMatches(channels, query);
       if (kind !== "emoji") return mentionMatches(candidates, query);
       if (catalog === null) return [];
       const seen = new Set<string>();
@@ -151,7 +170,7 @@ export function useMentionSuggest({
           seen.add(entry.char); return true;
         });
     },
-    [candidates, catalog, kind, query, recents, tone],
+    [candidates, catalog, channels, kind, query, recents, tone],
   );
   const loading = kind === "emoji" && (catalogState.phase === "idle" || catalogState.phase === "loading");
   const failed = kind === "emoji" && (catalogState.phase === "failed" || graphics.phase === "failed");
@@ -175,16 +194,20 @@ export function useMentionSuggest({
       if (token === null || ("char" in candidate && candidate.group === 2)) return;
       const result = token.kind === "emoji" && "char" in candidate
         ? applyEmojiShortcode(value, token, candidate)
-        : token.kind === "mention" && "accountId" in candidate
-          ? applyMention(value, token, candidate) : null;
+        : token.kind === "channel" && "channelId" in candidate
+          ? applyChannel(value, token, candidate)
+          : token.kind === "mention" && "accountId" in candidate
+            ? applyMention(value, token, candidate) : null;
       if (result === null) return;
       lifetime.current.cancel(); pending.current = null;
       if ("char" in candidate) writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), candidate.char));
-      else picks.current.set(candidate.accountId, candidate.name);
+      else if ("accountId" in candidate) picks.current.set(candidate.accountId, candidate.name);
       setCaret(result.caret);
       // The name written stays a match for itself: the list must not open again on it.
-      const after = findMentionToken(result.value, result.caret);
-      setClosed(after === null ? null : { start: after.start, query: after.query, kind: "mention" });
+      const after = token.kind === "channel" ? findChannelToken(result.value, result.caret)
+        : findMentionToken(result.value, result.caret);
+      const afterKind = token.kind === "channel" ? "channel" as const : "mention" as const;
+      setClosed(after === null ? null : { start: after.start, query: after.query, kind: afterKind });
       edit(result.value, result.caret);
     },
     [edit, token, value],

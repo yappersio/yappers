@@ -216,15 +216,15 @@ fn validate_status(value: &StatusReply) -> Result<(), CanonicalShapeError> {
 fn validate_pending(value: &PendingReply) -> Result<(), CanonicalShapeError> {
     let mut sequences = Vec::with_capacity(value.items.len());
     let mut ids = std::collections::BTreeSet::new();
+    // An entry this build does not know still binds its sequence and identity.
     for bytes in value.items.as_slice() {
-        let entry = bytes.decode().map_err(child_error)?;
-        let header = entry.header.decode().map_err(child_error)?;
-        if !ids.insert(header.copy_id) || entry.seq > value.next_after {
+        let (seq, id, _) = PendingEntry::inspect(bytes).map_err(child_error)?;
+        if !ids.insert(id) || seq > value.next_after {
             return Err(CanonicalShapeError::new(
                 "duplicate pending copy or invalid scan hint",
             ));
         }
-        sequences.push(entry.seq);
+        sequences.push(seq);
     }
     if !strictly_ordered(sequences) {
         return Err(CanonicalShapeError::new(

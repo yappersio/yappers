@@ -1,6 +1,6 @@
 use hub_core::{
     channel_object::*,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
         CONTENT_CONTAINER_VERSION, CONTENT_MAX_CIPHERTEXT_BYTES, ContentDescriptorBinding,
@@ -269,9 +269,8 @@ fn channel_object_id_binds_each_valid_identity_field() {
 #[test]
 fn channel_object_rejects_unknown_and_noncanonical_encodings() {
     // 4 named the lane reaction's object, retired by #51.
-    for kind in [0, 4, 5, u16::MAX] {
-        assert!(ChannelObjectKind::from_code(kind).is_err());
-    }
+    assert!(ChannelObjectKind::from_code(4).is_none());
+    assert!(postcard::from_bytes::<ChannelObjectKind>(&[4]).is_err());
     let bytes = vector("message.identity");
     for version in [0, 2] {
         let mut bad = bytes.clone();
@@ -294,4 +293,45 @@ fn channel_object_rejects_unknown_and_noncanonical_encodings() {
         ])
         .is_err()
     );
+}
+#[test]
+fn channel_object_naming_a_newer_kind_or_suite_decodes_as_unknown() {
+    let unknown = |bytes: &[u8]| match decode_canonical_body::<ChannelObjectCommitment>(bytes) {
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) => code,
+        other => panic!("expected an unknown kind, got {other:?}"),
+    };
+    let base = commitment(identity(ChannelObjectKind::ATTACHMENT), 4300);
+    base.validate_shape().unwrap();
+
+    let mut identity_kind = identity(ChannelObjectKind::ATTACHMENT);
+    identity_kind.kind = ChannelObjectKind::from_code(5).unwrap();
+    assert!(!identity_kind.kind.is_known());
+    assert!(matches!(
+        decode_canonical_body::<ChannelObjectIdentity>(
+            &postcard::to_allocvec(&identity_kind).unwrap()
+        ),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(5)))
+    ));
+
+    let mut content_kind = base.clone();
+    content_kind.binding.content_kind = ContentKind::from_code(9).unwrap();
+    assert_eq!(unknown(&postcard::to_allocvec(&content_kind).unwrap()), 9);
+
+    let mut cipher = base.clone();
+    cipher.binding.cipher_suite = 7;
+    assert_eq!(unknown(&postcard::to_allocvec(&cipher).unwrap()), 7);
+
+    let mut suite = base.clone();
+    suite.binding.key_wrap_suite = postcard::from_bytes(&[0x20, 0x01, 0x05]).unwrap();
+    assert_eq!(unknown(&postcard::to_allocvec(&suite).unwrap()), 5);
+
+    // A known kind with a broken binding stays malformed.
+    let mut zero_revision = base;
+    zero_revision.binding.revision = 0;
+    assert!(matches!(
+        decode_canonical_body::<ChannelObjectCommitment>(
+            &postcard::to_allocvec(&zero_revision).unwrap()
+        ),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
 }

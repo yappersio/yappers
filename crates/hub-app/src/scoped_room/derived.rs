@@ -178,6 +178,12 @@ const AWAITING_KEY: u8 = 1;
 /// An epoch a counting key grant released: the marker row, keyed by the
 /// all-zero operation.
 const RELEASED: u8 = 2;
+/// P6-S4: an attachment a message stopped referencing, which this device
+/// releases once nothing shown references it (`super::attachment_release`):
+/// keyed by the message's topic in the epoch's place and the origin in the
+/// operation's. States 3 to 10 belong to the reaction states and the channel
+/// activity.
+const RELEASE: u8 = 11;
 /// #51: the value of a waiting row whose message's reaction states wait for
 /// the epoch's key with it.
 const REACTION_WAIT: &[u8] = b"r";
@@ -509,6 +515,11 @@ fn plan_references(
             Table::AttachmentRefs,
             &attachment_refs_key(topic, *origin, target),
         );
+        planned.put(
+            Table::DecryptQueue,
+            &release_key(rows.room_id(), topic, *origin),
+            Vec::new(),
+        );
     }
     for origin in origins.difference(&old) {
         planned.put(
@@ -523,6 +534,46 @@ fn plan_references(
         planned.put(Table::MessagePayloadRefs, &key, encode_origins(origins));
     }
     Ok(())
+}
+
+/// The row noting that a message of `topic` stopped referencing the
+/// attachment `origin` (see [`RELEASE`]): written in the transaction that
+/// drops the reference, so a crash never loses it.
+fn release_key(
+    room_id: RoomId,
+    topic: RoomScopeId,
+    origin: RoomOperationId,
+) -> [u8; DECRYPT_QUEUE_KEY_BYTES] {
+    decrypt_queue_key(
+        room_id,
+        RELEASE,
+        ChannelKeyEpochId::from_bytes(*topic.as_bytes()),
+        origin,
+    )
+}
+
+/// The key range of every release row of `room_id`.
+pub(super) fn release_range(
+    room_id: RoomId,
+) -> ([u8; DECRYPT_QUEUE_KEY_BYTES], [u8; DECRYPT_QUEUE_KEY_BYTES]) {
+    queue_range(room_id, RELEASE, None)
+}
+
+/// The topic and the origin a release row's key names.
+pub(super) fn release_entry(key: &[u8]) -> Result<(RoomScopeId, RoomOperationId), ScopedRoomError> {
+    let (topic, origin) = queue_entry(key)?;
+    Ok((RoomScopeId::from_bytes(*topic.as_bytes()), origin))
+}
+
+/// Whether content of `room_id` is queued for the worker: a reference it
+/// derives may come back (an edit drops its message's references until its
+/// revision is derived). Content waiting for a key it may never get does not
+/// count, so a release is never held up by it.
+pub(super) fn deriving(store: &Store, room_id: RoomId) -> Result<bool, ScopedRoomError> {
+    let (start, end) = queue_range(room_id, QUEUED, None);
+    Ok(!store
+        .room_scoped_index_range(Table::DecryptQueue, &start, &end, 1)?
+        .is_empty())
 }
 
 /// Every create whose current revision, as this device decrypted it,

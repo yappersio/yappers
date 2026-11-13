@@ -20,8 +20,8 @@ import {
 } from "./scoped-state.mjs";
 
 const INVITE_LINK_PREFIX = "yapinvite1:";
-/** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`. */
-const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
+/** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`: a targeted invite lives thirty days. */
+const INVITE_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
 
 /** A targeted invite of the local account, as `space.invites` keeps one. */
 export function previewInvite(context, targetAccountId) {
@@ -188,7 +188,7 @@ export function spaceHandlers(context) {
       if (index === -1) refuse("scoped_not_found");
       state.syncing.splice(index, 1);
       context.invalidate(scope.spaceList());
-      return null;
+      return { outcome: "pending" };
     },
     scoped_create_space(args) {
       assertName(args.name);

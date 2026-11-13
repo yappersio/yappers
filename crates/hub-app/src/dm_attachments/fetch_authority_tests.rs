@@ -223,6 +223,7 @@ fn fetch_provider_uses_complete_current_peer_authority_instead_of_stale_card_dev
         media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         provider_device_id: peer.device.device_id(),
         provider_device_generation: peer.device.generation(),
+        ext: Default::default(),
     };
     let address = peer_address(
         &local.app,

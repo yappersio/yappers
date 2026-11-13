@@ -30,10 +30,27 @@ pub enum RecoveryWordsError {
     NotAdminDevice,
     #[error("root_unavailable")]
     RootUnavailable,
+    /// The person declined the host's confirmation.
     #[error("recovery_confirmation_required")]
     ConfirmationRequired,
+    /// No app password is set and this host can raise no confirmation of its own: the
+    /// person sets an app password first.
+    #[error("recovery_password_required")]
+    PasswordRequired,
     #[error(transparent)]
     Password(#[from] AppPasswordError),
+}
+
+/// What the host's own confirmation of a reveal ended with. The host raises it (a native
+/// dialog or a platform prompt), never the webview: no renderer input can assert it (M1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostConfirmation {
+    /// The person confirmed in the host's own prompt.
+    Confirmed,
+    /// The person declined or dismissed it.
+    Declined,
+    /// This host has no such prompt.
+    Unavailable,
 }
 
 impl HubApp {
@@ -47,14 +64,21 @@ impl HubApp {
             .is_some_and(|identity| self.has_local_root(identity.account_id()).unwrap_or(false))
     }
 
-    /// Explicit confirmation is supplied by the warning dialog. With an app password,
-    /// every reveal checks a fresh entry, even when the app is already unlocked.
-    pub async fn reveal_recovery_words(
+    /// With an app password, every reveal checks a fresh entry, even when the app is already
+    /// unlocked. Without one, the platform's user-presence prompt (macOS/iOS) or else the
+    /// host's own confirmation (`host_confirmation`, a native dialog) must pass; a host with
+    /// neither refuses with [`RecoveryWordsError::PasswordRequired`]. No webview input counts
+    /// as a confirmation (M1).
+    pub async fn reveal_recovery_words<F, C>(
         &self,
         password: Option<Zeroizing<String>>,
-        ui_confirmed: bool,
         now_ms: u64,
-    ) -> Result<RecoveryWords, RecoveryWordsError> {
+        host_confirmation: F,
+    ) -> Result<RecoveryWords, RecoveryWordsError>
+    where
+        F: FnOnce() -> C,
+        C: std::future::Future<Output = HostConfirmation>,
+    {
         use RecoveryWordsError::{NotAdminDevice, RootUnavailable};
         let identity = self
             .store()
@@ -71,20 +95,26 @@ impl HubApp {
                 _ => RootUnavailable,
             })?;
 
+        // The host's prompt may wait on the person: it runs before the password lock. A
+        // password set meanwhile is still required below.
+        if !self.app_password_status()?.password_set()
+            && !hub_crypto::vault::recovery_user_presence()
+                .await
+                .map_err(|_| RootUnavailable)?
+        {
+            match host_confirmation().await {
+                HostConfirmation::Confirmed => {}
+                HostConfirmation::Declined => return Err(RecoveryWordsError::ConfirmationRequired),
+                HostConfirmation::Unavailable => return Err(RecoveryWordsError::PasswordRequired),
+            }
+        }
         // Serializes password changes with this check and open, without taking any UI/network lock.
         let _operation = self.app_password.operations.lock().await;
-        let password_set = self.app_password_status()?.password_set();
-        if password_set {
+        if self.app_password_status()?.password_set() {
             let password = password.as_ref().ok_or(AppPasswordError::CurrentRequired)?;
             self.unlock_with_app_password(identity, VaultPassword::new(password.as_str()), now_ms)
                 .await?
                 .lock();
-        } else if !hub_crypto::vault::recovery_user_presence()
-            .await
-            .map_err(|_| RootUnavailable)?
-            && !ui_confirmed
-        {
-            return Err(RecoveryWordsError::ConfirmationRequired);
         }
 
         // Open the actual local record; a cached root must never mask a lost/corrupt vault.

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use hub_core::{
     codec::decode_canonical_body,
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReaction,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction,
     },
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::{AccountId, DeliveryId},
@@ -18,7 +18,7 @@ use hub_crypto::{
     DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload,
     encrypt_packet_for_devices, open_outbox_payload, seal_outbox_payload,
 };
-use hub_store::{MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery, SenderSelector};
+use hub_store::{OutboxDelivery, SenderSelector};
 
 use crate::{HubApp, LocalManifestAuthority, friend_ingress::validate_local_manifest_authority};
 
@@ -168,14 +168,12 @@ impl<'app> FriendPacketAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
-        // Test round 1, T20: a DM reply is archived like a plain DM; T29h: so
-        // is a DM that carries files. P-MULTI-DEVICE-DM, D4: an edit or delete
+        // A DM is archived, with text or with files (test round 1, T29h). P-MULTI-DEVICE-DM, D4: an edit or delete
         // changes the own DM it names in the same commit, or is refused.
         let archive_text = payload_class == PayloadClass::INLINE
             && matches!(
                 content_type.as_str(),
-                MESSAGE_ARCHIVE_CONTENT_TYPE
-                    | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
+                DIRECT_MESSAGE_CONTENT_TYPE
                     | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
                     | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                     | DIRECT_MESSAGE_DELETE_CONTENT_TYPE

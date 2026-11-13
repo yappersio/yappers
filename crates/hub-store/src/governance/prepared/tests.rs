@@ -670,3 +670,93 @@ fn fixed_fixture_digest_vector_is_stable_and_collection_boundaries_are_sealed() 
         *first.digest()
     );
 }
+
+/// Finding #4 (honest break): an admin authorizes D, D activates, and the user removes the
+/// pending D before the activation reaches the admin. A device holding the activation and one
+/// holding the removal both take the union, in which the activation is void and D removed.
+#[test]
+fn a_removal_that_did_not_see_the_activation_merges_on_either_side() {
+    use hub_core::{
+        codec::decode_canonical_body,
+        governance::{DeviceActivatedPayload, DeviceAuthorizedPayload},
+        pairing_bootstrap::PairingBootstrapHash,
+        wire::WireVersion,
+    };
+    let fixture = Fixture::new();
+    let first = fixture.authorize_a.clone();
+    let first_id = first.unsigned.governance_op_id;
+    let joiner = device(61);
+    let legacy = authorize(&fixture.root, &joiner, 45, vec![first_id], 1);
+    let payload: DeviceAuthorizedPayload =
+        decode_canonical_body(legacy.unsigned.id_body.action_payload.as_slice()).unwrap();
+    let pending = fixture
+        .root
+        .authorize_pending_device_payload(payload, GovernanceRefs::new(vec![first_id]).unwrap(), 1)
+        .unwrap();
+    let pending_id = pending.unsigned.governance_op_id;
+    let activation = joiner
+        .signing_key()
+        .activate_device(
+            DeviceActivatedPayload {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id: fixture.root.account_id(),
+                device_id: joiner.device_id(),
+                device_generation: joiner.generation(),
+                authorization_op_id: pending_id,
+                bootstrap_hash: PairingBootstrapHash::from_bytes([91; 32]),
+            },
+            GovernanceRefs::new(vec![pending_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let removal = fixture
+        .root
+        .revoke_device(
+            joiner.device_id(),
+            1,
+            0,
+            None,
+            GovernanceRefs::new(vec![pending_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let mut union = vec![
+        first.clone(),
+        pending.clone(),
+        activation.clone(),
+        removal.clone(),
+    ];
+    union.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    for held in [
+        vec![first.clone(), pending.clone(), activation.clone()],
+        vec![first.clone(), pending.clone(), removal.clone()],
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let mut held = held;
+        held.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        install(&store, &held);
+        let prepared = store
+            .governance()
+            .prepare_full_closure(&union, &ids(&union))
+            .unwrap();
+        assert_eq!(
+            store.governance().apply_prepared(&prepared).unwrap(),
+            GovernanceDeltaApplyOutcome::Applied
+        );
+        assert_eq!(
+            store
+                .governance()
+                .frontier(fixture.root.account_id())
+                .unwrap(),
+            ids(&union)
+        );
+        let complete =
+            hub_viewbase::validate_complete_governance(fixture.root.account_id(), &union).unwrap();
+        assert_eq!(
+            complete.reduction().void_activations,
+            vec![activation.unsigned.governance_op_id]
+        );
+    }
+}

@@ -420,7 +420,7 @@ impl RoomScopedControlAction {
             RoomScopedControlKind::REVOCATION_CUTOFF => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::RevocationCutoff),
             RoomScopedControlKind::CHANNEL_ACCESS_GRANTED => {
-                decode_canonical_body(self.body.as_slice())
+                RoomChannelAccessGrantedAction::decode(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelAccessGranted)
             }
             RoomScopedControlKind::TARGET_INVITE_CREATED => {

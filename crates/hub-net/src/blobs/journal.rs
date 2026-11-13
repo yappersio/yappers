@@ -18,6 +18,15 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 pub(super) struct PinJournal {
     database: Mutex<Option<Arc<redb::Database>>>,
     pub(super) was_clean: bool,
+    /// Test 0.0.1 #213: the download leases this store recorded lately, by hash, with the
+    /// expected bytes they cover and when they were recorded. A range of a download in
+    /// progress whose lease was recorded less than [`DOWNLOAD_LEASE_REFRESH`] ago needs no
+    /// durable write of its own: its lease still runs for most of [`DOWNLOAD_RESUME_MS`].
+    /// Every change that shortens or removes a lease forgets its entry.
+    recent_leases: Mutex<std::collections::HashMap<CiphertextBlobHash, (u64, std::time::Instant)>>,
+    /// Moves at every forgotten lease: a lease recorded while one was forgotten is not noted,
+    /// so a shortened lease never reads fresh.
+    lease_epoch: std::sync::atomic::AtomicU64,
 }
 /// The pin journal's redb page cache (B14).
 const PIN_JOURNAL_CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -68,6 +77,8 @@ impl PinJournal {
             Ok(Arc::new(Self {
                 database: Mutex::new(Some(database)),
                 was_clean,
+                recent_leases: Mutex::default(),
+                lease_epoch: std::sync::atomic::AtomicU64::new(0),
             }))
         })
         .await
@@ -148,23 +159,70 @@ impl PinJournal {
         &self,
         content: ContentId,
     ) -> std::result::Result<(), BlobStoreError> {
-        self.work("acknowledge pin intent", move |db| {
-            let write = db.begin_write()?;
-            let live_hash = write
-                .open_table(PINS)?
-                .get(content.as_bytes().as_slice())?
-                .map(|v| v.value().to_vec());
-            if let Some(hash) = live_hash {
-                write.open_table(BLOBS)?.remove(hash.as_slice())?;
-                write.open_table(DOWNLOADS)?.remove(hash.as_slice())?;
-            }
-            write
-                .open_table(DIRTY)?
-                .remove(content.as_bytes().as_slice())?;
-            write.commit()?;
-            Ok(())
-        })
-        .await
+        let released = self
+            .work("acknowledge pin intent", move |db| {
+                let write = db.begin_write()?;
+                let live_hash = write
+                    .open_table(PINS)?
+                    .get(content.as_bytes().as_slice())?
+                    .map(|v| v.value().to_vec());
+                if let Some(hash) = &live_hash {
+                    write.open_table(BLOBS)?.remove(hash.as_slice())?;
+                    write.open_table(DOWNLOADS)?.remove(hash.as_slice())?;
+                }
+                write
+                    .open_table(DIRTY)?
+                    .remove(content.as_bytes().as_slice())?;
+                write.commit()?;
+                Ok(live_hash)
+            })
+            .await?;
+        if let Some(hash) = released.and_then(|hash| <[u8; 32]>::try_from(hash).ok()) {
+            self.forget_lease(CiphertextBlobHash::from_bytes(hash));
+        }
+        Ok(())
+    }
+    /// Whether this store recorded `hash`'s download lease for at least `expected_bytes` less
+    /// than [`DOWNLOAD_LEASE_REFRESH`] ago.
+    pub(super) fn lease_is_fresh(&self, hash: CiphertextBlobHash, expected_bytes: u64) -> bool {
+        self.recent_leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&hash)
+            .is_some_and(|(bytes, recorded)| {
+                *bytes >= expected_bytes && recorded.elapsed() < DOWNLOAD_LEASE_REFRESH
+            })
+    }
+    fn lease_epoch(&self) -> u64 {
+        self.lease_epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// Notes the lease of `hash` recorded at `recorded`, whose write began at `epoch`, unless a
+    /// lease was forgotten since.
+    fn note_lease(
+        &self,
+        hash: CiphertextBlobHash,
+        expected_bytes: u64,
+        recorded: std::time::Instant,
+        epoch: u64,
+    ) {
+        let mut leases = self
+            .recent_leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.lease_epoch() != epoch {
+            return;
+        }
+        leases.retain(|_, (_, at)| at.elapsed() < DOWNLOAD_LEASE_REFRESH);
+        leases.insert(hash, (expected_bytes, recorded));
+    }
+    fn forget_lease(&self, hash: CiphertextBlobHash) {
+        let mut leases = self
+            .recent_leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.lease_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        leases.remove(&hash);
     }
     pub(super) async fn page(
         &self,
@@ -679,12 +737,24 @@ impl FilesystemBlobStore {
 /// An interrupted download may resume for one hour; live transfers also hold the
 /// operation barrier, so expiry never collects a GET still writing.
 const DOWNLOAD_RESUME_MS: u64 = 60 * 60 * 1_000;
+/// How long a recorded download lease serves the ranges after it without a durable write of
+/// their own (test 0.0.1 #213): each would cost a disk sync, and the lease runs on for most of
+/// its hour.
+const DOWNLOAD_LEASE_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
 impl FilesystemBlobStore {
+    /// Records that `hash` is being downloaded, for at most `expected_bytes`, so its partial
+    /// survives collection for [`DOWNLOAD_RESUME_MS`]. A lease this store recorded less than
+    /// [`DOWNLOAD_LEASE_REFRESH`] ago for as many bytes stands as it is.
     pub(super) async fn begin_download(
         &self,
         hash: CiphertextBlobHash,
         expected_bytes: u64,
     ) -> std::result::Result<(), BlobStoreError> {
+        if self.pin_journal.lease_is_fresh(hash, expected_bytes) {
+            return Ok(());
+        }
+        let recorded = std::time::Instant::now();
+        let epoch = self.pin_journal.lease_epoch();
         let until = hub_core::time::unix_now_ms_saturating().saturating_add(DOWNLOAD_RESUME_MS);
         self.pin_journal
             .work("record download lease", move |db| {
@@ -712,7 +782,10 @@ impl FilesystemBlobStore {
                 write.commit()?;
                 Ok(())
             })
-            .await
+            .await?;
+        self.pin_journal
+            .note_lease(hash, expected_bytes, recorded, epoch);
+        Ok(())
     }
     /// Expected allocation bound and resume deadline of a durable download intent.
     pub async fn download_lease(
@@ -746,7 +819,11 @@ impl FilesystemBlobStore {
         &self,
         hash: CiphertextBlobHash,
     ) -> std::result::Result<(), BlobStoreError> {
-        self.pin_journal
+        // Forgotten before and after the write: a range whose lease write raced it never reads
+        // fresh, and records its lease again.
+        self.pin_journal.forget_lease(hash);
+        let ended = self
+            .pin_journal
             .work("complete download lease", move |db| {
                 let write = db.begin_write()?;
                 {
@@ -762,7 +839,9 @@ impl FilesystemBlobStore {
                 write.commit()?;
                 Ok(())
             })
-            .await
+            .await;
+        self.pin_journal.forget_lease(hash);
+        ended
     }
     #[cfg(any(test, feature = "test-support"))]
     pub async fn expire_download_for_test(

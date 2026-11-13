@@ -590,6 +590,7 @@ fn a_hold_covers_messages_from_the_rule_on_until_approved_or_deleted() {
             channel_id,
             held,
             "pills again",
+            &[],
             base + 15 * MINUTE_MS,
         )
         .expect("edit the message")
@@ -710,6 +711,7 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
             channel_id,
             clean,
             "scam after all",
+            &[],
             base + DAY_MS + 24 * MINUTE_MS,
         ),
         Err(ScopedRoomError::WordFilterBlocked { .. })

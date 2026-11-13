@@ -1971,6 +1971,7 @@ fn an_edit_and_the_create_it_revises_stay_queued_with_the_key_held() {
             channel_id,
             message.create_operation_id,
             "an edited message",
+            &[],
             1_210,
         )
         .expect("edit the message");

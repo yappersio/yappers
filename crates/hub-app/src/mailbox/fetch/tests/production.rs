@@ -4,7 +4,9 @@ use crate::mailbox::receive::RepositoryFetchReceiver;
 use hub_store::mailbox::test_support::Fixture;
 use std::sync::Arc;
 mod copies;
-pub(crate) use copies::{copies, install, message_copies, message_copies_at};
+pub(crate) use copies::{
+    copies, install, malformed_packet_copies, message_copies, message_copies_at,
+};
 
 #[tokio::test]
 async fn real_receiver_decrypts_one_body_commits_visible_history_and_acks_both_stores() {
@@ -122,4 +124,52 @@ async fn real_receiver_quarantines_missing_epoch_keys_without_a_holder_ack_or_re
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn real_receiver_rejects_a_malformed_packet_once_and_keeps_integrity_evidence() {
+    let f = Fixture::new();
+    install(&f);
+    let copies = malformed_packet_copies(&f, 67);
+    let account = f.local.account();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let device = Arc::new(f.local.device);
+    let mut receiver = RepositoryFetchReceiver::new(
+        Arc::clone(&app),
+        account,
+        device,
+        Vec::new(),
+        Arc::new(|| Some(2000)),
+    )
+    .unwrap();
+    let mut transport = Store::new(1, &[], false);
+    transport.copies = vec![copies[0].clone()];
+    let transports = [transport];
+    let coordinator = FetchCoordinator::new(account);
+    let first = coordinator
+        .opportunity(&transports, &mut receiver, &mut Entropy(172))
+        .await
+        .unwrap();
+    assert_eq!(first.bodies, 1);
+    assert_eq!(first.acknowledged, 1);
+    let second = coordinator
+        .opportunity(&transports, &mut receiver, &mut Entropy(173))
+        .await
+        .unwrap();
+    assert_eq!(second.bodies, 0);
+    assert_eq!(transports[0].gets.load(Ordering::SeqCst), 1);
+    let page = app
+        .store()
+        .mailbox()
+        .claim_quarantine_page(
+            account,
+            32000,
+            None,
+            crate::mailbox::receive::QuarantineTrigger::Due,
+            64,
+            1024 * 1024,
+        )
+        .unwrap();
+    assert_eq!(page.scanned, 1);
+    assert!(page.rows.is_empty());
 }

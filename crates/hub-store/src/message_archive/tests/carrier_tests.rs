@@ -54,12 +54,12 @@ use crate::{
 };
 
 use super::super::{
-    CopiedArchiveMessage, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveHistoryEntry,
-    MessageArchiveInsertOutcome, MessageArchiveStoreError,
+    CopiedArchiveMessage, MessageArchiveHistoryEntry, MessageArchiveInsertOutcome,
+    MessageArchiveStoreError,
     carrier::{carrier_mark_in_write, note_subject_in_write},
     history::{LogSubject, append_log_in_write},
 };
-use super::TestEntropy;
+use super::{TestEntropy, text_body};
 
 const PEER_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -179,8 +179,8 @@ impl Fixture {
     fn text(&self, store: &Store, text: &str, at_ms: u64, carry: bool, seed: u8) -> DeliveryId {
         self.send(
             store,
-            MESSAGE_ARCHIVE_CONTENT_TYPE,
-            text.as_bytes(),
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &text_body(text),
             at_ms,
             None,
             carry,
@@ -266,8 +266,8 @@ impl Fixture {
                     delivery_id: DeliveryId::from_bytes([marker; 16]),
                     packet_id: PacketId::from_bytes([marker; 32]),
                     created_at_ms,
-                    content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                    body: b"copied incoming",
+                    content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &text_body("copied incoming"),
                 },
                 created_at_ms + 1,
                 &mut TestEntropy(marker),
@@ -435,8 +435,8 @@ fn a_dm_stamped_ahead_of_this_clock_notes_its_intent_on_this_clock() {
     let sent = fixture
         .send(
             &store,
-            MESSAGE_ARCHIVE_CONTENT_TYPE,
-            b"stamped ahead",
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &text_body("stamped ahead"),
             stamp,
             None,
             true,
@@ -494,8 +494,8 @@ fn archive_failure_leaves_no_intent() {
     let sent = fixture
         .send(
             &store,
-            MESSAGE_ARCHIVE_CONTENT_TYPE,
-            b"once",
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &text_body("once"),
             1_100,
             Some(request),
             true,
@@ -508,8 +508,8 @@ fn archive_failure_leaves_no_intent() {
     assert!(matches!(
         fixture.send(
             &store,
-            MESSAGE_ARCHIVE_CONTENT_TYPE,
-            b"twice",
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &text_body("twice"),
             1_200,
             Some(request),
             true,
@@ -546,7 +546,7 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
     let fixture = Fixture::new();
     let store = fixture.open(directory.path());
 
-    let plaintext = b"from the peer";
+    let plaintext = text_body("from the peer");
     let envelope = encrypt_packet(
         &fixture.peer_device,
         &fixture.peer_manifest,
@@ -558,11 +558,14 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
             created_at_ms: 1_000,
             expires_at_ms: None,
             kind: PacketKind::GENERIC,
-            content_type: ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            content_type: ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        plaintext,
+        &plaintext,
         &mut TestEntropy(0x22),
     )
     .unwrap();
@@ -628,8 +631,8 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
                     delivery_id: sent,
                     packet_id: PacketId::from_bytes([0x31; 32]),
                     created_at_ms: 3_000,
-                    content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                    body: b"a sibling sent this",
+                    content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &text_body("a sibling sent this"),
                 },
                 3_001,
                 &mut TestEntropy(0x32),

@@ -44,7 +44,8 @@ impl FriendRequestAuthoring<'_> {
 
     /// Carries replaceable live work while preserving every immutable signed R byte. A new
     /// request takes the id `work` was solved for (L-05); a pending request sent again as it
-    /// is keeps its own id, and work solved for another id is left off.
+    /// is keeps its own id, and work solved for another id is left off here: the sender
+    /// solves it again for the kept id (F9, `send_friend_request_on_endpoint`).
     ///
     /// `renew` is the person sending the request again (test 0.0.1 #62): a pending request of
     /// this device is then withdrawn and a new one made, so a friend who ignored the old one

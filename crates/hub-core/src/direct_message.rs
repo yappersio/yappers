@@ -1,17 +1,14 @@
-//! Direct-message replies (test round 1, T20): the friend-packet content a DM
-//! carries when it answers an earlier DM of the same conversation.
+//! Direct-message content: the friend-packet bodies a DM conversation carries.
 //!
-//! A DM that answers nothing stays exactly what it always was: a generic
-//! inline `text/plain; charset=utf-8` packet whose plaintext is the bare
-//! UTF-8 text, so every DM sent before replies existed, and every one sent
-//! without a reply since, is byte for byte unchanged. A reply travels under
-//! its own content type, [`DIRECT_MESSAGE_REPLY_CONTENT_TYPE`], whose
-//! plaintext is one canonical [`DirectMessageReply`]: the text plus the
-//! delivery id of the DM it answers -- the id both ends archive a DM under
-//! (`hub_store`'s message archive keys each record by it), so the sender's
-//! and the recipient's copy of a conversation name the same message the same
-//! way. Which conversation the target lies in is checked by the author
-//! before it sends and by each reader against what it holds, never here.
+//! Every DM with text and no files travels under
+//! [`DIRECT_MESSAGE_CONTENT_TYPE`], whose plaintext is one canonical
+//! [`DirectMessage`]: the text, the delivery id of the DM it answers when it
+//! is a reply, and its extension region. The delivery id is the one both ends
+//! archive a DM under (`hub_store`'s message archive keys each record by it),
+//! so the sender's and the recipient's copy of a conversation name the same
+//! message the same way. Which conversation the target lies in is checked by
+//! the author before it sends and by each reader against what it holds, never
+//! here.
 //!
 //! A DM that carries files (test round 1, T29h) travels under
 //! [`DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE`], whose plaintext is one
@@ -29,9 +26,8 @@
 //! [`DIRECT_MESSAGE_DELETE_CONTENT_TYPE`], whose plaintexts are one canonical
 //! [`DirectMessageEdit`] or [`DirectMessageDelete`] naming the target DM's
 //! delivery id. What depends on the target -- that its author sent the edit,
-//! that an attachments DM's new caption fits
-//! [`DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES`], and that the target is not the
-//! edit's own delivery -- is checked where the target is known, never here.
+//! and that the target is not the edit's own delivery -- is checked where the
+//! target is known, never here.
 //!
 //! Every content body ends with its extension region (P-FORWARD-COMPAT): a
 //! newer sender's ignorable fields are kept and ignored, and a critical one
@@ -43,80 +39,111 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        encode_canonical_body, private,
+    },
     content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
     ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
     limits::{FRAME_EXTENSION_BYTES, ROOM_ATTACHMENT_REFS},
     wire::{ContentType, WireVersion},
 };
 
-/// The friend-packet content type of a DM that answers an earlier one.
-pub const DIRECT_MESSAGE_REPLY_CONTENT_TYPE: &str = "application/vnd.hub.direct-message-reply.v1";
+/// The friend-packet content type of a DM with text and no files.
+pub const DIRECT_MESSAGE_CONTENT_TYPE: &str = "application/vnd.hub.direct-message.v1";
 
-/// A reply's text bound: the device-local message archive's own bound on one
-/// archived DM's UTF-8 text (`hub_crypto::MAX_LOCAL_MESSAGE_BYTES`), so every
-/// reply that decodes also archives.
+/// A DM's text bound: 4,000 characters of four bytes each fit, so the
+/// character limit is the only one a user meets.
 pub const DIRECT_MESSAGE_TEXT_BYTES: usize = 16 * 1024;
 const _: () = assert!(
     4 * crate::limits::MESSAGE_TEXT_CHARS <= DIRECT_MESSAGE_TEXT_BYTES,
     "a DM's text of the most characters fits its byte bound, four bytes a character"
 );
 
-/// One encoded [`DirectMessageReply`]'s exact worst case: `version` (1) +
-/// `reply_to` (16, fixed array) + the text's Postcard length varint (3 bytes
-/// at 16384, the first length past the 2-byte range `[128, 16383]`) + the
-/// text itself (16384). 1 + 16 + 3 + 16384 = 16404.
-pub const DIRECT_MESSAGE_REPLY_BYTES: usize = 16_404;
+/// One encoded [`DirectMessage`]'s exact worst case without its extension
+/// region: `version` (1) + `reply_to` (an `Option` tag and 16) + the text's
+/// Postcard length varint (3 bytes at 16384, the first length past the 2-byte
+/// range `[128, 16383]`) + the text itself (16384). 1 + 17 + 3 + 16384 =
+/// 16405.
+pub const DIRECT_MESSAGE_BYTES: usize =
+    1 + 1 + DeliveryId::BYTE_LEN + 3 + DIRECT_MESSAGE_TEXT_BYTES;
 
-/// A reply's text.
+/// A DM's text.
 pub type DirectMessageText = BoundedString<DIRECT_MESSAGE_TEXT_BYTES>;
 
-/// A DM that answers an earlier DM of its conversation: `reply_to` is that
-/// DM's delivery id, `text` this reply's own, never empty -- a reply always
-/// says something, as a plain DM does.
+/// A DM with text and no files: `reply_to` is the delivery id of the DM of
+/// its conversation it answers, if any, and `text` is never empty -- a DM
+/// always says something; one that only carries files is a
+/// [`DirectMessageAttachments`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DirectMessageReply {
+pub struct DirectMessage {
     pub version: WireVersion,
-    pub reply_to: DeliveryId,
+    pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageText,
     pub ext: OpaqueExtensions,
 }
 
-impl DirectMessageReply {
-    pub fn validate_shape(&self) -> Result<(), DirectMessageReplyError> {
+impl DirectMessage {
+    /// The canonical plaintext of a DM saying `text`, answering `reply_to`
+    /// when given, with an empty extension region. A text over
+    /// [`DIRECT_MESSAGE_TEXT_BYTES`] is [`CanonicalWireError::BodyTooLarge`];
+    /// every other refusal is the body's own.
+    pub fn encode_text(
+        text: &str,
+        reply_to: Option<DeliveryId>,
+    ) -> Result<Vec<u8>, CanonicalWireError> {
+        let text = DirectMessageText::new(text.to_owned()).map_err(|_| {
+            CanonicalWireError::BodyTooLarge {
+                body_name: <Self as CanonicalBody>::BODY_NAME,
+                actual: text.len(),
+                max: DIRECT_MESSAGE_TEXT_BYTES,
+            }
+        })?;
+        encode_canonical_body(&Self {
+            version: WireVersion::new(),
+            reply_to,
+            text,
+            ext: OpaqueExtensions::default(),
+        })
+    }
+
+    pub fn validate_shape(&self) -> Result<(), DirectMessageError> {
         crate::bounded::check_characters(self.text.as_str(), crate::limits::MESSAGE_TEXT_CHARS)
-            .map_err(|_| DirectMessageReplyError::TextTooLong)?;
-        if self.reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
-            return Err(DirectMessageReplyError::InvalidTarget);
+            .map_err(|_| DirectMessageError::TextTooLong)?;
+        if self
+            .reply_to
+            .is_some_and(|reply_to| reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN])
+        {
+            return Err(DirectMessageError::InvalidTarget);
         }
         if self.text.is_empty() {
-            return Err(DirectMessageReplyError::EmptyText);
+            return Err(DirectMessageError::EmptyText);
         }
         Ok(())
     }
 }
 
-impl private::Sealed for DirectMessageReply {}
-impl CanonicalBody for DirectMessageReply {
-    const BODY_NAME: &'static str = "direct-message-reply-v1";
-    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_REPLY_BYTES + FRAME_EXTENSION_BYTES;
+impl private::Sealed for DirectMessage {}
+impl CanonicalBody for DirectMessage {
+    const BODY_NAME: &'static str = "direct-message-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_BYTES + FRAME_EXTENSION_BYTES;
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid direct message reply"))
+            .map_err(|_| CanonicalShapeError::new("invalid direct message"))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum DirectMessageReplyError {
+pub enum DirectMessageError {
     #[error("message text exceeds 4000 characters")]
     TextTooLong,
-    #[error("direct message reply names no delivery")]
+    #[error("direct message answers no delivery")]
     InvalidTarget,
-    #[error("direct message reply text is empty")]
+    #[error("direct message text is empty")]
     EmptyText,
 }
 
@@ -129,10 +156,10 @@ pub const DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE: &str =
 /// ([`ROOM_ATTACHMENT_REFS`]), so one picker serves both.
 pub const DIRECT_MESSAGE_ATTACHMENTS: usize = ROOM_ATTACHMENT_REFS;
 
-/// The text bound of a DM that carries files: half a plain DM's, so the whole
-/// body -- text and every file's reference and key -- archives as one DM
-/// (`hub_crypto::MAX_LOCAL_MESSAGE_BYTES`, 16384 bytes).
-pub const DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES: usize = 8 * 1024;
+/// The text bound of a DM that carries files: a plain DM's, so 4,000
+/// characters of four bytes each fit a caption too, and any edit's text fits
+/// any DM it edits.
+pub const DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES: usize = DIRECT_MESSAGE_TEXT_BYTES;
 
 /// The length of a DM file's key.
 pub const DIRECT_MESSAGE_CONTENT_KEY_BYTES: usize = 32;
@@ -142,20 +169,39 @@ pub const DIRECT_MESSAGE_CONTENT_KEY_BYTES: usize = 32;
 /// (6 each: Postcard varints of values below 2^42, and both bounds are below
 /// 2^37) + `content_key` (32) + `file_name` (2-byte varint + 255) +
 /// `media_type` (1-byte varint + 127) + `provider_device_id` (32) +
-/// `provider_device_generation` (5, a `u32` varint). 32 + 32 + 6 + 6 + 32 +
-/// 257 + 128 + 32 + 5 = 530.
-const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530;
+/// `provider_device_generation` (5, a `u32` varint) + its own extension
+/// region ([`DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES`], its length prefix
+/// included; an empty region is that one zero byte, since the region is not
+/// the body's last). 32 + 32 + 6 + 6 + 32 + 257 + 128 + 32 + 5 + 256 = 786.
+const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530 + DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES;
+
+/// The extension region cap of one [`DirectMessageAttachment`], its length
+/// prefix included.
+pub const DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
 /// One encoded [`DirectMessageAttachments`]'s exact worst case: `version`
-/// (1), `reply_to` (1 + 16), the text (2-byte varint at 8192, and 8192) and
-/// the files (1-byte count, and 8 * 530): 1 + 17 + 8194 + 4241 = 12453.
+/// (1), `reply_to` (1 + 16), the text (3-byte varint at 16384, and 16384)
+/// and the files (1-byte count, and 8 * 786): 1 + 17 + 16387 + 6289 = 22694.
 pub const DIRECT_MESSAGE_ATTACHMENTS_BYTES: usize = 1
     + 1
     + DeliveryId::BYTE_LEN
-    + 2
+    + 3
     + DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
     + 1
     + DIRECT_MESSAGE_ATTACHMENTS * DIRECT_MESSAGE_ATTACHMENT_BYTES;
+
+/// The largest plaintext any DM content type carries, its extension region
+/// included: a DM with files at its worst case. A device archives and copies
+/// to its siblings any DM body up to this bound
+/// (`hub_crypto::MAX_LOCAL_MESSAGE_BYTES`,
+/// `crate::dm_history::DM_HISTORY_MESSAGE_BODY_BYTES`).
+pub const DIRECT_MESSAGE_BODY_BYTES: usize =
+    DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES;
+const _: () = assert!(
+    DIRECT_MESSAGE_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES
+        && DIRECT_MESSAGE_EDIT_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES,
+    "a DM with files is the largest DM body"
+);
 
 /// The text of a DM that carries files; empty when it only carries files.
 pub type DirectMessageAttachmentsText = BoundedString<DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES>;
@@ -188,7 +234,10 @@ impl std::fmt::Debug for DirectMessageContentKey {
 /// fetches from `provider_device_id` at `provider_device_generation` -- the
 /// sender's device that imported it -- and verifies against these values
 /// alone. `content_key` opens it; `file_name`, `media_type` and
-/// `plaintext_bytes` are the sender's claims, shown but never trusted.
+/// `plaintext_bytes` are the sender's claims, shown but never trusted. `ext`
+/// is the file's own extension region (P-FORWARD-COMPAT): a newer sender's
+/// ignorable per-file fields are kept, and a critical one makes the whole DM
+/// unknown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageAttachment {
     pub content_id: ContentId,
@@ -200,6 +249,7 @@ pub struct DirectMessageAttachment {
     pub media_type: ContentType,
     pub provider_device_id: DeviceId,
     pub provider_device_generation: u32,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageAttachment {
@@ -266,6 +316,18 @@ impl CanonicalBody for DirectMessageAttachments {
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
+    }
+    /// Each file's region is held to its cap, and a critical field this
+    /// build does not know in any of them makes the DM unknown.
+    fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
+        for attachment in self.attachments.as_slice() {
+            crate::codec::validate_nested_region(
+                &attachment.ext,
+                DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES,
+                "direct-message-attachment-v1",
+            )?;
+        }
+        Ok(())
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -338,9 +400,9 @@ pub enum DirectMessageReactionError {
     InvalidEmoji,
 }
 
-/// One encoded [`DirectMessageEdit`]'s exact worst case, laid out as a
-/// reply's: `version` (1) + `target` (16) + the text's length varint (3) + the
-/// text (16384). 1 + 16 + 3 + 16384 = 16404.
+/// One encoded [`DirectMessageEdit`]'s exact worst case: `version` (1) +
+/// `target` (16) + the text's length varint (3) + the text (16384). 1 + 16 +
+/// 3 + 16384 = 16404.
 pub const DIRECT_MESSAGE_EDIT_BYTES: usize = 16_404;
 
 /// One encoded [`DirectMessageDelete`]'s exact size: `version` (1) +

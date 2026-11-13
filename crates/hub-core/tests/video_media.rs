@@ -11,7 +11,7 @@ use hub_core::{
         MediaKeyGrantUnsigned, SignedMediaKeyGrant, decode_encrypted_media_datagram,
         encode_encrypted_media_datagram,
     },
-    codec::decode_canonical_body,
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, AudioSessionId, DeviceId, EncryptionKeyId, RoomChannelId, RoomId},
     limits::{
@@ -215,12 +215,16 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
 }
 
 #[test]
-fn stream_control_tags_and_codes_are_closed_sets() {
+fn stream_control_tags_are_open_and_codes_closed() {
+    // A tag this build does not know is unknown, never malformed.
     for tag in [0, 15, 0x7f] {
         let mut encoded = encode_canonical_body(&StreamControl::Stop).unwrap();
         encoded[0] = tag;
         assert!(
-            decode_canonical_body::<StreamControl>(&encoded).is_err(),
+            matches!(
+                decode_canonical_body::<StreamControl>(&encoded),
+                Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == u16::from(tag)
+            ),
             "tag {tag}"
         );
     }
@@ -244,16 +248,121 @@ fn stream_control_tags_and_codes_are_closed_sets() {
         ]
     );
     // Decoders: two known bits.
-    for bits in 0..=3 {
-        assert_eq!(VideoDecoders::from_bits(bits).unwrap().bits(), bits);
-    }
-    assert!(VideoDecoders::from_bits(4).is_err());
     let both = VideoDecoders::H264_ANNEXB | VideoDecoders::VP8;
+    assert_eq!(both.bits(), 3);
     assert!(both.decodes(AudioCodecProfile::H264_ANNEXB));
     assert!(both.decodes(AudioCodecProfile::VP8));
     assert!(!both.decodes(AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS));
     assert!(!VideoDecoders::VP8.decodes(AudioCodecProfile::H264_ANNEXB));
-    assert!(VideoFrameFlags::from_bits(2).is_err());
+}
+
+#[test]
+fn unknown_decoder_and_flag_bits_are_kept_and_mean_nothing() {
+    // A newer viewer's decoder bit: the watch decodes and keeps its bytes.
+    let newer = VideoDecoders::from_bits(0x80 | VideoDecoders::VP8.bits());
+    let watch = StreamControl::Watch(StreamWatch {
+        video: true,
+        decoders: newer,
+    });
+    let encoded = encode_canonical_body(&watch).unwrap();
+    let decoded = decode_canonical_body::<StreamControl>(&encoded).unwrap();
+    assert_eq!(decoded, watch);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
+    assert!(newer.decodes(AudioCodecProfile::VP8));
+    assert!(!newer.decodes(AudioCodecProfile::H264_ANNEXB));
+    assert!(!VideoDecoders::from_bits(0xfc).decodes(AudioCodecProfile::H264_ANNEXB));
+    assert!(!VideoDecoders::from_bits(0xfc).decodes(AudioCodecProfile::VP8));
+    // A newer sharer's flag bit is no keyframe.
+    let flags = VideoFrameFlags::from_bits(2);
+    assert_eq!(flags.bits(), 2);
+    assert!(!flags.is_keyframe());
+}
+
+#[test]
+fn an_info_naming_an_unknown_codec_decodes_and_cannot_be_watched() {
+    let codec = AudioCodecProfile::from_code(0x41).unwrap();
+    assert!(!codec.is_known());
+    let control = StreamControl::Info(StreamInfo { codec, ..info() });
+    let encoded = encode_canonical_body(&control).unwrap();
+    assert_eq!(
+        decode_canonical_body::<StreamControl>(&encoded).unwrap(),
+        control
+    );
+    let message = MediaControlMessage::Stream(control);
+    assert_eq!(
+        decode_canonical_body::<MediaControlMessage>(&encode_canonical_body(&message).unwrap())
+            .unwrap(),
+        message
+    );
+    // No viewer of this build decodes it: the viewer cannot watch.
+    let every = VideoDecoders::H264_ANNEXB | VideoDecoders::VP8;
+    assert!(!every.decodes(codec));
+    assert!(!VideoDecoders::from_bits(u8::MAX).decodes(codec));
+}
+
+#[test]
+fn an_unknown_stream_control_is_unknown_in_every_carrier() {
+    // The DM call's control message keeps its encoding: tag 2, then the
+    // control.
+    assert_eq!(
+        encode_canonical_body(&MediaControlMessage::Stream(StreamControl::Stop)).unwrap(),
+        [2, 2]
+    );
+    let mut voice_link_prefix = encode_canonical_body(&hub_core::voice_link::VoiceLinkFrame {
+        version: WireVersion::new(),
+        kind: hub_core::voice_link::VoiceLinkFrameKind::Stream(StreamControl::Stop),
+    })
+    .unwrap();
+    // Drop the stop's tag; its unit slot is zero bytes.
+    assert_eq!(voice_link_prefix.pop(), Some(2));
+    // Tag 15 with no body, and with one this build cannot read.
+    for body in [&[][..], &[0x2a, 0x07][..]] {
+        let mut control = vec![15];
+        control.extend_from_slice(body);
+        let mut message = vec![2];
+        message.extend_from_slice(&control);
+        let mut frame = voice_link_prefix.clone();
+        frame.extend_from_slice(&control);
+        let unknown = |result: Result<(), CanonicalWireError>| {
+            matches!(
+                result,
+                Err(CanonicalWireError::Unknown(UnknownPart::Kind(15)))
+            )
+        };
+        assert!(unknown(
+            decode_canonical_body::<StreamControl>(&control).map(drop)
+        ));
+        assert!(unknown(
+            decode_canonical_body::<MediaControlMessage>(&message).map(drop)
+        ));
+        assert!(unknown(
+            decode_canonical_body::<hub_core::voice_link::VoiceLinkFrame>(&frame).map(drop)
+        ));
+    }
+}
+
+#[test]
+fn a_media_control_message_of_an_unknown_kind_or_critical_field_is_unknown() {
+    for message in [&[3][..], &[3, 0x2a, 0x07][..], &[0x7f][..]] {
+        assert!(matches!(
+            decode_canonical_body::<MediaControlMessage>(message),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == u16::from(message[0])
+        ));
+    }
+    let mut critical =
+        encode_canonical_body(&MediaControlMessage::Stream(StreamControl::Info(info()))).unwrap();
+    critical.extend_from_slice(&[3, 5, 1, 0]);
+    assert!(matches!(
+        decode_canonical_body::<MediaControlMessage>(&critical),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+    ));
+    // A known kind cut short stays malformed.
+    for truncated in [&[0][..], &[2][..], &[2, 1][..]] {
+        assert!(matches!(
+            decode_canonical_body::<MediaControlMessage>(truncated),
+            Err(CanonicalWireError::Decode(_))
+        ));
+    }
 }
 
 #[test]
@@ -432,9 +541,12 @@ fn a_video_frame_header_round_trips_and_keeps_its_bounds() {
     let mut audio = encoded;
     audio[6] = 1;
     assert!(VideoFrameHeader::decode(&audio).is_err());
+    // A flag bit this build does not know is kept and means nothing here.
     let mut flags = encoded;
     flags[8] = 0x80;
-    assert!(VideoFrameHeader::decode(&flags).is_err());
+    let decoded = VideoFrameHeader::decode(&flags).unwrap();
+    assert_eq!(decoded.flags.bits(), 0x80);
+    assert!(!decoded.flags.is_keyframe());
 
     let invalid = [
         VideoFrameHeader {
@@ -535,6 +647,62 @@ fn a_call_video_session_is_its_own() {
         video,
         derive_call_video_session_id(AudioSessionId::from_bytes([0x72; 16]))
     );
+}
+
+#[test]
+fn a_newer_peers_datagram_is_unknown_and_a_broken_one_malformed() {
+    let session_id = AudioSessionId::from_bytes([0x81; 16]);
+    let datagram = EncryptedMediaDatagram {
+        session_id,
+        receiver_device_id: DeviceId::from_bytes([0x82; 32]),
+        key_epoch: 1,
+        sequence: 1,
+        codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+        ciphertext: vec![0x83; 40],
+    };
+    let encoded = encode_encrypted_media_datagram(&datagram).unwrap();
+    let mut codec = encoded.clone();
+    codec[6..8].copy_from_slice(&0x4141_u16.to_le_bytes());
+    let mut version = encoded.clone();
+    version[4] = 2;
+    // Another kind or version is told apart however short it is.
+    let unknown = [
+        (codec, EncryptedMediaDatagramError::UnknownCodec(0x4141)),
+        (version, EncryptedMediaDatagramError::Version(2)),
+        (
+            b"HAE1\x02\x00".to_vec(),
+            EncryptedMediaDatagramError::Version(2),
+        ),
+        (b"X".to_vec(), EncryptedMediaDatagramError::Magic),
+    ];
+    for (bytes, error) in unknown {
+        assert_eq!(
+            decode_encrypted_media_datagram(&bytes, session_id),
+            Err(error.clone())
+        );
+        assert!(error.is_unknown(), "{error:?}");
+    }
+    let mut share = encoded.clone();
+    share[6..8].copy_from_slice(&AudioCodecProfile::VP8.code().to_le_bytes());
+    let malformed = [
+        (share, EncryptedMediaDatagramError::InvalidCodec),
+        (
+            encoded[..encoded.len() - 1].to_vec(),
+            EncryptedMediaDatagramError::SizeMismatch,
+        ),
+        (
+            encoded[..20].to_vec(),
+            EncryptedMediaDatagramError::Truncated,
+        ),
+        (b"HAE1\x01".to_vec(), EncryptedMediaDatagramError::Truncated),
+    ];
+    for (bytes, error) in malformed {
+        assert_eq!(
+            decode_encrypted_media_datagram(&bytes, session_id),
+            Err(error.clone())
+        );
+        assert!(!error.is_unknown(), "{error:?}");
+    }
 }
 
 #[test]

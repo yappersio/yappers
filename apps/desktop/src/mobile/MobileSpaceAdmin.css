@@ -10,11 +10,13 @@
   :root[data-mobile-runtime] .hub-scope-space-roles.hub-part-row { display: grid; grid-template-columns: minmax(0, 1fr) 48px 48px; gap: var(--hub-space-2); align-items: center; }
   :root[data-mobile-runtime] .hub-scope-space-roles.hub-part-text { min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-space-roles.hub-part-summary { white-space: normal; overflow-wrap: anywhere; }
-  :root[data-mobile-runtime] :is(.hub-scope-space-role-form.hub-part-fields, .hub-scope-space-ownership.hub-part-transfer) { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-3); min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-space-role-form.hub-part-fields { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-3); min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-space-role-form.hub-part-fields .hub-scope-checkbox.hub-part-root { min-block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-space-role-form.hub-part-fields .hub-scope-field.hub-part-root { min-inline-size: 0; }
-  :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-ownership.hub-part-transfer > button { inline-size: 100%; }
   :root[data-mobile-runtime] .hub-scope-space-categories.hub-part-create { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-2); }
+  /* m29: the button follows the field in the phone's column, so drop the desktop's label-height
+     offset and let the form's own gap place it. */
+  :root[data-mobile-runtime] .hub-scope-space-categories.hub-part-create > .hub-scope-button { margin-block-start: 0; }
   :root[data-mobile-runtime] .hub-scope-space-categories.hub-part-row { grid-template-columns: minmax(0, 1fr) 48px 48px; gap: var(--hub-space-2); }
   /* #46: the phone's Space settings index: the icon row, then grouped rows (label left, value and
      chevron right, the Settings index's own row), the destructive group last; each page has one inset. */
@@ -31,6 +33,12 @@
   :root[data-mobile-runtime] .hub-scope-space-avatar-editor.hub-part-root[data-layout="row"] .hub-part-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :root[data-mobile-runtime] .hub-scope-space-avatar-editor.hub-part-root[data-layout="row"] .hub-part-message { margin: 2px 0 0; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .space-settings-mobile-page { display: grid; gap: var(--hub-space-4); min-inline-size: 0; }
+  /* Space settings > Members (#209): the phone's member list keeps its own scroll area inside
+     the settings page, so a large Space virtualizes instead of growing the page forever. */
+  :root[data-mobile-runtime] [data-space-settings] .mobile-members-panel {
+    block-size: min(68dvh, 40rem);
+    min-block-size: 18rem;
+  }
   /* Moderation on a phone (#30): the log's page runs with the settings page, not in a box of its own;
      a segmented choice keeps one line (UI polish pass). */
   :root[data-mobile-runtime] .hub-scope-moderation-log.hub-part-viewport { block-size: auto; overflow: visible; padding-inline-end: 0; }

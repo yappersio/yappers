@@ -412,22 +412,12 @@
 .hub-exp-night .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
 }
 
-.hub-exp-night .hub-scope-voice-participant.hub-part-name-full,
-.hub-exp-night .hub-scope-voice-participant.hub-part-you {
+.hub-exp-night .hub-scope-voice-participant.hub-part-name-full {
   display: none;
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-name-first {
   display: block;
-}
-
-.hub-exp-night .hub-scope-voice-participant.hub-part-you-tag {
-  display: block;
-  color: var(--night-text-lo);
-  font: var(--hub-type-badge);
-  font-stretch: var(--hub-type-badge-stretch);
-  letter-spacing: var(--hub-type-badge-tracking);
-  text-transform: var(--hub-type-badge-case);
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-flags {
@@ -985,14 +975,6 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-lens .hub-scope-voice-participant.hub-part-you {
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
-}
-
 .hub-exp-lens .hub-scope-voice-participant.hub-part-speaking-icon {
   display: grid;
 }
@@ -1424,13 +1406,6 @@
 
 .hub-exp-horizon .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
-}
-
-.hub-exp-horizon .hub-scope-voice-participant.hub-part-you {
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-participant.hub-part-flags {
@@ -2184,14 +2159,6 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-relay .hub-scope-voice-participant.hub-part-you {
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
-}
-
 .hub-exp-relay .hub-scope-voice-participant.hub-part-flags {
   gap: 5px;
 }
@@ -2782,6 +2749,14 @@
   margin: 0;
 }
 
+/* A pack's map keeps its fixed drawing width; the wider voice column centres it. */
+.hub-scope-voice-session.hub-part-map > .hub-scope-link-map.hub-part-root,
+.hub-scope-voice-session.hub-part-map
+  > .hub-scope-link-map.hub-part-root
+  > .hub-scope-link-map.hub-part-drawing {
+  margin-inline: auto;
+}
+
 .hub-exp-relay .hub-scope-voice-session.hub-part-connection,
 .hub-exp-relay .hub-scope-voice-session.hub-part-audio {
   flex: none;
@@ -3289,4 +3264,64 @@
 :is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) :is(.call-grid, .call-strip-list)
   > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-state {
   justify-self: center;
+}
+
+/* #199: the call grid's cells own each card's size, camera or avatar alike. */
+.call-grid > .hub-scope-voice-tile.hub-part-root {
+  inline-size: auto;
+  block-size: auto;
+  min-block-size: 0;
+}
+
+.call-grid > .hub-scope-voice-tile.hub-part-root[data-video] {
+  inline-size: auto;
+  block-size: auto;
+  aspect-ratio: auto;
+}
+
+.call-grid > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
+  align-content: center;
+  padding-block: var(--hub-space-3);
+}
+
+.call-grid > .hub-scope-voice-tile.hub-part-root .hub-scope-voice-tile.hub-part-avatar
+  > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(36px, 8cqi, 72px);
+  block-size: clamp(36px, 8cqi, 72px);
+}
+/* #199: the call grid, the one-to-one stage and the enlarged person own their avatar's size. */
+.call-grid > .hub-scope-voice-tile.hub-part-root:only-child .hub-scope-voice-tile.hub-part-avatar
+  > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(96px, 18cqi, 220px);
+  block-size: clamp(96px, 18cqi, 220px);
+}
+
+.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="big"]:not([data-video])
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root,
+.call-focus-avatar-list > .hub-scope-voice-tile.hub-part-root
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(96px, 20cqi, 240px);
+  block-size: clamp(96px, 20cqi, 240px);
+}
+
+.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="pip"]
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
+  inline-size: 40px;
+  block-size: 40px;
+}
+
+.call-surface .call-grid > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-state {
+  justify-self: center;
+}
+/* #199: a one-to-one picture takes the whole stage, and its small copy keeps a 16:9 card,
+   whatever a look's compact tile height is. */
+.call-one-grid > .hub-scope-voice-tile.hub-part-root {
+  block-size: auto;
+  padding: 0;
+}
+
+.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="pip"] {
+  block-size: auto;
+  aspect-ratio: 16 / 9;
 }

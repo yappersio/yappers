@@ -1,27 +1,39 @@
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::ReadableDatabase;
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
 /// The v1 baseline. A fresh (empty) store creates every table `open_current_tables` names and
-/// stamps this version. An existing store opens only at exactly this version; any other store is
-/// refused (`MissingSchema`, `UnsupportedSchema`) without touching the file. The version changes
-/// only when a row format breaks. A table missing from an existing store is created empty, and a
-/// table this build does not know is left alone: a dropped table never refuses a store, and an
-/// older build never wipes a newer build's table.
+/// stamps this version. An existing store opens only at exactly this version, or at a newer one
+/// whose [`MIN_READER_SCHEMA_VERSION`] stamp this build meets; any other store is refused
+/// (`MissingSchema`, `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. The version
+/// changes only when a row format breaks. A table missing from an existing store is created empty,
+/// and a table this build does not know is left alone: a dropped table never refuses a store, and
+/// an older build never wipes a newer build's table.
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
 /// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
-pub const CURRENT_SCHEMA_VERSION: u64 = 136;
+/// Schema 137 stamps the reader level and frames the unversioned store rows.
+pub const CURRENT_SCHEMA_VERSION: u64 = 137;
+
+/// The forward marker: the oldest schema version whose builds read a store this build writes.
+/// A build stamps it on a fresh store, and every build refuses a store stamped above its own
+/// [`CURRENT_SCHEMA_VERSION`] as `NeedsNewerApp` ("update the app"), never as a schema to start
+/// fresh from. A later build whose changes are additive only (new tables, new optional fields an
+/// older reader skips) keeps this value, so an older build still opens its store; a build that
+/// breaks a row format raises it to its own version.
+pub const MIN_READER_SCHEMA_VERSION: u64 = CURRENT_SCHEMA_VERSION;
+
+/// The schema stamp a store's meta table holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SchemaStamp {
+    version: u64,
+    /// `None` only in a store from before the marker, or a damaged one.
+    min_reader: Option<u64>,
+}
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
     if !fresh {
-        let found = read_version(database)?;
-        if found != CURRENT_SCHEMA_VERSION {
-            return Err(StoreError::UnsupportedSchema {
-                found,
-                supported: CURRENT_SCHEMA_VERSION,
-            });
-        }
+        check_stamp(read_stamp(database)?)?;
     }
 
     let write = crate::durable_write(database)?;
@@ -47,9 +59,9 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
             "pending",
             &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
         )?;
-        write
-            .open_table(schema::META)?
-            .insert(schema::SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION)?;
+        let mut meta = write.open_table(schema::META)?;
+        meta.insert(schema::SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION)?;
+        meta.insert(schema::MIN_READER_KEY, MIN_READER_SCHEMA_VERSION)?;
     }
     write.commit()?;
     Ok(())
@@ -231,6 +243,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
     write.open_table(schema::ROOM_SCOPED_OWED_JOIN_SEALS)?;
+    write.open_table(schema::ROOM_SCOPED_PENDING_LEAVES)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_STATES)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_REACTORS)?;
@@ -277,21 +290,46 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
     crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(write)
 }
 
+/// Whether this build opens a store with `stamp`. A store a newer build wrote opens when its
+/// reader stamp is within this build's version (an additive change); otherwise only an update
+/// reads it. Any other version is another build's schema.
+fn check_stamp(stamp: SchemaStamp) -> StoreResult<()> {
+    if stamp
+        .min_reader
+        .is_some_and(|min_reader| min_reader > CURRENT_SCHEMA_VERSION)
+    {
+        return Err(StoreError::NeedsNewerApp("the local database"));
+    }
+    let unsupported = StoreError::UnsupportedSchema {
+        found: stamp.version,
+        supported: CURRENT_SCHEMA_VERSION,
+    };
+    if stamp.version < CURRENT_SCHEMA_VERSION {
+        return Err(unsupported);
+    }
+    match stamp.min_reader {
+        None => Err(StoreError::MissingSchema),
+        Some(min_reader) if min_reader > stamp.version => Err(unsupported),
+        Some(_) => Ok(()),
+    }
+}
+
 pub(crate) fn read_version(database: &redb::Database) -> StoreResult<u64> {
+    Ok(read_stamp(database)?.version)
+}
+
+/// Reads the two stamp rows. Other meta keys (this build's compaction times, or keys a newer
+/// build added) are not this reader's concern and never refuse a store.
+fn read_stamp(database: &redb::Database) -> StoreResult<SchemaStamp> {
     let read = database.begin_read()?;
     let meta = read.open_table(schema::META)?;
-    if !(1..=4).contains(&meta.len()?) {
-        return Err(StoreError::MissingSchema);
-    }
-    for row in meta.iter()? {
-        let (key, _) = row?;
-        if key.value() != schema::SCHEMA_VERSION_KEY
-            && !crate::startup_compaction::is_meta_key(key.value())
-        {
-            return Err(StoreError::MissingSchema);
-        }
-    }
-    meta.get(schema::SCHEMA_VERSION_KEY)?
-        .map(|version| version.value())
-        .ok_or(StoreError::MissingSchema)
+    let version = meta
+        .get(schema::SCHEMA_VERSION_KEY)?
+        .map(|value| value.value())
+        .ok_or(StoreError::MissingSchema)?;
+    let min_reader = meta.get(schema::MIN_READER_KEY)?.map(|value| value.value());
+    Ok(SchemaStamp {
+        version,
+        min_reader,
+    })
 }

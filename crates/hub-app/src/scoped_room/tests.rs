@@ -735,8 +735,10 @@ fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
 /// bare-UTF8 format's implicit `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES` object
 /// ceiling, which this slice's own (attachment-free) authoring never gets
 /// close to any more. Exactly at the bound must still succeed and round
-/// trip; one byte over must be refused with a precise
-/// [`LimitError::StringBytes`] before anything is signed -- proven here not
+/// trip; one byte over must be refused before anything is signed. Since the
+/// freeze bounds the byte bound holds 4,000 four-byte characters, so one more
+/// byte is one more character and the refusal is the precise
+/// [`LimitError::Characters`] -- proven here not
 /// just by the returned error but by the channel still holding only the one
 /// message actually sent, exactly as `channel_message_payload`'s own doc
 /// comment (in `mod.rs`) says: the bound is checked while building the
@@ -792,8 +794,9 @@ fn send_text_accepts_exact_text_bound_and_rejects_one_byte_over() {
     assert!(
         matches!(
             error,
-            ScopedRoomError::Limit(LimitError::StringBytes { actual, limit })
-                if actual == CHANNEL_MESSAGE_TEXT_BYTES + 1 && limit == CHANNEL_MESSAGE_TEXT_BYTES
+            ScopedRoomError::Limit(LimitError::Characters { actual, limit })
+                if actual == hub_core::limits::MESSAGE_TEXT_CHARS + 1
+                    && limit == hub_core::limits::MESSAGE_TEXT_CHARS
         ),
         "expected a text-bound LimitError, got {error:?}"
     );
@@ -907,14 +910,16 @@ fn edit_text_rejects_text_one_byte_over_bound() {
             channel_id,
             sent.operation_id,
             &over_text,
+            &[],
             1_040,
         )
         .expect_err("an edit one byte over CHANNEL_MESSAGE_TEXT_BYTES is refused");
     assert!(
         matches!(
             error,
-            ScopedRoomError::Limit(LimitError::StringBytes { actual, limit })
-                if actual == CHANNEL_MESSAGE_TEXT_BYTES + 1 && limit == CHANNEL_MESSAGE_TEXT_BYTES
+            ScopedRoomError::Limit(LimitError::Characters { actual, limit })
+                if actual == hub_core::limits::MESSAGE_TEXT_CHARS + 1
+                    && limit == hub_core::limits::MESSAGE_TEXT_CHARS
         ),
         "expected a text-bound LimitError, got {error:?}"
     );
@@ -4910,6 +4915,7 @@ fn edit_and_delete_publish_expected_scopes() {
             channel_id,
             sent.operation_id,
             "hi",
+            &[],
             1_040,
         )
         .unwrap();

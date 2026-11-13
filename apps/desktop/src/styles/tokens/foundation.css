@@ -68,6 +68,8 @@
 
   /* Windows convention for the close button, identical in every look (design-system 9.4) */
   --hub-window-close-hover: #c42b1c; --hub-window-close-hover-fg: #ffffff;
+  /* The lock screen's plain backdrop choice (#155): true black, and ink that reads on it. */
+  --hub-lock-black: #000000; --hub-lock-white: #ffffff;
 
   /* device pixel ratio; the boot script overrides it inline on <html> (design-system 2.1) */
   --hub-dpr: 1;

@@ -214,3 +214,66 @@ fn a_new_format_retries_unsupported_custody_once_without_renewing_first_observat
             .is_empty()
     );
 }
+
+/// MC-5: a quarantine pool other friends filled is no reason to refuse this friend's copy;
+/// only its own peer share being full is.
+#[test]
+fn only_a_peers_own_full_share_refuses_its_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let account = AccountId::from_bytes([1; 32]);
+    let server = StoreId::from_bytes([2; 16]);
+    let friend = AccountId::from_bytes([8; 32]);
+    let row = |id: u32, peer: AccountId, state: QuarantineState| {
+        let mut row = ClientQuarantineRow {
+            account,
+            store: server,
+            copy: copy(id),
+            created_at_ms: 1,
+            next_retry_ms: 30001,
+            state,
+            format_level: hub_core::FORMAT_LEVEL,
+            ext: Default::default(),
+        };
+        row.ext.peer = Some(peer);
+        row
+    };
+    let database = store.database();
+    let write = crate::durable_write(&database).unwrap();
+    let charge = |id: u32, peer: AccountId, state: QuarantineState| {
+        let row = row(id, peer, state);
+        let key = key(
+            account,
+            server,
+            row.copy.decode().unwrap().header.decode().unwrap().copy_id,
+        );
+        let bytes = encode_canonical_body(&row).unwrap();
+        (row, key.len(), bytes.len())
+    };
+    // Eight other friends, each at its own share, fill the account's shared pool.
+    for chunk in 0..8_u32 {
+        let peer = AccountId::from_bytes([10 + chunk as u8; 32]);
+        let state = if chunk < 4 {
+            QuarantineState::PENDING_KEYS
+        } else {
+            QuarantineState::INTEGRITY_BLOCKED
+        };
+        for id in chunk * 128..chunk * 128 + 128 {
+            let (row, key, bytes) = charge(id, peer, state);
+            bounds::charge_row(&write, &row, key, None, Some(bytes)).unwrap();
+        }
+    }
+    let (fresh, key_len, bytes) = charge(5_000, friend, QuarantineState::PENDING_KEYS);
+    assert!(matches!(
+        bounds::charge_row(&write, &fresh, key_len, None, Some(bytes)),
+        Err(MailboxError::Capacity(_))
+    ));
+    assert!(
+        !bounds::own_scope_full(&write, &fresh, key_len, None, Some(bytes)).unwrap(),
+        "the shared pool is full, not the friend's own share"
+    );
+    // A peer whose own share is full is refused for itself.
+    let flooder = AccountId::from_bytes([10; 32]);
+    let (flood, key_len, bytes) = charge(6_000, flooder, QuarantineState::PENDING_KEYS);
+    assert!(bounds::own_scope_full(&write, &flood, key_len, None, Some(bytes)).unwrap());
+}
