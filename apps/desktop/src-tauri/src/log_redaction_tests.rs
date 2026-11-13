@@ -137,17 +137,37 @@ fn a_deep_link_goes_whole_but_for_its_scheme() {
 }
 
 #[test]
-fn the_user_info_of_a_url_goes() {
+fn a_web_link_goes_whole_but_for_its_scheme() {
     assert_eq!(
         redact_secrets("https://user:pw@relay.example.org:443/path?token=abc"),
-        "https://[redacted]@relay.example.org:443/path?token=[redacted]"
+        "https://[redacted]"
+    );
+    assert_eq!(
+        redact_secrets("relay https://relay.example.org:443/ answered in 40 ms"),
+        "relay https://[redacted] answered in 40 ms"
+    );
+    // Not ours: only a host that is yappers.io or ends in .yappers.io is kept.
+    assert_eq!(
+        redact_secrets("https://eu-1.relay.yappers.io.evil.example/x"),
+        "https://[redacted]"
+    );
+}
+
+/// L16: our own relays stay readable, without their user info.
+#[test]
+fn a_link_to_our_servers_keeps_its_host() {
+    unchanged("relay https://eu-1.relay.yappers.io:8443/pkarr answered in 40 ms");
+    assert_eq!(
+        redact_secrets("https://user:pw@us-1.relay.yappers.io/"),
+        "https://[redacted]@us-1.relay.yappers.io/"
     );
 }
 
 #[test]
 fn a_link_that_was_redacted_is_left_as_it_is() {
     unchanged("open yappers://[redacted] now");
-    unchanged("https://[redacted]@relay.example.org:443/path");
+    unchanged("https://[redacted]");
+    unchanged("https://[redacted]@eu-1.relay.yappers.io/");
     // The next link in the same line is still redacted.
     assert_eq!(
         redact_secrets("yappers://[redacted] and yappers://join?x=1"),
@@ -156,9 +176,8 @@ fn a_link_that_was_redacted_is_left_as_it_is() {
 }
 
 #[test]
-fn a_url_without_user_info_is_left_alone() {
-    unchanged("https://relay.example.org/a@b");
-    unchanged("relay https://relay.example.org:443/ answered in 40 ms");
+fn a_link_to_our_servers_without_user_info_is_left_alone() {
+    unchanged("https://eu-1.relay.yappers.io/a@b");
 }
 
 // -- Byte arrays --
