@@ -638,6 +638,122 @@ mod tests {
         assert_eq!(std::fs::read(&destination).unwrap(), second.bytes());
     }
     #[test]
+    fn a_block_and_an_ignore_export_to_both_a_buddy_copy_and_a_file_and_round_trip() {
+        use crate::friend_test_support::account::Account;
+        use hub_core::friend::FriendDisplayName;
+        let password = VaultPassword::new("current-first-contact-fixture");
+        let alice = Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            71,
+        );
+        let carol = Account::new(
+            "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+            72,
+        );
+        alice.knows(&carol);
+        carol.knows(&alice);
+        let requested = carol
+            .app
+            .friend_authoring()
+            .request(
+                carol.device.as_ref(),
+                carol.app.current_manifest_authority(carol.id).unwrap(),
+                &carol.card,
+                &alice.card,
+                FriendDisplayName::new("Carol".to_owned()).unwrap(),
+                1_200,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        crate::friend_test_support::admit_request(
+            &alice.app,
+            &alice.device,
+            &requested.request,
+            &carol.operations,
+            1_201,
+        )
+        .unwrap();
+        alice.app.rebuild_account_view(alice.id).unwrap();
+        alice
+            .app
+            .friend_private_decisions()
+            .ignore(alice.device.as_ref(), carol.id, requested.request_id, 1_300)
+            .unwrap();
+        alice
+            .app
+            .friend_private_decisions()
+            .block(
+                alice.device.as_ref(),
+                hub_core::ids::AccountId::from_bytes([9; 32]),
+                1_400,
+            )
+            .unwrap();
+        alice.app.rebuild_account_view(alice.id).unwrap();
+        let root = alice
+            .app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(alice.id, VaultRecordKind::Root),
+                &password,
+                1_500,
+            )
+            .unwrap();
+        let pending = alice
+            .app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .expect("a block and an ignore are not invalid preferences");
+        assert!(
+            alice
+                .app
+                .keep_own_backup_for_buddies(pending.bytes(), 1_600)
+                .is_ok(),
+            "the buddy copy is kept"
+        );
+        assert!(
+            alice
+                .app
+                .backup_buddies_status()
+                .unwrap()
+                .own_backup
+                .is_some(),
+            "the buddy path holds the exported copy"
+        );
+        let (_, buddy_copy) = alice
+            .app
+            .store()
+            .backup_buddies()
+            .held_file(alice.id)
+            .unwrap()
+            .expect("the buddy path holds the exact file");
+        assert_eq!(buddy_copy, pending.bytes());
+        assert_eq!(
+            alice
+                .app
+                .adopt_account_backup(Some(&root), &buddy_copy)
+                .expect("the buddy copy round-trips")
+                .blocks,
+            1
+        );
+        let export_dir = tempfile::tempdir().unwrap();
+        let destination = export_dir.path().join("blocked-and-ignored.yabk");
+        pending.save(&alice.app, &destination).unwrap();
+        let file = std::fs::read(&destination).unwrap();
+        let plaintext = root.open_account_backup(&file).unwrap();
+        let snapshot: AccountStateExport = decode_canonical_body(&plaintext).unwrap();
+        assert_eq!(snapshot.blocks.len(), 1);
+        assert!(snapshot.contacts.as_slice().iter().any(|contact| {
+            contact.peer_account == carol.id
+                && contact.state == hub_core::wire::ContactState::IGNORED
+        }));
+        let adopted = alice
+            .app
+            .adopt_account_backup(Some(&root), &file)
+            .expect("the file round-trips");
+        assert_eq!(adopted.blocks, 1);
+    }
+
+    #[test]
     fn wrong_unlocked_root_never_reserves_or_replaces_export() {
         let dir = tempfile::tempdir().unwrap();
         let other_dir = tempfile::tempdir().unwrap();
