@@ -317,6 +317,11 @@ impl<'app> PeerGovernanceUseCases<'app> {
             request_id: request.request_id,
             completed: false,
         };
+        // F9: the attempt counts when it finishes, whether it succeeds, fails, times out or
+        // finds the peer unreachable. An attempt that never begins (begin above fails, or no
+        // network runs the call) never reaches this guard.
+        let mut attempt =
+            RefreshAttempt::new(self.app, request.unsigned.local_account, peer_account);
         let authority =
             local_authority.for_peer_governance_request(local_device, request.request_id)?;
         let pages = self
@@ -369,9 +374,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
             )
             .map_err(map_refresh_completion_error)?;
         begun.completed = true;
-        // F9: a completed refresh counts toward the waiting marker's hold rule.
-        self.app
-            .note_peer_governance_refresh_completed(request.unsigned.local_account, peer_account);
+        attempt.completed = true;
         let frontier = self
             .app
             .store()
@@ -383,6 +386,36 @@ impl<'app> PeerGovernanceUseCases<'app> {
             manifest_id,
             frontier,
         })
+    }
+}
+
+/// F9: counts one online refresh attempt when it finishes, by success or by any failure. Drop
+/// runs on every return path after the refresh marker began, including a timed-out future.
+struct RefreshAttempt<'app> {
+    app: &'app HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    completed: bool,
+}
+
+impl<'app> RefreshAttempt<'app> {
+    const fn new(app: &'app HubApp, local_account: AccountId, peer_account: AccountId) -> Self {
+        Self {
+            app,
+            local_account,
+            peer_account,
+            completed: false,
+        }
+    }
+}
+
+impl Drop for RefreshAttempt<'_> {
+    fn drop(&mut self) {
+        self.app.note_peer_governance_refresh_attempt_finished(
+            self.local_account,
+            self.peer_account,
+            self.completed,
+        );
     }
 }
 

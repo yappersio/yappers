@@ -483,8 +483,9 @@ impl RelationshipRepository<'_> {
         )))
     }
 
-    /// F9: one governance refresh for `peer_account` completed and was applied. Bumps the
-    /// completed-attempt count of every marker for that peer that has begun waiting.
+    /// F9: one online governance refresh attempt for `peer_account` finished, successfully or
+    /// not. Bumps the completed-attempt count of every marker for that peer that has begun
+    /// waiting.
     pub fn record_peer_refresh_completed(
         &self,
         local_account: AccountId,

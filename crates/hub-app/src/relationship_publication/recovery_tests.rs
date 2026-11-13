@@ -2154,9 +2154,10 @@ fn a_waiting_marker_completes_when_governance_returns_before_the_deadline() {
         .unwrap();
     pair.import_sender_governance(app.store());
     for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
-        app.note_peer_governance_refresh_completed(
+        app.note_peer_governance_refresh_attempt_finished(
             pair.local.account_id(),
             pair.sender.account_id(),
+            true,
         );
     }
 
@@ -2280,4 +2281,73 @@ fn a_friend_request_view_works_after_the_waiting_hold() {
         .friend_view(pair.local.account_id(), crate::SettleWait::Wait)
         .expect("the held peer no longer blocks the request path's view");
     assert!(view.checkpoint().account_id == pair.local.account_id());
+}
+
+/// F9 clarification: attempts that all fail, as for an unreachable peer, still count. After
+/// seven days and three finished failed attempts the marker ends with the hold.
+#[test]
+fn a_waiting_marker_ends_after_seven_days_and_three_unreachable_attempts() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 181);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 182);
+    let now = hub_core::time::unix_now_ms_saturating();
+    app.store()
+        .relationships()
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+        app.note_peer_governance_refresh_attempt_finished(
+            pair.local.account_id(),
+            pair.sender.account_id(),
+            false,
+        );
+    }
+    assert!(matches!(
+        RelationshipPublicationRecovery::new(&app)
+            .reconcile_one_disposition(pair.local.account_id(), staged.packet_id),
+        RelationshipPublicationRecoveryDisposition::Terminal(
+            RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
+        )
+    ));
+}
+
+/// F9 clarification: an offline device never starts an attempt, so it never counts. Seven days
+/// with no attempt still waits.
+#[test]
+fn an_offline_device_with_no_refresh_attempts_does_not_count() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 183);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 184);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let store = app.store().relationships();
+    store
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .publication_waiting(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .unwrap()
+            .1,
+        0
+    );
+    assert!(matches!(
+        RelationshipPublicationRecovery::new(&app)
+            .reconcile_one_disposition(pair.local.account_id(), staged.packet_id),
+        RelationshipPublicationRecoveryDisposition::Retryable(
+            RelationshipPublicationError::PeerGovernanceUnavailable
+        )
+    ));
 }
