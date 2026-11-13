@@ -173,6 +173,13 @@ impl ContentPinReconciliationRuntime {
         let degraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_degraded = Arc::clone(&degraded);
         let join = tokio::spawn(async move {
+            // F7: condemned ciphertext is collected once at start, before the ordinary pages.
+            if let Err(error) = blobs.collect_condemned_blobs().await {
+                tracing::warn!(
+                    ?error,
+                    "content store: condemned blobs wait for a later start"
+                );
+            }
             let mut state = worker::PageState::default();
             let mut dm_repair_account = match request_dm_pin_repair_at_start(&app).await {
                 Ok(account) => account,

@@ -13,6 +13,9 @@ const DIRTY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("dirty");
 const BLOBS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("dirty_blobs");
 const DOWNLOADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("downloads");
 const HASHES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hash_pins");
+/// E1/F7: hashes whose stored bytes failed the unclean-start check. Rows stay until the blob
+/// is really gone; while a row is here no pin may name the hash again.
+const BAD_BLOBS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("bad_blobs");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// E1: the `hash_pins` keys naming `hash`: hash bytes followed by a content id.
@@ -73,6 +76,7 @@ impl PinJournal {
             write.open_table(HASHES)?;
             write.open_table(BLOBS)?;
             write.open_table(DOWNLOADS)?;
+            write.open_table(BAD_BLOBS)?;
             write.commit()?;
             Ok(Arc::new(Self {
                 database: Mutex::new(Some(database)),
@@ -224,13 +228,14 @@ impl PinJournal {
         .await
     }
 
-    /// E1: forgets every journal row naming `hash` after its bytes failed the unclean-start
-    /// check, so no later pin or reconciliation names the dropped blob again.
-    pub(super) async fn forget_unacknowledged_blob(
+    /// E1/F7: forgets every journal row naming `hash` after its bytes failed the
+    /// unclean-start check and records the hash in `bad_blobs` in the same write, so no later
+    /// pin or reconciliation names the corrupt blob again while it is being collected.
+    pub(super) async fn condemn_unacknowledged_blob(
         &self,
         hash: CiphertextBlobHash,
     ) -> std::result::Result<(), BlobStoreError> {
-        self.work("forget a bad unacknowledged blob", move |db| {
+        self.work("condemn a bad unacknowledged blob", move |db| {
             let write = db.begin_write()?;
             let (start, end) = hash_content_range(hash);
             let keys = {
@@ -274,6 +279,70 @@ impl PinJournal {
                 .remove(hash.as_bytes().as_slice())?;
             write
                 .open_table(DOWNLOADS)?
+                .remove(hash.as_bytes().as_slice())?;
+            write
+                .open_table(BAD_BLOBS)?
+                .insert(hash.as_bytes().as_slice(), [].as_slice())?;
+            write.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Whether `hash` is condemned: its stored bytes failed the unclean-start check and have
+    /// not been collected yet.
+    pub(super) async fn is_bad(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<bool, BlobStoreError> {
+        self.work("read a condemned blob", move |db| {
+            let read = db.begin_read()?;
+            Ok(read
+                .open_table(BAD_BLOBS)?
+                .get(hash.as_bytes().as_slice())?
+                .is_some())
+        })
+        .await
+    }
+
+    /// Up to 64 condemned hashes after `after`, with the next cursor.
+    pub(super) async fn bad_page(
+        &self,
+        after: Option<CiphertextBlobHash>,
+    ) -> std::result::Result<(Vec<CiphertextBlobHash>, Option<CiphertextBlobHash>), BlobStoreError>
+    {
+        self.work("page condemned blobs", move |db| {
+            let read = db.begin_read()?;
+            let table = read.open_table(BAD_BLOBS)?;
+            let mut start = after.map_or(Vec::new(), |hash| hash.as_bytes().to_vec());
+            if after.is_some() {
+                start.push(0);
+            }
+            let mut page = table
+                .range(start.as_slice()..)?
+                .take(65)
+                .map(|row| -> Result<CiphertextBlobHash> {
+                    let (key, _) = row?;
+                    Ok(CiphertextBlobHash::from_bytes(key.value().try_into()?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let more = page.len() > 64;
+            page.truncate(64);
+            let next = more.then(|| *page.last().expect("a full page has a last hash"));
+            Ok((page, next))
+        })
+        .await
+    }
+
+    /// Stops refusing `hash` once its bytes are really gone.
+    pub(super) async fn clear_bad(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<(), BlobStoreError> {
+        self.work("clear a condemned blob", move |db| {
+            let write = db.begin_write()?;
+            write
+                .open_table(BAD_BLOBS)?
                 .remove(hash.as_bytes().as_slice())?;
             write.commit()?;
             Ok(())

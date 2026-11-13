@@ -855,7 +855,7 @@ async fn download_intent_is_durable_and_protects_live_resumes() {
     store.shutdown().await.unwrap();
 }
 
-/// E1: an import flushes its blob's data and outboard to disk before the pin that names it.
+/// E1: an import flushes at least one real blob file to disk before the pin that names it.
 #[tokio::test]
 async fn imports_sync_their_blob_before_naming_a_pin() {
     let directory = tempfile::tempdir().unwrap();
@@ -868,7 +868,10 @@ async fn imports_sync_their_blob_before_naming_a_pin() {
         .import_pinned_ciphertext(&source, ContentId::from_bytes([8; 32]))
         .await
         .unwrap();
-    assert!(store.import_sync_count_for_test() >= 1);
+    assert!(
+        store.import_sync_count_for_test() >= 1,
+        "a 64 KiB import has at least one file to flush"
+    );
     let data = store
         .paths
         .data_path(&Hash::from_bytes(stored.hash.into_bytes()));
@@ -934,5 +937,117 @@ async fn unclean_start_drops_only_an_import_whose_bytes_do_not_hash() {
         "the failed import names no pin, so its message shows the file unavailable"
     );
     assert!(reopened.download_lease(bad.hash).await.unwrap().is_none());
+    assert!(matches!(
+        reopened.restore_content_pin(bad_id, bad.hash).await,
+        Err(BlobStoreError::CorruptStoredBlob(hash)) if hash == bad.hash
+    ));
+    reopened.collect_condemned_blobs().await.unwrap();
+    assert!(matches!(
+        reopened
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(bad.hash.into_bytes()))
+            .await
+            .unwrap(),
+        BlobStatus::NotFound
+    ));
+    reopened.shutdown().await.unwrap();
+}
+
+/// F7: once a condemned blob is gone, good bytes for the same hash import and pin again.
+#[tokio::test]
+async fn a_condemned_blob_can_be_imported_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("reimport-condemned");
+    let source = directory.path().join("reimport.bin");
+    let good = vec![5_u8; 64 * 1024];
+    std::fs::write(&source, &good).unwrap();
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let content_id = ContentId::from_bytes([13; 32]);
+    let bad = store
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    let bad_data = store
+        .paths
+        .data_path(&Hash::from_bytes(bad.hash.into_bytes()));
+    store.close_unclean_for_test().await.unwrap();
+    std::fs::write(&bad_data, b"wrong").unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(reopened.content_pin(content_id).await.unwrap().is_none());
+    reopened.collect_condemned_blobs().await.unwrap();
+    let retried_id = ContentId::from_bytes([14; 32]);
+    let imported = reopened
+        .import_pinned_ciphertext(&source, retried_id)
+        .await
+        .unwrap();
+    assert_eq!(imported.hash, bad.hash);
+    assert_eq!(
+        reopened
+            .content_pin(retried_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .hash,
+        bad.hash
+    );
+    assert!(matches!(
+        reopened
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(bad.hash.into_bytes()))
+            .await
+            .unwrap(),
+        BlobStatus::Complete { .. }
+    ));
+    reopened.shutdown().await.unwrap();
+}
+
+/// F7: one unreadable or truncated import does not stop the rest of the check; both failing
+/// files are condemned.
+#[tokio::test]
+async fn one_unreadable_unclean_import_does_not_stop_the_check() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("two-bad-imports");
+    let truncated_source = directory.path().join("truncated.bin");
+    let corrupt_source = directory.path().join("corrupt.bin");
+    std::fs::write(&truncated_source, vec![6_u8; 64 * 1024]).unwrap();
+    std::fs::write(&corrupt_source, vec![7_u8; 64 * 1024]).unwrap();
+    let store = FilesystemBlobStore::load(&root).await.unwrap();
+    let first_id = ContentId::from_bytes([15; 32]);
+    let second_id = ContentId::from_bytes([16; 32]);
+    let first = store
+        .import_pinned_ciphertext(&truncated_source, first_id)
+        .await
+        .unwrap();
+    let second = store
+        .import_pinned_ciphertext(&corrupt_source, second_id)
+        .await
+        .unwrap();
+    let first_data = store
+        .paths
+        .data_path(&Hash::from_bytes(first.hash.into_bytes()));
+    let second_data = store
+        .paths
+        .data_path(&Hash::from_bytes(second.hash.into_bytes()));
+    store.close_unclean_for_test().await.unwrap();
+
+    std::fs::write(&first_data, []).unwrap();
+    let mut bytes = std::fs::read(&second_data).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(&second_data, bytes).unwrap();
+
+    let reopened = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(reopened.content_pin(first_id).await.unwrap().is_none());
+    assert!(reopened.content_pin(second_id).await.unwrap().is_none());
+    assert!(matches!(
+        reopened.restore_content_pin(first_id, first.hash).await,
+        Err(BlobStoreError::CorruptStoredBlob(hash)) if hash == first.hash
+    ));
+    assert!(matches!(
+        reopened.restore_content_pin(second_id, second.hash).await,
+        Err(BlobStoreError::CorruptStoredBlob(hash)) if hash == second.hash
+    ));
     reopened.shutdown().await.unwrap();
 }
