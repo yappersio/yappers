@@ -778,11 +778,16 @@ fn refuse_reopened_requests(
 ) -> Result<BTreeSet<RequestKey>, RelationshipPairReduceError> {
     let mut closures = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
     let mut acceptances = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
+    let mut key_events = BTreeMap::<RequestKey, BTreeSet<RelationshipEventId>>::new();
     for (event_id, status) in statuses.iter() {
         if *status != EventStatus::Accepted {
             continue;
         }
         let event = &events[event_id];
+        key_events
+            .entry(request_key(event, events))
+            .or_default()
+            .insert(*event_id);
         match event.body {
             PublicBody::Withdrawn { .. } | PublicBody::Removed { .. } => closures
                 .entry(request_key(event, events))
@@ -800,7 +805,7 @@ fn refuse_reopened_requests(
         let Some(key_acceptances) = acceptances.get(key) else {
             continue;
         };
-        let seen = causal_closure(closure_ids, events, traversal_steps)?;
+        let seen = causal_closure(closure_ids, events, key_events.get(key), traversal_steps)?;
         // Statuses iterate in id order, so the first closure is the smallest.
         let first_closure = closure_ids[0];
         refused.extend(
@@ -814,6 +819,10 @@ fn refuse_reopened_requests(
     if refused.is_empty() {
         return Ok(closed);
     }
+    let refused_ids = refused
+        .iter()
+        .map(|(acceptance, _)| *acceptance)
+        .collect::<Vec<_>>();
     for (acceptance, closure) in refused {
         statuses.insert(
             acceptance,
@@ -822,24 +831,28 @@ fn refuse_reopened_requests(
             }),
         );
     }
-    loop {
-        let mut changed = false;
-        for (event_id, event) in events {
-            if statuses[event_id] != EventStatus::Accepted {
+    // One worklist over the children of what was refused, never a pass per hop (VB-2).
+    let mut children = BTreeMap::<RelationshipEventId, Vec<RelationshipEventId>>::new();
+    for (event_id, event) in events {
+        for parent in &event.edges {
+            children.entry(*parent).or_default().push(*event_id);
+        }
+    }
+    let mut pending = refused_ids;
+    while let Some(parent) = pending.pop() {
+        for child in children.get(&parent).into_iter().flatten() {
+            if statuses[child] != EventStatus::Accepted {
                 continue;
             }
-            if let Some(parent) = rejected_parent(event, events, statuses) {
+            if let Some(rejected) = rejected_parent(&events[child], events, statuses) {
                 statuses.insert(
-                    *event_id,
+                    *child,
                     EventStatus::Rejected(RelationshipPairRejectionReason::ParentRejected {
-                        event_id: parent,
+                        event_id: rejected,
                     }),
                 );
-                changed = true;
+                pending.push(*child);
             }
-        }
-        if !changed {
-            break;
         }
     }
     Ok(closed)
@@ -861,16 +874,18 @@ fn rejected_parent(
     })
 }
 
-/// `starts` and every event in their causal past.
+/// `starts` and every event in their causal past reached through `within`, one request's
+/// events, so the work is bounded by that request's events (VB-2).
 fn causal_closure(
     starts: &[RelationshipEventId],
     events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    within: Option<&BTreeSet<RelationshipEventId>>,
     traversal_steps: &mut usize,
 ) -> Result<BTreeSet<RelationshipEventId>, RelationshipPairReduceError> {
     let mut seen = BTreeSet::new();
     let mut pending = starts.to_vec();
     while let Some(current) = pending.pop() {
-        if !seen.insert(current) {
+        if within.is_some_and(|within| !within.contains(&current)) || !seen.insert(current) {
             continue;
         }
         *traversal_steps = traversal_steps.saturating_add(1);
@@ -920,9 +935,14 @@ fn project_contact(
 
     let mut candidates = Vec::new();
     for (key, request_events) in requests {
+        let key_events = request_events
+            .iter()
+            .map(|event| event.event_id())
+            .collect::<BTreeSet<_>>();
         let frontier = frontier_ids(
-            request_events.iter().map(|event| event.event_id()),
+            key_events.iter().copied(),
             events,
+            Some(&key_events),
             traversal_steps,
         )?;
         let Some(precedence) = request_events
@@ -953,6 +973,7 @@ fn project_contact(
     let frontier = frontier_ids(
         candidates.iter().map(|(tuple, _)| tuple.1),
         events,
+        None,
         traversal_steps,
     )?;
     let contact = candidates
@@ -1020,32 +1041,38 @@ fn request_view(
     }
 }
 
+/// The candidates no other candidate has in its causal past. One walk from all of them with a
+/// shared visited set (VB-2): the work is bounded by the events and edges walked, never by
+/// candidates times history. With `within` (one request's events), the walk stays inside it.
 fn frontier_ids(
     candidates: impl Iterator<Item = RelationshipEventId>,
     events: &BTreeMap<RelationshipEventId, IndexedEvent>,
+    within: Option<&BTreeSet<RelationshipEventId>>,
     traversal_steps: &mut usize,
 ) -> Result<BTreeSet<RelationshipEventId>, RelationshipPairReduceError> {
     let candidates: BTreeSet<_> = candidates.collect();
     let mut ancestors = BTreeSet::new();
-    for descendant in &candidates {
-        let mut pending = vec![*descendant];
-        let mut visited = BTreeSet::new();
-        while let Some(current) = pending.pop() {
-            if !visited.insert(current) {
-                continue;
-            }
-            *traversal_steps = traversal_steps.saturating_add(1);
-            if *traversal_steps > MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS {
-                return Err(RelationshipPairReduceError::TraversalLimit {
-                    limit: MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS,
-                });
-            }
-            if current != *descendant && candidates.contains(&current) {
-                ancestors.insert(current);
-            }
-            if let Some(event) = events.get(&current) {
-                pending.extend(event.edges.iter().copied());
-            }
+    let mut visited = BTreeSet::new();
+    let mut pending = candidates
+        .iter()
+        .filter_map(|candidate| events.get(candidate))
+        .flat_map(|event| event.edges.iter().copied())
+        .collect::<Vec<_>>();
+    while let Some(current) = pending.pop() {
+        if within.is_some_and(|within| !within.contains(&current)) || !visited.insert(current) {
+            continue;
+        }
+        *traversal_steps = traversal_steps.saturating_add(1);
+        if *traversal_steps > MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS {
+            return Err(RelationshipPairReduceError::TraversalLimit {
+                limit: MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS,
+            });
+        }
+        if candidates.contains(&current) {
+            ancestors.insert(current);
+        }
+        if let Some(event) = events.get(&current) {
+            pending.extend(event.edges.iter().copied());
         }
     }
     Ok(candidates.difference(&ancestors).copied().collect())

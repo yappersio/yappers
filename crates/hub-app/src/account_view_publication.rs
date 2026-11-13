@@ -1367,19 +1367,36 @@ fn reduce_relationships(
             lanes: &peer_lanes,
             quarantine: direction_quarantine(evidence, peer_account, local_account)?,
         })?;
-        let pair = reduce_relationship_pair(RelationshipPairInput {
-            local_account,
-            peer_account,
-            local_direction: &local_direction,
-            peer_direction: &peer_direction,
-        })?;
-        let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
-            local_account,
-            peer_account,
-            source_operations,
-            public_pair: &pair,
-        })?;
-        views.push(project_account_relationship(&pair, &policies)?);
+        let reduced = (|| -> Result<AccountRelationshipView, AccountViewPublicationError> {
+            let pair = reduce_relationship_pair(RelationshipPairInput {
+                local_account,
+                peer_account,
+                local_direction: &local_direction,
+                peer_direction: &peer_direction,
+            })?;
+            let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+                local_account,
+                peer_account,
+                source_operations,
+                public_pair: &pair,
+            })?;
+            Ok(project_account_relationship(&pair, &policies)?)
+        })();
+        let view = match reduced {
+            Ok(view) => view,
+            // VB-2: a pair whose public evidence does not reduce (a work or size limit) is
+            // denied -- no contact from it, only the account's own blocks -- instead of failing
+            // every account-view rebuild.
+            Err(error) => {
+                tracing::warn!(
+                    peer = ?peer_account,
+                    %error,
+                    "account view: a relationship pair does not reduce; it is denied"
+                );
+                policy_only_view(local_account, peer_account, evidence, source_operations)?
+            }
+        };
+        views.push(view);
     }
     // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
     // no relationship document reserved -- has its pair reduced over no public event. A block
@@ -1396,33 +1413,7 @@ fn reduce_relationships(
         if reserved.contains(&peer_account) {
             continue;
         }
-        let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &[],
-            event_account: local_account,
-            peer_account,
-            lanes: &[],
-            quarantine: direction_quarantine(evidence, local_account, peer_account)?,
-        })?;
-        let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &[],
-            event_account: peer_account,
-            peer_account: local_account,
-            lanes: &[],
-            quarantine: direction_quarantine(evidence, peer_account, local_account)?,
-        })?;
-        let pair = reduce_relationship_pair(RelationshipPairInput {
-            local_account,
-            peer_account,
-            local_direction: &local_direction,
-            peer_direction: &peer_direction,
-        })?;
-        let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
-            local_account,
-            peer_account,
-            source_operations,
-            public_pair: &pair,
-        })?;
-        let view = project_account_relationship(&pair, &policies)?;
+        let view = policy_only_view(local_account, peer_account, evidence, source_operations)?;
         if !view.block_intervals().is_empty() {
             unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
         }
@@ -1435,6 +1426,43 @@ fn reduce_relationships(
         }
     }
     Ok((views, unrelated_blocks, unrelated_intervals))
+}
+
+/// `peer_account`'s relationship reduced over no public event: only the account's own policies
+/// (a block) count.
+fn policy_only_view(
+    local_account: AccountId,
+    peer_account: AccountId,
+    evidence: &UntrustedAccountViewEvidence,
+    source_operations: &[&hub_viewbase::AcceptedSourceOperation],
+) -> Result<AccountRelationshipView, AccountViewPublicationError> {
+    let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+        requests: &[],
+        event_account: local_account,
+        peer_account,
+        lanes: &[],
+        quarantine: direction_quarantine(evidence, local_account, peer_account)?,
+    })?;
+    let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+        requests: &[],
+        event_account: peer_account,
+        peer_account: local_account,
+        lanes: &[],
+        quarantine: direction_quarantine(evidence, peer_account, local_account)?,
+    })?;
+    let pair = reduce_relationship_pair(RelationshipPairInput {
+        local_account,
+        peer_account,
+        local_direction: &local_direction,
+        peer_direction: &peer_direction,
+    })?;
+    let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+        local_account,
+        peer_account,
+        source_operations,
+        public_pair: &pair,
+    })?;
+    Ok(project_account_relationship(&pair, &policies)?)
 }
 
 fn relationship_records(

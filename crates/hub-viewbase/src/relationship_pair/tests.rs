@@ -1,9 +1,46 @@
 //! Pure pair projection fixtures use request nodes and signed lane decisions as distinct inputs.
 use super::*;
 use crate::relationship_test_support::{
-    accepted, accepted_after, account, direction, event_id, removal_of, removed, request_id,
-    requested, unknown_kind, withdrawn,
+    TestEvent, accepted, accepted_after, account, direction, event_id, numbered_request,
+    removal_of, removed, request_id, requested, unknown_kind, withdrawn,
 };
+
+/// VB-2: 1,500 open requests whose acceptances are chained (each names the previous one)
+/// reduce within the work cap: a request's frontier walk stays inside that request and the
+/// walks share their visited set, instead of walking each acceptance's whole history
+/// (quadratic, past the 1,000,000-step cap).
+#[test]
+fn many_chained_acceptances_reduce_within_the_work_cap() {
+    let local = account(1);
+    let peer = account(2);
+    let mut local_events = Vec::new();
+    let mut peer_events = Vec::new();
+    let mut previous: Option<TestEvent> = None;
+    for number in 0..1_500_u16 {
+        let request = numbered_request(local, peer, number);
+        let acceptance = match &previous {
+            Some(previous) => accepted_after(peer, local, &request, &[previous], 2),
+            None => accepted(peer, local, &request, 2),
+        };
+        local_events.push(request);
+        peer_events.push(acceptance.clone());
+        previous = Some(acceptance);
+    }
+    let result = reduce(
+        local,
+        peer,
+        direction(local, peer, local_events),
+        direction(peer, local, peer_events),
+    );
+    assert!(result.rejected().is_empty());
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactState::ACCEPTED);
+    // The last acceptance saw every other one, so it is the only one in the frontier.
+    assert_eq!(
+        contact.accepted.as_ref().unwrap().event_id,
+        event_id(previous.as_ref().unwrap())
+    );
+}
 
 #[test]
 fn inbound_request_then_matching_acceptance_projects_friendship() {
