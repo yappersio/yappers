@@ -1396,12 +1396,21 @@ impl AccountNetworkRuntime {
                 })
                 .map(|contact| contact.peer_account)
                 .collect::<Vec<_>>();
-            route_reconcile::end_owed_friendships(
-                &self.app,
-                &self.server.signing_device(),
-                owing,
-                now_ms()?,
+            let heads = crate::relationship_authoring::relationship_heads_by_peer(
+                view.checkpoint(),
+                identity.account_id(),
             );
+            let now = now_ms()?;
+            for peer in owing {
+                route_reconcile::end_owed_friendships_in_view(
+                    &self.app,
+                    &self.server.signing_device(),
+                    view.checkpoint(),
+                    heads.get(&peer).map_or(&[], Vec::as_slice),
+                    peer,
+                    now,
+                );
+            }
         }
         self.delivery_peers = routes.delivery_peers;
         self.manifest_routes = routes.manifest_refresh;

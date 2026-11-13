@@ -687,6 +687,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     /// friendship gets its ordinary removal, exactly as an explicit block sends it. Nothing is
     /// authored when no friendship stands; a removal already written stands in the view, so
     /// none is ever written twice. Returns how many removals it wrote.
+    /// [`Self::end_owed_friendships_in_view`] over a view read at call time.
+    #[cfg(test)]
     pub(crate) fn end_owed_friendships(
         &self,
         device: &DeviceKeyBundle,
@@ -704,7 +706,26 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .friend_view(account_id, SettleWait::Wait)
             .map_err(|error| end_friendship_error(error.into()))?;
         let heads = relationship_heads_by_peer(view.checkpoint(), account_id);
-        let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
+        self.end_owed_friendships_in_view(
+            device,
+            view.checkpoint(),
+            heads.get(&peer_account).map_or(&[], Vec::as_slice),
+            peer_account,
+            created_at_ms,
+        )
+    }
+
+    /// [`Self::end_owed_friendships`] over a view and local lane heads already read for a full
+    /// pass, so every blocked or ignored peer shares one view read.
+    pub(crate) fn end_owed_friendships_in_view(
+        &self,
+        device: &DeviceKeyBundle,
+        checkpoint: &AccountViewCheckpoint,
+        heads: &[TrustedRelationshipLaneHead],
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<usize, FriendPrivateDecisionError> {
+        let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
         let owes = contacts
             .binary_search_by_key(&peer_account, |contact| contact.peer_account)
             .ok()
@@ -720,8 +741,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 device,
                 peer_account,
                 created_at_ms,
-                view.checkpoint(),
-                heads.get(&peer_account).map_or(&[], Vec::as_slice),
+                checkpoint,
+                heads,
             )?
             .len())
     }

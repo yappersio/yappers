@@ -381,6 +381,10 @@ async fn reconcile_inner(
     let now = runtime.route_reconcile.clock.map_or_else(now_ms, Ok)?;
     #[cfg(not(test))]
     let now = now_ms()?;
+    // AP-1: one read of the view's own relationship heads serves every blocked or ignored peer
+    // in this pass, so none reads the account view again to find what it owes.
+    let heads_by_peer =
+        crate::relationship_authoring::relationship_heads_by_peer(projection.checkpoint(), local);
     let (peers, _epoch) = runtime.route_reconcile.select(&runtime.app, local, now);
     let mut result = AccountNetworkReconcileReport {
         routes: runtime.route_report,
@@ -415,11 +419,18 @@ async fn reconcile_inner(
             runtime.route_reconcile.known.insert(peer);
         }
         // AP-1: a changed blocked or ignored peer gets the removal its block owes, before the
-        // removal scan below looks for it.
+        // removal scan below looks for it. One view read serves the whole pass.
         if contact.is_some_and(|contact| {
             contact.state == ContactState::BLOCKED || contact.state == ContactState::IGNORED
         }) {
-            end_owed_friendships(&runtime.app, &runtime.server.signing_device(), [peer], now);
+            end_owed_friendships_in_view(
+                &runtime.app,
+                &runtime.server.signing_device(),
+                projection.checkpoint(),
+                heads_by_peer.get(&peer).map_or(&[], Vec::as_slice),
+                peer,
+                now,
+            );
         }
         let ordinary = contact
             .is_some_and(|c| c.state == ContactState::PENDING || c.state == ContactState::ACCEPTED);
@@ -696,31 +707,32 @@ async fn reconcile_inner(
 /// no contact or an ignored one, and between one and [`MAX_RETIREMENT_HEADS`]
 /// relationship heads -- what `retire_ended` checks on a rebuilt view.
 /// AP-1: ends the friendships `peers` still hold in public while blocked or ignored here
-/// ([`crate::FriendPrivateDecisionAuthoring::end_owed_friendships`]); a failure waits for the
-/// peer's next pass.
-pub(super) fn end_owed_friendships(
+/// ([`crate::FriendPrivateDecisionAuthoring::end_owed_friendships_in_view`]); a failure waits
+/// for the peer's next pass. `checkpoint` and `heads_by_peer` are the view read once for the
+/// pass and `local_account`'s own heads bucketed by peer.
+pub(super) fn end_owed_friendships_in_view(
     app: &HubApp,
     device: &DeviceKeyBundle,
-    peers: impl IntoIterator<Item = AccountId>,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    heads: &[hub_core::view::TrustedRelationshipLaneHead],
+    peer: AccountId,
     now: u64,
 ) {
-    for peer in peers {
-        match app
-            .friend_private_decisions()
-            .end_owed_friendships(device, peer, now)
-        {
-            Ok(0) => {}
-            Ok(written) => tracing::info!(
-                peer = ?peer,
-                written,
-                "account network: ended a friendship a block or an ignore owed"
-            ),
-            Err(error) => tracing::warn!(
-                peer = ?peer,
-                %error,
-                "account network: an owed friendship removal waits for the next pass"
-            ),
-        }
+    match app
+        .friend_private_decisions()
+        .end_owed_friendships_in_view(device, checkpoint, heads, peer, now)
+    {
+        Ok(0) => {}
+        Ok(written) => tracing::info!(
+            peer = ?peer,
+            written,
+            "account network: ended a friendship a block or an ignore owed"
+        ),
+        Err(error) => tracing::warn!(
+            peer = ?peer,
+            %error,
+            "account network: an owed friendship removal waits for the next pass"
+        ),
     }
 }
 
