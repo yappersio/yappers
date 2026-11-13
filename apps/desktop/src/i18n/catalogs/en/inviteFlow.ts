@@ -162,7 +162,7 @@ export const inviteFlowMessages = {
     qr: (code: string) => `QR for ${code}`,
     revoke: "Revoke code",
     revokeTitle: "Revoke this invite code?",
-    revokeDetail: "It stops working within a few minutes. You can make a new one.",
+    revokeDetail: "It no longer lets anyone join. You can make a new one.",
     revokeConfirm: "Revoke code",
     revoked: "Code revoked.",
     newCode: "New code",
