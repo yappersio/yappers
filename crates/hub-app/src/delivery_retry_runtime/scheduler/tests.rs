@@ -7,8 +7,8 @@ use super::super::{
 };
 use super::{
     MAX_CANDIDATES_PER_CLASS_QUANTUM, PEER_DIRECT_RETRY_CAP, PEER_DIRECT_RETRY_FIRST,
-    PeerDirectBackoffs, PeerOwnerQueue, merge_report, observe_peer_flush, publish_snapshot,
-    run_cancellable_peer_work, skips_direct,
+    PEER_DIRECT_RETRY_FLAT_ATTEMPTS, PeerDirectBackoffs, PeerOwnerQueue, merge_report,
+    observe_peer_flush, publish_snapshot, run_cancellable_peer_work, skips_direct,
 };
 
 #[test]
@@ -582,7 +582,10 @@ async fn the_peer_backoff_follows_what_each_flush_saw() {
     let second = backoffs[&key];
     assert_eq!(second.failures, 2);
     let wait = second.retry_at - tokio::time::Instant::now();
-    assert!(wait >= PEER_DIRECT_RETRY_FIRST && wait <= PEER_DIRECT_RETRY_FIRST * 2);
+    assert!(
+        wait >= PEER_DIRECT_RETRY_FIRST / 2 && wait <= PEER_DIRECT_RETRY_FIRST,
+        "the first six failed dials keep the first wait"
+    );
     for _ in 0..20 {
         observe_peer_flush(&mut backoffs, key, false, &unreachable);
     }
@@ -690,4 +693,40 @@ async fn changed_route_cancels_old_flush_and_requeues_without_overlapping_owners
     // Replacing an idle route must not invent another delivery opportunity.
     super::replace_active_route(key, &mut cancellations, &mut owners);
     assert!(owners.pending.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_six_failed_dials_keep_the_first_direct_wait() {
+    let key = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let mut backoffs = PeerDirectBackoffs::new();
+    let unreachable = DeliveryRetryRuntimeReport {
+        attempted: 1,
+        deferred: 1,
+        direct_unreachable: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+    for _ in 1..=PEER_DIRECT_RETRY_FLAT_ATTEMPTS {
+        observe_peer_flush(&mut backoffs, key, false, &unreachable);
+        let wait = backoffs[&key].retry_at - tokio::time::Instant::now();
+        assert!(
+            wait >= PEER_DIRECT_RETRY_FIRST / 2 && wait <= PEER_DIRECT_RETRY_FIRST,
+            "a peer that just came online is reached within about a minute"
+        );
+    }
+    observe_peer_flush(&mut backoffs, key, false, &unreachable);
+    let seventh = backoffs[&key].retry_at - tokio::time::Instant::now();
+    assert!(
+        seventh >= PEER_DIRECT_RETRY_FIRST && seventh <= PEER_DIRECT_RETRY_FIRST * 2,
+        "the seventh failed dial doubles the wait"
+    );
+    for _ in 0..40 {
+        observe_peer_flush(&mut backoffs, key, false, &unreachable);
+    }
+    assert!(
+        backoffs[&key].retry_at - tokio::time::Instant::now() <= PEER_DIRECT_RETRY_CAP,
+        "the wait never passes the cap"
+    );
 }
