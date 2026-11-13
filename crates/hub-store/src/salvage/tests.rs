@@ -177,6 +177,36 @@ fn another_schema_stamp_is_another_version_and_no_table_is_opened() {
 }
 
 #[test]
+fn a_higher_reader_stamp_is_another_version_even_at_the_same_version_number() {
+    let directory = tempdir().unwrap();
+    let source = directory.path().join("old");
+    fs::create_dir_all(&source).unwrap();
+    store_with_rows(&source);
+    let store = Store::open(Some(&source)).unwrap();
+    let write = store.database().begin_write().unwrap();
+    let mut meta = write.open_table(schema::META).unwrap();
+    meta.insert(
+        schema::SCHEMA_VERSION_KEY,
+        crate::schema_init::CURRENT_SCHEMA_VERSION,
+    )
+    .unwrap();
+    meta.insert(
+        schema::MIN_READER_KEY,
+        crate::schema_init::CURRENT_SCHEMA_VERSION + 1,
+    )
+    .unwrap();
+    drop(meta);
+    write.commit().unwrap();
+    drop(store);
+
+    let scan = SalvageReader::new(&source, directory.path().join("work"))
+        .scan()
+        .expect("scan");
+    assert!(scan.report.database.another_version);
+    assert!(scan.report.tables.is_empty());
+}
+
+#[test]
 fn a_missing_table_is_not_found_not_an_error() {
     let directory = tempdir().unwrap();
     let source = directory.path().join("old");
