@@ -2708,7 +2708,9 @@ impl ScopedRoomUseCases {
         origin_operation_id: RoomOperationId,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
         self.channel_has_attachment_reference_in_history(
+            &state,
             room_id,
             channel_id,
             origin_operation_id,
@@ -2726,19 +2728,23 @@ impl ScopedRoomUseCases {
     /// references. GET and transfer revalidation pass `None`: tombstones and
     /// revision changes remove derived references transactionally, and current
     /// requester history is read afresh even when the decrypt worker is idle.
+    ///
+    /// `state` is the caller's governance snapshot of `room_id` (P6-S1: one
+    /// snapshot per permit resolve, not one per step).
     pub(super) fn channel_has_attachment_reference_visible_to(
         &self,
+        state: &GovernanceState,
         room_id: RoomId,
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
         requester_account_id: AccountId,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
-        let state = governance::state(&self.app, room_id)?;
         let Some(history) = state.channel_history(requester_account_id, channel_id) else {
             return Ok(false);
         };
         self.channel_has_attachment_reference_in_history(
+            state,
             room_id,
             channel_id,
             origin_operation_id,
@@ -2749,13 +2755,13 @@ impl ScopedRoomUseCases {
 
     fn channel_has_attachment_reference_in_history(
         &self,
+        state: &GovernanceState,
         room_id: RoomId,
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
         history: Option<ScopedChannelHistory>,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
-        let state = governance::state(&self.app, room_id)?;
         // ADR 0055 plan slice S41c: nothing of a deleted channel is served.
         if state.is_archived() || state.is_channel_archived(channel_id) {
             return Ok(false);
