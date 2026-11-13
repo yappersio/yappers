@@ -3526,11 +3526,7 @@ async fn run(
                                     inbound_endpoints.invalidate_all();
                                     // B8: a route change may be a split healing; rotation
                                     // starts over at its shortest period.
-                                    if rotations_quiet > 0 {
-                                        rotations_quiet = 0;
-                                        rotate_at = rotate_at
-                                            .map(|_| Instant::now() + rotation_delay(0));
-                                    }
+                                    note_rotation_traffic(&mut rotations_quiet, &mut rotate_at);
                                     // Accepted route updates wake only previously failed rooms.
                                     // Successful and unrelated rooms keep the separate audit cadence.
                                     for room in retries.route_changed_rooms(){room_work.mark(room);}
@@ -3636,6 +3632,7 @@ async fn run(
                         false,
                     )
                     .await;
+                    note_rotation_traffic(&mut rotations_quiet, &mut rotate_at);
                     retries.note_connected(key);
                     super::attachment_retries::holder_linked(&app, room_id, peer_account_id);
                     bootstrap_failures.remove(&room_id);
@@ -3723,6 +3720,7 @@ async fn run(
                                             true,
                                         )
                                         .await;
+                                        note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);
                                         retries.note_connected(key);
                                         ScopedJoinLinkRedemption::Joined(room_id)
                                     }
@@ -3801,6 +3799,7 @@ async fn run(
                                         true,
                                     )
                                     .await;
+                                    note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);
                                     if visit_attempt
                                         && !adopt_canonical_visit(&mut sessions, key, Some(reached), dial_started_at)
                                     {
@@ -3868,6 +3867,7 @@ async fn run(
                                     true,
                                 )
                                 .await;
+                                note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);
                                 retries.note_connected(installed);
                                 if let Some(redemption_reply) = redemption_reply {
                                     let _ = redemption_reply.send(Ok(key.0));
@@ -3956,7 +3956,7 @@ async fn run(
                     Ok(super::registry::ScopedRuntimeEvent::PushWake)=>{priorities.push_wake();room_work.audit_after_lag();retries.rearm(|_|true);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;},
-                    Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
+                    Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Authored(room))=>{if retries.rearm_after_post(room,Instant::now()){room_work.mark(room);}reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>{priorities.notice(&app,room_id,channel_id,operation_id);room_work.mark(room_id);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);retries.rearm(|key|key.0==room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
@@ -6345,6 +6345,19 @@ pub(super) fn rotation_delay(quiet: u32) -> Duration {
     }
     let share = u64::from_le_bytes(bytes) as f64 / u64::MAX as f64;
     period + SESSION_ROTATION_JITTER.mul_f64(share)
+}
+
+/// B8/F7: notes real traffic -- an admitted operation or a new session --
+/// in some Space: the quiet rotations since the routes last changed start
+/// over, and a rotation already scheduled far out is brought to one short
+/// period from now rather than left there.
+pub(super) fn note_rotation_traffic(quiet: &mut u32, rotate_at: &mut Option<Instant>) {
+    if *quiet == 0 {
+        return;
+    }
+    *quiet = 0;
+    let short = Instant::now() + rotation_delay(0);
+    *rotate_at = rotate_at.map(|due| due.min(short));
 }
 
 /// Shuffles `items` into a fresh, uniformly random order using OS entropy

@@ -2377,6 +2377,21 @@ fn rotation_backs_off_while_quiet() {
     }
 }
 
+/// B8/F7: real traffic in a Space resets the quiet rotation count, and a
+/// rotation scheduled far out is brought back to one short period.
+#[test]
+fn rotation_quiet_starts_over_on_traffic() {
+    let mut quiet = 4;
+    let mut due = Some(tokio::time::Instant::now() + Duration::from_secs(3_600));
+    session_runtime::note_rotation_traffic(&mut quiet, &mut due);
+    assert_eq!(quiet, 0);
+    let due = due.expect("a scheduled rotation stays scheduled");
+    assert!(
+        due <= tokio::time::Instant::now() + Duration::from_secs(90),
+        "the rotation was left far out: {due:?}"
+    );
+}
+
 /// ADR 0055 plan slice M11h: rotation closes the oldest outbound session no
 /// private channel's cover needs, never one that would take a channel below
 /// its two sessions -- none at all when every outbound session is needed --
