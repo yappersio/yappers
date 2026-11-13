@@ -1299,33 +1299,35 @@ impl HubApp {
     }
 
     /// F9: one online governance refresh attempt for `peer_account` finished, successfully or
-    /// not. Bumps the durable completed-attempt count of every waiting marker for that peer; on
-    /// success it also wakes the publication runtime so a marker that can now proceed completes
-    /// normally.
+    /// not. A counted attempt bumps the durable completed-attempt count of every waiting marker
+    /// for that peer, once per UTC day; on success the publication runtime is woken so a marker
+    /// that can now proceed completes normally.
     pub(crate) fn note_peer_governance_refresh_attempt_finished(
         &self,
         account_id: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
         completed: bool,
+        counted: bool,
     ) {
-        match self
-            .store()
-            .relationships()
-            .record_peer_refresh_completed(account_id, peer_account)
-        {
-            Ok(bumped) if bumped != 0 => {
-                if completed {
-                    let _ = self.relationship_publication_wakes.signal_wake(account_id);
+        if counted {
+            let utc_day = hub_core::time::utc_day_number(hub_core::time::unix_now_ms_saturating());
+            match self.store().relationships().record_peer_refresh_completed(
+                account_id,
+                peer_account,
+                utc_day,
+            ) {
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        ?peer_account,
+                        ?error,
+                        "relationship publication: a finished refresh could not bump a waiting marker"
+                    );
                 }
             }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(
-                    ?peer_account,
-                    ?error,
-                    "relationship publication: a finished refresh could not bump a waiting marker"
-                );
-            }
+        }
+        if completed {
+            let _ = self.relationship_publication_wakes.signal_wake(account_id);
         }
     }
 

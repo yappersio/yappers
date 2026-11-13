@@ -2093,9 +2093,10 @@ fn a_waiting_marker_ends_after_seven_days_and_three_completed_refreshes() {
             now - super::WAITING_HOLD_MS,
         )
         .unwrap();
-    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+    let today = hub_core::time::utc_day_number(now);
+    for day in [today - 2, today - 1, today] {
         store
-            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id(), day)
             .unwrap();
     }
     let disposition = RelationshipPublicationRecovery::new(&app)
@@ -2158,6 +2159,7 @@ fn a_waiting_marker_completes_when_governance_returns_before_the_deadline() {
             pair.local.account_id(),
             pair.sender.account_id(),
             true,
+            true,
         );
     }
 
@@ -2194,9 +2196,10 @@ fn a_waiting_marker_keeps_waiting_with_two_completed_refreshes() {
             now - super::WAITING_HOLD_MS,
         )
         .unwrap();
-    for _ in 0..2 {
+    let today = hub_core::time::utc_day_number(now);
+    for day in [today - 1, today] {
         store
-            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id(), day)
             .unwrap();
     }
     assert!(matches!(
@@ -2234,11 +2237,21 @@ fn a_waiting_marker_keeps_waiting_with_three_refreshes_in_one_day() {
             now - 24 * 60 * 60 * 1_000,
         )
         .unwrap();
+    let today = hub_core::time::utc_day_number(now);
     for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
         store
-            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id(), today)
             .unwrap();
     }
+    assert_eq!(
+        store
+            .publication_waiting(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .unwrap()
+            .1,
+        1,
+        "three attempts on one UTC day count once"
+    );
     assert!(matches!(
         RelationshipPublicationRecovery::new(&app)
             .reconcile_one_disposition(pair.local.account_id(), staged.packet_id),
@@ -2266,9 +2279,10 @@ fn a_friend_request_view_works_after_the_waiting_hold() {
             now - super::WAITING_HOLD_MS,
         )
         .unwrap();
-    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+    let today = hub_core::time::utc_day_number(now);
+    for day in [today - 2, today - 1, today] {
         store
-            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id())
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id(), day)
             .unwrap();
     }
     assert!(matches!(
@@ -2283,8 +2297,9 @@ fn a_friend_request_view_works_after_the_waiting_hold() {
     assert!(view.checkpoint().account_id == pair.local.account_id());
 }
 
-/// F9 clarification: attempts that all fail, as for an unreachable peer, still count. After
-/// seven days and three finished failed attempts the marker ends with the hold.
+/// F9: attempts that all fail, as for an unreachable peer, still count when they had local
+/// connectivity. After seven days and three connected failures on distinct days the marker
+/// ends with the hold.
 #[test]
 fn a_waiting_marker_ends_after_seven_days_and_three_unreachable_attempts() {
     let directory = tempfile::tempdir().unwrap();
@@ -2301,12 +2316,12 @@ fn a_waiting_marker_ends_after_seven_days_and_three_unreachable_attempts() {
             now - super::WAITING_HOLD_MS,
         )
         .unwrap();
-    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
-        app.note_peer_governance_refresh_attempt_finished(
-            pair.local.account_id(),
-            pair.sender.account_id(),
-            false,
-        );
+    let today = hub_core::time::utc_day_number(now);
+    for day in [today - 2, today - 1, today] {
+        app.store()
+            .relationships()
+            .record_peer_refresh_completed(pair.local.account_id(), pair.sender.account_id(), day)
+            .unwrap();
     }
     assert!(matches!(
         RelationshipPublicationRecovery::new(&app)
@@ -2315,6 +2330,85 @@ fn a_waiting_marker_ends_after_seven_days_and_three_unreachable_attempts() {
             RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
         )
     ));
+}
+
+/// F9: three quick failed attempts with no connectivity do not count, even after seven days.
+#[test]
+fn three_quick_attempts_without_connectivity_count_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 187);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 188);
+    let now = hub_core::time::unix_now_ms_saturating();
+    app.store()
+        .relationships()
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+        app.note_peer_governance_refresh_attempt_finished(
+            pair.local.account_id(),
+            pair.sender.account_id(),
+            false,
+            false,
+        );
+    }
+    assert_eq!(
+        app.store()
+            .relationships()
+            .publication_waiting(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .unwrap()
+            .1,
+        0
+    );
+    assert!(matches!(
+        RelationshipPublicationRecovery::new(&app)
+            .reconcile_one_disposition(pair.local.account_id(), staged.packet_id),
+        RelationshipPublicationRecoveryDisposition::Retryable(
+            RelationshipPublicationError::PeerGovernanceUnavailable
+        )
+    ));
+}
+
+/// F9: three connected failed attempts on one UTC day count once.
+#[test]
+fn three_connected_failed_attempts_on_one_day_count_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 189);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 190);
+    let now = hub_core::time::unix_now_ms_saturating();
+    app.store()
+        .relationships()
+        .mark_publication_waiting(
+            pair.local.account_id(),
+            staged.packet_id,
+            now - super::WAITING_HOLD_MS,
+        )
+        .unwrap();
+    for _ in 0..super::WAITING_HOLD_COMPLETED_REFRESHES {
+        app.note_peer_governance_refresh_attempt_finished(
+            pair.local.account_id(),
+            pair.sender.account_id(),
+            false,
+            true,
+        );
+    }
+    assert_eq!(
+        app.store()
+            .relationships()
+            .publication_waiting(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .unwrap()
+            .1,
+        1
+    );
 }
 
 /// F9 clarification: an offline device never starts an attempt, so it never counts. Seven days

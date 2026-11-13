@@ -483,14 +483,18 @@ impl RelationshipRepository<'_> {
         )))
     }
 
-    /// F9: one online governance refresh attempt for `peer_account` finished, successfully or
-    /// not. Bumps the completed-attempt count of every marker for that peer that has begun
-    /// waiting.
+    /// F9: one counted online governance refresh attempt for `peer_account` finished on
+    /// `utc_day`. Bumps the completed-attempt count of every waiting marker for that peer,
+    /// at most once per UTC day.
     pub fn record_peer_refresh_completed(
         &self,
         local_account: AccountId,
         peer_account: AccountId,
+        utc_day: u32,
     ) -> Result<usize, RelationshipStoreError> {
+        if utc_day == 0 {
+            return Err(RelationshipStoreError::InvalidDocumentPublication);
+        }
         let write = crate::durable_write(&self.store.database())?;
         let (start, end) = publication_account_range(local_account);
         let mut updates = Vec::new();
@@ -514,12 +518,15 @@ impl RelationshipRepository<'_> {
                 else {
                     continue;
                 };
-                if reservation.descriptor.peer_account != peer_account {
+                if reservation.descriptor.peer_account != peer_account
+                    || marker.last_counted_refresh_day == utc_day
+                {
                     continue;
                 }
                 let mut marker = marker;
                 marker.completed_refresh_attempts =
                     marker.completed_refresh_attempts.saturating_add(1);
+                marker.last_counted_refresh_day = utc_day;
                 let bytes = super::codec::encode_row(&marker)
                     .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
                 updates.push((key.value().to_vec(), bytes, value.value().len()));
@@ -2048,6 +2055,7 @@ fn stage_in_write(
         published_document_revision: 0,
         first_waited_at_ms: 0,
         completed_refresh_attempts: 0,
+        last_counted_refresh_day: 0,
     };
     let marker_bytes = super::codec::encode_row(&marker)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;

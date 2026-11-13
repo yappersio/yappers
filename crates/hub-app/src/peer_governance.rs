@@ -34,6 +34,7 @@ use hub_net::{
 };
 use hub_store::PeerGovernanceSnapshot;
 use hub_viewbase::validate_complete_governance;
+use iroh::Watcher;
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
@@ -318,10 +319,20 @@ impl<'app> PeerGovernanceUseCases<'app> {
             completed: false,
         };
         // F9: the attempt counts when it finishes, whether it succeeds, fails, times out or
-        // finds the peer unreachable. An attempt that never begins (begin above fails, or no
-        // network runs the call) never reaches this guard.
-        let mut attempt =
-            RefreshAttempt::new(self.app, request.unsigned.local_account, peer_account);
+        // finds the peer unreachable, but only with local connectivity or a peer answer. An
+        // attempt that never begins (begin above fails, or no network runs the call) never
+        // reaches this guard.
+        let connected = endpoint
+            .home_relay_status()
+            .get()
+            .iter()
+            .any(|status| status.is_connected());
+        let mut attempt = RefreshAttempt::new(
+            self.app,
+            request.unsigned.local_account,
+            peer_account,
+            connected,
+        );
         let authority =
             local_authority.for_peer_governance_request(local_device, request.request_id)?;
         let pages = self
@@ -334,6 +345,8 @@ impl<'app> PeerGovernanceUseCases<'app> {
                 &authority.pages,
             )
             .await?;
+        // Any answer from the peer proves the attempt had connectivity.
+        attempt.peer_answered = true;
         let mut operations = Vec::new();
         for page in &pages {
             if page.unsigned.responder_device_id != responder_device_id
@@ -396,16 +409,32 @@ struct RefreshAttempt<'app> {
     local_account: AccountId,
     peer_account: AccountId,
     completed: bool,
+    /// The endpoint had a connected home relay when the attempt began.
+    connected: bool,
+    /// The peer answered the refresh request at all.
+    peer_answered: bool,
 }
 
 impl<'app> RefreshAttempt<'app> {
-    const fn new(app: &'app HubApp, local_account: AccountId, peer_account: AccountId) -> Self {
+    const fn new(
+        app: &'app HubApp,
+        local_account: AccountId,
+        peer_account: AccountId,
+        connected: bool,
+    ) -> Self {
         Self {
             app,
             local_account,
             peer_account,
             completed: false,
+            connected,
+            peer_answered: false,
         }
+    }
+
+    /// F9: an attempt with no local connectivity and no peer answer did not really run.
+    const fn counted(&self) -> bool {
+        self.connected || self.peer_answered
     }
 }
 
@@ -415,6 +444,7 @@ impl Drop for RefreshAttempt<'_> {
             self.local_account,
             self.peer_account,
             self.completed,
+            self.counted(),
         );
     }
 }

@@ -259,6 +259,7 @@ fn publication_states_are_closed_and_revision_bound() {
         published_document_revision: 0,
         first_waited_at_ms: 0,
         completed_refresh_attempts: 0,
+        last_counted_refresh_day: 0,
     };
     assert!(encode_canonical_body(&marker).is_ok());
     marker.state = RelationshipPublicationState::PUBLISHED;
@@ -374,6 +375,7 @@ fn persisted_vectors() -> Vec<(&'static str, Vec<u8>)> {
         published_document_revision: 0,
         first_waited_at_ms: 0,
         completed_refresh_attempts: 0,
+        last_counted_refresh_day: 0,
     };
     let provenance = RelationshipEventPublication {
         version: WireVersion::new(),

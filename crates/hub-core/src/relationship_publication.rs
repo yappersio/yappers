@@ -140,8 +140,11 @@ pub struct RelationshipPublication {
     /// F9: when this marker first waited for its peer's governance; 0 when it never has.
     /// A local stored record, not signed; plain fields keep the row length fixed.
     pub first_waited_at_ms: u64,
-    /// F9: governance refreshes for the marker's peer that completed after it first waited.
+    /// F9: counted governance refresh attempts for the marker's peer since it first waited.
+    /// At most one attempt counts per UTC day.
     pub completed_refresh_attempts: u32,
+    /// F9: the one-based UTC day number of the last counted attempt; 0 when none has counted.
+    pub last_counted_refresh_day: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +220,9 @@ impl RelationshipPublication {
             _ => return Err(RelationshipPublicationError::PublicationStateMismatch),
         }
         if self.first_waited_at_ms == 0 && self.completed_refresh_attempts != 0 {
+            return Err(RelationshipPublicationError::WaitingStateMismatch);
+        }
+        if (self.completed_refresh_attempts == 0) != (self.last_counted_refresh_day == 0) {
             return Err(RelationshipPublicationError::WaitingStateMismatch);
         }
         Ok(())
