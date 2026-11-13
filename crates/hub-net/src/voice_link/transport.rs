@@ -136,20 +136,21 @@ impl VoiceLinkDialer for IrohVoiceLinkDialer {
         })
     }
 
-    /// F4: a connected home relay, or a direct address this endpoint still
-    /// holds, is this device's own network being up.
+    /// G4: only evidence of reachability counts -- a home relay connected
+    /// now, or a live connection to at least one peer. Local interface
+    /// addresses this endpoint merely holds do not.
     fn network_up(&self) -> bool {
-        self.endpoint
+        if self
+            .endpoint
             .home_relay_status()
             .get()
             .iter()
             .any(|status| status.is_connected())
-            || self
-                .endpoint
-                .addr()
-                .addrs
-                .iter()
-                .any(|address| matches!(address, iroh::TransportAddr::Ip(_)))
+        {
+            return true;
+        }
+        let socket = self.endpoint.metrics().socket.clone();
+        socket.num_conns_opened.get() > socket.num_conns_closed.get()
     }
 }
 

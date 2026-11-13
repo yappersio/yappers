@@ -1953,10 +1953,28 @@ fn call_notice(account: &TestAccount) -> Option<voice_links::ScopedVoiceCallNoti
     account.app.scoped_rooms().voice_call_status().notice
 }
 
-/// Two members in a call, linked; returns their media and sessions.
+/// Two members in a call, linked over a fresh memory voice network.
 async fn linked_pair(
     name: &str,
     seeds: (u8, u8),
+) -> (
+    TestAccount,
+    TestAccount,
+    RoomId,
+    RoomChannelId,
+    LiveAudioMediaHandle,
+    LiveAudioMediaHandle,
+    [sync::ScopedSyncHandle; 2],
+) {
+    let voice_network = MemoryVoiceNetwork::new();
+    linked_pair_on(name, seeds, &voice_network).await
+}
+
+/// Two members in a call, linked over `voice_network`.
+async fn linked_pair_on(
+    name: &str,
+    seeds: (u8, u8),
+    voice_network: &MemoryVoiceNetwork,
 ) -> (
     TestAccount,
     TestAccount,
@@ -1973,9 +1991,8 @@ async fn linked_pair(
     let network = MemoryNetwork::new();
     let (a_session, b_with_a) = session_with_owner(&network, &a, &b, room_id, seeds).await;
     wait_known(&[&a], &[&a_session, &b_with_a], room_id, voice).await;
-    let voice_network = MemoryVoiceNetwork::new();
-    attach_transport(&voice_network, &a);
-    attach_transport(&voice_network, &b);
+    attach_transport(voice_network, &a);
+    attach_transport(voice_network, &b);
     let a_media = join_with_media(&a, room_id, voice);
     let b_media = join_with_media(&b, room_id, voice);
     let sessions = [a_session, b_with_a];
@@ -2005,6 +2022,37 @@ async fn a_linkless_call_ends_at_its_deadline_and_stops_its_media() {
         "A never showed its links down"
     );
     assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    assert!(
+        eventually(Duration::from_secs(100), &handles, || a_media.is_stopped()).await,
+        "A's media never stopped"
+    );
+    assert_eq!(a.app.scoped_rooms().local_voice_channel(), None, "A left");
+    assert_eq!(
+        call_notice(&a),
+        Some(voice_links::ScopedVoiceCallNotice::ConnectionLost)
+    );
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
+/// V1/G4: a call whose links are down past the deadline ends when this
+/// device's own network has no reachability evidence, even though the
+/// network transport still holds local addresses.
+#[tokio::test(start_paused = true)]
+async fn a_linkless_call_ends_when_this_device_has_no_network() {
+    let voice_network = MemoryVoiceNetwork::new();
+    let (a, b, _, _, a_media, _b_media, sessions) =
+        linked_pair_on("v1-network", (50, 51), &voice_network).await;
+    let handles = [&sessions[0], &sessions[1]];
+    voice_links::detach_media(&b.app);
+    voice_network.set_network_up(false);
+    assert!(
+        eventually(LIVE_BOUND, &handles, || call_notice(&a)
+            == Some(voice_links::ScopedVoiceCallNotice::LinksDown))
+        .await,
+        "A never showed its links down"
+    );
     assert!(
         eventually(Duration::from_secs(100), &handles, || a_media.is_stopped()).await,
         "A's media never stopped"
