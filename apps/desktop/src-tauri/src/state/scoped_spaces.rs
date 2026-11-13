@@ -174,9 +174,9 @@ impl ScopedErrorKind {
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
             Self::Busy => "scoped_busy",
             Self::ReportTargetStaff => "scoped_report_target_staff",
-            Self::OwnershipOfferNotOwner => "ownership_offer_not_owner",
-            Self::OwnershipOfferClosed => "ownership_offer_closed",
-            Self::OwnershipOfferSelf => "ownership_offer_self",
+            Self::OwnershipOfferNotOwner => "scoped_ownership_offer_not_owner",
+            Self::OwnershipOfferClosed => "scoped_ownership_offer_closed",
+            Self::OwnershipOfferSelf => "scoped_ownership_offer_self",
             Self::Internal => "scoped_internal",
         }
     }
@@ -2345,15 +2345,15 @@ mod tests {
         for (reason, code) in [
             (
                 hub_app::ScopedRejectReason::OwnershipOfferNotOwner,
-                "ownership_offer_not_owner",
+                "scoped_ownership_offer_not_owner",
             ),
             (
                 hub_app::ScopedRejectReason::OwnershipOfferClosed,
-                "ownership_offer_closed",
+                "scoped_ownership_offer_closed",
             ),
             (
                 hub_app::ScopedRejectReason::InvalidOwnershipOfferContext,
-                "ownership_offer_self",
+                "scoped_ownership_offer_self",
             ),
         ] {
             assert_eq!(

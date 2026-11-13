@@ -310,8 +310,8 @@ export function governanceHandlers(context) {
     scoped_offer_ownership(args) {
       const space = context.memberSpace(args.spaceId);
       const local = context.localAccountId();
-      if (space.ownerAccountId !== local) refuse("ownership_offer_not_owner");
-      if (args.accountId === local) refuse("ownership_offer_self");
+      if (space.ownerAccountId !== local) refuse("scoped_ownership_offer_not_owner");
+      if (args.accountId === local) refuse("scoped_ownership_offer_self");
       const member = subject(space, args.accountId);
       space.ownershipOffers = space.ownershipOffers.filter(
         (offer) => offer.offeringAccountId !== local,
@@ -334,7 +334,7 @@ export function governanceHandlers(context) {
       const offer = space.ownershipOffers.find(
         (candidate) => candidate.offerId === args.offerId && candidate.heirAccountId === local,
       );
-      if (offer === undefined) refuse("ownership_offer_closed");
+      if (offer === undefined) refuse("scoped_ownership_offer_closed");
       space.ownershipOffers = space.ownershipOffers.filter((candidate) => candidate !== offer);
       space.ownerAccountId = local;
       context.invalidate(scope.spaceList(), scope.space(space.spaceId));
@@ -349,7 +349,7 @@ export function governanceHandlers(context) {
           candidate.offerId === args.offerId &&
           (candidate.offeringAccountId === local || candidate.heirAccountId === local),
       );
-      if (offer === undefined) refuse("ownership_offer_closed");
+      if (offer === undefined) refuse("scoped_ownership_offer_closed");
       space.ownershipOffers = space.ownershipOffers.filter((candidate) => candidate !== offer);
       context.invalidate(scope.spaceList(), scope.space(space.spaceId));
       return { operationId: context.nextId("ownership-offer-closed") };

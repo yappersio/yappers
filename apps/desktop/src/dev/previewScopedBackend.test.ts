@@ -625,7 +625,7 @@ describe("preview scoped backend writes", () => {
       { offerId: offered.operationId, heirAccountId: mert, mine: false, byMe: true },
     ]);
     await expect(scopedOfferOwnership(TOKYO, mert, "pw")).rejects.toEqual({
-      code: "ownership_offer_not_owner",
+      code: "scoped_ownership_offer_not_owner",
     });
     await scopedCloseOwnershipOffer(ISTANBUL, offers[0]!.offerId, "pw");
     offers = (await scopedSpaceRoles(ISTANBUL)).offers;

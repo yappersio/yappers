@@ -30,11 +30,11 @@ type SpacesText = MessageCatalog["scopedSpaces"];
 /** The words an offer refusal shows in the dialog's feedback line. */
 export function scopedOfferErrorMessage(code: string, name: string, text: SpacesText): string {
   switch (code) {
-    case "ownership_offer_not_owner":
+    case "scoped_ownership_offer_not_owner":
       return text.offerRejected;
-    case "ownership_offer_self":
+    case "scoped_ownership_offer_self":
       return text.offerSelf;
-    case "ownership_offer_closed":
+    case "scoped_ownership_offer_closed":
       return text.offerStale;
     case "scoped_not_member":
       return text.memberNoLongerMember(name);

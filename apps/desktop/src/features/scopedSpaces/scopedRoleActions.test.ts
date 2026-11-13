@@ -316,14 +316,14 @@ describe(".offerScopedOwnershipAction", () => {
   });
 
   it("passes a device with no password as null and surfaces a refusal's own code", async () => {
-    vi.mocked(scopedOfferOwnership).mockRejectedValue({ code: "ownership_offer_not_owner" });
+    vi.mocked(scopedOfferOwnership).mockRejectedValue({ code: "scoped_ownership_offer_not_owner" });
     const store = createScopedSpaceQueryStore();
 
     await expect(
       offerScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID, ""),
     ).resolves.toEqual({
       ok: false,
-      errorCode: "ownership_offer_not_owner",
+      errorCode: "scoped_ownership_offer_not_owner",
     });
     expect(scopedOfferOwnership).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID, undefined);
     expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
@@ -350,12 +350,12 @@ describe("withdrawScopedOwnershipOfferAction/declineScopedOwnershipOfferAction",
   });
 
   it("surfaces a closed offer's own code and writes nothing", async () => {
-    vi.mocked(scopedCloseOwnershipOffer).mockRejectedValue({ code: "ownership_offer_closed" });
+    vi.mocked(scopedCloseOwnershipOffer).mockRejectedValue({ code: "scoped_ownership_offer_closed" });
     const store = createScopedSpaceQueryStore();
 
     await expect(
       withdrawScopedOwnershipOfferAction(store, SPACE_ID, OPERATION_ID, "pw"),
-    ).resolves.toEqual({ ok: false, errorCode: "ownership_offer_closed" });
+    ).resolves.toEqual({ ok: false, errorCode: "scoped_ownership_offer_closed" });
     expect(store.getState().entries).toEqual({});
   });
 });
@@ -403,12 +403,12 @@ describe("acceptScopedOwnershipAction", () => {
   });
 
   it("surfaces a closed offer's own code and refetches nothing", async () => {
-    vi.mocked(scopedAcceptOwnership).mockRejectedValue({ code: "ownership_offer_closed" });
+    vi.mocked(scopedAcceptOwnership).mockRejectedValue({ code: "scoped_ownership_offer_closed" });
     const store = createScopedSpaceQueryStore();
 
     await expect(
       acceptScopedOwnershipAction(store, SPACE_ID, OPERATION_ID, ""),
-    ).resolves.toEqual({ ok: false, errorCode: "ownership_offer_closed" });
+    ).resolves.toEqual({ ok: false, errorCode: "scoped_ownership_offer_closed" });
     expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(scopedListSpaces).not.toHaveBeenCalled();
     expect(store.getState().entries).toEqual({});

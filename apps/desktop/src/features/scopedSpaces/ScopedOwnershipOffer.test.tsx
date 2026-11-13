@@ -141,13 +141,13 @@ describe("offerDialogReducer", () => {
 
 describe("scopedOfferErrorMessage", () => {
   it("maps the Space's refusals, a member who left, and everything else", () => {
-    expect(scopedOfferErrorMessage("ownership_offer_not_owner", "Mert", TEXT)).toBe(
+    expect(scopedOfferErrorMessage("scoped_ownership_offer_not_owner", "Mert", TEXT)).toBe(
       "Only the owner can offer this Space, and only to another member.",
     );
-    expect(scopedOfferErrorMessage("ownership_offer_self", "Mert", TEXT)).toBe(
+    expect(scopedOfferErrorMessage("scoped_ownership_offer_self", "Mert", TEXT)).toBe(
       "You cannot offer the Space to yourself.",
     );
-    expect(scopedOfferErrorMessage("ownership_offer_closed", "Mert", TEXT)).toBe(
+    expect(scopedOfferErrorMessage("scoped_ownership_offer_closed", "Mert", TEXT)).toBe(
       "Ownership of this Space changed meanwhile.",
     );
     expect(scopedOfferErrorMessage("scoped_not_member", "Mert", TEXT)).toBe(
