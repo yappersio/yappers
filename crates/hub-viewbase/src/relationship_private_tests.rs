@@ -154,6 +154,53 @@ fn relationship_private_missing_relationship_parent_is_buffered() {
     assert!(result.rejected().is_empty());
 }
 
+/// VB-1: a block naming a request whose device was removed (its request node never accepted)
+/// and resting on an ignore of it still stands; only the ignore waits.
+#[test]
+fn relationship_private_block_stands_when_its_named_request_is_gone() {
+    let local = account(1);
+    let peer = account(2);
+    let pair = empty_pair(local, peer);
+    let missing = RelationshipEventId::from_bytes([9; 32]);
+    let request_id = FriendRequestId::from_bytes([9; 16]);
+    let ignore = policy(
+        local,
+        1,
+        PrivateRelationshipPolicyCode::IGNORE,
+        encode_canonical_body(&RequestIgnored {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            request_id,
+            peer_account: peer,
+            requested_event_id: missing,
+        })
+        .unwrap(),
+        vec![],
+        vec![missing],
+    );
+    let block = policy(
+        local,
+        2,
+        PrivateRelationshipPolicyCode::BLOCK,
+        encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            peer_account: peer,
+            request_id: Some(request_id),
+        })
+        .unwrap(),
+        vec![operation_id(&ignore)],
+        vec![missing],
+    );
+
+    let result = reduce(local, peer, &[&ignore, &block], &pair);
+
+    assert_eq!(result.accepted().len(), 1);
+    assert_eq!(result.accepted()[0].operation_id, operation_id(&block));
+    assert_eq!(result.buffered().len(), 1);
+    assert_eq!(result.buffered()[0].operation_id, operation_id(&ignore));
+}
+
 #[test]
 fn relationship_private_signed_overflow_needs_no_local_witness() {
     let local = account(1);

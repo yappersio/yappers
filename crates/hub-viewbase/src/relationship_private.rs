@@ -735,6 +735,30 @@ fn evaluate_stack_safe(
     while let Some((current_id, parent_index)) = stack.last().copied() {
         bump_traversal(traversal_steps)?;
         let candidate = &candidates[&current_id];
+        // VB-1: a block stands on its own account's checks alone (its source operation is
+        // already the account's, verified). Its parents only tell which requests it closes, so a
+        // missing or buffered parent -- a request whose device was removed, an ignore of it --
+        // never makes the block disappear.
+        // Retirement stays no contact policy parent, a check on the account's own operations.
+        if matches!(candidate.body, PolicyBody::Block(_)) {
+            let retirement_parent = candidate.operation_parents.iter().copied().find(|parent| {
+                candidates
+                    .get(parent)
+                    .is_some_and(|parent| matches!(parent.body, PolicyBody::Retire(_)))
+            });
+            statuses.insert(
+                current_id,
+                retirement_parent.map_or(Status::Accepted, |operation_id| {
+                    Status::Rejected(
+                        PrivateRelationshipPolicyRejectionReason::WrongOperationReference {
+                            operation_id,
+                        },
+                    )
+                }),
+            );
+            stack.pop();
+            continue;
+        }
         if let Some(parent_id) = candidate.operation_parents.get(parent_index).copied() {
             // Retirement is source evidence, never a contact policy parent.
             if candidates
@@ -863,6 +887,7 @@ fn validate_selected_body(
             input.peer_account,
             input.public_pair,
         ),
+        // Accepted before its parents are walked (VB-1); never reached.
         PolicyBody::Block(_) => Status::Accepted,
         PolicyBody::Unblock(body) => match candidates.get(&body.blocked_operation_id) {
             Some(parent)
