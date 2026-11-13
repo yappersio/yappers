@@ -1452,6 +1452,8 @@ impl DesktopState {
             now,
         );
         let operation_id = result.map_err(map_scoped_join_link_create_error)?;
+        // The bound device holds `self.operations`, which retiring the code takes again.
+        drop(device);
         // The link's code, if this device shares one, stops with it.
         if let Err(error) = self
             .app

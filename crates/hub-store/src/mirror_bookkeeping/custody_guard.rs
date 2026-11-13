@@ -102,6 +102,21 @@ pub(super) struct CustodyStamp {
     local_frontier: Option<[u8; 32]>,
 }
 
+impl CustodyStamp {
+    /// The custody fence it was taken at.
+    pub(super) fn custody_fence(&self) -> u64 {
+        self.custody_fence
+    }
+    /// Equal to `other` but for its custody fence: governance, the unknown index fence and
+    /// the local account's frontier are the same.
+    pub(super) fn same_but_custody_fence(&self, other: &Self) -> bool {
+        Self {
+            custody_fence: other.custody_fence,
+            ..*self
+        } == *other
+    }
+}
+
 impl MirrorCustodySourceSnapshot {
     pub fn governance_stamp(&self) -> MirrorGovernanceStamp {
         self.governance_stamp
@@ -763,11 +778,164 @@ pub(crate) fn note_index_write_in_write(
         return Ok(());
     }
     match counter_state(&table, &custody_fence_key(room)) {
-        Some(true) => bump_fence(&mut table, &custody_fence_key(room)),
+        Some(true) => {
+            bump_fence(&mut table, &custody_fence_key(room))?;
+            // Auxiliary: a log that cannot be kept only costs the next pass its proven prefix.
+            if note_reference_adds(&mut table, room, delta).is_err() {
+                let _ = table.remove(ref_log_key(room).as_slice());
+            }
+            Ok(())
+        }
         Some(false) => Ok(()),
         None => bump_fence(&mut table, INDEX_FENCE),
     }
 }
 
+/// Prefix of a room's reference-add log header ([`RefLog`]).
+const REF_LOG_PREFIX: &[u8] = b"room-ref-log/";
+/// Prefix of a room's logged reference adds: row `n` of the room holds its `n`th add.
+const REF_ADD_PREFIX: &[u8] = b"room-ref-add/";
+/// The most reference adds one log keeps; past it the log starts over and the next pass walks
+/// from the first reference, as it would without a log.
+pub(super) const REF_LOG_CAP: u16 = 64;
+/// One `AttachmentRefs` key: (topic, origin, create).
+const REF_KEY_BYTES: usize = 96;
+
+/// Security claim M10: what the custody fence bumps of a room in `(from_fence, to_fence]`
+/// changed, when each of them changed references alone (a message's reference rows, never a
+/// key, history grant or seal): the `count` reference rows they added are logged beside it.
+/// A pass proven under `from_fence` or later then keeps its cursor and judges only those adds
+/// ([`super::Store::resume_mirror_epoch`]); a removed reference needs no judging, as its file
+/// leaves through its P6-S4 release row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RefLog {
+    pub(super) from_fence: u64,
+    pub(super) to_fence: u64,
+    pub(super) count: u16,
+}
+
+pub(super) fn ref_log_key(room: RoomId) -> Vec<u8> {
+    let mut key = REF_LOG_PREFIX.to_vec();
+    key.extend_from_slice(room.as_bytes());
+    key
+}
+fn ref_add_key(room: RoomId, index: u16) -> Vec<u8> {
+    let mut key = REF_ADD_PREFIX.to_vec();
+    key.extend_from_slice(room.as_bytes());
+    key.extend_from_slice(&index.to_be_bytes());
+    key
+}
+
+/// Logs what the custody fence bump `delta` just made changed (see [`RefLog`]): appends its
+/// reference adds when it changed references alone and the log runs up to the bump before it,
+/// else starts the log over. At most [`REF_LOG_CAP`] rows are written or removed.
+fn note_reference_adds(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    room: RoomId,
+    delta: &crate::RoomScopedIndexDelta,
+) -> Result<(), MirrorBookkeepingError> {
+    use crate::RoomScopedIndexTable as T;
+    let fence = read_custody_fence(table, room)?;
+    let mut adds = Vec::new();
+    let mut references_only = true;
+    for (written, key, value) in delta.writes() {
+        match written {
+            T::AttachmentRefs if value.is_some() => match <[u8; REF_KEY_BYTES]>::try_from(key) {
+                Ok(key) => adds.push(key),
+                Err(_) => references_only = false,
+            },
+            T::AttachmentRefs | T::MessagePayloadRefs => {}
+            T::KeyGrants | T::KeyHistoryGrants | T::SealRecipients | T::SealHolders => {
+                references_only = false;
+            }
+            _ => {}
+        }
+    }
+    let log_key = ref_log_key(room);
+    let log = get::<RefLog>(table, &log_key).ok().flatten();
+    let appended = log.filter(|log| {
+        references_only
+            && log.to_fence.checked_add(1) == Some(fence)
+            && usize::from(log.count) + adds.len() <= usize::from(REF_LOG_CAP)
+    });
+    let (next, first) = match appended {
+        Some(log) => (
+            RefLog {
+                to_fence: fence,
+                count: log.count + u16::try_from(adds.len()).unwrap_or(REF_LOG_CAP),
+                ..log
+            },
+            log.count,
+        ),
+        None => {
+            if let Some(log) = log {
+                for index in 0..log.count.min(REF_LOG_CAP) {
+                    table.remove(ref_add_key(room, index).as_slice())?;
+                }
+            }
+            // This bump is covered only when it changed references alone, all of them logged.
+            let covers = references_only && adds.len() <= usize::from(REF_LOG_CAP);
+            if !covers {
+                adds.clear();
+            }
+            (
+                RefLog {
+                    from_fence: if covers {
+                        fence.saturating_sub(1)
+                    } else {
+                        fence
+                    },
+                    to_fence: fence,
+                    count: u16::try_from(adds.len()).unwrap_or(REF_LOG_CAP),
+                },
+                0,
+            )
+        }
+    };
+    for (offset, reference) in (first..).zip(adds) {
+        let key = ref_add_key(room, offset);
+        let parts = (
+            <[u8; 32]>::try_from(&reference[..32]).expect("fixed width"),
+            <[u8; 32]>::try_from(&reference[32..64]).expect("fixed width"),
+            <[u8; 32]>::try_from(&reference[64..]).expect("fixed width"),
+        );
+        table.insert(key.as_slice(), encode(&key, &(fence, parts))?.as_slice())?;
+    }
+    table.insert(log_key.as_slice(), encode(&log_key, &next)?.as_slice())?;
+    Ok(())
+}
+
+/// The reference keys `room`'s log holds that were added after `proven_fence`, when the log
+/// covers every custody fence bump after `proven_fence` up to `current_fence`: `None` when a
+/// pass proven at `proven_fence` must walk from the start.
+pub(super) fn reference_adds_since(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    room: RoomId,
+    proven_fence: u64,
+    current_fence: u64,
+) -> Result<Option<Vec<[u8; REF_KEY_BYTES]>>, MirrorBookkeepingError> {
+    let Some(log) = get::<RefLog>(table, &ref_log_key(room))? else {
+        return Ok(None);
+    };
+    if log.from_fence > proven_fence || log.to_fence != current_fence || log.count > REF_LOG_CAP {
+        return Ok(None);
+    }
+    let mut adds = Vec::with_capacity(usize::from(log.count));
+    for index in 0..log.count {
+        let key = ref_add_key(room, index);
+        let (fence, (topic, origin, create)): (u64, CursorParts) =
+            get(table, &key)?.ok_or(MirrorBookkeepingError::Corrupt)?;
+        // An add the proof already saw needs no judging again.
+        if fence <= proven_fence {
+            continue;
+        }
+        let mut reference = [0; REF_KEY_BYTES];
+        reference[..32].copy_from_slice(&topic);
+        reference[32..64].copy_from_slice(&origin);
+        reference[64..].copy_from_slice(&create);
+        adds.push(reference);
+    }
+    Ok(Some(adds))
+}
 #[cfg(test)]
 mod tests;
