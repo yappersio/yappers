@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::mailbox::test_support::{TestAccount, install_receive_grants};
-use crate::mailbox::{inbox_state::storage, receipt_intent::queue_in_write};
+use crate::mailbox::{inbox_state::storage, receipt_intent::queue_in_write, schema};
 use hub_core::{
     bounded::BoundedBytes,
     mailbox::{
@@ -196,6 +196,50 @@ fn a_bad_peers_full_quarantine_does_not_prevent_another_contacts_visible_commit(
             .len(),
         1
     );
+}
+
+/// MB-3: a tombstone whose ACK cannot be written because the metadata pool is full makes the
+/// copy a plain fetch again; it does not abort the whole store's receive plan.
+#[test]
+fn a_full_receive_pool_falls_back_to_a_plain_fetch_for_a_tombstone() {
+    let f = Fixture::new();
+    let source = Fixture::stores()[0];
+    let id = CopyId::from_bytes([91; 32]);
+    let write = crate::durable_write(&f.store.database()).unwrap();
+    crate::mailbox::inbox_state::skips::tombstone(
+        &write,
+        f.local.account(),
+        source,
+        id,
+        AckDisposition::REJECTED,
+        [17; 32],
+        500_000,
+    )
+    .unwrap();
+    write
+        .open_table(schema::MAILBOX_RECEIVE_USAGE)
+        .unwrap()
+        .insert(
+            storage::RECEIVE.key,
+            encode_canonical_body(
+                &hub_core::mailbox::storage_types::client_receive::ClientReceiveUsage {
+                    rows: storage::RECEIVE.rows,
+                    bytes: storage::RECEIVE.bytes,
+                    ext: Default::default(),
+                },
+            )
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(f.local.account(), source, &[id])
+        .unwrap();
+    assert_eq!(plan.missing, vec![id]);
+    assert!(plan.acknowledgements.is_empty());
 }
 
 #[test]

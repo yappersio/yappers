@@ -1450,6 +1450,10 @@ fn names_room(invalidation: &StateInvalidation, room_id: RoomId) -> bool {
         matches!(
             scope,
             StateInvalidationScope::Space { room_id: named }
+                | StateInvalidationScope::SpaceMember { room_id: named, .. }
+                | StateInvalidationScope::SpaceRoles { room_id: named }
+                | StateInvalidationScope::SpaceChannels { room_id: named }
+                | StateInvalidationScope::SpaceModeration { room_id: named }
                 | StateInvalidationScope::SpaceChannel { room_id: named, .. }
                 if *named == room_id
         )
@@ -1727,6 +1731,45 @@ mod mention_tests {
         }
         assert!(mentions_name("hello @Deniz Kaya!", "Deniz   Kaya"));
         assert!(!mentions_name("@a", "a"));
+    }
+}
+
+#[cfg(test)]
+mod room_name_tests {
+    use super::names_room;
+    use crate::{BoundedInvalidationScopes, StateInvalidation, StateInvalidationScope};
+    use hub_core::ids::{AccountId, RoomChannelId, RoomId};
+
+    /// S1: every part scope of a Space wakes its decrypt worker, as the whole
+    /// Space and its channels do, and another Space's parts never do.
+    #[test]
+    fn every_space_part_names_its_room() {
+        let room_id = RoomId::from_bytes([0x71; 32]);
+        let other = RoomId::from_bytes([0x72; 32]);
+        let account_id = AccountId::from_bytes([0x73; 32]);
+        let scopes = [
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceMember {
+                room_id,
+                account_id,
+            },
+            StateInvalidationScope::SpaceRoles { room_id },
+            StateInvalidationScope::SpaceChannels { room_id },
+            StateInvalidationScope::SpaceModeration { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: RoomChannelId::from_bytes([0x74; 32]),
+            },
+        ];
+        for scope in scopes {
+            let invalidation = StateInvalidation {
+                sequence: 1,
+                account_id,
+                scopes: BoundedInvalidationScopes::try_from_scopes([scope]).unwrap(),
+            };
+            assert!(names_room(&invalidation, room_id), "{scope:?}");
+            assert!(!names_room(&invalidation, other), "{scope:?}");
+        }
     }
 }
 

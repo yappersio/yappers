@@ -1,6 +1,7 @@
 //! Closed receive preparation keeps authenticated identities away from outer claims.
 
 use hub_core::{
+    codec::encode_canonical_body,
     ids::{AccountId, DeliveryId},
     mailbox::{
         copy::CopyHeader,
@@ -134,6 +135,23 @@ impl PreparedReceive {
             Effect::Other(effect) => effect.profile(),
             _ => None,
         }
+    }
+    /// The key and value bytes the held identity charges when this commit persists it,
+    /// including the peer-share flag the commit adds (MB-2).
+    pub fn held_charge_bytes(&self) -> super::super::MailboxResult<(usize, usize)> {
+        let key = super::held_key(
+            self.account,
+            &super::identity(
+                self.account,
+                self.peer,
+                self.held.logical_id,
+                self.held.revision,
+                self.held.kind,
+            ),
+        );
+        let mut held = self.held.clone();
+        held.ext.peer_share = Some(true);
+        Ok((key.len(), encode_canonical_body(&held)?.len()))
     }
 }
 

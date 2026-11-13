@@ -133,6 +133,10 @@ impl DashboardCache {
             matches!(
                 scope,
                 Scope::Space { .. }
+                    | Scope::SpaceMember { .. }
+                    | Scope::SpaceRoles { .. }
+                    | Scope::SpaceChannels { .. }
+                    | Scope::SpaceModeration { .. }
                     | Scope::SpaceChannel { .. }
                     | Scope::SpacePresence { .. }
                     | Scope::SpaceDashboard { .. }
@@ -154,7 +158,13 @@ impl DashboardCache {
                 } => {
                     self.remove((room_id, channel_id));
                 }
-                Scope::Space { room_id } => {
+                // B4: a Space's members, roles, channels and moderation
+                // settings change what its channels show as the whole does.
+                Scope::Space { room_id }
+                | Scope::SpaceMember { room_id, .. }
+                | Scope::SpaceRoles { room_id }
+                | Scope::SpaceChannels { room_id }
+                | Scope::SpaceModeration { room_id } => {
                     for key in self.room_keys(room_id) {
                         self.remove(key);
                     }

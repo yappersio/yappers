@@ -8,7 +8,7 @@ use hub_core::{
     mailbox::{
         ids::{CopyId, StoreId},
         inbox::AckEntry,
-        storage_types::client_receive::ReceiveAckState,
+        storage_types::client_receive::{ClientAckRow, ReceiveAckState},
     },
 };
 use redb::ReadableTable;
@@ -81,7 +81,44 @@ impl MailboxRepository<'_> {
                     );
                     true
                 }
-                Ok(None) => false,
+                Ok(None) => match super::skips::take(&write, account, store, *id)? {
+                    Some(super::skips::Skip::Tombstone {
+                        disposition,
+                        identity,
+                        not_after,
+                    }) => {
+                        let ack = ClientAckRow {
+                            account,
+                            store,
+                            copy_id: *id,
+                            identity,
+                            not_after,
+                            disposition,
+                            state: ReceiveAckState::PENDING,
+                            catchup_pending: false,
+                            ext: Default::default(),
+                        };
+                        match super::acknowledgements::persist_ack(&write, &ack) {
+                            Ok(()) => {
+                                observed.insert(
+                                    *id,
+                                    CanonicalBytes::from_value(&AckEntry {
+                                        copy_id: *id,
+                                        disposition,
+                                        ext: Default::default(),
+                                    })?,
+                                );
+                                true
+                            }
+                            // MB-3: a full metadata pool leaves the tombstone's copy to a plain
+                            // fetch instead of aborting this store's whole receive plan.
+                            Err(MailboxError::Capacity(_)) => false,
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Some(super::skips::Skip::Deferred { .. }) => true,
+                    None => false,
+                },
                 Err(error) => {
                     let failure = ack_scan::issue(error)?;
                     issues.push(failure);

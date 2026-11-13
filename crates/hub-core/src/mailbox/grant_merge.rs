@@ -148,6 +148,15 @@ pub fn merge_grant_updates(
             return Err(GrantMergeError::DecisionLimit);
         }
     }
+    // The GC rule: a decision it drops (a revoked provider-check grant) leaves the ledger,
+    // as it leaves the store's grant table.
+    let mut kept = BTreeMap::new();
+    for (identity, decision) in decisions {
+        if super::grants::retained_in_ledger(decision.bytes)? {
+            kept.insert(identity, decision);
+        }
+    }
+    let decisions = kept;
     check_capacity(&decisions)?;
     let updates = decisions
         .into_values()

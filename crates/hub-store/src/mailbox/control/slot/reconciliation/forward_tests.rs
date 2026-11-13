@@ -161,3 +161,76 @@ fn unknown_auth_remains_unsupported_without_changing_observed_hints() {
             == before
     );
 }
+
+/// The grant GC rule on the client: a provider-check grant's revocation removes its row, so the
+/// ledger's digest is the one of the remaining decisions, as the store's is.
+#[test]
+fn a_revoked_probe_grant_leaves_the_ledger_and_its_digest() {
+    use hub_core::mailbox::grants::{Grant, GrantExtensions, GrantState, GrantUpdate};
+    let f = Fixture::new();
+    install(&f, true, 1);
+    let prepared = prepare(&f).unwrap();
+    activate(&f, &prepared);
+    let tag = [202; 32];
+    let id = hub_core::mailbox::allocation_binding::grant_id(prepared.allocation(), &tag).unwrap();
+    let probe = |revision, state| {
+        CanonicalBytes::<GrantUpdate, 219>::from_value(&GrantUpdate {
+            kind: GrantKind::WRITE,
+            id,
+            payload: BoundedBytes::new(
+                hub_core::codec::encode_canonical_body(&Grant {
+                    id,
+                    write_key: [9; 32],
+                    revision,
+                    max_items: 1,
+                    max_bytes: 8192,
+                    message_wakes_per_hour: 0,
+                    call_wakes_per_hour: 0,
+                    state,
+                    ext: GrantExtensions {
+                        probe_slot: Some(hub_core::mailbox::ids::SlotId::from_bytes([5; 16])),
+                        ..Default::default()
+                    },
+                })
+                .unwrap(),
+            )
+            .unwrap(),
+            ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new(tag),
+        })
+        .unwrap()
+    };
+    let merge = |update| {
+        let state = StoreGrantState {
+            store_id: prepared.store_id(),
+            updates: BoundedVec::new(vec![update]).unwrap(),
+            ext: Default::default(),
+        };
+        let tx = crate::durable_write(&f.store.database()).unwrap();
+        owner::merge_grant_decisions(&tx, f.local.account(), &state).unwrap();
+        tx.commit().unwrap();
+    };
+    let page = || {
+        f.store
+            .mailbox()
+            .own_grant_page(f.local.account(), prepared.store_id(), None, 64)
+            .unwrap()
+            .updates
+    };
+    let before = page();
+    merge(probe(1, GrantState::ACTIVE));
+    assert_eq!(page().len(), before.len() + 1);
+    merge(probe(2, GrantState::REVOKED));
+    assert!(page() == before, "the revoked probe left the ledger");
+    let snapshot = prepared
+        .own_grant_snapshot(&f.store, &f.local.device)
+        .unwrap();
+    let complete = StoreGrantState {
+        store_id: prepared.store_id(),
+        updates: BoundedVec::new(before).unwrap(),
+        ext: Default::default(),
+    };
+    assert_eq!(
+        snapshot.digest(),
+        grant_digest(&complete, prepared.allocation()).unwrap()
+    );
+}

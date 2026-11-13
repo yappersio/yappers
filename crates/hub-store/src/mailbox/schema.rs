@@ -31,6 +31,8 @@ pub(crate) const MAILBOX_RECEIVE_ACKS: BytesTable = TableDefinition::new("mailbo
 pub(crate) const MAILBOX_RECEIVE_ACK_DUE: BytesTable =
     TableDefinition::new("mailbox_receive_ack_due");
 pub(crate) const MAILBOX_RECEIVE_USAGE: BytesTable = TableDefinition::new("mailbox_receive_usage");
+/// Relisted copies answered without another GET: tombstones and deferrals (`inbox_state::skips`).
+pub(crate) const MAILBOX_RECEIVE_SKIPS: BytesTable = TableDefinition::new("mailbox_receive_skips");
 pub(crate) const MAILBOX_RECEIPT_INTENTS: BytesTable =
     TableDefinition::new("mailbox_receipt_intents");
 pub(crate) const MAILBOX_RECEIPT_USAGE: BytesTable = TableDefinition::new("mailbox_receipt_usage");
@@ -46,7 +48,7 @@ pub(crate) const MAILBOX_FETCH_EVIDENCE: BytesTable =
 /// Exact byte-family table inventory shared by initialization and immutable diagnostics.
 pub(crate) const MAILBOX_CHECKS: BytesTable = TableDefinition::new("mailbox_checks");
 pub(crate) const MAILBOX_UPDATES: BytesTable = TableDefinition::new("mailbox_updates");
-pub(crate) const TABLES: [BytesTable; 31] = [
+pub(crate) const TABLES: [BytesTable; 32] = [
     MAILBOX_CHECKS,
     MAILBOX_UPDATES,
     MAILBOX_SEND_META,
@@ -71,6 +73,7 @@ pub(crate) const TABLES: [BytesTable; 31] = [
     MAILBOX_RECEIVE_ACKS,
     MAILBOX_RECEIVE_ACK_DUE,
     MAILBOX_RECEIVE_USAGE,
+    MAILBOX_RECEIVE_SKIPS,
     MAILBOX_RECEIPT_INTENTS,
     MAILBOX_RECEIPT_USAGE,
     MAILBOX_RECEIPT_EVIDENCE,

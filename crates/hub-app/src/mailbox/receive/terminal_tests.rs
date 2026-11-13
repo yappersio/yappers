@@ -89,7 +89,7 @@ fn outbox_conflict_is_durable_integrity_custody() {
 }
 
 #[tokio::test]
-async fn unaccepted_contact_two_copies_are_rejected_and_their_confirmed_acks_freed() {
+async fn unaccepted_contact_two_copies_are_rejected_once_without_another_body_download() {
     let f = Fixture::new();
     install(&f);
     f.remove_peer_acceptance();
@@ -133,16 +133,15 @@ async fn unaccepted_contact_two_copies_are_rejected_and_their_confirmed_acks_fre
             .mailbox()
             .acknowledge_entries(account, source, &plan.acknowledgements)
             .unwrap();
-        // MC-2: a confirmed REJECTED ACK frees its row, so only a store relisting a copy it
-        // already dropped (a store fault) would bring it back for another rejection.
-        assert_eq!(
-            app.store()
-                .mailbox()
-                .plan_receive(account, source, &[id])
-                .unwrap()
-                .missing,
-            vec![id]
-        );
+        // MC-2 frees the confirmed ACK row; A2: a store listing the copy again is answered
+        // from its tombstone with the same REJECTED ACK and no other body download.
+        let relisted = app
+            .store()
+            .mailbox()
+            .plan_receive(account, source, &[id])
+            .unwrap();
+        assert!(relisted.missing.is_empty());
+        assert!(relisted.acknowledgements == plan.acknowledgements);
     }
     assert!(
         app.store()
@@ -151,5 +150,94 @@ async fn unaccepted_contact_two_copies_are_rejected_and_their_confirmed_acks_fre
             .unwrap()
             .entries
             .is_empty()
+    );
+}
+
+/// MB-2: an accepted contact whose own share of the receive metadata is full has its copy
+/// deferred, never rejected, and the store is not asked for it again until the share has room.
+#[tokio::test]
+async fn a_copy_of_a_contact_at_its_full_share_is_deferred_not_rejected() {
+    let f = Fixture::new();
+    install(&f);
+    let account = f.local.account();
+    f.store
+        .mailbox()
+        .fill_peer_share_for_test(account, f.peer.account());
+    let copies = message_copies(
+        &f,
+        1,
+        103,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("one too many", None).unwrap(),
+    );
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let mut receiver = RepositoryFetchReceiver::new(
+        app.clone(),
+        account,
+        Arc::new(f.local.device),
+        Vec::new(),
+        Arc::new(|| Some(2000)),
+    )
+    .unwrap();
+    let coordinator = FetchCoordinator::new(account);
+    let opportunity = coordinator.begin().unwrap();
+    let (source, copy) = Fixture::stores().into_iter().zip(copies).next().unwrap();
+    receiver
+        .receive(source, copy.clone(), opportunity.lease())
+        .await
+        .unwrap();
+    let id = copy.decode().unwrap().header.decode().unwrap().copy_id;
+    let plan = app
+        .store()
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert!(plan.missing.is_empty(), "no other body download");
+    assert!(
+        plan.acknowledgements.is_empty(),
+        "an accepted contact is never rejected for a full share"
+    );
+    app.store()
+        .mailbox()
+        .set_peer_share_for_test(account, f.peer.account(), 0, 0);
+    let plan = app
+        .store()
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert_eq!(plan.missing, vec![id], "fetched once the share has room");
+}
+
+/// MB-2: a sender that is not an accepted contact is still rejected when its share is full.
+#[test]
+fn a_full_peer_share_still_rejects_a_non_contact() {
+    let f = Fixture::new();
+    install(&f);
+    f.remove_peer_acceptance();
+    let account = f.local.account();
+    f.store
+        .mailbox()
+        .fill_peer_share_for_test(account, f.peer.account());
+    let source = Fixture::stores()[0];
+    let copy = message_copies(
+        &f,
+        1,
+        104,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("not a contact", None).unwrap(),
+    )
+    .remove(0);
+    let id = copy.decode().unwrap().header.decode().unwrap().copy_id;
+    processing::peer_share_full(&f.store, account, source, &copy, f.peer.account(), None).unwrap();
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert!(plan.missing.is_empty());
+    assert_eq!(plan.acknowledgements.len(), 1);
+    assert_eq!(
+        plan.acknowledgements[0].decode().unwrap().disposition,
+        AckDisposition::REJECTED
     );
 }
