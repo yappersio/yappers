@@ -6,11 +6,16 @@
 //!   [`DHT_REPUBLISH_EVERY`], within the two hours DHT nodes keep an item. A put that fails
 //!   is tried again after five seconds, twice as long each time up to a quarter of an hour:
 //!   a lost put must not keep a new home relay out of the DHT for long.
-//! - Resolving: the DHT is asked only after [`DHT_RESOLVE_DELAY`], so our pkarr servers, the
-//!   fast path, answer first; a dial that succeeds meanwhile drops the lookup before it
-//!   starts. A get that finds nothing is made once more ([`DHT_RESOLVE_ATTEMPTS`]).
+//! - Resolving: the DHT is asked only after [`DHT_RESOLVE_DELAY`] and only for a peer no
+//!   pkarr relay returned a record for in the last minute (the fast path's answer, whether
+//!   found or not found there, keeps the peer's id off strangers' DHT nodes). A dial that
+//!   succeeds meanwhile drops the lookup before it starts. A get that finds nothing is made
+//!   once more ([`DHT_RESOLVE_ATTEMPTS`]).
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use iroh::{
     Endpoint, EndpointId, SecretKey,
@@ -23,6 +28,7 @@ use iroh::{
 use n0_future::{boxed::BoxStream, task::AbortOnDropHandle};
 use tokio::sync::watch;
 
+use super::PkarrFound;
 use crate::dht::DhtNode;
 
 /// How often an unchanged record is put on the DHT again.
@@ -45,6 +51,7 @@ pub const DHT_PROVENANCE: &str = "hub-dht";
 #[derive(Debug)]
 pub(super) struct DhtLookupBuilder {
     pub(super) node: Arc<DhtNode>,
+    pub(super) found: PkarrFound,
 }
 
 impl AddressLookupBuilder for DhtLookupBuilder {
@@ -52,7 +59,11 @@ impl AddressLookupBuilder for DhtLookupBuilder {
         self,
         endpoint: &Endpoint,
     ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
-        Ok(DhtLookup::new(endpoint.secret_key().clone(), self.node))
+        Ok(DhtLookup::new(
+            endpoint.secret_key().clone(),
+            self.node,
+            self.found,
+        ))
     }
 }
 
@@ -62,18 +73,20 @@ impl AddressLookupBuilder for DhtLookupBuilder {
 pub(super) struct DhtLookup {
     secret_key_id: EndpointId,
     node: Arc<DhtNode>,
+    found: PkarrFound,
     latest: watch::Sender<Option<EndpointInfo>>,
     _task: AbortOnDropHandle<()>,
 }
 
 impl DhtLookup {
-    fn new(secret_key: SecretKey, node: Arc<DhtNode>) -> Self {
+    pub(super) fn new(secret_key: SecretKey, node: Arc<DhtNode>, found: PkarrFound) -> Self {
         let (latest, records) = watch::channel(None);
         let secret_key_id = secret_key.public();
         let task = tokio::spawn(publish_latest(secret_key, Arc::clone(&node), records));
         Self {
             secret_key_id,
             node,
+            found,
             latest,
             _task: AbortOnDropHandle::new(task),
         }
@@ -104,16 +117,23 @@ impl AddressLookup for DhtLookup {
     ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
         let node = Arc::clone(&self.node);
         let local = self.secret_key_id;
+        let found = self.found.clone();
         let lookup = async move {
             tokio::time::sleep(DHT_RESOLVE_DELAY).await;
-            let mut found = Ok(None);
+            if found.recently(endpoint_id, Instant::now()) {
+                return Err(AddressLookupError::from_err(
+                    DHT_PROVENANCE,
+                    FoundOnPkarr(endpoint_id),
+                ));
+            }
+            let mut found_record = Ok(None);
             for _ in 0..DHT_RESOLVE_ATTEMPTS {
-                found = node.get(&endpoint_id).await;
-                if matches!(found, Ok(Some(_))) {
+                found_record = node.get(&endpoint_id).await;
+                if matches!(found_record, Ok(Some(_))) {
                     break;
                 }
             }
-            let packet = found
+            let packet = found_record
                 .map_err(|error| AddressLookupError::from_err(DHT_PROVENANCE, error))?
                 .ok_or_else(|| {
                     AddressLookupError::from_err(DHT_PROVENANCE, NoRecord(endpoint_id))
@@ -131,6 +151,11 @@ impl AddressLookup for DhtLookup {
 #[derive(Debug, thiserror::Error)]
 #[error("the DHT holds no address record of {0}")]
 struct NoRecord(EndpointId);
+
+/// A pkarr relay returned a record of the endpoint lately, so the DHT was not asked.
+#[derive(Debug, thiserror::Error)]
+#[error("a pkarr relay returned a record of {0} lately")]
+struct FoundOnPkarr(EndpointId);
 
 /// Puts each latest record of `records` on the DHT until the lookup is dropped (see the
 /// module doc).

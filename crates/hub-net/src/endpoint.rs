@@ -30,6 +30,7 @@ use n0_future::boxed::BoxStream;
 use url::Url;
 
 use crate::relays::{RelayChoice, RelayTls, bundled_pkarr_relays};
+use pkarr_found::PkarrFound;
 
 const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 /// One stream's receive window: QUIC's default, the bandwidth-delay product
@@ -390,19 +391,23 @@ struct AddressLookupConfig {
     home_relays: Option<RelayMap>,
     /// The process's DHT node, when the app installed one (`crate::dht`) and
     /// the mode allows it (`crate::dht::allowed`): the same record goes there
-    /// too, and lookups ask it after our pkarr relays had their head start
-    /// ([`dht_lookup`]).
+    /// too. A lookup asks it only for a peer no pkarr relay returned a record
+    /// for in the last minute ([`dht_lookup`]).
     dht: Option<std::sync::Arc<crate::dht::DhtNode>>,
 }
 
 impl AddressLookupConfig {
     fn apply(self, mut builder: Builder) -> Builder {
+        let found = PkarrFound::default();
         for relay in self.pkarr_relays {
             builder = builder
                 .address_lookup(paced_pkarr::PacedPkarrPublisherBuilder {
                     relay: relay.clone(),
                 })
-                .address_lookup(ReachableLookupBuilder(PkarrResolver::builder(relay)));
+                .address_lookup(ReachableLookupBuilder {
+                    inner: PkarrResolver::builder(relay),
+                    found: found.clone(),
+                });
         }
         if let Some(relays) = self.home_relays {
             builder = builder.address_lookup(HomeRelayHint {
@@ -411,7 +416,10 @@ impl AddressLookupConfig {
             });
         }
         if let Some(node) = self.dht {
-            builder = builder.address_lookup(dht_lookup::DhtLookupBuilder { node });
+            builder = builder.address_lookup(dht_lookup::DhtLookupBuilder {
+                node,
+                found: found.clone(),
+            });
         }
         builder
     }
@@ -464,12 +472,16 @@ impl AddressLookup for HomeRelayHint {
 #[derive(Debug)]
 struct ReachableLookup<T> {
     local: EndpointId,
+    found: PkarrFound,
     inner: T,
 }
 
 /// Builds a [`ReachableLookup`] around what the inner builder makes.
 #[derive(Debug)]
-struct ReachableLookupBuilder<B>(B);
+struct ReachableLookupBuilder<B> {
+    inner: B,
+    found: PkarrFound,
+}
 
 impl<B: AddressLookupBuilder> AddressLookupBuilder for ReachableLookupBuilder<B> {
     fn into_address_lookup(
@@ -478,7 +490,8 @@ impl<B: AddressLookupBuilder> AddressLookupBuilder for ReachableLookupBuilder<B>
     ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
         Ok(ReachableLookup {
             local: endpoint.id(),
-            inner: self.0.into_address_lookup(endpoint)?,
+            found: self.found,
+            inner: self.inner.into_address_lookup(endpoint)?,
         })
     }
 }
@@ -493,10 +506,16 @@ impl<T: AddressLookup> AddressLookup for ReachableLookup<T> {
         endpoint_id: EndpointId,
     ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
         let local = self.local;
+        let found = self.found.clone();
         let answers = self.inner.resolve(endpoint_id)?;
         Some(Box::pin(n0_future::StreamExt::map(
             answers,
-            move |answer| answer.map(|item| reachable_item(local, &item)),
+            move |answer| {
+                answer.map(|item| {
+                    found.note(endpoint_id, std::time::Instant::now());
+                    reachable_item(local, &item)
+                })
+            },
         )))
     }
 }
@@ -654,6 +673,7 @@ mod dht_lookup;
 #[cfg(test)]
 mod lookup_tests;
 mod paced_pkarr;
+mod pkarr_found;
 
 #[cfg(test)]
 mod tests {
