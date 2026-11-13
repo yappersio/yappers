@@ -50,13 +50,11 @@ mod desktop {
     mod bounded_download;
     #[cfg(any(target_os = "macos", test))]
     mod macos_recovery;
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    };
+    mod transfer;
+    use std::sync::{Mutex, atomic::Ordering};
     use tauri::{Emitter, State};
     use tauri_plugin_updater::{Update, UpdaterExt};
-    use tokio::sync::Notify;
+    use transfer::{Slot, Transfer};
 
     fn updater_failure(error: tauri_plugin_updater::Error) -> String {
         use tauri_plugin_updater::Error;
@@ -78,14 +76,7 @@ mod desktop {
     }
 
     #[derive(Default)]
-    pub struct DesktopUpdateState(Mutex<Option<Transfer>>, AtomicU64);
-    struct Transfer {
-        operation: u64,
-        cancel: Arc<Notify>,
-        finished: Arc<Notify>,
-        cancelled: Arc<AtomicBool>,
-        ready: Option<(Update, Vec<u8>)>,
-    }
+    pub struct DesktopUpdateState(Mutex<Slot<(Update, Vec<u8>)>>);
     #[derive(Clone, Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Progress {
@@ -100,25 +91,13 @@ mod desktop {
         version: String,
         operation: u64,
     ) -> Result<(), String> {
-        let cancel = Arc::new(Notify::new());
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let finished = Arc::new(Notify::new());
-        {
-            let mut slot = state.0.lock().map_err(|_| "update_busy")?;
-            if operation <= state.1.load(Ordering::Acquire) {
-                return Err("update_cancelled".into());
-            }
-            if slot.is_some() {
-                return Err("update_busy".into());
-            }
-            *slot = Some(Transfer {
-                operation,
-                cancel: cancel.clone(),
-                finished: finished.clone(),
-                cancelled: cancelled.clone(),
-                ready: None,
-            });
-        }
+        let transfer = Transfer::new(operation);
+        let (cancel, finished, cancelled) = (
+            transfer.cancel.clone(),
+            transfer.finished.clone(),
+            transfer.cancelled.clone(),
+        );
+        state.0.lock().map_err(|_| "update_busy")?.begin(transfer)?;
         let work = async {
             let update = app
                 .updater_builder()
@@ -189,13 +168,13 @@ mod desktop {
         let mut slot = state.0.lock().map_err(|_| "update_busy")?;
         let result = match result {
             Ok(ready) if !cancelled.load(Ordering::Acquire) => {
-                if let Some(transfer) = slot.as_mut() {
+                if let Some(transfer) = slot.transfer.as_mut() {
                     transfer.ready = Some(ready);
                 }
                 Ok(())
             }
             result => {
-                *slot = None;
+                slot.transfer = None;
                 result.map(|_| ()).and(Err("update_cancelled".into()))
             }
         };
@@ -208,25 +187,7 @@ mod desktop {
         state: State<'_, DesktopUpdateState>,
         operation: u64,
     ) -> Result<(), String> {
-        let finished = {
-            let mut slot = state.0.lock().map_err(|_| "update_busy")?;
-            state.1.fetch_max(operation, Ordering::AcqRel);
-            if let Some(transfer) = slot.as_ref() {
-                if transfer.operation != operation {
-                    return Ok(());
-                }
-                transfer.cancelled.store(true, Ordering::Release);
-                transfer.cancel.notify_one();
-                if transfer.ready.is_some() {
-                    *slot = None;
-                    None
-                } else {
-                    Some(transfer.finished.clone())
-                }
-            } else {
-                None
-            }
-        };
+        let finished = state.0.lock().map_err(|_| "update_busy")?.cancel(operation);
         if let Some(finished) = finished {
             finished.notified().await;
         }
@@ -242,6 +203,7 @@ mod desktop {
             .0
             .lock()
             .map_err(|_| "update_busy")?
+            .transfer
             .take()
             .and_then(|t| {
                 if t.cancelled.load(Ordering::Acquire) {

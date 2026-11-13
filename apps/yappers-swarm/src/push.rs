@@ -66,7 +66,12 @@ impl Drop for RecordingGateway {
 }
 impl RecordingGateway {
     pub async fn start() -> Result<Self, String> {
-        Self::with_limits(hub_push_gateway::LimitsSection::default(), &[], None).await
+        // Swarm mailboxes are fresh keys, outside any allowlist.
+        let limits = hub_push_gateway::LimitsSection {
+            unknown_mailboxes: true,
+            ..Default::default()
+        };
+        Self::with_limits(limits, &[], None).await
     }
     pub async fn with_limits(
         limits: hub_push_gateway::LimitsSection,

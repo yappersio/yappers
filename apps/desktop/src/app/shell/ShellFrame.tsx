@@ -83,6 +83,7 @@ import {
   useContextColumnSuspended,
   useNavCollapsedMark,
   useRouteContextPresent,
+  useSlotDefaultShown,
   useSlotLabel,
   useSlotUserText,
   type ContextColumnControl,
@@ -649,8 +650,11 @@ export const ShellFrame = memo(function ShellFrame({
   const contextTitle = useSlotLabel("context");
   const contextTitleName = useSlotUserText("context");
   const routeContext = useRouteContextPresent();
+  const routeContextDefaultShown = useSlotDefaultShown("context");
   const [networkOpen, setNetworkOpen] = useState(false);
-  const [dockedHidden, setDockedHidden] = useState(false);
+  // null until the user shows or hides the docked column: the route's own default holds
+  // until then, so a voice room starts closed while an open choice made elsewhere stays open.
+  const [dockedChoice, setDockedChoice] = useState<boolean | null>(null);
   const [overlayOpen, setOverlayOpen] = useState(false);
   // Canvas floats its panels over the windows, so its grid never reflows (0.0.1 test #151).
   const canvas = route === "workspaces";
@@ -658,7 +662,9 @@ export const ShellFrame = memo(function ShellFrame({
     : measured.dockContext && !canvas ? "docked" : "overlay";
   const contextSuspended = useContextColumnSuspended();
   const contextShown =
-    !contextSuspended && (contextMode === "docked" ? !dockedHidden : contextMode === "overlay" && overlayOpen);
+    !contextSuspended && (contextMode === "docked"
+      ? (dockedChoice ?? routeContextDefaultShown ?? true)
+      : contextMode === "overlay" && overlayOpen);
   const contextColumn = useMemo<ContextColumnControl>(
     () => ({
       mode: contextMode,
@@ -666,10 +672,13 @@ export const ShellFrame = memo(function ShellFrame({
       suspended: contextSuspended,
       reveal: () => {
         // A newly chosen panel registers its mode after the click that revealed it.
-        setDockedHidden(false);
+        setDockedChoice(true);
         setOverlayOpen(true);
       },
-      hide: () => (contextMode === "docked" ? setDockedHidden(true) : setOverlayOpen(false)),
+      hide: () => {
+        setDockedChoice(false);
+        setOverlayOpen(false);
+      },
     }),
     [contextMode, contextShown, contextSuspended],
   );
@@ -785,10 +794,12 @@ export const ShellFrame = memo(function ShellFrame({
       <Outlet />
     </StageFrame>
   ), [hosts, location.pathname]);
-  const contextShownChange = useCallback(
-    (shown: boolean) => (contextMode === "docked" ? setDockedHidden(!shown) : setOverlayOpen(shown)),
-    [contextMode],
-  );
+  const contextShownChange = useCallback((shown: boolean) => {
+    // The choice belongs to the column, not to one of its two presentations: the docked
+    // column and the overlay sheet both follow it when the window crosses the docking width.
+    setDockedChoice(shown);
+    setOverlayOpen(shown);
+  }, []);
   const contextRef = useCallback((element: HTMLDivElement | null) => {
     context.current = element;
   }, []);
@@ -824,14 +835,16 @@ export const ShellFrame = memo(function ShellFrame({
   const toggleContext = useCallback(() => {
     if (contextShown) {
       if (!routeContext) setNetworkOpen(false);
-      else if (contextMode === "docked") setDockedHidden(true);
-      else setOverlayOpen(false);
+      else {
+        setDockedChoice(false);
+        setOverlayOpen(false);
+      }
       return;
     }
     if (!routeContext) setNetworkOpen(true);
-    setDockedHidden(false);
+    setDockedChoice(true);
     setOverlayOpen(true);
-  }, [contextMode, contextShown, routeContext]);
+  }, [contextShown, routeContext]);
   const searchNode = useMemo(() => <>
     <HeaderSearch />
     <HeaderDownloads accountId={accountId} />

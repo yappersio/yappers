@@ -19,8 +19,9 @@ use iroh::{EndpointAddr, RelayUrl, TransportAddr};
 
 /// Whether `address` is one a device may reach on a stranger's word: none that is
 /// unspecified, loopback, private, link-local, shared (100.64.0.0/10), documentation,
-/// benchmarking, multicast, broadcast or reserved, IPv6 unique-local and site-local included,
-/// and IPv4 inside IPv6 judged as IPv4.
+/// benchmarking, multicast, broadcast or reserved. IPv6 must be global unicast outside the
+/// transition and documentation prefixes (section 6.4), and IPv4 inside IPv6 (mapped, or
+/// 64:ff9b::/96) is judged as IPv4.
 #[must_use]
 pub fn is_public_address(address: IpAddr) -> bool {
     match address {
@@ -56,14 +57,18 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
         let [.., high, low] = segments;
         return is_public_ipv4(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)));
     }
-    let special = address.is_unspecified()
-        || address.is_loopback()
-        || address.is_multicast()
-        || segments[..6] == [0; 6]
-        || (segments[0] & 0xfe00) == 0xfc00
-        || (segments[0] & 0xffc0) == 0xfe80
-        || (segments[0] & 0xffc0) == 0xfec0
-        || (segments[0] == 0x2001 && segments[1] == 0x0db8);
+    // Only global unicast (2000::/3) is public. That leaves out unspecified,
+    // loopback, IPv4-compatible, discard (100::/64), local-use NAT64
+    // (64:ff9b:1::/48), SRv6 (5f00::/16), unique-local, link-local, site-local
+    // and multicast. Inside 2000::/3, the IETF protocol block (2001::/23, with
+    // Teredo 2001::/32 and benchmarking), 6to4 (2002::/16, which wraps any IPv4
+    // address) and documentation (2001:db8::/32, 3fff::/20) are not public.
+    let [first, second, ..] = segments;
+    let special = (first & 0xe000) != 0x2000
+        || (first == 0x2001 && second < 0x0200)
+        || (first == 0x2001 && second == 0x0db8)
+        || first == 0x2002
+        || (first == 0x3fff && second < 0x1000);
     !special
 }
 
@@ -118,7 +123,10 @@ mod tests {
             "93.184.216.34",
             "1.1.1.1",
             "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "2a00:1450:4001::1",
             "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
         ] {
             let address: IpAddr = public.parse().unwrap();
             assert!(is_public_address(address), "{public}");
@@ -146,6 +154,20 @@ mod tests {
             "2001:db8::1",
             "::ffff:127.0.0.1",
             "64:ff9b::a00:1",
+            // Transition and other non-global IPv6 prefixes (section 6.4).
+            "2002:7f00:1::1",
+            "2002:c0a8:101::1",
+            "2001::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "2001:2::1",
+            "2001:1ff::1",
+            "64:ff9b:1::a00:1",
+            "64:ff9b:1::808:808",
+            "100::1",
+            "3fff::1",
+            "3fff:fff::1",
+            "5f00::1",
+            "4000::1",
         ] {
             let address: IpAddr = private.parse().unwrap();
             assert!(!is_public_address(address), "{private}");

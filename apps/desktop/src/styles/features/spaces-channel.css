@@ -304,6 +304,24 @@
   display: none;
 }
 
+/* #172: a look that keeps the private lock at the row's end (Horizon) gives the unread badge the
+ * far-right column and the lock the column before it. The badge column is always reserved, so a
+ * row gaining or losing its count never moves the lock out of the column the other locks keep. */
+.hub-scope-channel-row.hub-part-end:has(> .hub-part-lock) {
+  display: grid;
+  grid-template-columns: auto var(--hub-space-8);
+  column-gap: var(--hub-space-1-5);
+}
+
+.hub-scope-channel-row.hub-part-end:has(> .hub-part-lock) > .hub-part-lock {
+  grid-column: 1;
+}
+
+.hub-scope-channel-row.hub-part-end:has(> .hub-part-lock) > .hub-scope-unread-count {
+  grid-column: 2;
+  justify-self: end;
+}
+
 .hub-scope-channel-row.hub-part-lock {
   display: grid;
   place-items: center;

@@ -128,6 +128,10 @@ pub enum RelationshipStoreError {
     SyncedDocumentRejected(&'static str),
     #[error("relationship publication candidate changed")]
     PublicationCasConflict,
+    /// AP-3: the peer's reservation carries a hold, so its document takes no sibling sync. Only
+    /// this document is skipped; an account-sync pass goes on with the rest.
+    #[error("relationship peer is held")]
+    PeerHeld,
     #[error("relationship publication page request is invalid")]
     InvalidPageRequest,
     #[error("published relationship quarantine needs policy-publication validation")]

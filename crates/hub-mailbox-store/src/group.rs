@@ -117,6 +117,13 @@ impl Store {
                 // Record cache cleanup is a committed maintenance outcome, even
                 // when this page is deferred; it does not accept that page.
                 match self.apply_group_member(tx, sample, now, item) {
+                    // MS-3: a member that grows protected data where the disk
+                    // has no reserve left fails alone, before it is accepted,
+                    // so the rest of the group still commits.
+                    Ok(_) if !self.member_has_headroom(tx)? => {
+                        tx.reject_request()?;
+                        results.push(Err(StoreError::Full));
+                    }
                     Ok(result) => {
                         tx.accept_request()?;
                         results.push(result);
@@ -130,6 +137,21 @@ impl Store {
             }
             Ok(results)
         })
+    }
+
+    /// Whether the group can still commit with the current member: always for
+    /// a member that grows nothing protected; for one that does, whether the
+    /// message disk keeps its reserve after the whole group so far.
+    fn member_has_headroom(&self, tx: &WriteTransaction) -> Result<bool> {
+        if !tx.request_protected()? {
+            return Ok(true);
+        }
+        let _protection = self.message_disk.protect(self.config.inbox_reserve_bytes);
+        match self.message_disk.check_write(tx.preflight_bytes()?) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::StorageFull => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn apply_group_member(

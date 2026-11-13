@@ -529,13 +529,11 @@ impl HistoryEntryTables {
                     .ok_or(MessageArchiveStoreError::Corrupt(
                         "history log names no conversation watermark",
                     ))?;
-                if through_created_at_ms
-                    > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
-                {
-                    // A floor written before this device's clock was set back stays past
-                    // it; siblings must not take it.
-                    return Ok(None);
-                }
+                // A floor written before this device's clock was set back stays past it;
+                // siblings must not take it past their own clock. DH-3: it goes clamped, not
+                // dropped, so the cursor that moves past this entry loses no read marker.
+                let through_created_at_ms = through_created_at_ms
+                    .min(now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS));
                 (
                     MessageArchiveHistoryEntry::Read {
                         history_seq,

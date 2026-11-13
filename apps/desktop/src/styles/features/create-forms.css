@@ -14,6 +14,16 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* The optional Channel settings disclosure: the same field column, under its caption. */
+.hub-scope-create-form.hub-part-settings {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-create-form.hub-part-settings-hint {
+  margin: 0;
+}
+
 /* The Space icon field: a preview tile, the file button, then Remove once an image is chosen. */
 .hub-scope-create-form.hub-part-icon {
   display: flex;

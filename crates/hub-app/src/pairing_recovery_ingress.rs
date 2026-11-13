@@ -219,16 +219,22 @@ impl PairingRecoveryIngress {
             );
             PairingRecoveryServiceError::Unavailable
         })?;
-        if !self.admission.charge(peer_endpoint_id) {
-            return Err(recovery_unavailable(
-                "recovery admission",
-                "AdmissionLimitOrUnavailable",
-            ));
-        }
         crate::pairing_approval::trace_pairing_activation(
             "recovery prepare request activation",
             request.unsigned.activation.is_some(),
         );
+        // PR-1: the admission budget is charged only once the lookup found the requester's
+        // authorization: a request no authorization matches costs no legitimate device a turn.
+        let charge = || {
+            if self.admission.charge(peer_endpoint_id) {
+                Ok(())
+            } else {
+                Err(recovery_unavailable(
+                    "recovery admission",
+                    "AdmissionLimitOrUnavailable",
+                ))
+            }
+        };
         // Source preparation checks exact selected authorization and current active
         // source before it reads the card. A stale publication is repaired through
         // current successor signing, never admitted as a current card.
@@ -237,10 +243,14 @@ impl PairingRecoveryIngress {
             Arc::clone(&self.local_device),
             self.app.store(),
         ) {
-            Ok(source) => source,
+            Ok(source) => {
+                charge()?;
+                source
+            }
             Err(PairingBootstrapSourceError::HubCardStore(
                 hub_store::HubCardStoreError::AuthorityMismatch,
             )) => {
+                charge()?;
                 self.refresh_source_publication(request.unsigned.source.account_id)?;
                 PairingBootstrapSource::prepare_recovery(
                     &request,

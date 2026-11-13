@@ -46,6 +46,19 @@ fn scopes(
     peer: Option<AccountId>,
 ) -> Vec<(storage::PoolLimit, Vec<u8>)> {
     let mut scopes = vec![(limit, limit.key.to_vec())];
+    scopes.extend(own_scopes(limit, account, store, grant, peer));
+    scopes
+}
+
+/// The scopes of one grant and one peer alone: what a sender fills by itself (MC-5).
+fn own_scopes(
+    limit: storage::PoolLimit,
+    account: AccountId,
+    store: StoreId,
+    grant: GrantId,
+    peer: Option<AccountId>,
+) -> Vec<(storage::PoolLimit, Vec<u8>)> {
+    let mut scopes = Vec::new();
     // Public request grant zero is shared by unrelated strangers. Their peer
     // scopes isolate them; treating zero as one peer would discard everyone.
     if !(grant.is_zero() && limit.key == storage::CONTROLS.key) {
@@ -129,6 +142,33 @@ pub(crate) fn charge_control(
     );
     limits.push(kind_scope(storage::CONTROLS, row.kind.code()));
     storage::charge_many(tx, &limits, key_bytes, old, new)
+}
+/// MC-5: whether `row` overflows its own grant's or peer's share, rather than a pool its
+/// peer shares with others. Only an own-share overflow may turn into a REJECTED ACK; a shared
+/// pool that is full leaves the copy at the store to be fetched again later.
+pub(super) fn own_scope_full(
+    tx: &WriteTransaction,
+    row: &ClientQuarantineRow,
+    key_bytes: usize,
+    old: Option<usize>,
+    new: Option<usize>,
+) -> MailboxResult<bool> {
+    let grant = row.copy.decode()?.header.decode()?.grant_id;
+    for (limit, key) in own_scopes(
+        storage::QUARANTINE,
+        row.account,
+        row.store,
+        grant,
+        row.ext.peer,
+    ) {
+        match storage::updated(tx, limit, &key, key_bytes, old, new) {
+            Err(MailboxError::Capacity(_)) => return Ok(true),
+            other => {
+                other?;
+            }
+        }
+    }
+    Ok(false)
 }
 pub(super) fn retry(row: &mut ClientQuarantineRow, now: u64) -> MailboxResult<()> {
     let deadline = row.copy.decode()?.header.decode()?.not_after;

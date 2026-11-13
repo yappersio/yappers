@@ -262,3 +262,35 @@ export async function fetchLinkImage(url: string, signal?: AbortSignal): Promise
     signal.removeEventListener("abort", cancel);
   }
 }
+
+/**
+ * The host's link preview setting (M10): `previews` is the choice in effect
+ * (explicit, else on in Standard and off in Private), `choice` the explicit one,
+ * and `allowed` whether the host fetches at all (never in Private mode). Every
+ * link fetch above rejects with `link_previews_off` while `allowed` is false,
+ * and with `link_preview_rate_limited` past the host's fetch budget.
+ */
+export interface LinkPreviewsSetting {
+  previews: boolean;
+  choice: boolean | null;
+  allowed: boolean;
+}
+
+function parseLinkPreviewsSetting(value: unknown): LinkPreviewsSetting {
+  const object = record(value, "link previews");
+  exactKeys(object, ["previews", "choice", "allowed"], "link previews");
+  const { previews, choice, allowed } = object;
+  if (typeof previews !== "boolean" || typeof allowed !== "boolean" ||
+      (choice !== null && typeof choice !== "boolean")) {
+    throw new BridgeValidationError("link previews is invalid");
+  }
+  return { previews, choice, allowed };
+}
+
+export async function linkPreviewsGet(): Promise<LinkPreviewsSetting> {
+  return parseLinkPreviewsSetting(await invoke<unknown>("link_previews_get"));
+}
+
+export async function linkPreviewsSet(enabled: boolean): Promise<LinkPreviewsSetting> {
+  return parseLinkPreviewsSetting(await invoke<unknown>("link_previews_set", { enabled }));
+}

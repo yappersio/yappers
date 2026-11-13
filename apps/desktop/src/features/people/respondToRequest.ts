@@ -2,6 +2,7 @@ import { acceptContact, commandErrorCode, ignoreContact, type AppSnapshot, type 
 import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
 import { peopleSessionStore } from "./peopleSessionStore";
+import { rememberContactProfile } from "./knownContactProfiles";
 
 /**
  * Accepts or ignores `contact`'s pending friend request through the people session (People's rows
@@ -21,6 +22,9 @@ export async function respondToRequest(
   if (action === "ignore" && !contact.canIgnore) return null;
   const session = peopleSessionStore.getState();
   const generation = session.beginRelationship(accountId, contact.accountId, action, contact.state);
+  // The pending preview is about to leave the canonical contact; keep its name for the accepted
+  // row until the profile card arrives (#200).
+  if (action === "accept") rememberContactProfile(accountId, contact);
   try {
     const response = action === "accept"
       ? await acceptContact(requestId)

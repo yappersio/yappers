@@ -21,7 +21,7 @@ import { planEmbeds } from "./embedModel";
 import { LinkEmbed } from "./LinkEmbed";
 import { useLinkOpener } from "./linkOpen";
 import { usePreviewsEnabled } from "./linkPolicyStore";
-import { useMentionEnvironment } from "./mentionEnvironment";
+import { useChannelMentionEnvironment, useMentionEnvironment } from "./mentionEnvironment";
 import { SpaceInviteCard } from "./SpaceInviteCard";
 import { SpaceLinkChip } from "./SpaceLinkChip";
 import { inviteCardLinks, messageMarkup, SPACE_LINK_TAG } from "./spaceLinks";
@@ -44,6 +44,7 @@ export function useMessageBody(
 ): MessageBodyParts {
   const openLink = useLinkOpener(accountId);
   const { directory, selfNames } = useMentionEnvironment();
+  const channels = useChannelMentionEnvironment();
   const previews = usePreviewsEnabled();
   const document = useMemo(
     () => (text === null || plain ? [] : messageMarkup.parse(text)),
@@ -76,12 +77,14 @@ export function useMessageBody(
       <MessageMarkup
         document={document}
         mentions={mentions}
+        channels={channels.directory.longest === 0 ? null : channels.directory}
+        onOpenChannel={channels.open}
         onOpenLink={(link) => void openLink(link.href, link.text)}
         renderAtom={(atom) => <SpaceLinkChip atom={atom} />}
         trailing={trailing}
       />
     );
-  }, [alone, directory, document, openLink, plain, text]);
+  }, [alone, channels, directory, document, openLink, plain, text]);
 
   const embeds = useMemo(
     () =>

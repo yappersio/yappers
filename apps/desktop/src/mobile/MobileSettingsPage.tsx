@@ -3,11 +3,14 @@ import "./MobileSettingsPage.css";
 
 /** Full mobile pages reuse the section's command owners, never its desktop panel layout. */
 export function MobileSettingsPage({ titleId, title, description, info, actions, children }: {
-  titleId: string; title: string; description?: string; info?: ReactNode; actions?: ReactNode; children: ReactNode;
+  titleId: string; title: string; description?: ReactNode; info?: ReactNode; actions?: ReactNode; children: ReactNode;
 }) {
   return <section className="mobile-settings-page settings-page" aria-labelledby={titleId}>
     <h2 id={titleId} className="hub-visually-hidden">{title}</h2>
-    {(description || info) && <p className="mobile-settings-page-description">{description}{info}</p>}
+    {(description || info) && <div className="mobile-settings-page-description">
+      {description !== undefined && <span className="mobile-settings-page-description-text">{description}</span>}
+      {info}
+    </div>}
     <div className="mobile-settings-page-groups">{children}</div>
     {actions && <footer className="mobile-settings-page-actions">{actions}</footer>}
   </section>;

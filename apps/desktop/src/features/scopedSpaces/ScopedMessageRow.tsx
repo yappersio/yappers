@@ -18,6 +18,7 @@ import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { sendTick, type SendStatus } from "../../state/sendQueue";
 import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/primitive/HubMenu";
 import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
@@ -74,6 +75,8 @@ export interface ScopedMessageRowProps {
    * `scopedSendQueue.ts`), or null for a message the backend confirmed.
    */
   pendingId?: string | null;
+  /** This locked message opens its run: the row carries the run's one (?), not one per row (#168). */
+  keyPendingTip?: boolean;
 }
 
 /**
@@ -118,6 +121,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   naming,
   onEdit,
   pendingId = null,
+  keyPendingTip = false,
 }: ScopedMessageRowProps) {
   const { messages, localeTag } = useI18n();
   const navigate = useNavigate();
@@ -450,6 +454,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       />
     ),
     body,
+    keyPendingTip && message.content.kind === "keyPending" ? keyPendingInfoTip(text) : undefined,
   );
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
@@ -639,6 +644,8 @@ export function rowContent(
   text: SpacesText,
   renderAttachment: (attachment: ScopedAvailableAttachment) => ReactNode,
   body: MessageBodyParts,
+  /** The run's one (?), for a locked message that opens it (#168). */
+  tip?: ReactNode,
 ): MessageRowContent {
   const content = message.content;
   switch (content.kind) {
@@ -652,7 +659,7 @@ export function rowContent(
         emptyLabel: text.emptyMessageContent,
       };
     case "keyPending":
-      return { kind: "keyPending", label: text.keyPendingMessage };
+      return { kind: "keyPending", label: text.keyPendingMessage, tip };
     case "contentPending":
       return { kind: "contentPending", label: text.contentPendingMessage };
     case "deleted":
@@ -660,4 +667,12 @@ export function rowContent(
     case "malformed":
       return { kind: "malformed", label: text.malformedMessage };
   }
+}
+
+/**
+ * The one (?) of a run of locked messages (#168), on the run's first row: where the key comes
+ * from, that it can take a few minutes, and that the message opens on its own.
+ */
+export function keyPendingInfoTip(text: SpacesText): ReactNode {
+  return <HubInfoTip label={text.keyPendingTipLabel}>{text.keyPendingTipNote}</HubInfoTip>;
 }

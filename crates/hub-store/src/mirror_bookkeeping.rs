@@ -36,6 +36,10 @@ pub struct MirrorRoomProgress {
     pub enabled: bool,
     pub complete: bool,
     pub cursor: Option<ScopedAttachmentReferenceCursor>,
+    /// Security claim M10: references added at or before `cursor` since its prefix was
+    /// proven, which a resumed pass judges before it walks on from `cursor`. Set only by
+    /// [`Store::resume_mirror_epoch`]; never stored.
+    pub rejudge: Vec<ScopedAttachmentReferenceCursor>,
 }
 impl MirrorRoomProgress {
     fn pending(&self) -> bool {
@@ -365,6 +369,44 @@ impl Store {
         Ok(())
     }
 
+    /// P6-S4 (security claim M11): no shown message of `room` references `content_id` any
+    /// more, and the release that read its release row removes the file's owners. `room`'s
+    /// mirror interest in it goes in the same pass, with its held bytes, enabled mirror or not:
+    /// an interest nothing references would never be retired otherwise. Idempotent; whether an
+    /// interest was there.
+    pub fn release_unreferenced_mirror_interest(
+        &self,
+        room: RoomId,
+        content_id: ContentId,
+    ) -> Result<bool, MirrorBookkeepingError> {
+        let write = crate::durable_write(&self.database())?;
+        let released = {
+            let mut rooms = write.open_table(schema::MIRROR_ROOM_INTERESTS)?;
+            let key = pair(room.as_bytes(), content_id.as_bytes());
+            match get::<InterestRow>(&rooms, &key)? {
+                None => false,
+                Some(row) => {
+                    validate_interest(&row)?;
+                    let mut contents = write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
+                    let reverse = pair(content_id.as_bytes(), room.as_bytes());
+                    rooms.remove(key.as_slice())?;
+                    contents.remove(reverse.as_slice())?;
+                    change_held_bytes(
+                        &mut write.open_table(schema::MIRROR_ROOM_PROGRESS)?,
+                        room,
+                        0,
+                        row.binding.exact_bytes,
+                    )?;
+                    true
+                }
+            }
+        };
+        if released {
+            write.commit()?;
+        }
+        Ok(released)
+    }
+
     /// What `room`'s interests add up to: the bytes this device keeps as mirror custody for the
     /// Space. One row read, never a walk of the interests.
     pub fn mirror_room_held_bytes(&self, room: RoomId) -> Result<u64, MirrorBookkeepingError> {
@@ -515,6 +557,7 @@ fn state(
         enabled: row.enabled,
         complete: row.complete,
         cursor,
+        rejudge: Vec::new(),
     })
 }
 fn put_state(
@@ -578,20 +621,49 @@ fn begin_epoch_in_write(
     // A malformed proof row proves nothing; it is replaced below like any other.
     let proven = current.and_then(|_| proof(&states, room).ok().flatten());
     let mut carried = None;
+    let mut rejudge = Vec::new();
     if let (Some(stamp), Some(row)) = (current, proven)
         && old.enabled
         && enabled
         && row.epoch == old.epoch
-        && row.stamp == stamp
         && let Ok(cursor) = row.cursor.map(cursor_from_parts).transpose()
     {
-        carried = Some((row, cursor));
+        if row.stamp == stamp {
+            carried = Some((row, cursor, row.complete));
+        } else if row.stamp.same_but_custody_fence(&stamp)
+            && let Ok(Some(adds)) = custody_guard::reference_adds_since(
+                &states,
+                room,
+                row.stamp.custody_fence(),
+                stamp.custody_fence(),
+            )
+        {
+            // M10: only references were added or removed since the prefix was proven. The
+            // prefix stands; the adds at or before its cursor are judged again, those after
+            // it are walked, and a finished walk goes on past its cursor.
+            let references = write.open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)?;
+            for key in adds {
+                let parts = (
+                    key[..32].try_into().expect("fixed width"),
+                    key[32..64].try_into().expect("fixed width"),
+                    key[64..].try_into().expect("fixed width"),
+                );
+                let added = cursor_from_parts(parts)?;
+                if cursor.is_some_and(|at| added.encode() <= at.encode())
+                    && references.get(key.as_slice())?.is_some()
+                {
+                    rejudge.push(added);
+                }
+            }
+            carried = Some((row, cursor, false));
+        }
     }
     let next = MirrorRoomProgress {
         epoch,
         enabled,
-        complete: carried.is_some_and(|(row, _)| row.complete),
-        cursor: carried.and_then(|(_, cursor)| cursor),
+        complete: carried.is_some_and(|(_, _, complete)| complete),
+        cursor: carried.and_then(|(_, cursor, _)| cursor),
+        rejudge,
     };
     if old.epoch == 0 {
         custody_guard::bootstrap_room_fence(&mut states, room)?;
@@ -602,7 +674,7 @@ fn begin_epoch_in_write(
     put_proof(
         &mut states,
         room,
-        carried.map(|(row, _)| ProofRow { epoch, ..row }),
+        carried.map(|(row, _, _)| ProofRow { epoch, ..row }),
     )?;
     Ok(next)
 }

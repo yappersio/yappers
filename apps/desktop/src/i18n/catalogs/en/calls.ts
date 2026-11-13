@@ -43,7 +43,9 @@ export const callsMessages = {
 
   // The calling and in-call view in the conversation.
   stageLabel: (name: string) => `Voice call with ${name}`,
-  resizeStage: "Resize the call",
+  showChat: "Show chat",
+  hideChat: "Hide chat",
+  backToChat: "Back to the chat",
   calling: "Calling…",
   ringing: "Ringing…",
   connecting: "Connecting…",
@@ -57,6 +59,7 @@ export const callsMessages = {
   panelLabel: "Voice call",
   panelPlace: "Direct message",
   panelEnd: "End",
+  showCall: "Show call",
   panelCalling: (name: string) => `Calling ${name}…`,
   panelRinging: (name: string) => `Ringing ${name}…`,
   panelConnecting: (name: string) => `Connecting to ${name}…`,

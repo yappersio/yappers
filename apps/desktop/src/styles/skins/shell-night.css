@@ -814,8 +814,8 @@
 
 .hub-exp-night .hub-scope-space-header.hub-part-top {
   position: absolute;
-  inset-inline: 10px;
-  inset-block-start: 10px;
+  inset-inline: var(--hub-space-4);
+  inset-block-start: var(--hub-space-4);
   display: flex;
   align-items: center;
   justify-content: flex-end;

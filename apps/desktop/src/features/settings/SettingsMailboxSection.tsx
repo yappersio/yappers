@@ -5,6 +5,8 @@ import { checkMailboxChange, confirmMailboxChange, getMailboxSettings,
   type MailboxCheck, type MailboxChoice, type MailboxSettingInput, type MailboxSettings } from "../../bridge/mailboxSettingsBridge";
 import { readServerLink } from "../../bridge/serverLinkBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { openExternalUrl } from "../../bridge/linkOpenerBridge";
+import { SERVER_GUIDE_URL } from "../../shared/links/externalLinks";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
@@ -56,7 +58,15 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
 }) {
   const { messages, locale } = useI18n();
   const text = messages.mailbox;
-  return <SettingsPage titleId="mailbox-title" title={text.title} description={text.description}
+  return <SettingsPage titleId="mailbox-title" title={text.title}
+    description={<>
+      {text.description}{" "}
+      <HubButton type="button" variant="link" size="sm"
+        onClick={() => void openExternalUrl(SERVER_GUIDE_URL).catch(() => undefined)}
+      >
+        {messages.network.serverGuide}
+      </HubButton>
+    </>}
     info={<HubTermTip term="mailbox" />}>
     {loading && <p role="status">{messages.common.loading}</p>}
     {loadError !== null && <SettingsResult tone="error">{text.loadError}

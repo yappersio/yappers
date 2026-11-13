@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, hasPart } from "../../test/markup";
+import { byRole, hasPart, parseMarkup, textContent } from "../../test/markup";
 
 import { LiveBadge } from "./LiveBadge";
 import type { LiveBadgeMode } from "./liveBadgeModel";
@@ -45,13 +45,14 @@ describe("LiveBadge", () => {
     expect(hasPart(html, "live-badge", "dot")).toBe(true);
   });
 
-  it("takes another accessible name where the person's name does not fit", () => {
+  it("takes another name for the sign where the person's name does not fit", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <LiveBadge name="" label="You're live" mode="static" />
+        <LiveBadge name="" label="You're sharing" mode="static" />
       </I18nProvider>,
     );
-    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(byRole(html, "img", "You're sharing")).not.toBeNull();
+    expect(textContent(parseMarkup(html))).toContain("You're sharing");
   });
 
   it("is a sign of the stream that is watched", () => {
@@ -59,6 +60,21 @@ describe("LiveBadge", () => {
     expect(byRole(html, "button")).toBeNull();
     expect(byRole(html, "img", "Watching Aiko Tanaka")).not.toBeNull();
     expect(hasPart(html, "live-badge", "eye")).toBe(true);
+  });
+
+  it("keeps only its dot in a compact row, with the words in the tooltip and accessible name", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <LiveBadge name="Aiko Tanaka" mode="watch" compact onWatch={() => {}} />
+      </I18nProvider>,
+    );
+    const button = byRole(html, "button", "Watch Aiko Tanaka's screen");
+    expect(button).not.toBeNull();
+    expect(button?.attrs["data-compact"]).toBe("");
+    expect(hasPart(html, "live-badge", "dot")).toBe(true);
+    expect(hasPart(html, "live-badge", "label")).toBe(false);
+    expect(html).not.toContain(">Live<");
+    expect(html).not.toContain(">Watch<");
   });
 
   it("is written in Turkish when the app is", () => {

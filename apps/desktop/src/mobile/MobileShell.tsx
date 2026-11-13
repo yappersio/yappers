@@ -2,7 +2,7 @@ import { useOptionalDecor } from "../shared/theme/decorSlots";
 import { MobileInboxBell } from "../app/notifications/InboxCentre";
 
 import { useChatPreferences, setChatMode } from "../features/groups/chatPreferences";
-import { ArrowLeft, Building2, Menu, MessageCircle, MoreHorizontal, Settings, Users } from "lucide-react";
+import { ArrowLeft, Building2, House, Menu, MessageCircle, MoreHorizontal, Settings, Users } from "lucide-react";
 import { BrandBird } from "../shared/ui/brand/BrandBird";
 import { CloseIcon } from "../shared/ui/icons/HubIcons";
 
@@ -105,9 +105,11 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
   const spacesList = path === productRoutePaths.spaces;
   const peopleRoot = path === productRoutePaths.people;
   const settingsRoot = path === productRoutePaths.settings;
-  // The four tabs' own roots (Telegram-like): no Back, the bottom navigation shown, the logo leading the app bar,
+  // m56: the inbox bell belongs to the main tabs, never to Settings or its Profile page.
+  const inSettings = settingsRoot || path.startsWith(`${productRoutePaths.settings}/`);
+  // The five tabs' own roots (Telegram-like): no Back, the bottom navigation shown, the logo leading the app bar,
   // then the tab's left-aligned title and its own search and "+" (MobileTabHeader), the same bar on every tab.
-  const tab: MobileTab | null = messagesList ? "messages" : spacesList ? "spaces" : peopleRoot ? "people" : settingsRoot ? "settings" : null;
+  const tab: MobileTab | null = messagesList ? "messages" : homeOpen ? "home" : spacesList ? "spaces" : peopleRoot ? "people" : settingsRoot ? "settings" : null;
   const tabRoot = tab !== null;
   // The kit owns where its world belongs; feature content keeps its own reading surfaces.
   const kit = useMobileKit();
@@ -118,9 +120,9 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
   const [backdropKept, setBackdropKept] = useState(backdrop);
   if (backdrop && !backdropKept) setBackdropKept(true);
   const stageSpace = spaceIdOfPath(path);
-  // Pushed pages: Back on the left, no bottom navigation. Home (the logo) and Activity (a Settings row) are pages.
+  // Pushed pages: Back on the left, no bottom navigation. Activity (a Settings row) is a page.
   const page = (path.startsWith("/settings") && !settingsRoot) || path.startsWith("/devices") || (path.startsWith("/people") && !peopleRoot)
-    || path.startsWith("/activity") || homeOpen;
+    || path.startsWith("/activity");
   const featureTitleVisible = channelOpen || page || (path.startsWith("/messages/") && !messagesList);
   const title = path.startsWith("/messages") ? messages.shell.routes.messages
     : path.startsWith("/settings") ? messages.shell.routes.settings
@@ -217,6 +219,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
   const controls = [
     { id: "people", path: productRoutePaths.people, label: copy.tabs.people, Icon: Users },
     { id: "messages", path: buildMessagesClassicRoute(null), label: copy.tabs.chats, Icon: MessageCircle },
+    { id: "home", path: productRoutePaths.home, label: copy.tabs.home, Icon: House },
     { id: "spaces", path: productRoutePaths.spaces, label: copy.tabs.spaces, Icon: Building2 },
     { id: "settings", path: productRoutePaths.settings, label: copy.tabs.settings, Icon: Settings },
   ].filter(item => !lite || item.id !== "spaces");
@@ -251,17 +254,18 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
               <div ref={mountHost(hosts.mobilePrimary ?? null)} className="mobile-header-primary" hidden={!primaryVisible} />
               <span className="mobile-title-fallback" hidden={primaryVisible} lang={featureTitleVisible ? featureTitle?.lang : undefined} data-user-text={featureTitleVisible && featureTitle?.userText ? "" : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : homeOpen ? messages.shell.routes.home : title}</span>
             </div>}
-            <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
+            {/* Page actions first, then the shell's own search and bell at the end (#m27). */}
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
-            {!dmOpen && !headerSearch?.open && <MobileInboxBell />}
             {/* A tab root has no details drawer of its own (People: a tap on a person opens their sheet). */}
-            {!dmOpen && !headerSearch?.open && !tabRoot && (
-              !page && contextLabel !== null && !suspended ? <HubIconButton
+            {!dmOpen && !headerSearch?.open && !tabRoot && !page && contextLabel !== null && !suspended && (
+              <HubIconButton
                 label={path.startsWith(`${productRoutePaths.spaces}/`)
                   ? copy.members : contextLabel}
-              icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
-              data-mobile-action="right" onClick={() => drawer.setSide("right")} />
-              : <span className="mobile-header-action-space" aria-hidden="true" />)}
+                icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
+                data-mobile-action="right" onClick={() => drawer.setSide("right")} />
+            )}
+            <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
+            {!dmOpen && !headerSearch?.open && !inSettings && <MobileInboxBell />}
           </header>
           <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
@@ -279,16 +283,18 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
           </main>
           {!channelOpen && !page && <MobileNavigation label={messages.shell.regions.sysnav} onNavigate={go}
             items={controls.map(({ id, path: destination, label }) => ({ id: id as MobileDestination, destination, label,
-              active: id === "messages" ? path.startsWith("/messages") : path.startsWith(destination) }))} />}
+              active: id === "messages" ? path.startsWith("/messages") : id === "home" ? homeOpen : path.startsWith(destination) }))} />}
         </div>
         <div ref={drawer.scrimRef} className="mobile-drawer-scrim" aria-hidden="true" onClick={() => drawer.setSide(null)} />
         <div ref={drawer.leftRef} className="mobile-drawer mobile-drawer-left" data-side="left" inert={drawer.side !== "left" || undefined}
           role="dialog" aria-modal={drawer.side === "left" || undefined} aria-label={copy.menu}>
           <nav className="mobile-dock" aria-label={messages.shell.regions.switcher}>
-            <HubIconButton label={messages.shell.routes.messages} icon={<MessageCircle size={24} />} onClick={() => go(buildMessagesClassicRoute(null))} />
-            <span className="mobile-dock-rule" />
+            <HubIconButton label={copy.tabs.home} icon={<House size={24} />} aria-current={homeOpen ? "page" : undefined} onClick={() => go(productRoutePaths.home)} />
+            <HubIconButton label={copy.tabs.chats} icon={<MessageCircle size={24} />} aria-current={messagesList ? "page" : undefined} onClick={() => go(buildMessagesClassicRoute(null))} />
+            <HubIconButton label={copy.tabs.people} icon={<Users size={24} />} aria-current={peopleRoot ? "page" : undefined} onClick={() => go(productRoutePaths.people)} />
+            {!lite && <span className="mobile-dock-rule" />}
             {!lite && <SwitcherHost accountId={accountId} data={switcher} render={props => <MobileDock {...props} />} />}
-            {!lite && <HubIconButton label={messages.shell.routes.spaces} icon={<Users size={24} />} onClick={() => go(productRoutePaths.spaces)} />}
+            {!lite && <HubIconButton label={messages.shell.routes.spaces} icon={<Building2 size={24} />} onClick={() => go(productRoutePaths.spaces)} />}
           </nav>
           <section className="mobile-nav">
             <div className="mobile-drawer-heading"><span className="mobile-drawer-title" data-user-text={navLabel !== null && path.startsWith(`${productRoutePaths.spaces}/`) ? "" : undefined}>{navLabel ?? copy.menu}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>

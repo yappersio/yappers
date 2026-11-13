@@ -21,11 +21,12 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
 import type { MentionCandidate } from "./mentionModel";
+import type { ChannelCandidate } from "./channelModel";
 import type { EmojiEntry } from "./emojiData";
 import { emojiName } from "./emojiModel";
 import { matchingEmojiShortcode } from "./emojiShortcodeModel";
 
-export type SuggestionCandidate = MentionCandidate | EmojiEntry;
+export type SuggestionCandidate = MentionCandidate | ChannelCandidate | EmojiEntry;
 
 export interface MentionSuggestionListProps {
   /** The composer's bar: the list stands above it. */
@@ -95,6 +96,9 @@ export function MentionSuggestionList({
 
   if (items.length === 0 && !loading && !failed) return null;
   const emojiList = loading || failed || "char" in items[0]!;
+  const channelList = !emojiList && "channelId" in items[0]!;
+  const listLabel = emojiList ? text.emojiSuggestionLabel
+    : channelList ? text.channelListLabel : text.mentionListLabel;
 
   const list = (
     <div
@@ -112,11 +116,11 @@ export function MentionSuggestionList({
         id={listId}
         role="listbox"
         aria-busy={loading ? true : undefined}
-        aria-label={emojiList ? text.emojiSuggestionLabel : text.mentionListLabel}
+        aria-label={listLabel}
         data-scope="combobox"
         data-part="content"
         data-variant="mention"
-        data-suggestion-kind={emojiList ? "emoji" : "mention"}
+        data-suggestion-kind={emojiList ? "emoji" : channelList ? "channel" : "mention"}
         data-state="open"
         data-status={staticSpecimen ? "open" : floating.status}
         data-side={staticSpecimen ? "top" : floating.side}
@@ -132,11 +136,13 @@ export function MentionSuggestionList({
           </div>}
           {items.map((item, index) => {
             const emoji = "char" in item;
+            const channel = !emoji && "channelId" in item;
+            const person = (!emoji && !channel ? item : null) as MentionCandidate | null;
             const label = emoji ? `:${matchingEmojiShortcode(item, query)}:` : item.name;
             const name = emoji ? emojiName(item, locale) : null;
             const match = matchRange(label, query);
             const characters = [...label];
-            const key = emoji ? item.char : item.accountId;
+            const key = emoji ? item.char : channel ? item.channelId : person!.accountId;
             return (
               <div
                 key={key}
@@ -148,7 +154,7 @@ export function MentionSuggestionList({
                 data-variant="mention"
                 data-value={key}
                 data-highlighted={index === activeIndex ? "" : undefined}
-                data-online={!emoji && item.online === true ? "" : undefined}
+                data-online={person?.online === true ? "" : undefined}
                 onPointerMove={() => {
                   if (index !== activeIndex) onHover(index);
                 }}
@@ -158,7 +164,8 @@ export function MentionSuggestionList({
               >
                 <span data-scope="combobox" data-part="item-avatar" aria-hidden="true" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-avatar">
                   {emoji ? <span data-scope="combobox" data-part="item-emoji" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-emoji"><EmojiGlyph char={item.char} /></span> :
-                    <HubAvatar seed={item.accountId} name={item.name} size="sm" standalone={false} />}
+                    channel ? <span data-scope="combobox" data-part="item-channel" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-channel">#</span> :
+                    <HubAvatar seed={person!.accountId} name={person!.name} size="sm" standalone={false} />}
                 </span>
                 <span data-scope="combobox" data-part="item-text" dir="auto" data-truncate="" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-text">
                   {match === null ? (
@@ -175,7 +182,7 @@ export function MentionSuggestionList({
                   {name !== null && <span data-scope="combobox" data-part="item-emoji-name"
                     data-type="caption" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-emoji-name">{name}</span>}
                 </span>
-                {!emoji && item.online === true && (
+                {person?.online === true && (
                   <span data-scope="combobox" data-part="item-status" data-type="meta" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-status">
                     {text.mentionOnline}
                   </span>

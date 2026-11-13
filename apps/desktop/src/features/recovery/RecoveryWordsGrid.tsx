@@ -23,7 +23,7 @@ export function RecoveryWordsGrid({ words: phrase, hidden = false }: { words: re
             <span data-scope="onboarding" data-part="word-index" data-type="micro" aria-hidden="true"
               className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-index"
             >
-              {index + 1}
+              {index + 1}.
             </span>
             {hidden ? (
               <span data-scope="onboarding" data-part="word" data-type="author" aria-hidden="true"

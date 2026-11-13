@@ -308,6 +308,21 @@ describe("HubMessageGroup", () => {
     expect(part(html, "avatar", "root").attrs["aria-hidden"]).toBe("true");
   });
 
+  it("makes the author's name and avatar profile buttons when a profile can open", () => {
+    const html = render(
+      <HubMessageGroup
+        author={{ name: "Ada", seed: "acct-2" }}
+        time={{ label: "9:00", dateTime: "x" }}
+        onOpenAuthor={() => undefined}
+      >
+        {null}
+      </HubMessageGroup>,
+    );
+    expect(byRole(html, "button", "Ada")).not.toBeNull();
+    expect(part(html, "message-group", "author-open").tag).toBe("button");
+    expect(part(html, "message-group", "author-open").attrs["aria-hidden"]).toBe("true");
+  });
+
   it("shows the author's picture when there is one", () => {
     const html = render(
       <HubMessageGroup author={{ name: "Ada", seed: "acct-2", image: "blob:ada" }} time={{ label: "9:00", dateTime: "x" }}>

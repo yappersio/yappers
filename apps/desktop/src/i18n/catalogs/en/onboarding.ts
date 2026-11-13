@@ -73,6 +73,15 @@ export const onboardingMessages = {
     "Restores your account and admin access. Messages aren't included.",
   importSpacesNote:
     "Spaces return as your other devices sync, or via any member's invite link.",
+  importSourceTitle: "Where is your data?",
+  importSourceLead:
+    "Your words bring the account back; choose where the messages, Spaces and settings come from.",
+  importSourceDevice: "Another device is online",
+  importSourceDeviceHint: "Sync from a device that is already signed in to this account.",
+  importSourceFriend: "A trusted friend has a backup",
+  importSourceFriendHint: "Ask the friend who keeps an encrypted copy of your account.",
+  importSourceFile: "I have a backup file",
+  importSourceFileHint: "Open the file you exported from Yappers.",
   seedWordLabel: (position: number) => `Word ${position}`,
   seedPasteHint: "Paste a full phrase, or type each word.",
   seedLengthLabel: "Number of words",

@@ -16,6 +16,7 @@ mod android_push;
 mod android_vault;
 mod app_health_commands;
 mod app_lock_commands;
+mod app_lock_guard;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
@@ -366,7 +367,7 @@ pub fn run() {
             spawn_startup_open(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(app_lock_guard::guarded(tauri::generate_handler![
             push_commands::push_settings_get,
             push_commands::push_settings_set,
             push_commands::push_token_updated,
@@ -782,8 +783,10 @@ pub fn run() {
             link_preview_commands::cancel_link_image,
             link_preview_commands::fetch_link_metadata,
             link_preview_commands::fetch_link_media,
+            link_preview_commands::link_previews_get,
+            link_preview_commands::link_previews_set,
             link_video_window::link_video_browser_required
-        ]);
+        ]));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         // The files the operating system drops on the window are the only paths a drop may add to

@@ -39,6 +39,15 @@ describe("pickerNote: the line beside Cancel and Invite", () => {
     expect(note.text).toBe("2 invites sent: 1 delivered, 1 on the way.");
   });
 
+  it("hands a successful run to the phone toast instead of the picker line", () => {
+    const note = pickerNote(
+      { ...IDLE, rows: [row(AIKO, "delivered"), row(KENJI, "queued")], finished: true },
+      words,
+      true,
+    );
+    expect(note).toEqual({ tone: "neutral", text: words.picker.hint, dismissible: false });
+  });
+
   it("warns when someone failed, and points at the people still picked", () => {
     const note = pickerNote(
       { chosen: [KENJI], rows: [row(AIKO, "queued"), row(KENJI, "failed")], skipped: [], finished: true },

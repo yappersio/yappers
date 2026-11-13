@@ -12,7 +12,12 @@ import type { SendStatus } from "../../state/sendQueue";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { SpaceReplyJumpProvider, type SpaceReplyJump } from "../messageBody/replyJump";
 
-import { pendingMessageRow, ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
+import {
+  keyPendingInfoTip,
+  pendingMessageRow,
+  ScopedMessageRow,
+  type ScopedMessageRowProps,
+} from "./ScopedMessageRow";
 import { scopedTimeFormat } from "./scopedTimelineAdapter";
 import { pendingScopedMessage } from "./scopedSendQueue";
 
@@ -202,6 +207,38 @@ describe("ScopedMessageRow actions (design-system 10.2)", () => {
       "Waiting to unlock this message",
     );
     expect(render({ message: message({ content: { kind: "deleted" } }) })).toContain("Message deleted");
+  });
+});
+
+describe("a locked message's (?) (#168: one per run)", () => {
+  const LOCKED = message({ content: { kind: "keyPending" } });
+
+  it("puts the info tip on the run's first row, with its note", () => {
+    const html = render({ message: LOCKED, keyPendingTip: true });
+    expect(byRole(html, "button", "About locked messages")).not.toBeNull();
+    expect(hasPart(html, "info-tip", "trigger")).toBe(true);
+    // The note opens on hover or focus, so static markup holds the trigger; the tip carries the copy.
+    const noted = elementsWhere(
+      keyPendingInfoTip(enCatalog.scopedSpaces),
+      (element) => element.props.children === enCatalog.scopedSpaces.keyPendingTipNote,
+    );
+    expect(noted).toHaveLength(1);
+  });
+
+  it("gives the rest of the run no tip", () => {
+    const html = render({ message: LOCKED, keyPendingTip: false });
+    expect(byRole(html, "button", "About locked messages")).toBeNull();
+    expect(hasPart(html, "info-tip", "trigger")).toBe(false);
+  });
+
+  it("ignores the flag on content that is not locked", () => {
+    const html = render({ keyPendingTip: true });
+    expect(hasPart(html, "info-tip", "trigger")).toBe(false);
+  });
+
+  it("speaks Turkish", () => {
+    const html = render({ message: LOCKED, keyPendingTip: true }, "tr");
+    expect(byRole(html, "button", "Kilitli mesajlar hakk\u0131nda")).not.toBeNull();
   });
 });
 

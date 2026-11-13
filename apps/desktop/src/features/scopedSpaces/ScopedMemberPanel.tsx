@@ -334,7 +334,7 @@ export function ScopedMemberPanel({
         {relation.failure && <HubCallout tone="danger" title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
           actions={<HubButton variant="quiet" onClick={relation.dismissFailure}>{messages.shortCodes.dismiss}</HubButton>}>
           {messages.people.error(relation.failure.errorCode)}</HubCallout>}</>}
-      after={<>{!query.trim() && members.length === 1 && <p>{admin.onlyYou}</p>}
+      after={<>{!query.trim() && members.length === 1 && <p className="mobile-members-alone">{admin.onlyYou}</p>}
         {searching && search.hasMore && <HubButton disabled={search.loading} onClick={search.more}>{text.searchShowMore}</HubButton>}</>} />
     <ScopedInviteDialog spaceId={spaceId} spaceName={spaceName} contacts={contacts} open={mobileInviteOpen} onClose={() => setMobileInviteOpen(false)} />
     {transfer.dialog}
@@ -585,7 +585,7 @@ function MembersCount({ experience, tally }: { experience: ExperienceId; tally: 
  * numbered style); a hoisted role's group (test round 1, T10) is headed by the role's own name,
  * with its badge.
  */
-function SectionHead({ experience, head }: { experience: ExperienceId; head: MemberHeadItem }) {
+export function SectionHead({ experience, head }: { experience: ExperienceId; head: MemberHeadItem }) {
   const { messages } = useI18n();
   const words = messages.spaceAdmin.sections;
   const { section, role, count } = head;

@@ -128,9 +128,7 @@ impl MailboxRetryCursor {
                         Err(_) => Some(Duration::from_secs(30)),
                     };
                     let mut delay = delay;
-                    if self.root_setup_failures < 8
-                        && self.root_setup_after.is_none_or(|at| at <= Instant::now())
-                    {
+                    if self.root_setup_after.is_none_or(|at| at <= Instant::now()) {
                         setup_started = true;
                         match crate::mailbox::enrollment::resume_foreground(
                             app.as_ref(),
@@ -146,9 +144,8 @@ impl MailboxRetryCursor {
                             }
                             Err(error) => {
                                 tracing::debug!(%error, "foreground mailbox setup remains pending");
-                                if let Some(retry) = self.defer_root_setup() {
-                                    delay = Some(delay.map_or(retry, |old| old.min(retry)));
-                                }
+                                let retry = self.defer_root_setup();
+                                delay = Some(delay.map_or(retry, |old| old.min(retry)));
                             }
                         }
                     }
@@ -167,7 +164,7 @@ impl MailboxRetryCursor {
         let report = match result {
             Ok(Ok(report)) => report,
             failed => {
-                let retry = setup_started.then(|| self.defer_root_setup()).flatten();
+                let retry = setup_started.then(|| self.defer_root_setup());
                 MailboxResumeReport {
                     more: false,
                     retry_in: retry.or(Some(Duration::from_secs(30))),
@@ -181,10 +178,10 @@ impl MailboxRetryCursor {
         (self, report)
     }
 
-    fn defer_root_setup(&mut self) -> Option<Duration> {
-        self.root_setup_failures += 1;
+    fn defer_root_setup(&mut self) -> Duration {
+        self.root_setup_failures = self.root_setup_failures.saturating_add(1);
         let retry = root_setup_delay(self.root_setup_failures);
-        self.root_setup_after = retry.map(|delay| Instant::now() + delay);
+        self.root_setup_after = Some(Instant::now() + retry);
         retry
     }
 
@@ -260,8 +257,13 @@ impl MailboxRetryCursor {
     }
 }
 
-fn root_setup_delay(failures: u8) -> Option<Duration> {
-    (failures < 8).then(|| Duration::from_secs(30 * (1_u64 << failures.saturating_sub(1))))
+/// The most a failed foreground setup waits before it tries again.
+const ROOT_SETUP_MAX_DELAY: Duration = Duration::from_secs(30 * 60);
+
+/// MC-4: a failed setup backs off from 30 s, doubling up to [`ROOT_SETUP_MAX_DELAY`], and keeps
+/// trying at that pace: it never stops until a recovery signal re-arms it.
+fn root_setup_delay(failures: u8) -> Duration {
+    Duration::from_secs(30 * (1_u64 << failures.saturating_sub(1).min(6))).min(ROOT_SETUP_MAX_DELAY)
 }
 
 #[cfg(test)]
@@ -269,17 +271,11 @@ mod tests {
     use super::*;
     mod paired;
     #[test]
-    fn root_setup_failures_back_off_and_end_before_an_unbounded_retry_loop() {
-        let delays = (1..=8).map(root_setup_delay).collect::<Vec<_>>();
-        assert_eq!(delays.first(), Some(&Some(Duration::from_secs(30))));
-        assert_eq!(delays.last(), Some(&None));
-        assert!(
-            delays
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .windows(2)
-                .all(|pair| pair.first() < pair.get(1))
-        );
+    fn root_setup_failures_back_off_to_a_cap_and_keep_trying() {
+        let delays = (1..=u8::MAX).map(root_setup_delay).collect::<Vec<_>>();
+        assert_eq!(delays.first(), Some(&Duration::from_secs(30)));
+        assert!(delays.windows(2).all(|pair| pair.first() <= pair.get(1)));
+        assert!(delays.iter().all(|delay| *delay <= ROOT_SETUP_MAX_DELAY));
+        assert_eq!(delays.last(), Some(&ROOT_SETUP_MAX_DELAY));
     }
 }

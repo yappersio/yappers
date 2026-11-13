@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "key": "src/shared/experiences/sky/portal/layers.ts|waapi|clip-path|return picture.animate([{ clipPath: `circle(12% at ${at})` }, { clipPath: `circle(150% at ${at})` }], {",
+      "reason": "Sky's peek opens its popover picture as a circular iris from the card's nub. It is a one-shot, non-scrolling paint reveal inside a small popover; scaling it would change the concept's opening. Not a candidate for this batch's owner-reported stutters."
+    },
+    {
+      "key": "src/styles/components/composites.css|transition|block-size|.hub-scope-composer.hub-part-context, .hub-scope-composer.hub-part-feedback",
+      "reason": "The edit/feedback strip reserves and releases a measured layout row above the composer. A transform would overlap the input instead of revealing the strip; the one-shot height change is functional layout, not a page, scroll or tile transition."
+    },
+    {
+      "key": "src/styles/components/composites.css|transition|block-size|.hub-scope-composer.hub-part-context[data-state=\"closed\"], .hub-scope-composer.hub-part-feedback[data-state=\"closed\"]",
+      "reason": "The same composer strip's closing half. It keeps the height change paired with the opacity fade so the input returns to its place; a transform-only close would leave a gap or overlap."
+    },
+    {
+      "key": "src/styles/components/experience-picker.css|transition|height|.hub-scope-experience-picker .hub-part-day-night-body",
+      "reason": "Settings' day/night disclosure opens a measured list under the picker. A transform reveal would draw the list over the rows below; the height change is a one-shot disclosure, not a recurring animation."
+    },
+    {
+      "key": "src/styles/components/primitives.css|transition|box-shadow|.hub-scope-button.hub-part-root::before",
+      "reason": "The secondary button's resting edge and shadow fade between two paints on hover. No geometry moves and the button's press is already transform-only; converting the edge to a second pseudo-element would duplicate every variant's paint recipe for a hover-only fade."
+    },
+    {
+      "key": "src/styles/features/spaces-channel.css|transition|box-shadow|.hub-scope-spaces-dashboard.hub-part-space-link",
+      "reason": "A dashboard Space tile's hover shadow fades; the tile's geometry and press are unchanged, and the shadow is painted on a tile that is already isolated. Converting it would need a new pseudo-element across every look's tile recipe."
+    }
+  ]
+}

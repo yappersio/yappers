@@ -21,6 +21,9 @@ export const screenShareMessages = {
   qualityLabel: "Stream quality",
   qualityHint: "Changes apply live; the stream keeps running.",
   previewLabel: "Preview of what you share",
+  sharing: "Sharing",
+  showShareDetails: "Show share details",
+  hideShareDetails: "Hide share details",
   watchingShort: (count: number) => `${count} watching`,
   watchingCount: (count: number) =>
     count === 0
@@ -32,6 +35,7 @@ export const screenShareMessages = {
   viewersTitle: "Watching your screen",
   viewersEmpty: "Nobody yet. Others in the call can tap Watch.",
   viewersClose: "Close the list of viewers",
+  watchingInCall: "Watching in the call",
 
   // The Go Live modal.
   goLiveTitle: "Go live",
@@ -112,7 +116,8 @@ export const screenShareMessages = {
   // The LIVE badge and Watch.
   liveBadge: "Live",
   liveBadgeLabel: (name: string) => `${name} is live`,
-  youAreLive: "You're live",
+  youAreSharing: "You're sharing",
+  startedSharing: (name: string) => `${name} started sharing their screen`,
   watch: "Watch",
   watchLabel: (name: string) => `Watch ${name}'s screen`,
   watchingNow: (name: string) => `Watching ${name}`,

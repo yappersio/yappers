@@ -631,7 +631,12 @@ export function clearPlace(container: HTMLElement, expected?: PlaceView): void {
     viewPins.get(view)?.();
     viewPins.delete(view);
   }
-  for (const animation of container.getAnimations({ subtree: true })) animation.cancel();
+  // A fresh box has no children, so no animation to cancel: `getAnimations`
+  // would still flush style, and a night header mounts inside the experience
+  // switch's capture where that flush costs frames.
+  for (const animation of container.childElementCount === 0
+    ? []
+    : container.getAnimations({ subtree: true })) animation.cancel();
   for (const canvas of container.querySelectorAll<HTMLCanvasElement>("canvas")) clearTextureCanvas(canvas);
   container.replaceChildren();
 }

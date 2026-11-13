@@ -1,4 +1,8 @@
-//! Candidate CAS, exact page retry and declared-byte reservation.
+//! Candidate CAS, exact page retry and reservation by the bytes received
+//! (MS-1): a new candidate checks its declared size against the plan, but
+//! reserves only its head; each page reserves its own bytes as it arrives,
+//! so a head that declares a large record and sends nothing holds next to
+//! nothing.
 
 use super::{RecordMutation, decode_row, maintenance::GcBudget, pointer, policy};
 use crate::transaction::WriteTransaction;
@@ -66,7 +70,17 @@ impl Store {
                 return Err(StoreError::Conflict);
             }
             let current_charge = self.check_new_revision(tx, allocation, head)?;
-            let reserved = policy::charge(head)?;
+            let declared = policy::charge(head)?;
+            if current_charge
+                .checked_add(declared)
+                .ok_or(StoreError::Quota)?
+                > policy::plan_budget(&self.config, plan, head.kind)
+                || (head.kind == RecordKind::ACCOUNT_AUTHORITY
+                    && u64::from(plan.authority_max_snapshots) < 1 + u64::from(current_charge != 0))
+            {
+                return Err(StoreError::Quota);
+            }
+            let reserved = policy::HEAD_CHARGE;
             if !self.make_record_room(tx, allocation, plan, head.kind, reserved, current_charge)? {
                 return Ok(RecordMutation::Deferred);
             }
@@ -100,6 +114,23 @@ impl Store {
         {
             return Err(StoreError::Malformed);
         }
+        // The page's own bytes, reserved now that they are here. What the
+        // current record still holds beyond this candidate's reservation is
+        // the only replacement credit the fair share gives it.
+        let page_charge = (request.page.len() as u64)
+            .checked_add(policy::PAGE_CHARGE)
+            .ok_or(StoreError::Malformed)?;
+        let credit = self
+            .current_charge(tx, allocation, head.kind)?
+            .saturating_sub(candidate.reserved_charge);
+        if !self.make_record_room(tx, allocation, plan, head.kind, page_charge, credit)? {
+            return Ok(RecordMutation::Deferred);
+        }
+        self.grow_reservation(tx, allocation, head.kind, page_charge)?;
+        candidate.reserved_charge = candidate
+            .reserved_charge
+            .checked_add(page_charge)
+            .ok_or(StoreError::Integrity)?;
         candidate.last_progress_ms = now;
         tables::raw_put(tx, schema::RECORD_PAGES, &page_key, request.page.as_slice())?;
         tables::put(tx, schema::RECORD_CANDIDATES, &key, &candidate)?;
@@ -137,6 +168,58 @@ impl Store {
             return Err(StoreError::Conflict);
         }
         Ok(current.charged_bytes)
+    }
+
+    /// The charge of the current record of `kind`, or 0 without one.
+    fn current_charge(
+        &self,
+        tx: &WriteTransaction,
+        allocation: AllocationId,
+        kind: RecordKind,
+    ) -> Result<u64> {
+        let Some(id) = pointer(tx, allocation, kind)?.current else {
+            return Ok(0);
+        };
+        let current: StoredRecordRow = tables::get(
+            tx,
+            schema::RECORD_HEADS,
+            &schema::record_key(allocation, kind, &id),
+        )?
+        .ok_or(StoreError::Integrity)?;
+        Ok(current.charged_bytes)
+    }
+
+    /// Adds `charge` to the reservation of the candidate of `kind`.
+    fn grow_reservation(
+        &self,
+        tx: &WriteTransaction,
+        allocation: AllocationId,
+        kind: RecordKind,
+        charge: u64,
+    ) -> Result<()> {
+        let mut pointer = pointer(tx, allocation, kind)?;
+        let mut global = counters::global(tx)?;
+        let mut usage = super::usage(tx, allocation)?;
+        pointer.charged_bytes = pointer
+            .charged_bytes
+            .checked_add(charge)
+            .ok_or(StoreError::Full)?;
+        global.record_bytes = global
+            .record_bytes
+            .checked_add(charge)
+            .ok_or(StoreError::Full)?;
+        usage.record_bytes = usage
+            .record_bytes
+            .checked_add(charge)
+            .ok_or(StoreError::Full)?;
+        counters::put_global(tx, &global)?;
+        counters::put_allocation_usage(tx, allocation, &usage)?;
+        tables::put(
+            tx,
+            schema::RECORD_POINTERS,
+            &schema::record_prefix(allocation, kind),
+            &pointer,
+        )
     }
 
     fn reserve_record(
@@ -193,17 +276,8 @@ impl Store {
         plan: &Plan,
         kind: RecordKind,
         charge: u64,
-        current_charge: u64,
+        replaced: u64,
     ) -> Result<bool> {
-        if current_charge
-            .checked_add(charge)
-            .ok_or(StoreError::Quota)?
-            > policy::plan_budget(&self.config, plan, kind)
-            || (kind == RecordKind::ACCOUNT_AUTHORITY
-                && u64::from(plan.authority_max_snapshots) < 1 + u64::from(current_charge != 0))
-        {
-            return Err(StoreError::Quota);
-        }
         let constraints = || -> Result<()> {
             let pointer = pointer(tx, allocation, kind)?;
             let usage = super::usage(tx, allocation)?;
@@ -212,7 +286,9 @@ impl Store {
                 .checked_add(charge)
                 .ok_or(StoreError::Quota)?
                 > policy::plan_budget(&self.config, plan, kind)
-                || (kind == RecordKind::ACCOUNT_AUTHORITY
+                // A new candidate (none reserved yet) counts as one more snapshot.
+                || (pointer.candidate.is_none()
+                    && kind == RecordKind::ACCOUNT_AUTHORITY
                     && usage.authority_snapshots >= plan.authority_max_snapshots)
             {
                 return Err(StoreError::Quota);
@@ -225,7 +301,7 @@ impl Store {
                 if kind == RecordKind::ACCOUNT_AUTHORITY {
                     0
                 } else {
-                    current_charge
+                    replaced
                 },
                 &counters::global(tx)?,
                 &usage,

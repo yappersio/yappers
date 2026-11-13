@@ -143,7 +143,7 @@ export function SeedComposer({
                   aria-hidden="true"
                   className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-index"
                 >
-                  {index + 1}
+                  {index + 1}.
                 </span>
               }
               revealed={visible}

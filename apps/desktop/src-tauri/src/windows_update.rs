@@ -19,7 +19,6 @@ use windows::Win32::{
 struct Transaction {
     parent: u32,
     executable: PathBuf,
-    installer_hash: String,
     version: String,
 }
 const SWITCH: &str = "--yappers-update-helper";
@@ -172,7 +171,6 @@ fn stage_in(
     let transaction = Transaction {
         parent: std::process::id(),
         executable,
-        installer_hash: blake3::hash(bytes).to_hex().to_string(),
         version: version.into(),
     };
     fs::write(
@@ -180,9 +178,12 @@ fn stage_in(
         serde_json::to_vec(&transaction).map_err(|_| "update_invalid")?,
     )
     .map_err(|_| "update_disk")?;
+    // The installer's hash goes to the helper on its command line, never through the
+    // user-writable cache folder (L17).
     let mut helper = Command::new(staged_helper)
         .arg(SWITCH)
         .arg(root)
+        .arg(blake3::hash(bytes).to_hex().as_str())
         .spawn()
         .map_err(|_| "update_installer")?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -203,15 +204,36 @@ pub fn handle_helper() -> bool {
     if args.get(1).is_none_or(|a| a != SWITCH) {
         return false;
     }
-    if let Some(root) = args.get(2)
-        && let Err(error) = run_helper(Path::new(root))
+    if let (Some(root), Some(hash)) = (args.get(2), args.get(3).and_then(|hash| hash.to_str()))
+        && let Err(error) = run_helper(Path::new(root), hash)
     {
         let _ = fs::write(Path::new(root).join("helper-error.txt"), error.to_string());
     }
     true
 }
 
-fn run_helper(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+/// FILE_SHARE_READ alone: while the returned handle is open, nobody can write, rename or
+/// delete the file, and the installer can still be started from it.
+const SHARE_READ_ONLY: u32 = 0x1;
+
+/// Opens the staged installer so it cannot change any more, and checks its bytes are the ones
+/// the app verified (`expected_hash`). Hold the file until the installer has run (L17).
+fn open_verified_installer(path: &Path, expected_hash: &str) -> std::io::Result<fs::File> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_ONLY)
+        .open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if blake3::hash(&bytes).to_hex().as_str() != expected_hash {
+        return Err(std::io::Error::other("Staged installer changed"));
+    }
+    Ok(file)
+}
+
+fn run_helper(root: &Path, installer_hash: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Reject direct invocation elsewhere; the helper and transaction must share this cache directory.
     let helper = std::env::current_exe()?.canonicalize()?;
     let root = root.canonicalize()?;
@@ -220,13 +242,9 @@ fn run_helper(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     let transaction: Transaction =
         serde_json::from_slice(&fs::read(root.join("transaction.json"))?)?;
-    if blake3::hash(&fs::read(root.join("installer.exe"))?)
-        .to_hex()
-        .as_str()
-        != transaction.installer_hash
-    {
-        return Err("Staged installer changed".into());
-    }
+    let installer = root.join("installer.exe");
+    // Checked before the app exits, so a changed file leaves the app running.
+    drop(open_verified_installer(&installer, installer_hash)?);
     let parent = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, transaction.parent)? };
     fs::write(root.join("helper.ready"), b"ready")?;
     let stopped = unsafe { WaitForSingleObject(parent, 30_000) };
@@ -238,12 +256,17 @@ fn run_helper(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .executable
         .parent()
         .ok_or("Invalid install directory")?;
+    // Checked again right before it runs, and held so it cannot change in between. A failed
+    // check takes the restore path below, so the old version starts again.
+    let held = open_verified_installer(&installer, installer_hash);
     // No /R: this helper owns restart, including a startup health acknowledgment.
-    let outcome = Command::new(root.join("installer.exe"))
-        .args(["/P", "/UPDATE"])
-        // NSIS requires its final /D= argument to remain unquoted, even for Program Files.
-        .raw_arg(format!("/D={}", install_dir.display()))
-        .status();
+    let outcome = held.and_then(|_held| {
+        Command::new(&installer)
+            .args(["/P", "/UPDATE"])
+            // NSIS requires its final /D= argument to remain unquoted, even for Program Files.
+            .raw_arg(format!("/D={}", install_dir.display()))
+            .status()
+    });
     let marker = root.join("app.ready");
     let mut healthy = false;
     if outcome.is_ok_and(|s| s.success())
@@ -390,6 +413,31 @@ mod tests {
             started_failure(cache, Start::Normal).as_deref(),
             Some("update_installer")
         );
+    }
+
+    /// L17: the helper holds the installer it checked; it cannot be rewritten or replaced
+    /// before it runs, it still runs, and a changed file is refused.
+    #[test]
+    fn a_held_installer_cannot_change_and_still_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let installer = directory.path().join("installer.exe");
+        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
+        fs::copy(system.join("System32").join("whoami.exe"), &installer).unwrap();
+        let hash = blake3::hash(&fs::read(&installer).unwrap())
+            .to_hex()
+            .to_string();
+        let held = open_verified_installer(&installer, &hash).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&installer).is_err());
+        assert!(fs::rename(&installer, directory.path().join("moved.exe")).is_err());
+        assert!(fs::remove_file(&installer).is_err());
+        let status = Command::new(&installer)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        drop(held);
+        fs::write(&installer, b"something else").unwrap();
+        assert!(open_verified_installer(&installer, &hash).is_err());
     }
 
     /// The helper is staged beside the backup: restoring the backup over the install folder

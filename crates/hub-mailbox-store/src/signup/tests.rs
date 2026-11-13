@@ -268,3 +268,71 @@ fn signup_preparation_and_evaluation_need_no_writer_and_retry_needs_no_work() {
         Err(StoreError::RetryLater)
     ));
 }
+
+/// MS-1: a signup cannot raise its own plan; only the operator's baseline
+/// sets one above the default.
+#[test]
+fn a_signup_cannot_raise_its_own_plan() {
+    let f = Fixture::new(1);
+    let mut config = f.store.config().clone();
+    let baseline = config.initial_plan();
+    let mut larger = baseline.clone();
+    larger.recovery_budget_bytes += 1;
+    larger.authority_budget_bytes += 1;
+    config.supported_plan = larger.clone();
+    let request = |plan: &Plan| SignupRequest {
+        allocation: hub_core::mailbox::ids::AllocationId::from_bytes([1; 32]),
+        recovery_key: [2; 32],
+        recovery_encryption_key: [3; 32],
+        requested_plan: Some(CanonicalBytes::from_value(plan).unwrap()),
+        work: None,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    assert!(matches!(
+        approved_plan(&request(&larger), None, &config),
+        Err(StoreError::Quota)
+    ));
+    assert!(approved_plan(&request(&baseline), None, &config).unwrap() == baseline);
+}
+
+/// MS-4: past a quarter of the store's daily signups, a signup needs work;
+/// an offer of 0 bits no longer passes.
+#[test]
+fn a_filling_signup_day_costs_work() {
+    let f = Fixture::new(1);
+    let day = f.clock.wall_ms / 86_400_000;
+    {
+        let _writer = f.store.lock_writer().unwrap();
+        f.store
+            .ledger_write_locked(f.clock, false, |tx, _| {
+                tables::put(
+                    tx,
+                    schema::SIGNUP_COUNTS,
+                    crate::work_floor::STORE_DAY_KEY,
+                    &hub_core::mailbox::storage_types::control_rows::ControlCounter {
+                        bucket: day,
+                        count: crate::work_floor::SIGNUPS_PER_DAY / 2,
+                        ext: Default::default(),
+                    },
+                )
+            })
+            .unwrap()
+            .into_outcome();
+    }
+    assert_eq!(f.store.signup_work_floor(f.clock).unwrap(), 8);
+    let free_offer = work_signup(&f, 3, 21);
+    assert!(matches!(
+        f.store.signup(
+            &f.context(0, 20),
+            &free_offer,
+            &f.service,
+            SignupOptions {
+                certificate_id: [21; 16],
+                require_work: false,
+            },
+            f.clock
+        ),
+        Err(StoreError::WorkRequired)
+    ));
+}

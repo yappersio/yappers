@@ -193,6 +193,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             SettleWait::Wait,
         )?;
         self.retire_peer_ticket(device, peer_account)?;
+        self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(outcome)
     }
@@ -226,6 +227,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         // Keep the ticket on any failure so a retry can enqueue the remaining removals.
         let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
         self.retire_peer_ticket(device, peer_account)?;
+        self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(FriendBlockOutcome { decision, ended })
     }
@@ -247,11 +249,48 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
         let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
         self.retire_peer_ticket(device, peer_account)?;
+        self.revoke_peer_grants(device, peer_account);
         if ended.is_empty() {
             return Err(FriendPrivateDecisionError::NotFriends);
         }
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(ended)
+    }
+
+    /// MC-3: revokes the contact write grant `peer` holds in each of this account's mailbox
+    /// stores, so the ticket a blocked account or a former friend holds stops working there
+    /// once the stores reconcile; a later request or acceptance activates it again. A grant
+    /// never made is nothing to revoke. Best effort: the decision stands either way, and a
+    /// revocation that fails is logged.
+    fn revoke_peer_grants(&self, device: &DeviceKeyBundle, peer: AccountId) {
+        let Ok(Some(identity)) = self.app.store().local_identity() else {
+            return;
+        };
+        let account = identity.account_id();
+        let Ok(providers) = self.app.mailbox_providers() else {
+            return;
+        };
+        let mut revoked = false;
+        for store in providers {
+            match self.app.store().mailbox().prepare_own_grant(
+                device,
+                account,
+                peer,
+                store,
+                hub_store::mailbox::control::OwnGrantChange::Revoke,
+            ) {
+                Ok(_) => revoked = true,
+                Err(hub_store::mailbox::MailboxError::NotFound) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "a contact grant revocation could not be composed");
+                }
+            }
+        }
+        if revoked {
+            self.app.notify_account_state_changed(account);
+            self.app
+                .wake_mailbox_receive(account, crate::MailboxPollTrigger::ConfigurationChanged);
+        }
     }
 
     fn retire_peer_ticket(
@@ -1242,3 +1281,7 @@ pub(crate) mod lifecycle_tests;
 #[cfg(test)]
 #[path = "friend_private_decision/block_tests.rs"]
 mod block_tests;
+
+#[cfg(test)]
+#[path = "friend_private_decision/grant_revocation_tests.rs"]
+mod grant_revocation_tests;

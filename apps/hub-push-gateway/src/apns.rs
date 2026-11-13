@@ -2,6 +2,7 @@
 //! PushKit VoIP push for a call (the app reports every one to CallKit).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::time::Instant;
 
 use data_encoding::HEXLOWER;
 use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
@@ -14,8 +15,16 @@ use crate::{
 
 const PRODUCTION_URL: &str = "https://api.push.apple.com";
 const SANDBOX_URL: &str = "https://api.sandbox.push.apple.com";
-/// Apple takes a provider token between 20 and 60 minutes old.
+/// Apple takes a provider token between 20 and 60 minutes old. Its age is
+/// counted on the monotonic clock, so a wall clock stepped back never keeps
+/// an old token in use (L12).
 const TOKEN_LIFETIME: Duration = Duration::from_secs(40 * 60);
+
+/// The provider token in use and when it was signed (monotonic).
+struct ProviderToken {
+    value: String,
+    signed: Instant,
+}
 
 pub struct ApnsConfig {
     pub key_id: String,
@@ -29,7 +38,7 @@ pub struct Apns {
     config: ApnsConfig,
     key: Es256Key,
     http: reqwest::Client,
-    token: Mutex<Option<(String, SystemTime)>>,
+    token: Mutex<Option<ProviderToken>>,
 }
 
 /// One request to APNs, before it is sent.
@@ -118,16 +127,19 @@ impl Apns {
         })
     }
 
-    async fn provider_token(&self, renew: bool) -> Option<String> {
+    /// The token to send with. `refused` names a token APNs called expired:
+    /// it is replaced once, however many pushes saw it refused at the same
+    /// time, since the first renewal leaves a different token for the rest.
+    async fn provider_token(&self, refused: Option<&str>) -> Option<String> {
         let mut token = self.token.lock().await;
-        let now = SystemTime::now();
-        if let Some((value, issued)) = token.as_ref()
-            && !renew
-            && now.duration_since(*issued).unwrap_or_default() < TOKEN_LIFETIME
+        let now = Instant::now();
+        if let Some(current) = token.as_ref()
+            && refused != Some(current.value.as_str())
+            && now.saturating_duration_since(current.signed) < TOKEN_LIFETIME
         {
-            return Some(value.clone());
+            return Some(current.value.clone());
         }
-        let iat = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let iat = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         let value = self
             .key
             .sign(
@@ -135,7 +147,10 @@ impl Apns {
                 &serde_json::json!({ "iss": self.config.team_id, "iat": iat }),
             )
             .ok()?;
-        *token = Some((value.clone(), now));
+        *token = Some(ProviderToken {
+            value: value.clone(),
+            signed: now,
+        });
         Some(value)
     }
 
@@ -146,15 +161,16 @@ impl Apns {
     ) -> PushWakeResult {
         let request = build_request(&self.config, registration, class, SystemTime::now());
         // A refused provider token is renewed once.
+        let mut refused: Option<String> = None;
         for renew in [false, true] {
-            let Some(token) = self.provider_token(renew).await else {
+            let Some(token) = self.provider_token(refused.as_deref()).await else {
                 eprintln!("push: apns wake not sent: no provider token");
                 return PushWakeResult::RETRY;
             };
             let mut builder = self
                 .http
                 .post(&request.url)
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .json(&request.body);
             for (name, value) in &request.headers {
                 builder = builder.header(*name, value);
@@ -170,6 +186,7 @@ impl Apns {
                 .ok()
                 .and_then(|body| body["reason"].as_str().map(str::to_owned));
             if status == 403 && reason.as_deref() == Some("ExpiredProviderToken") && !renew {
+                refused = Some(token);
                 continue;
             }
             // Status and Apple's reason only: never the token (m12).
@@ -270,6 +287,34 @@ mod tests {
                 .contains(&("apns-topic", "io.yappers.app.voip".to_owned()))
         );
         assert_eq!(call.body, serde_json::json!({ "w": 2 }));
+    }
+
+    fn apns() -> Apns {
+        Apns::new(config(), &crate::jwt::test_keys::p8_pem()).unwrap()
+    }
+
+    /// L12: the token's age is monotonic, so a wall clock stepped back keeps
+    /// no token past its lifetime.
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_token_is_renewed_by_its_monotonic_age() {
+        let apns = apns();
+        let first = apns.provider_token(None).await.unwrap();
+        tokio::time::advance(TOKEN_LIFETIME - Duration::from_secs(1)).await;
+        assert_eq!(apns.provider_token(None).await.unwrap(), first);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_ne!(apns.provider_token(None).await.unwrap(), first);
+    }
+
+    /// L12: pushes that saw one token refused together renew it once.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_token_is_renewed_once_for_every_push_that_saw_it() {
+        let apns = apns();
+        let refused = apns.provider_token(None).await.unwrap();
+        let renewed = apns.provider_token(Some(&refused)).await.unwrap();
+        assert_ne!(renewed, refused);
+        for _ in 0..8 {
+            assert_eq!(apns.provider_token(Some(&refused)).await.unwrap(), renewed);
+        }
     }
 
     #[test]

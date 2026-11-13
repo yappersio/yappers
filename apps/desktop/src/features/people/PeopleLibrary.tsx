@@ -37,6 +37,7 @@ import {
 } from "./peopleSessionStore";
 import { respondToRequest } from "./respondToRequest";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
+import { activateKnownContactProfiles, contactWithKnownProfile, rememberContactProfiles } from "./knownContactProfiles";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "./removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "./unblockContact";
 import { removeIgnoredRequestConfirm } from "./removeIgnoredRequest";
@@ -78,7 +79,8 @@ export function PeopleLibrary({
   const confirm = useConfirm();
   const memberNames = useKnownMemberNames();
   const addPerson = useAddPerson(accountId);
-  const library = useMemo(() => buildPeopleLibrary(contacts, query), [contacts, query]);
+  const displayContacts = useMemo(() => contacts.map(contactWithKnownProfile), [contacts]);
+  const library = useMemo(() => buildPeopleLibrary(displayContacts, query), [displayContacts, query]);
   const network = useNetworkPhase();
   // The long invite prepares itself once the network runs; a failure leaves Retry to the reader.
   const [inviteAttempted, setInviteAttempted] = useState(false);
@@ -87,6 +89,8 @@ export function PeopleLibrary({
 
   useEffect(() => {
     peopleSessionStore.getState().activate(accountId);
+    activateKnownContactProfiles(accountId);
+    rememberContactProfiles(accountId, contacts);
     return () => {
       const modal = utilityStore.getState().modal;
       if (
@@ -197,8 +201,8 @@ export function PeopleLibrary({
 
   // A pinned person wins over a preview; one who leaves the contacts leaves the card too.
   const shown =
-    contacts.find((contact) => contact.accountId === selectedContactId) ??
-    contacts.find((contact) => contact.accountId === highlightedContactId) ??
+    displayContacts.find((contact) => contact.accountId === selectedContactId) ??
+    displayContacts.find((contact) => contact.accountId === highlightedContactId) ??
     null;
 
   return (

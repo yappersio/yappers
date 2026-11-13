@@ -34,7 +34,7 @@ export function attachmentMetadataKey(source: MetadataSource): string {
 // Kept in step with native attachment_safety.rs. This is an immediate name
 // warning only; authenticated byte inspection is authoritative once downloaded.
 export const DANGEROUS_ATTACHMENT_EXTENSIONS = new Set((
-  "exe msi msp apk apks xapk aab ipa bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget"
+  "exe msi msp apk apks xapk aab ipa bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget rdp settingcontent-ms library-ms searchconnector-ms search-ms appinstaller diagcab wsc jnlp mht mhtml vhd vhdx msu theme terminal inetloc fileloc webloc mobileconfig action deb rpm"
 ).split(" "));
 
 const INVISIBLE = /[\p{Cc}\p{Cf}]/gu;

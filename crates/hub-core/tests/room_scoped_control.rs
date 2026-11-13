@@ -195,6 +195,18 @@ fn target_invite() -> RoomTargetInviteAction {
     }
 }
 
+/// The invite the wire vectors were written with. They pin the encoding, not today's product
+/// default, so a default-lifetime decision does not rewrite every signature.
+fn vector_target_invite() -> RoomTargetInviteAction {
+    RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: AccountId::from_bytes([8; 32]),
+        invite_nonce: [9; 32],
+        expires_at_ms: 604_801_000,
+        ext: Default::default(),
+    }
+}
+
 fn invite_decision(name: &str) -> SignedRoomScopedOperation {
     let unsigned = decode_canonical_body(&vector(&format!("{name}.unsigned"))).unwrap();
     SignedRoomScopedOperation {
@@ -469,7 +481,7 @@ fn target_invite_acceptance_allows_validation_delay_after_prompt_intake() {
 
 #[test]
 fn target_invite_matches_independent_vector_and_public_scope() {
-    let payload = target_invite();
+    let payload = vector_target_invite();
     assert_eq!(
         encode_canonical_body(&payload).unwrap(),
         vector("invite.payload")
@@ -520,7 +532,7 @@ fn target_invite_acceptance_time_is_strict_and_default_lifetime_is_not_a_limit()
     let payload = target_invite();
     let action = RoomScopedControlAction::target_invite_created(&payload).unwrap();
     let operation = envelope(&action, false);
-    assert_eq!(default_room_target_invite_expiry(1000), Some(604_801_000));
+    assert_eq!(default_room_target_invite_expiry(1000), Some(2_592_001_000));
     assert_eq!(default_room_target_invite_expiry(u64::MAX), None);
     assert!(matches!(
         validate_target_invite_acceptance_time(&operation, 999),
