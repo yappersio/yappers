@@ -26,7 +26,7 @@ fn seed(store: &Store, device: &DeviceKeyBundle, account: AccountId, peers: &[Ac
                 account,
                 direction,
                 &packet,
-                b"kept",
+                &text_body("kept"),
                 60_000 + u64::from(marker),
             )
             .unwrap();
@@ -188,7 +188,7 @@ fn batched_repair_releases_the_writer_between_batches() {
                     test_account(210),
                     LocalMessageDirection::Outgoing,
                     &packet,
-                    b"between batches",
+                    &text_body("between batches"),
                     61_000,
                 )
                 .unwrap();

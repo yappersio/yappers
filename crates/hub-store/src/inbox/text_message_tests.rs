@@ -7,7 +7,9 @@ use hub_core::{
         derive_account_view_id,
     },
     bounded::BoundedVec,
+    codec::decode_canonical_body,
     device_sync::SyncHeads,
+    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
@@ -28,10 +30,9 @@ use hub_core::{
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
     PacketMetadata, RootSigningKey, VerifiedPacket, VerifiedReceipt, decrypt_verified_packet,
-    encrypt_packet, open_local_message, verify_receipt_for_manifest,
+    encrypt_packet, open_local_message_body, verify_receipt_for_manifest,
 };
 use hub_viewbase::validate_complete_governance;
-const MESSAGE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 const SENDER_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -132,7 +133,7 @@ impl Fixture {
         packet_seq: u64,
         delivery_marker: u8,
         delivery_revision: u32,
-        plaintext: &[u8],
+        text: &str,
     ) -> VerifiedPacket {
         let envelope = encrypt_packet(
             &self.sender,
@@ -145,11 +146,11 @@ impl Fixture {
                 created_at_ms: 1_000 + packet_seq,
                 expires_at_ms: None,
                 kind: PacketKind::GENERIC,
-                content_type: ContentType::new(MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+                content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
-            plaintext,
+            &DirectMessage::encode_text(text, None).unwrap(),
             &mut PatternEntropy(delivery_marker.wrapping_add(packet_seq as u8)),
         )
         .unwrap();
@@ -200,7 +201,7 @@ fn current_sender_manifest_is_accepted_and_text_is_archived() {
     let store = Store::open(Some(directory.path())).unwrap();
     let fixture = Fixture::new();
     install_accepted_checkpoint(&store, &fixture);
-    let plaintext = b"incoming encrypted history";
+    let plaintext = "incoming encrypted history";
     let packet = fixture.packet(1, 10, 0, plaintext);
 
     let outcome = store
@@ -234,7 +235,13 @@ fn current_sender_manifest_is_accepted_and_text_is_archived() {
     );
     let binding = page.messages[0].binding(&fixture.receiver).unwrap();
     assert_eq!(
-        open_local_message(&fixture.receiver, &binding, page.messages[0].sealed()).unwrap(),
+        decode_canonical_body::<DirectMessage>(
+            &open_local_message_body(&fixture.receiver, &binding, page.messages[0].sealed())
+                .unwrap()
+        )
+        .unwrap()
+        .text
+        .into_inner(),
         "incoming encrypted history"
     );
 }
@@ -246,7 +253,7 @@ fn sender_frontier_guard_rejects_revoke_before_receive_without_evidence_load() {
     let fixture = Fixture::new();
     install_accepted_checkpoint(&store, &fixture);
     let authority_guard = fixture.authority_guard(&store);
-    let plaintext = b"frontier changed before receive";
+    let plaintext = "frontier changed before receive";
     let packet = fixture.packet(1, 71, 0, plaintext);
     store
         .peer_governance()
@@ -334,7 +341,7 @@ fn stale_duplicate_after_revoke_does_not_return_old_receipt() {
     let fixture = Fixture::new();
     install_accepted_checkpoint(&store, &fixture);
     let authority_guard = fixture.authority_guard(&store);
-    let plaintext = b"durable before revoke";
+    let plaintext = "durable before revoke";
     let packet = fixture.packet(1, 73, 0, plaintext);
     let first = store
         .inbox()
@@ -401,7 +408,7 @@ fn revoked_sender_manifest_is_rejected_without_inbox_effects() {
             &fixture.governance_after_sender_revoke(),
         )
         .unwrap();
-    let plaintext = b"stale sender authority";
+    let plaintext = "stale sender authority";
     let packet = fixture.packet(1, 14, 0, plaintext);
 
     let error = store
@@ -466,7 +473,7 @@ fn refresh_required_sender_authority_is_rejected_without_inbox_effects() {
     )
     .unwrap();
     write.commit().unwrap();
-    let plaintext = b"authority refresh in progress";
+    let plaintext = "authority refresh in progress";
     let packet = fixture.packet(1, 15, 0, plaintext);
 
     let error = store
@@ -529,7 +536,7 @@ fn missing_sender_authority_is_rejected_without_inbox_effects() {
         frontiers.retain(|_, _| false).unwrap();
     }
     write.commit().unwrap();
-    let plaintext = b"missing sender authority";
+    let plaintext = "missing sender authority";
     let packet = fixture.packet(1, 16, 0, plaintext);
 
     let error = store
@@ -578,7 +585,7 @@ fn text_message_wrong_local_device_writes_nothing() {
     let store = Store::open(Some(directory.path())).unwrap();
     let fixture = Fixture::new();
     install_accepted_checkpoint(&store, &fixture);
-    let plaintext = b"wrong local device";
+    let plaintext = "wrong local device";
     let packet = fixture.packet(1, 13, 0, plaintext);
     let other_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(120)).unwrap();
 
@@ -618,7 +625,7 @@ fn text_message_archive_failure_rolls_back_receipt_and_inbox() {
     let store = Store::open(Some(directory.path())).unwrap();
     let fixture = Fixture::new();
     install_accepted_checkpoint(&store, &fixture);
-    let plaintext = b"archive failure must abort receive";
+    let plaintext = "archive failure must abort receive";
     let packet = fixture.packet(1, 11, 0, plaintext);
 
     let error = store.inbox().receive_text_message(
@@ -690,7 +697,7 @@ fn text_message_duplicate_and_later_revision_stay_cleared() {
     let store = Store::open(Some(directory.path())).unwrap();
     let fixture = Fixture::new();
     install_accepted_checkpoint(&store, &fixture);
-    let first_plaintext = b"first message copy";
+    let first_plaintext = "first message copy";
     let first = fixture.packet(1, 12, 0, first_plaintext);
 
     store
@@ -725,7 +732,7 @@ fn text_message_duplicate_and_later_revision_stay_cleared() {
         .unwrap();
     assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
 
-    let revised_plaintext = b"later revision copy";
+    let revised_plaintext = "later revision copy";
     let revised = fixture.packet(2, 12, 1, revised_plaintext);
     let revised_outcome = store
         .inbox()
@@ -763,7 +770,7 @@ fn pending_blocked_and_removed_contacts_reject_guarded_packets() {
         let store = Store::open(Some(directory.path())).unwrap();
         let fixture = Fixture::new();
         install_checkpoint(&store, &fixture, state);
-        let plaintext = b"not accepted";
+        let plaintext = "not accepted";
         let packet = fixture.packet(1, 80 + index as u8, 0, plaintext);
         let error = store
             .inbox()

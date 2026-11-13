@@ -7,8 +7,9 @@ fn pending_ciphertext_can_commit_after_expiry_without_backdating_new_receipt_wor
     let case = PacketCase::new(
         &f,
         89,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"retained before expiry",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("retained before expiry", None)
+            .unwrap(),
     );
     let now = 900_001;
     let prepared = f
@@ -72,8 +73,9 @@ fn late_first_observation_cannot_reanimate_an_expired_packet_or_transient_offer(
     let case = PacketCase::new(
         &f,
         90,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"already expired at arrival",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("already expired at arrival", None)
+            .unwrap(),
     );
     let mut input = case.input(&f, ReceiveContent::DirectMessage);
     input.now_ms = 600_000;

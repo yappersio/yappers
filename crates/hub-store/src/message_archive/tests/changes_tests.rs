@@ -195,7 +195,7 @@ fn receive(
         account,
         LocalMessageDirection::Incoming,
         &packet,
-        text.as_bytes(),
+        &text_body(text),
         20_000 + u64::from(marker),
     )
     .unwrap();
@@ -272,7 +272,7 @@ fn edit_by_other_account_is_dropped() {
         account,
         LocalMessageDirection::Outgoing,
         &own,
-        b"mine",
+        &text_body("mine"),
         20_003,
     )
     .unwrap();
@@ -302,7 +302,7 @@ fn edit_by_other_account_is_dropped() {
         account,
         LocalMessageDirection::Outgoing,
         &own_later,
-        b"mine too",
+        &text_body("mine too"),
         20_004,
     )
     .unwrap();
@@ -325,7 +325,7 @@ fn own_edit_applies_to_an_own_dm() {
         account,
         LocalMessageDirection::Outgoing,
         &own,
-        b"tpyo",
+        &text_body("tpyo"),
         20_005,
     )
     .unwrap();
@@ -543,7 +543,7 @@ fn pending_changes_keep_the_newest_per_conversation() {
             account,
             LocalMessageDirection::Incoming,
             &packet,
-            b"late",
+            &text_body("late"),
             40_000,
         )
         .unwrap()
@@ -627,7 +627,7 @@ fn a_malformed_pending_row_is_quarantined_instead_of_blocking_its_dm() {
         account,
         LocalMessageDirection::Incoming,
         &packet,
-        b"original",
+        &text_body("original"),
         40_000,
     )
     .unwrap();
@@ -703,7 +703,7 @@ fn a_target_crowded_by_other_conversations_reads_this_conversations_rows() {
         account,
         LocalMessageDirection::Incoming,
         &packet,
-        b"late",
+        &text_body("late"),
         40_000,
     )
     .unwrap();

@@ -428,13 +428,16 @@ impl ScopedRoomUseCases {
             text: body.payload.text.map(|text| text.into_inner()),
             attachments: Vec::new(),
         };
-        let (_, review) = self.filter_message_content_in_state(
-            target.room_id,
-            target.channel_id,
-            &revision,
-            view_content,
-            Some(&state),
-        )?;
+        let review = self
+            .filter_message_content_in_state(
+                target.room_id,
+                target.channel_id,
+                &revision,
+                view_content,
+                &Default::default(),
+                Some(&state),
+            )?
+            .review;
         // Same HeldReader rule as projection, without decorating or rereading keys.
         if !self
             .held_reader(&state)?

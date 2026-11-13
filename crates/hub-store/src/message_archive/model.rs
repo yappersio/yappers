@@ -9,18 +9,13 @@ use crate::{Store, StoreError};
 /// The most messages one archive page or account scan returns. The archive itself keeps every
 /// DM (R-STORE-1): it has no age, count or byte limit and never evicts.
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
-/// The content type of a DM that answers nothing: its plaintext is the bare
-/// UTF-8 text. A DM that answers another is archived too, from
-/// `hub_core::direct_message::DIRECT_MESSAGE_REPLY_CONTENT_TYPE` (test round 1,
-/// T20), and so is one that carries files, from
-/// `hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE` (test
-/// round 1, T29h).
-pub const MESSAGE_ARCHIVE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
-
-/// What an archived DM's sealed body holds (test round 1, T29h).
+/// What an archived DM's sealed body holds (test round 1, T29h): the whole
+/// canonical plaintext of its content type, extension region included, opened
+/// with `hub_crypto::open_local_message_body`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchivedMessageBody {
-    /// The DM's UTF-8 text, opened with `hub_crypto::open_local_message`.
+    /// The whole canonical `hub_core::direct_message::DirectMessage` of a DM
+    /// with text and no files.
     Text,
     /// The whole canonical `hub_core::direct_message::DirectMessageAttachments`
     /// of a DM that carries files -- its caption, its files and the keys that
@@ -221,13 +216,6 @@ impl ArchivedEdit {
     pub(super) fn supersedes(&self, other: &Self) -> bool {
         (self.edited_at_ms, self.edit_delivery_id.as_bytes())
             > (other.edited_at_ms, other.edit_delivery_id.as_bytes())
-    }
-
-    /// The UTF-8 length of the sealed text.
-    pub(super) fn text_bytes(&self) -> usize {
-        self.sealed
-            .ciphertext_len()
-            .saturating_sub(hub_core::limits::PAYLOAD_AEAD_TAG_BYTES)
     }
 
     /// The binding the text is sealed under; opened with `hub_crypto::open_local_message`.

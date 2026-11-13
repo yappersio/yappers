@@ -188,7 +188,7 @@ pub fn open_channel_object(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChannelObjectCryptoError {
-    #[error("channel object plaintext exceeds the 16 KiB inline limit")]
+    #[error("channel object plaintext exceeds the 32 KiB inline limit")]
     PlaintextTooLarge,
     #[error(transparent)]
     Shape(#[from] ChannelObjectShapeError),

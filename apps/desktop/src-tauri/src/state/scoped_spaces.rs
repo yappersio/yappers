@@ -1677,7 +1677,15 @@ impl DesktopState {
             if let Some(request_id) = request_id {
                 return scoped
                     .send_text_completing_send(
-                        signing, room_id, channel_id, &text, reply_to, &mentions, request_id, now,
+                        signing,
+                        room_id,
+                        channel_id,
+                        &text,
+                        &[],
+                        reply_to,
+                        &mentions,
+                        request_id,
+                        now,
                     )
                     .map(|done| (done.sent, true));
             }
@@ -1732,6 +1740,7 @@ impl DesktopState {
                 channel_id,
                 create_operation_id,
                 &text,
+                &[],
                 now,
             )
         });
@@ -2981,6 +2990,7 @@ mod tests {
                 review: None,
                 newcomer: false,
                 role_mention: false,
+                references: Vec::new(),
             }
         }
 
@@ -3023,6 +3033,7 @@ mod tests {
             review: None,
             newcomer: false,
             role_mention: false,
+            references: Vec::new(),
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -3087,6 +3098,7 @@ mod tests {
             review,
             newcomer: false,
             role_mention: false,
+            references: Vec::new(),
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -3136,6 +3148,7 @@ mod tests {
             review: None,
             newcomer: false,
             role_mention: false,
+            references: Vec::new(),
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

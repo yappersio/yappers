@@ -128,8 +128,8 @@ async fn ordinary_mailbox_text_delete_commits_without_waking_file_cleanup() {
         &f,
         1,
         96,
-        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"delete this message",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("delete this message", None).unwrap(),
     );
     let delete = message_copies(
         &f,

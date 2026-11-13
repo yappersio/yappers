@@ -29,8 +29,8 @@ fn copied(
                 delivery_id: DeliveryId::from_bytes([marker; 16]),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms: created,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"clock bounded",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &text_body("clock bounded"),
             },
             admitted,
             &mut TestEntropy(marker),
@@ -100,7 +100,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
                 account,
                 LocalMessageDirection::Outgoing,
                 &outgoing,
-                b"new own send",
+                &text_body("new own send"),
                 1_001 + u64::from(marker)
             )
             .unwrap(),
@@ -144,7 +144,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
             account,
             LocalMessageDirection::Outgoing,
             &outgoing,
-            b"explicitly tombstoned",
+            &text_body("explicitly tombstoned"),
             1_021
         )
         .unwrap(),

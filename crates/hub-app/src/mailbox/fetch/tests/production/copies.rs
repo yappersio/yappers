@@ -72,8 +72,12 @@ pub(crate) fn copies(f: &Fixture, epoch: u32) -> Vec<CanonicalBytes<Copy, 278762
         f,
         epoch,
         66,
-        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"one offline body, two store acknowledgements",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "one offline body, two store acknowledgements",
+            None,
+        )
+        .unwrap(),
     )
 }
 pub(crate) fn message_copies(

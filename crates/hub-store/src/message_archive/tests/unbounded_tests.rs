@@ -65,7 +65,7 @@ fn archive_keeps_every_message_with_no_count_cap() {
         account,
         LocalMessageDirection::Outgoing,
         &first,
-        b"old",
+        &text_body("old"),
         1_000,
     )
     .unwrap();
@@ -106,7 +106,7 @@ fn archive_keeps_every_message_with_no_count_cap() {
             account,
             LocalMessageDirection::Outgoing,
             &later,
-            b"new",
+            &text_body("new"),
             1_000 + 200 * day_ms,
         )
         .unwrap(),
@@ -152,7 +152,7 @@ fn usage_counts_admissions_and_removals() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"counted",
+            &text_body("counted"),
             30_000 + u64::from(marker),
         )
         .unwrap();
@@ -309,7 +309,7 @@ fn repaired_file_index_backfill_pages_and_resumes_after_a_restart() {
         account,
         LocalMessageDirection::Incoming,
         &incoming,
-        b"plain",
+        &text_body("plain"),
         20_052,
     )
     .unwrap();
@@ -431,7 +431,7 @@ fn corrupt_archive_row_opens_degraded_and_is_kept() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"kept",
+            &text_body("kept"),
             40_000 + u64::from(marker),
         )
         .unwrap();
@@ -492,7 +492,7 @@ fn corrupt_archive_row_opens_degraded_and_is_kept() {
             account,
             LocalMessageDirection::Outgoing,
             &next,
-            b"after repair",
+            &text_body("after repair"),
             40_010,
         )
         .unwrap(),
@@ -524,7 +524,7 @@ fn prepared_admission_detects_a_changed_archive() {
             account,
             LocalMessageDirection::Outgoing,
             packet,
-            b"prepared",
+            &text_body("prepared"),
             admitted,
             &mut TestEntropy(197),
         )

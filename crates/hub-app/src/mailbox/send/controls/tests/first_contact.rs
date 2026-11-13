@@ -78,13 +78,19 @@ pub(super) async fn send_both_orders(
                 node.shared_signing_device(),
                 app.current_manifest_authority(account).unwrap(),
                 peer,
-                hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.into())
-                    .unwrap(),
-                if before {
-                    b"before acceptance"
-                } else {
-                    b"after acceptance"
-                },
+                hub_core::wire::ContentType::new(
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.into(),
+                )
+                .unwrap(),
+                &hub_core::direct_message::DirectMessage::encode_text(
+                    if before {
+                        "before acceptance"
+                    } else {
+                        "after acceptance"
+                    },
+                    None,
+                )
+                .unwrap(),
                 hub_core::time::unix_now_ms_saturating(),
                 &mut entropy,
             )

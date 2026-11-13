@@ -811,6 +811,7 @@ impl DesktopState {
                     device.signing_device(),
                     &mut staged,
                     text,
+                    &[],
                     reply_to,
                     commit_now,
                 )
@@ -2248,9 +2249,10 @@ mod tests {
             allow_unstripped_photos: false,
         };
 
-        // Four-byte characters, within 4,000 characters: one byte over the bound, then exactly at it.
+        // Four-byte characters: the byte bound holds 4,000 of them, so one more is over both
+        // bounds, then exactly at them.
         let over = "\u{1f600}".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 4 + 1);
-        assert_eq!(over.len(), CHANNEL_MESSAGE_TEXT_BYTES + 1);
+        assert_eq!(over.len(), CHANNEL_MESSAGE_TEXT_BYTES + 4);
         let refused = state
             .scoped_send_attachments(
                 space_id.clone(),
@@ -2279,7 +2281,7 @@ mod tests {
                 .is_empty()
         );
 
-        let exact = format!("{}xxx", "\u{1f600}".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 4));
+        let exact = "\u{1f600}".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 4);
         assert_eq!(exact.len(), CHANNEL_MESSAGE_TEXT_BYTES);
         let sent = state
             .scoped_send_attachments(

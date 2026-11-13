@@ -31,8 +31,12 @@ fn target(store: &Store, device: &DeviceKeyBundle) {
                 delivery_id: TARGET,
                 packet_id: PacketId::from_bytes([4; 32]),
                 created_at_ms: 1_000,
-                content_type: "text/plain; charset=utf-8",
-                body: b"reaction target",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "reaction target",
+                    None,
+                )
+                .unwrap(),
             },
             2_000,
             &mut OsEntropy,

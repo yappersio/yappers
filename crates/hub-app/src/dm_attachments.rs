@@ -353,6 +353,7 @@ async fn stage_one(
         media_type: file.media_type,
         provider_device_id: device.device_id(),
         provider_device_generation: device.generation(),
+        ext: Default::default(),
     })
 }
 
@@ -1756,6 +1757,7 @@ mod tests {
                 media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
                 provider_device_id: hub_core::ids::DeviceId::from_bytes([236; 32]),
                 provider_device_generation: 1,
+                ext: Default::default(),
             },
         };
         let intent = AttachmentFetchIntent::manual(AttachmentFetchMetadata {
@@ -1812,6 +1814,7 @@ mod tests {
                 media_type: ContentType::new("image/png".to_owned()).unwrap(),
                 provider_device_id: hub_core::ids::DeviceId::from_bytes([246; 32]),
                 provider_device_generation: 1,
+                ext: Default::default(),
             },
         };
         let metadata = AttachmentFetchMetadata {

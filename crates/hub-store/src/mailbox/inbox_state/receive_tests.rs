@@ -35,8 +35,8 @@ fn ordinary_packet_commit_replay_and_other_store_ack_survive_reopen() {
     let case = PacketCase::new(
         &f,
         41,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"received once",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("received once", None).unwrap(),
     );
     let prepared = f
         .store
@@ -123,8 +123,8 @@ fn disabled_receipts_keep_history_and_custody_without_outward_obligations() {
     let case = PacketCase::new(
         &f,
         42,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"private delivery",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("private delivery", None).unwrap(),
     );
     for _ in 0..2 {
         let prepared = f
@@ -200,8 +200,8 @@ fn a_full_receipt_pool_preserves_history_replay_identity_and_acks_together() {
     let case = PacketCase::new(
         &f,
         43,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"must remain remote",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("must remain remote", None).unwrap(),
     );
     let prepared = f
         .store
@@ -260,9 +260,9 @@ fn absent_target_gets_not_addressed_but_present_unavailable_key_gets_no_ack() {
         f.peer.manifest(),
         f.local.manifest(),
         std::slice::from_ref(target),
-        metadata(44, crate::MESSAGE_ARCHIVE_CONTENT_TYPE),
+        metadata(44, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
         hub_core::wire::PacketNonce::from_bytes([4; 24]),
-        b"sibling only",
+        &hub_core::direct_message::DirectMessage::encode_text("sibling only", None).unwrap(),
         &mut Entropy(124),
     )
     .unwrap();
@@ -304,8 +304,8 @@ fn absent_target_gets_not_addressed_but_present_unavailable_key_gets_no_ack() {
         &f.peer.device,
         f.peer.manifest(),
         &manifest,
-        metadata(45, crate::MESSAGE_ARCHIVE_CONTENT_TYPE),
-        b"retained key needed",
+        metadata(45, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
+        &hub_core::direct_message::DirectMessage::encode_text("retained key needed", None).unwrap(),
         &mut Entropy(127),
     )
     .unwrap();

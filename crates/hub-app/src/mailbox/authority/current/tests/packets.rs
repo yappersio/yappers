@@ -29,12 +29,15 @@ pub(super) fn freeze_packet(
             created_at_ms: now,
             expires_at_ms: Some(now + 3_600_000),
             kind: PacketKind::GENERIC,
-            content_type: ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                .unwrap(),
+            content_type: ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        b"unchanged frozen Inner",
+        &hub_core::direct_message::DirectMessage::encode_text("unchanged frozen Inner", None)
+            .unwrap(),
         &mut OsEntropy,
     )
     .unwrap();

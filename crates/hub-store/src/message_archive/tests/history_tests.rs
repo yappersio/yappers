@@ -86,7 +86,7 @@ fn copied_outgoing_record_admits_without_author_device() {
             account,
             LocalMessageDirection::Outgoing,
             &sent_by_sibling,
-            b"from my phone",
+            &text_body("from my phone"),
             2_000,
         ),
         Err(MessageArchiveStoreError::WrongDevice)
@@ -101,7 +101,7 @@ fn copied_outgoing_record_admits_without_author_device() {
                 &sent_by_sibling,
                 peer,
                 LocalMessageDirection::Outgoing,
-                b"from my phone",
+                &text_body("from my phone"),
             ),
             2_001,
             &mut TestEntropy(150),
@@ -126,7 +126,7 @@ fn copied_outgoing_record_admits_without_author_device() {
     assert_eq!(logged(&store, account), [(1, 1)]);
 
     // A copied body runs packet admission's body checks.
-    let bad_reply = reply_envelope(&sibling, account, peer, LocalMessageDirection::Outgoing, 41);
+    let bad_reply = envelope(&sibling, account, peer, LocalMessageDirection::Outgoing, 41);
     assert!(matches!(
         store.message_archive().admit_copied(
             &device,
@@ -160,12 +160,13 @@ fn copied_entry_is_idempotent_and_conflict_fails_closed() {
         account,
         LocalMessageDirection::Incoming,
         &received,
-        b"hello",
+        &text_body("hello"),
         3_000,
     )
     .unwrap();
     let archive = store.message_archive();
-    let copy = copy_of(&received, peer, LocalMessageDirection::Incoming, b"hello");
+    let hello = text_body("hello");
+    let copy = copy_of(&received, peer, LocalMessageDirection::Incoming, &hello);
 
     // The sibling's copy of a DM this device took from its packet is the same message.
     for marker in [160, 161] {
@@ -178,7 +179,8 @@ fn copied_entry_is_idempotent_and_conflict_fails_closed() {
     }
     assert_eq!(archive.history_log().unwrap().1, 1);
 
-    let other_body = copy_of(&received, peer, LocalMessageDirection::Incoming, b"changed");
+    let changed = text_body("changed");
+    let other_body = copy_of(&received, peer, LocalMessageDirection::Incoming, &changed);
     let other_packet = CopiedArchiveMessage {
         packet_id: PacketId::from_bytes([0x99; 32]),
         ..copy
@@ -225,11 +227,12 @@ fn copied_history_message_writes_a_sibling_row() {
     let account = test_account(170);
     let peer = test_account(172);
     let sent_by_sibling = envelope(&sibling, account, peer, LocalMessageDirection::Outgoing, 70);
+    let from_my_phone = text_body("from my phone");
     let copy = copy_of(
         &sent_by_sibling,
         peer,
         LocalMessageDirection::Outgoing,
-        b"from my phone",
+        &from_my_phone,
     );
     for marker in [180, 181] {
         store
@@ -277,7 +280,7 @@ fn timeline_orders_backfill_by_created_at() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"live",
+            &text_body("live"),
             50_000 + u64::from(marker),
         )
         .unwrap();
@@ -299,7 +302,12 @@ fn timeline_orders_backfill_by_created_at() {
             .admit_copied(
                 &device,
                 account,
-                copy_of(&packet, peer, LocalMessageDirection::Outgoing, b"backfill"),
+                copy_of(
+                    &packet,
+                    peer,
+                    LocalMessageDirection::Outgoing,
+                    &text_body("backfill"),
+                ),
                 60_000 + u64::from(marker),
                 &mut TestEntropy(marker),
             )
@@ -380,7 +388,7 @@ fn a_dm_dated_ahead_lists_only_once_it_is_due() {
             account,
             LocalMessageDirection::Incoming,
             &packet,
-            b"dated",
+            &text_body("dated"),
             NOW_MS + u64::from(marker),
         )
         .unwrap();
@@ -430,7 +438,7 @@ fn an_own_dm_dated_ahead_lists_at_once() {
             account,
             direction,
             &packet,
-            b"dated",
+            &text_body("dated"),
             NOW_MS + u64::from(marker),
         )
         .unwrap();
@@ -487,7 +495,7 @@ fn log_keeps_one_row_per_subject() {
             account,
             LocalMessageDirection::Outgoing,
             &packet,
-            b"logged",
+            &text_body("logged"),
             4_000 + u64::from(marker),
         )
         .unwrap();
@@ -554,7 +562,7 @@ fn log_keeps_one_row_per_subject() {
                 &packets[0],
                 peer,
                 LocalMessageDirection::Outgoing,
-                b"logged",
+                &text_body("logged"),
             ),
             4_100,
             &mut TestEntropy(170),
@@ -576,7 +584,7 @@ fn log_keeps_one_row_per_subject() {
                     &newer,
                     peer,
                     LocalMessageDirection::Outgoing,
-                    b"new after clear"
+                    &text_body("new after clear")
                 ),
                 4_200,
                 &mut TestEntropy(171),

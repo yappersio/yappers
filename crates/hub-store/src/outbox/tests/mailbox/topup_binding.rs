@@ -20,7 +20,9 @@ fn frozen(wrong_subject: bool) -> (CurrentFixture, SendKey, ClientSendRow, Vec<u
     let f = CurrentFixture::new();
     let subject = DeliveryId::from_bytes([31; 16]);
     let packet_id = PacketId::from_bytes([32; 32]);
-    let plaintext = b"held ordinary history";
+    let plaintext =
+        hub_core::direct_message::DirectMessage::encode_text("held ordinary history", None)
+            .unwrap();
     f.store
         .message_archive()
         .admit_copied(
@@ -34,8 +36,8 @@ fn frozen(wrong_subject: bool) -> (CurrentFixture, SendKey, ClientSendRow, Vec<u
                 delivery_id: subject,
                 packet_id,
                 created_at_ms: 1000,
-                content_type: crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: plaintext,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &plaintext,
             },
             2000,
             &mut Entropy(40),
@@ -59,8 +61,10 @@ fn frozen(wrong_subject: bool) -> (CurrentFixture, SendKey, ClientSendRow, Vec<u
                 delivery_id: subject,
                 packet_id,
                 created_at_ms: 1000,
-                content_type: ContentType::new(crate::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                    .unwrap(),
+                content_type: ContentType::new(
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                )
+                .unwrap(),
                 body: BoundedBytes::new(plaintext.to_vec()).unwrap(),
                 ext: Default::default(),
             }),

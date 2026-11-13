@@ -32,8 +32,15 @@ fn sent(marker: u8, direction: ActivityDirection) -> Entry {
         delivery_id: DeliveryId::from_bytes([marker; 16]),
         packet_id: PacketId::from_bytes([marker; 32]),
         created_at_ms: 1000,
-        content_type: ContentType::new(crate::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        body: BoundedBytes::new(b"copied own message".to_vec()).unwrap(),
+        content_type: ContentType::new(
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+        )
+        .unwrap(),
+        body: BoundedBytes::new(
+            hub_core::direct_message::DirectMessage::encode_text("copied own message", None)
+                .unwrap(),
+        )
+        .unwrap(),
         ext: Default::default(),
     })
 }
@@ -64,8 +71,9 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
                 delivery_id: DeliveryId::from_bytes([10; 16]),
                 packet_id: PacketId::from_bytes([10; 32]),
                 created_at_ms: 1000,
-                content_type: crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"incoming",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text("incoming", None)
+                    .unwrap(),
             },
             1000,
             &mut Entropy(101),

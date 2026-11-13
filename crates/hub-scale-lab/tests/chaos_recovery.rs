@@ -217,9 +217,12 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
             from.current_manifest_authority(sender.account_id())
                 .unwrap(),
             recipient.account_id(),
-            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.into())
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.into(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("retained offline payload", None)
                 .unwrap(),
-            b"retained offline payload",
             clock.now(),
             &mut hub_crypto::OsEntropy,
         )

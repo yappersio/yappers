@@ -8,8 +8,8 @@ async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_ope
         direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
     };
     let fixture = Fixture::new().await;
-    fixture.send_outgoing(b"outgoing", 2000, 91);
-    fixture.receive_incoming(b"incoming", 80, 2100).await;
+    fixture.send_outgoing("outgoing", 2000, 91);
+    fixture.receive_incoming("incoming", 80, 2100).await;
     let targets = conversation(&fixture)
         .iter()
         .map(|message| message.delivery_id)
@@ -176,7 +176,7 @@ async fn reaction_sender_cap_is_atomic_even_when_raw_authoring_bypasses_draft() 
         direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
     };
     let fixture = Fixture::new().await;
-    fixture.receive_incoming(b"target", 80, 2000).await;
+    fixture.receive_incoming("target", 80, 2000).await;
     let target = DeliveryId::from_bytes([80; 16]);
     let emoji = [
         "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",

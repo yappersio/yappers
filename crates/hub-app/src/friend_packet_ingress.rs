@@ -436,8 +436,7 @@ impl FriendPacketIngress {
                 Ok(match content {
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
                     // or waits for it.
-                    SupportedFriendPacketContent::TextPlain
-                    | SupportedFriendPacketContent::DirectMessageReply
+                    SupportedFriendPacketContent::DirectMessage
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
@@ -553,8 +552,7 @@ impl FriendPacketIngress {
                 self.app.answer_profile_card_request(envelope.from_account);
             }
             let shows_row = match content {
-                SupportedFriendPacketContent::TextPlain
-                | SupportedFriendPacketContent::DirectMessageReply
+                SupportedFriendPacketContent::DirectMessage
                 | SupportedFriendPacketContent::DirectMessageAttachments
                 | SupportedFriendPacketContent::DirectMessageEdit
                 | SupportedFriendPacketContent::DirectMessageDelete
@@ -802,8 +800,7 @@ impl FriendPacketService for FriendPacketIngress {
 fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
     matches!(
         content,
-        SupportedFriendPacketContent::TextPlain
-            | SupportedFriendPacketContent::DirectMessageReply
+        SupportedFriendPacketContent::DirectMessage
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageReaction

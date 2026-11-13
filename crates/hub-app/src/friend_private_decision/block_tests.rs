@@ -21,7 +21,7 @@ use hub_crypto::{
     RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_net::FriendControlBody;
-use hub_store::{InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery};
+use hub_store::{InitialIdentity, OutboxDelivery};
 use hub_viewbase::validate_complete_governance;
 use tempfile::TempDir;
 
@@ -594,8 +594,8 @@ fn queue_dm(from: &LocalAccount, to: &LocalAccount, text: &str, at_ms: u64) -> O
     queue_packet(
         from,
         to,
-        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        text.as_bytes(),
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(text, None).unwrap(),
         at_ms,
     )
 }
@@ -2233,8 +2233,10 @@ fn send_dm(
             Arc::clone(&from.device),
             from.authority.clone(),
             to.account_id,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"sent through a burst",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("sent through a burst", None)
+                .unwrap(),
             at_ms,
             &mut PatternEntropy(u8::try_from(at_ms % 251).unwrap()),
         )

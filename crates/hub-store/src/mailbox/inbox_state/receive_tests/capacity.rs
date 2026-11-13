@@ -18,8 +18,12 @@ fn full_receipt_pool_still_commits_visible_message_and_ack_and_expires_owed_rows
     let case = PacketCase::new(
         &f,
         83,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"received despite optional pressure",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "received despite optional pressure",
+            None,
+        )
+        .unwrap(),
     );
     let write = crate::durable_write(&f.store.database()).unwrap();
     let mut filled = 0;
@@ -117,8 +121,8 @@ fn a_bad_peers_full_quarantine_does_not_prevent_another_contacts_visible_commit(
     let case = PacketCase::new(
         &f,
         81,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"bad copy template",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("bad copy template", None).unwrap(),
     );
     for id in 1..=65_u32 {
         let mut header = case.header.clone();
@@ -151,8 +155,12 @@ fn a_bad_peers_full_quarantine_does_not_prevent_another_contacts_visible_commit(
         &other.device,
         other.manifest(),
         f.local.manifest(),
-        metadata(82, crate::MESSAGE_ARCHIVE_CONTENT_TYPE),
-        b"another contact still arrives",
+        metadata(82, hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "another contact still arrives",
+            None,
+        )
+        .unwrap(),
         &mut Entropy(90),
     )
     .unwrap();

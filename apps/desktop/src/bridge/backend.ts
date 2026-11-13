@@ -1120,10 +1120,10 @@ export async function getConversationPlaceholders(
 }
 
 /**
- * Sends a DM saying `text` (test round 1, T20); `replyTo`, a DM's
- * `deliveryId` in this conversation, makes it a reply. A DM that answers
- * nothing goes out exactly as a `text/plain` `sendPacket` would. A reply to a
- * DM of another conversation is `direct_message_reply_outside_conversation`.
+ * Sends a DM saying `text`; `replyTo`, a DM's `deliveryId` in this
+ * conversation, makes it a reply (test round 1, T20). Every text DM goes out
+ * this way, as one structured direct message. A reply to a DM of another
+ * conversation is `direct_message_reply_outside_conversation`.
  */
 export function sendDirectMessage(
   peerAccountId: string,
