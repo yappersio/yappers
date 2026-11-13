@@ -1,5 +1,5 @@
 use crate::invalidation::InvalidationScope;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};
 use tauri::{AppHandle, Manager, State};
 
@@ -35,13 +35,88 @@ pub fn recovery_words_available(state: State<'_, DesktopState>) -> bool {
     state.recovery_words_available()
 }
 
+/// M1: the reveal is confirmed by the host, never by the webview: the app password when one is
+/// set, else the platform's user-presence prompt (macOS/iOS), else a native dialog on desktop.
+/// Android and iOS without such a prompt answer `recovery_password_required`. `language` picks
+/// the dialog's words, which the host owns.
 #[tauri::command]
 pub async fn reveal_recovery_words(
     password: Option<String>,
-    ui_confirmed: bool,
+    language: RecoveryConfirmLocale,
+    app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<hub_app::RecoveryWords, CommandError> {
-    state.reveal_recovery_words(password, ui_confirmed).await
+    state
+        .reveal_recovery_words(password, move || confirm_reveal(app, language))
+        .await
+}
+
+/// The language of the host's reveal confirmation.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecoveryConfirmLocale {
+    En,
+    Tr,
+}
+
+impl RecoveryConfirmLocale {
+    /// Title, text, confirm button, cancel button.
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    const fn copy(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::En => (
+                "Show your recovery words?",
+                "Anyone who sees these words can take over your account. Show them only where no one else can see your screen.",
+                "Show words",
+                "Cancel",
+            ),
+            Self::Tr => (
+                "Kurtarma kelimelerin gösterilsin mi?",
+                "Bu kelimeleri gören herkes hesabını ele geçirebilir. Onları yalnızca ekranını kimsenin göremediği bir yerde göster.",
+                "Kelimeleri göster",
+                "Vazgeç",
+            ),
+        }
+    }
+}
+
+/// M1: the host's own confirmation of a reveal: a native dialog over the main window, which no
+/// webview input can answer. Mobile has none.
+async fn confirm_reveal(
+    app: AppHandle,
+    language: RecoveryConfirmLocale,
+) -> hub_app::HostConfirmation {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let (title, text, show, cancel) = language.copy();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let mut dialog = app
+            .dialog()
+            .message(text)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                show.to_owned(),
+                cancel.to_owned(),
+            ));
+        if let Some(window) = app.get_webview_window("main") {
+            dialog = dialog.parent(&window);
+        }
+        dialog.show(move |confirmed| {
+            let _ = answer.send(confirmed);
+        });
+        if answered.await == Ok(true) {
+            hub_app::HostConfirmation::Confirmed
+        } else {
+            hub_app::HostConfirmation::Declined
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, language);
+        hub_app::HostConfirmation::Unavailable
+    }
 }
 
 #[derive(Debug, Serialize)]
