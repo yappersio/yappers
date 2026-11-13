@@ -44,9 +44,6 @@ pub struct MediaDatagram {
 impl MediaDatagram {
     pub fn validate(&self) -> Result<(), MediaDatagramError> {
         self.binding.validate()?;
-        if self.flags & !KNOWN_MEDIA_FLAGS != 0 {
-            return Err(MediaDatagramError::UnknownFlags(self.flags));
-        }
         if self.capture_timestamp_us == 0 {
             return Err(MediaDatagramError::ZeroCaptureTimestamp);
         }
@@ -61,8 +58,6 @@ impl MediaDatagram {
 pub enum MediaDatagramError {
     #[error("media datagram is shorter than its fixed header")]
     Truncated,
-    #[error("media datagram contains unknown flags {0:#06x}")]
-    UnknownFlags(u16),
     #[error("media session id cannot be zero")]
     ZeroSessionId,
     #[error("media transport epoch cannot be zero")]
@@ -75,10 +70,10 @@ pub enum MediaDatagramError {
 
 pub fn encode_media_datagram(frame: &MediaDatagram) -> Result<Vec<u8>, MediaDatagramError> {
     frame.validate()?;
-    let flags =
-        u8::try_from(frame.flags).map_err(|_| MediaDatagramError::UnknownFlags(frame.flags))?;
     let mut data = Vec::with_capacity(MEDIA_HEADER_BYTES + frame.payload.len());
-    data.push(flags);
+    // The wire carries one byte of flags; any bit this build does not know is
+    // kept as it arrives so a newer peer's frame still plays here.
+    data.push(frame.flags.to_le_bytes()[0]);
     data.extend_from_slice(&frame.sequence.to_le_bytes());
     data.extend_from_slice(&frame.capture_timestamp_us.to_le_bytes());
     data.extend_from_slice(&frame.payload);
@@ -93,10 +88,9 @@ pub fn decode_media_datagram(
     if data.len() < MEDIA_HEADER_BYTES {
         return Err(MediaDatagramError::Truncated);
     }
+    // Unknown flag bits are a newer peer's and mean nothing here; keeping them
+    // lets the frame play instead of ending the link.
     let flags = u16::from(data[0]);
-    if flags & !KNOWN_MEDIA_FLAGS != 0 {
-        return Err(MediaDatagramError::UnknownFlags(flags));
-    }
 
     let payload_bytes = data.len() - MEDIA_HEADER_BYTES;
     if payload_bytes == 0 || payload_bytes > MAX_MEDIA_PAYLOAD_BYTES {
