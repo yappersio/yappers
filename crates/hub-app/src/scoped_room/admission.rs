@@ -1044,8 +1044,7 @@ fn title_tops<'a>(
 ) -> BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)> {
     let mut tops = BTreeMap::new();
     for operation in operations {
-        if hub_core::room_scoped_control::SpaceTitleRecordSigned::of_operation(operation).is_none()
-        {
+        if !hub_core::room_scoped_control::is_title_record(operation) {
             continue;
         }
         let body = &operation.unsigned.id_body;

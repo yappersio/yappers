@@ -126,7 +126,7 @@ pub fn verify_signed_before_device_removal(
     // ADR 0063 F7: a title record is its account's, vouched for by its root
     // signature ([`verify_space_title_record_provenance`]); no device
     // removal takes it.
-    if hub_core::room_scoped_control::SpaceTitleRecordSigned::of_operation(operation).is_some() {
+    if hub_core::room_scoped_control::is_title_record(operation) {
         return Ok(());
     }
     match authority.device_removed_at(body.author_device_id, body.author_device_generation) {
@@ -169,14 +169,19 @@ pub fn verify_device_past_fix_provenance(
     Ok(())
 }
 
-/// ADR 0063 F7: an ownership offer or acceptance carries its author
+/// ADR 0063 F7: an ownership offer, acceptance or close carries its author
 /// account's root signature over its title record. A title record without a
-/// valid one is refused and never stored; every other operation passes.
+/// valid one is refused and never stored; every other operation passes. A
+/// title kind whose signed digest cannot be built is refused too, so the
+/// check fails closed.
 pub fn verify_space_title_record_provenance(
     operation: &SignedRoomScopedOperation,
 ) -> Result<(), ScopedSupportSignatureError> {
-    if hub_core::room_scoped_control::SpaceTitleRecordSigned::of_operation(operation).is_none() {
+    if !hub_core::room_scoped_control::is_title_record(operation) {
         return Ok(());
+    }
+    if hub_core::room_scoped_control::SpaceTitleRecordSigned::of_operation(operation).is_none() {
+        return Err(ScopedSupportSignatureError::InvalidTitleRecordSignature);
     }
     hub_crypto::governance::verify_space_title_record(operation)
         .map_err(|_| ScopedSupportSignatureError::InvalidTitleRecordSignature)

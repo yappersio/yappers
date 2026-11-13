@@ -3485,6 +3485,25 @@ fn ownership_title_records_sign_their_whole_id_body() {
     assert!(SpaceTitleRecordSigned::of_operation(&other).is_none());
 }
 
+/// ADR 0063 R6: the title-record kind test covers all three kinds and says
+/// no to every other record.
+#[test]
+fn title_record_kinds_are_recognized() {
+    for action in [
+        RoomScopedControlAction::ownership_offered(&ownership_offered()).unwrap(),
+        RoomScopedControlAction::ownership_accepted(&ownership_accepted()).unwrap(),
+        RoomScopedControlAction::ownership_offer_closed(&ownership_offer_closed()).unwrap(),
+    ] {
+        assert!(hub_core::room_scoped_control::is_title_record(&envelope(
+            &action, false
+        )));
+    }
+    assert!(!hub_core::room_scoped_control::is_title_record(&envelope(
+        &RoomScopedControlAction::admin_appointed(&admin_appointed()).unwrap(),
+        false
+    )));
+}
+
 #[test]
 fn ownership_kind_codes_are_thirty_five_fifty_nine_and_sixty_one() {
     for (kind, code) in [

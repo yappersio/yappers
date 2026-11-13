@@ -387,6 +387,32 @@ impl SpaceTitleRecordSigned {
     }
 }
 
+/// Whether `operation` carries a title record kind: an ownership offer,
+/// acceptance or close. A body whose action does not decode is still a title
+/// record when its control kind is one of the three, so provenance fails
+/// closed instead of treating it as no title record.
+#[must_use]
+pub fn is_title_record(operation: &SignedRoomScopedOperation) -> bool {
+    if let Ok(action) = decode_room_scoped_control_action(operation) {
+        return matches!(
+            action,
+            DecodedRoomScopedControlAction::OwnershipOffered(_)
+                | DecodedRoomScopedControlAction::OwnershipAccepted(_)
+                | DecodedRoomScopedControlAction::OwnershipOfferClosed(_)
+        );
+    }
+    decode_governance_record_body(operation.unsigned.id_body.operation_body.as_slice()).is_ok_and(
+        |record| {
+            matches!(
+                record.action.kind.code(),
+                code if code == RoomScopedControlKind::OWNERSHIP_OFFERED.code()
+                    || code == RoomScopedControlKind::OWNERSHIP_ACCEPTED.code()
+                    || code == RoomScopedControlKind::OWNERSHIP_OFFER_CLOSED.code()
+            )
+        },
+    )
+}
+
 /// `body` with the title record's own `account_signature` zeroed, the form
 /// its account root signs. `None` for any record that is no typed title
 /// record.
