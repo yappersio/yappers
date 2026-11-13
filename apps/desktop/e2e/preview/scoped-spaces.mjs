@@ -764,13 +764,15 @@ export function spaceHandlers(context) {
       };
     },
     // Preview only: pads a Space with `count` members named "Member 0001"… (the #52 scale check).
+    // `named: false` adds members with no name, for a member-list change that leaves every
+    // mention name as it was (F1's row-render check).
     preview_pad_members(args) {
       const space = context.memberSpace(args.spaceId);
       const start = space.members.length;
       for (let index = 0; index < (args.count ?? 5000); index += 1) {
         const label = `pad:${space.spaceId}:${start + index}`;
         space.members.push({ accountId: hexId(label), membershipOperationId: hexId(`membership:${label}`), isAdmin: false, roleIds: [],
-          searchName: `Member ${String(start + index).padStart(4, "0")}` });
+          ...(args.named === false ? {} : { searchName: `Member ${String(start + index).padStart(4, "0")}` }) });
       }
       context.invalidate(scope.space(space.spaceId));
       return null;
