@@ -265,8 +265,13 @@ pub(crate) fn release_root_after_window(app: &Arc<HubApp>) {
 }
 
 impl HubApp {
-    /// Opens the backup search of a restore that just reached Ready.
+    /// Opens the backup search of a restored device: at its local handoff, else at Ready. Once
+    /// only: a search this restore opened (or closed) already is left as it is.
     pub(crate) fn open_restore_backup_search(&self, now_ms: u64) {
+        if read_window(self).is_some() {
+            self.account_restore.search.poke.notify_one();
+            return;
+        }
         let started_empty = self.account_restore.start_empty.requested();
         write_window(
             self,

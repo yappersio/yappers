@@ -88,6 +88,9 @@ impl AccountRestoreServiceRuntime {
         let (sender, status) = watch::channel(initial.clone().into());
         drop(service);
         drop(slot);
+        // RS-4: the device is in, as itself: its trusted friends' backup search opens now, not
+        // only at Ready, which needs a reachable mailbox.
+        app.open_restore_backup_search(unix_now_ms_saturating());
         let task = tokio::spawn(run(
             app,
             endpoint,
