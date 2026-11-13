@@ -434,7 +434,7 @@ impl DirectLink {
     }
 }
 
-/// Seals one HAU1 frame under a link's media key into its encrypted
+/// Seals one voice frame under a link's media key into its encrypted
 /// datagram: the one per-link cost of fanning a frame out.
 pub(super) fn seal_media_datagram(
     cipher: &mut AudioMediaCipher,

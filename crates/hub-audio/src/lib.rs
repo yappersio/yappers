@@ -30,8 +30,8 @@ pub use live_codec::{LiveCodecError, LiveDecoder, LiveEncoder};
 pub use media::{
     FLAG_DISCONTINUOUS, FLAG_FEC, FRAME_DURATION_MS, FRAME_SAMPLES_PER_CHANNEL,
     FRAME_TIMESTAMP_STEP_US, KNOWN_MEDIA_FLAGS, MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES,
-    MEDIA_MAGIC, MEDIA_VERSION, MediaBinding, MediaDatagram, MediaDatagramError, SAMPLE_RATE_HZ,
-    decode_media_datagram, encode_media_datagram,
+    MediaBinding, MediaDatagram, MediaDatagramError, SAMPLE_RATE_HZ, decode_media_datagram,
+    encode_media_datagram,
 };
 pub use meter::{CaptureMeter, MeterReading, level_dbov};
 pub use mixer::{MAX_MIX_SAMPLE, MAX_PEER_GAIN_PERCENT, PeerVolume, VoiceMixer};
