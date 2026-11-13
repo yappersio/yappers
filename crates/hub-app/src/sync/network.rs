@@ -76,17 +76,15 @@ impl DeviceSyncHandler {
         self
     }
 
-    async fn run_responder(
+    /// Serves one sibling document session on `stream`.
+    async fn run_responder_stream(
         &self,
-        connection: HubConnection,
+        connection: &HubConnection,
+        mut stream: HubBiStream,
         report: &mut DeviceSyncReport,
     ) -> Result<(), DeviceSyncNetworkError> {
-        let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let peer = AuthenticatedTransportPeer::from_connection(connection);
         let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
-        let mut stream = match timeout(limits.frame_read_timeout, connection.accept_bi()).await {
-            Ok(result) => result?,
-            Err(_) => return Err(DeviceSyncNetworkError::ConnectionTimeout),
-        };
         // The account of an authorized sibling's relationship-document push, if this is one.
         let mut relationship_push = None;
         let result = async {
@@ -256,8 +254,17 @@ impl std::fmt::Debug for DeviceSyncHandler {
 
 impl HubProtocolHandler for DeviceSyncHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
         let mut report = DeviceSyncReport::default();
-        let result = self.run_responder(connection, &mut report).await;
+        let result = async {
+            let stream = match timeout(limits.frame_read_timeout, connection.accept_bi()).await {
+                Ok(result) => result.map_err(DeviceSyncNetworkError::from)?,
+                Err(_) => return Err(DeviceSyncNetworkError::ConnectionTimeout),
+            };
+            self.run_responder_stream(&connection, stream, &mut report)
+                .await
+        }
+        .await;
         if let Some(account_id) = self.diagnostic_account_id {
             record_sync_diagnostic(
                 &self.app,
@@ -267,7 +274,35 @@ impl HubProtocolHandler for DeviceSyncHandler {
                 report.total_bytes(),
             );
         }
-        result.map_err(ProtocolAcceptError::from_err)
+        result.map_err(ProtocolAcceptError::from_err)?;
+        loop {
+            match timeout(hub_net::CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
+                Ok(Ok(stream)) => {
+                    let mut report = DeviceSyncReport::default();
+                    let result = self
+                        .run_responder_stream(&connection, stream, &mut report)
+                        .await;
+                    if let Some(account_id) = self.diagnostic_account_id {
+                        record_sync_diagnostic(
+                            &self.app,
+                            account_id,
+                            LocalDiagnosticDirection::Inbound,
+                            &result,
+                            report.total_bytes(),
+                        );
+                    }
+                    result.map_err(ProtocolAcceptError::from_err)?;
+                }
+                // A stream past the limit was refused; the connection stays.
+                Ok(Err(HubStreamError::Resource(_))) => continue,
+                // The client closed the connection: the normal end.
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => {
+                    connection.close(0u8.into(), b"device sync idle");
+                    return Ok(());
+                }
+            }
+        }
     }
 }
 
@@ -1805,5 +1840,233 @@ mod tests {
             DeviceSyncErrorDetail::from_wire("peer supplied private detail"),
             DeviceSyncErrorDetail::Unknown
         );
+    }
+
+    const SYNC_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    use hub_crypto::{EntropyError, EntropySource};
+    use hub_net::HubRouterBuilder;
+
+    struct SyncEntropy(u8);
+
+    impl EntropySource for SyncEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    struct SyncPair {
+        _dir_a: tempfile::TempDir,
+        _dir_b: tempfile::TempDir,
+        app_a: Arc<HubApp>,
+        app_b: Arc<HubApp>,
+        device_a: Arc<DeviceKeyBundle>,
+        device_b: Arc<DeviceKeyBundle>,
+        endpoint_a: hub_net::IrohEndpoint,
+        endpoint_b: hub_net::IrohEndpoint,
+        endpoint_b_id: hub_core::ids::IrohEndpointId,
+        core: AccountDocumentDescriptor,
+        note: AccountDocumentDescriptor,
+    }
+
+    impl SyncPair {
+        async fn new(seed: u8) -> Self {
+            use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
+            use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
+            use hub_viewbase::validate_complete_governance;
+
+            let root = hub_crypto::AccountMnemonic::import(SYNC_MNEMONIC)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let account_id = root.account_id();
+            let device_a = Arc::new(DeviceKeyBundle::generate(1, &mut SyncEntropy(seed)).unwrap());
+            let device_b = Arc::new(
+                DeviceKeyBundle::generate(1, &mut SyncEntropy(seed.wrapping_add(7))).unwrap(),
+            );
+            let secret_a = IrohSecretKey::from_bytes(&[seed; 32]);
+            let secret_b = IrohSecretKey::from_bytes(&[seed.wrapping_add(1); 32]);
+            let endpoint_a_id = IrohEndpointId::from_bytes(*secret_a.public().as_bytes());
+            let endpoint_b_id = IrohEndpointId::from_bytes(*secret_b.public().as_bytes());
+            let authorize_a = root
+                .authorize_device(
+                    &device_a,
+                    endpoint_a_id,
+                    GovernanceRefs::new(Vec::new()).unwrap(),
+                    0,
+                )
+                .unwrap();
+            let authorize_b = root
+                .authorize_device(
+                    &device_b,
+                    endpoint_b_id,
+                    GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+                    1,
+                )
+                .unwrap();
+            validate_complete_governance(account_id, &[authorize_a.clone(), authorize_b.clone()])
+                .unwrap();
+            let core = AccountDocumentDescriptor::account_core(account_id).unwrap();
+            let note = AccountDocumentDescriptor::note(account_id, 0, 1).unwrap();
+            let dir_a = tempfile::tempdir().unwrap();
+            let dir_b = tempfile::tempdir().unwrap();
+            let app_a = Arc::new(HubApp::open(Some(dir_a.path())).unwrap());
+            let app_b = Arc::new(HubApp::open(Some(dir_b.path())).unwrap());
+            for app in [&app_a, &app_b] {
+                let first = app.store().governance().append(&authorize_a, &[]).unwrap();
+                app.store()
+                    .governance()
+                    .append(&authorize_b, &first)
+                    .unwrap();
+                app.rebuild_account(account_id, std::slice::from_ref(&core.body))
+                    .unwrap();
+            }
+            let endpoint_a = EndpointConfig::new(secret_a, EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+            let endpoint_b = EndpointConfig::new(secret_b, EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+            Self {
+                _dir_a: dir_a,
+                _dir_b: dir_b,
+                app_a,
+                app_b,
+                device_a,
+                device_b,
+                endpoint_a,
+                endpoint_b,
+                endpoint_b_id,
+                core,
+                note,
+            }
+        }
+
+        fn context(&self) -> super::super::AuthorizedPeerContext {
+            self.app_a
+                .authorize_sync_peer(
+                    self.core.account_id,
+                    self.device_b.device_id(),
+                    self.device_b.generation(),
+                    self.endpoint_b_id,
+                )
+                .unwrap()
+        }
+    }
+
+    #[derive(Debug)]
+    struct ObservedDeviceSyncHandler {
+        inner: DeviceSyncHandler,
+        finished: Arc<tokio::sync::Notify>,
+    }
+
+    impl HubProtocolHandler for ObservedDeviceSyncHandler {
+        async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+            let result = self.inner.accept(connection).await;
+            self.finished.notify_one();
+            result
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_document_stream_on_one_connection_is_served() {
+        let pair = SyncPair::new(141).await;
+        let core_context = pair.context();
+        let note_context = pair.context();
+        let router = HubRouterBuilder::new(pair.endpoint_b)
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                DeviceSyncHandler::new(
+                    pair.app_b.clone(),
+                    pair.device_b.clone(),
+                    DeviceSyncRuntimeConfig::production(),
+                ),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let connection = HubDialer::new(HubProtocol::DeviceSync)
+            .connect(&pair.endpoint_a, router.endpoint().addr())
+            .await
+            .unwrap();
+        for (descriptor, context) in [
+            (pair.core.clone(), core_context),
+            (pair.note.clone(), note_context),
+        ] {
+            let mut report = DeviceSyncReport::default();
+            timeout(
+                std::time::Duration::from_secs(10),
+                run_initiator(
+                    &pair.app_a,
+                    &connection,
+                    &pair.device_a,
+                    SelectedDocument::Account(descriptor),
+                    context,
+                    DeviceSyncRuntimeConfig::production(),
+                    &mut report,
+                ),
+            )
+            .await
+            .expect("document sync timed out")
+            .expect("document sync succeeds");
+            assert!(report.received_messages > 0);
+        }
+
+        connection.close(0u8.into(), b"two documents complete");
+        pair.endpoint_a.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_responder_ends_when_the_initiator_closes() {
+        let pair = SyncPair::new(151).await;
+        let context = pair.context();
+        let finished = Arc::new(tokio::sync::Notify::new());
+        let router = HubRouterBuilder::new(pair.endpoint_b)
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                ObservedDeviceSyncHandler {
+                    inner: DeviceSyncHandler::new(
+                        pair.app_b.clone(),
+                        pair.device_b.clone(),
+                        DeviceSyncRuntimeConfig::production(),
+                    ),
+                    finished: Arc::clone(&finished),
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let connection = HubDialer::new(HubProtocol::DeviceSync)
+            .connect(&pair.endpoint_a, router.endpoint().addr())
+            .await
+            .unwrap();
+        let mut report = DeviceSyncReport::default();
+        timeout(
+            std::time::Duration::from_secs(10),
+            run_initiator(
+                &pair.app_a,
+                &connection,
+                &pair.device_a,
+                SelectedDocument::Account(pair.core.clone()),
+                context,
+                DeviceSyncRuntimeConfig::production(),
+                &mut report,
+            ),
+        )
+        .await
+        .expect("document sync timed out")
+        .expect("document sync succeeds");
+        connection.close(0u8.into(), b"initiator closed");
+        timeout(std::time::Duration::from_secs(5), finished.notified())
+            .await
+            .expect("responder did not end after the initiator closed");
+
+        pair.endpoint_a.close().await;
+        router.shutdown().await.unwrap();
     }
 }
