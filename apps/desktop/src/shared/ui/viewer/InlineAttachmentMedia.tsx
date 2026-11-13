@@ -156,7 +156,7 @@ export function InlineAttachmentBody({ source, kind, preview, requested, playabl
  * budget, and past it Play opens the viewer (or downloads the file first). A preview that fails
  * to decode gives its box up, and the card stands alone as a row (#69).
  */
-export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownloadId, source, available, downloadable, download, thumbnail, onOpen, trustedSender = true, children }: {
+export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownloadId, source, available, downloadable, download, thumbnail, onOpen, cancelAutomaticFetch, trustedSender = true, children }: {
   /** Account and attachment identity; another account cannot inherit the old media URL. */
   identity: string;
   automaticDownloadId: string;
@@ -166,6 +166,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   available: boolean;
   downloadable: boolean;
   download(purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<boolean>;
+  /** #224: stops an automatic fetch this card started when the media leaves view or unmounts. */
+  cancelAutomaticFetch?(): void;
   thumbnail?(live: () => boolean, reducedMotion: boolean): Promise<string | null>;
   onOpen(): void;
   children(slots: AttachmentSlots): ReactNode;
@@ -197,6 +199,29 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   }, [identity]);
   const facts = useRef({ source, available, downloadable, download, thumbnail });
   facts.current = { source, available, downloadable, download, thumbnail };
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  // #224: whether this card's current fetch is automatic and still running; a manual download is
+  // never cancelled by the card leaving view.
+  const automaticFetch = useRef(false);
+  const cancelAutomaticFetchRef = useRef(cancelAutomaticFetch);
+  cancelAutomaticFetchRef.current = cancelAutomaticFetch;
+  function cancelAutomatic() {
+    if (!automaticFetch.current) return;
+    automaticFetch.current = false;
+    cancelAutomaticFetchRef.current?.();
+  }
+  // A real unmount cancels after the commit; StrictMode's immediate remount clears the timer first,
+  // so its simulated unmount never stops a fetch the next setup reuses.
+  const unmountCancel = useRef(0);
+  useEffect(() => {
+    window.clearTimeout(unmountCancel.current);
+    return () => {
+      unmountCancel.current = window.setTimeout(() => {
+        if (automaticFetch.current) cancelAutomatic();
+      }, 0);
+    };
+  }, []);
   const network = useRef<{ identity: string; attempted: boolean; available: boolean;
     pending: Promise<boolean> | null; failed: boolean; decodeFailed: boolean; lastAvailable: boolean; epoch: number }>({
     identity, attempted: false, available, pending: null, failed: false, decodeFailed: false, lastAvailable: available, epoch: 0,
@@ -265,9 +290,12 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       if (networkState.pending !== null) return networkState.pending;
       if (!current.downloadable || networkState.attempted) return false;
       networkState.attempted = true;
+      if (purpose === "automatic") automaticFetch.current = true;
       networkState.pending = current.download(purpose, expected).then((ok) => {
         if (ok && networkState.epoch === epoch) networkState.available = true;
         return ok;
+      }).finally(() => {
+        if (purpose === "automatic") automaticFetch.current = false;
       });
       return networkState.pending;
     };
@@ -295,6 +323,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
     return () => {
       live = false;
       window.clearTimeout(retryTimer);
+      if (!visibleRef.current) cancelAutomatic();
       releaseInlinePreview(held);
       setPreview(null);
     };

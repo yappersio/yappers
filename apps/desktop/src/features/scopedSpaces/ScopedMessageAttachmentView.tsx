@@ -306,6 +306,7 @@ export function ScopedMessageAttachmentView({
       automaticDownloadId={`space:${attachment.originOperationId}`}
       source={viewerSource} available={attachment.state === "available"} downloadable={automatic && attachment.state === "not_downloaded"}
       download={download} onOpen={() => setViewer("open")}
+      cancelAutomaticFetch={() => void cancelScopedAttachmentFetch(spaceId, channelId, attachment.originOperationId)}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,
         createOperationId, originOperationId: attachment.originOperationId }, live, reducedMotion, 1024)}>
     {(slots) => (

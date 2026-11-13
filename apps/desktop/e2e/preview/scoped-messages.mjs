@@ -668,6 +668,11 @@ export function messageHandlers(context) {
       if (cancelled) context.invalidate(scope.channel(space.spaceId, channel.channelId));
       return { cancelled };
     },
+    // #224: an automatic fetch the card left behind asks to stop; the preview's fetch is short.
+    scoped_cancel_attachment_fetch(args) {
+      readableTextChannel(args);
+      return { cancelled: false };
+    },
     scoped_export_attachment(args) {
       const { attachment } = findAttachment(args);
       if (attachment.state !== "available") refuse("scoped_rejected");
