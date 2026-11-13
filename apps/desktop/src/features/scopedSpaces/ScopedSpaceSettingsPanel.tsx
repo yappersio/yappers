@@ -40,6 +40,7 @@ export function ScopedSpaceSettingsPanel({
   avatar,
   ownerAccountId,
   isOwner,
+  isAdmin,
   permissions,
   channels,
   categories,
@@ -55,6 +56,7 @@ export function ScopedSpaceSettingsPanel({
   /** The Space summary's owner, until the member list names one. */
   ownerAccountId: string | null;
   isOwner: boolean;
+  isAdmin: boolean;
   /** The local account's own permissions in this Space. */
   permissions: readonly ScopedPermission[];
   channels: readonly ScopedChannelSummary[];
@@ -125,6 +127,7 @@ export function ScopedSpaceSettingsPanel({
         avatar={avatar}
         ownerAccountId={ownerAccountId}
         isOwner={isOwner}
+        isAdmin={isAdmin}
         permissions={permissions}
         channels={channels}
         categories={categories}

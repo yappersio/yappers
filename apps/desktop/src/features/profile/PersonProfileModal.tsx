@@ -1,7 +1,7 @@
 import { openReport, profileReport } from "../reporting/reportStore";
 import "../reporting/reporting.css";
 import { MessageCircle, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
@@ -42,28 +42,14 @@ export function openPersonProfile(peerAccountId: string): void {
   );
 }
 
-/**
- * A person's profile card (C25) as a dialog: the banner, avatar, name, status and about a friend's
- * signed card gives, the name a Space member list gives anyone else, what the reader knows of the
- * account with its code (`AccountIdentity`, which copies the full id), and Message for a friend.
- * Anyone else the reader shares a Space with gets Add friend, sent through that Space as the
- * member list's own Add friend is; a refusal stays under the actions with its reason and the
- * way around it, never dropped (test 0.0.1 #150).
- */
-export function PersonProfileModal({
-  accountId,
-  peerAccountId,
-  contact,
-  onClose,
-}: {
-  accountId: string;
-  peerAccountId: string;
-  contact: ContactSnapshot | null;
-  onClose(): void;
-}) {
+/** The name, contact card and presence a person profile draws, wherever it is hosted. */
+export function usePersonProfileDetails(
+  accountId: string,
+  peerAccountId: string,
+  contact: ContactSnapshot | null,
+) {
   const { messages } = useI18n();
   const text = messages.people;
-  const navigate = useNavigate();
   const memberNames = useKnownMemberNames();
   const presenceOf = usePersonPresenceLookup(accountId);
   const friend = contact?.state === "accepted" ? contact : null;
@@ -73,12 +59,92 @@ export function PersonProfileModal({
       : (memberNames.get(peerAccountId) ??
         unnamedContactName({ accountId: peerAccountId, state: "pending" }, messages));
   const shown = presenceOf(peerAccountId, friend?.profile?.status ?? null);
-  // The card grows out of the name or row the reader pressed (a container transform).
-  const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
+  return { messages, text, friend, name, shown };
+}
 
+/**
+ * A person's profile card (C25): the banner, avatar, name, status and about a friend's signed card
+ * gives, the name a Space member list gives anyone else, and what the reader knows of the account
+ * with its code (`AccountIdentity`, which copies the full id). The dialog and the desktop popover
+ * draw this same card.
+ */
+export function PersonProfileCard({
+  accountId,
+  peerAccountId,
+  contact,
+  titleId,
+  placement = "dialog",
+}: {
+  accountId: string;
+  peerAccountId: string;
+  contact: ContactSnapshot | null;
+  /** The profile name's id, for a host that names its dialog from it. */
+  titleId?: string;
+  placement?: "dialog" | "popover";
+}) {
+  const { text, friend, name, shown } = usePersonProfileDetails(
+    accountId,
+    peerAccountId,
+    contact,
+  );
+  return (
+    <section data-scope="person-card" data-part="root" data-placement={placement}
+      data-contact-account-id={peerAccountId}
+      className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
+    >
+      <ProfileSummary
+        scope="person-card"
+        titleId={titleId}
+        accountId={peerAccountId}
+        name={name}
+        presence={friend === null ? null : shown.dot}
+        status={friend === null ? null : shown.label}
+        about={friend?.profile?.about ?? null}
+        aboutLabel={text.aboutLabel}
+        banner={friend?.profile?.banner}
+        fields={
+          <div data-scope="person-card" data-part="field" data-field="account"
+            className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
+          >
+            <dt data-type="section-label">{text.identity.fieldLabel}</dt>
+            <dd>
+              <AccountIdentity accountId={peerAccountId} claimedName={friend === null ? name : null}
+                trailing={<TrustedFriendTag peer={peerAccountId} name={name} />} />
+            </dd>
+          </div>
+        }
+      />
+    </section>
+  );
+}
+
+/**
+ * A person's profile actions: Message for a friend, Add friend through the Space the reader shares
+ * with them (sent as the member list's own Add friend is; a refusal stays under the actions with
+ * its reason and the way around it, never dropped, test 0.0.1 #150), and Report. Null when there
+ * is nothing the reader can do.
+ */
+export function usePersonProfileActions({
+  accountId,
+  peerAccountId,
+  name,
+  contact,
+  onClose,
+}: {
+  accountId: string;
+  peerAccountId: string;
+  name: string;
+  contact: ContactSnapshot | null;
+  onClose(): void;
+}): ReactNode {
+  const { messages } = useI18n();
+  const text = messages.people;
+  const navigate = useNavigate();
+  const friend = contact?.state === "accepted" ? contact : null;
   const target = profileReport(peerAccountId, name);
   const add = useProfileAddFriend(peerAccountId, name, contact);
-  const footer = friend !== null || target !== null || add !== null ? (
+  if (friend === null && target === null && add === null) return null;
+  return (
     <div className="report-profile-actions">
       {add !== null && (
         <HubButton variant="primary" icon={<UserPlus aria-hidden="true" />} busy={add.sending}
@@ -105,13 +171,35 @@ export function PersonProfileModal({
         </HubButton>
       )}
     </div>
-  ) : undefined;
+  );
+}
+
+/**
+ * A person's profile card as a dialog: the same card and actions a popover draws, for the phone and
+ * for the places that still ask for a modal. The card grows out of the name or row the reader
+ * pressed (a container transform).
+ */
+export function PersonProfileModal({
+  accountId,
+  peerAccountId,
+  contact,
+  onClose,
+}: {
+  accountId: string;
+  peerAccountId: string;
+  contact: ContactSnapshot | null;
+  onClose(): void;
+}) {
+  const { messages } = useI18n();
+  const { friend, name, shown } = usePersonProfileDetails(accountId, peerAccountId, contact);
+  const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
+  const actions = usePersonProfileActions({ accountId, peerAccountId, name, contact, onClose });
 
   if (isMobileRuntime()) {
     return (
       <HubDialog open onClose={onClose} size="sm" title={messages.messages.profileEyebrow}
         closeLabel={messages.common.close} initialFocus="close"
-        contentProps={{ "data-person-profile": "" }} footer={footer}>
+        contentProps={{ "data-person-profile": "" }} footer={actions ?? undefined}>
         <MobilePublicProfile
           key={peerAccountId} accountId={peerAccountId} name={name}
           presence={friend === null ? null : shown.dot}
@@ -132,34 +220,14 @@ export function PersonProfileModal({
       closeLabel={messages.common.close}
       initialFocus="close"
       contentProps={{ "data-person-profile": "" }}
-      footer={footer}
+      footer={actions ?? undefined}
     >
-      <section data-scope="person-card" data-part="root" data-placement="dialog"
-        data-contact-account-id={peerAccountId}
-        className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
-      >
-        <ProfileSummary
-          scope="person-card"
-          accountId={peerAccountId}
-          name={name}
-          presence={friend === null ? null : shown.dot}
-          status={friend === null ? null : shown.label}
-          about={friend?.profile?.about ?? null}
-          aboutLabel={text.aboutLabel}
-          banner={friend?.profile?.banner}
-          fields={
-            <div data-scope="person-card" data-part="field" data-field="account"
-              className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
-            >
-              <dt data-type="section-label">{text.identity.fieldLabel}</dt>
-              <dd>
-                <AccountIdentity accountId={peerAccountId} claimedName={friend === null ? name : null}
-                  trailing={<TrustedFriendTag peer={peerAccountId} name={name} />} />
-              </dd>
-            </div>
-          }
-        />
-      </section>
+      <PersonProfileCard
+        accountId={accountId}
+        peerAccountId={peerAccountId}
+        contact={contact}
+        placement="dialog"
+      />
     </HubDialog>
   );
 }

@@ -218,4 +218,20 @@ describe("emoji suggestion keyboard ownership", () => {
       expect(list.onPick).not.toHaveBeenCalled();
     }
   });
+
+  it("names a channel list and gives each channel a # mark and its id", () => {
+    const html = render({ items: [
+      { channelId: "general", name: "general" },
+      { channelId: "trading", name: "trading-card-game" },
+    ] });
+    const list = byRole(html, "listbox", "Channels you can mention");
+    expect(list).not.toBeNull();
+    expect(list?.attrs["data-suggestion-kind"]).toBe("channel");
+    expect(optionValues(html, "Channels you can mention")).toEqual(["general", "trading"]);
+    expect(options(html).map((row) => textContent(part(row, "item-text")))).toEqual([
+      "general",
+      "trading-card-game",
+    ]);
+    expect(options(html).map((row) => textContent(part(row, "item-channel")))).toEqual(["#", "#"]);
+  });
 });

@@ -14,7 +14,6 @@ import { switcherSpaceOrder } from "../../app/shell/switcherModel";
 import {
   openSyncingSpaceStatus,
   SyncingSpaceActions,
-  SyncingSpaceSummary,
   useSyncingSpaceActions,
 } from "../../app/shell/SyncingSpaceDialog";
 import { syncingSpaceName } from "../../app/shell/syncingSpaceModel";
@@ -26,6 +25,7 @@ import type { ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { SpaceContextMenu } from "./spaceContextMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -39,6 +39,8 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
 import { ScopedSpaceAvatar } from "./ScopedSpaceAvatar";
+import { SpaceMirrorBadge } from "./SpaceMirrorBadge";
+import { useMirrorSpaces } from "./mirrorSpacesStore";
 import { ScopedDashboardChannelLink, ScopedDashboardCounts, ScopedSpacesDashboardNav,
   type ScopedDashboardVoiceActions, VoicePeopleCount } from "./ScopedSpacesDashboardNav";
 import { filterScopedDashboardSpaces, recentScopedDashboardChannels, sortScopedDashboardSpaces,
@@ -94,6 +96,7 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   const [query, setQuery] = useState("");
   const eligible = useMemo(() => spaces.filter((space) => space.isMember && !space.archived), [spaces]);
   const switcher = useSwitcherItems({ accountId, spaces: eligible, listStatus: "ready" });
+  const mirror = useMirrorSpaces();
   const dockOrder = useMemo(() => switcherSpaceOrder(switcher.items).map((space) => space.spaceId), [switcher.items]);
   const ordered = useMemo(() => sortScopedDashboardSpaces(eligible, sort, dockOrder, localeTag),
     [dockOrder, eligible, localeTag, sort]);
@@ -179,8 +182,10 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-grid">
         {shown.length === 0 && query.trim() !== "" && <li data-scope="spaces-dashboard" data-part="no-match" data-type="caption"
           className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-no-match">{mobileCopy.noMatchingSpaces}</li>}
-        {shown.map((space) => mobile ? <MobileSpaceRow key={space.spaceId} accountId={accountId} space={space} /> :
+        {shown.map((space) => mobile ? <MobileSpaceRow key={space.spaceId} accountId={accountId} space={space}
+          mirrored={mirror.spaces.has(space.spaceId)} /> :
           <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
+            mirrored={mirror.spaces.has(space.spaceId)}
             contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
         {syncing.map((entry) => mobile
           ? <MobileSyncingSpaceRow key={entry.spaceId} accountId={accountId} entry={entry} />
@@ -194,7 +199,9 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
 }
 
 /** A phone overview is a directory; channel detail belongs inside the Space. */
-function MobileSpaceRow({ accountId, space }: { accountId: string; space: ScopedDashboardSpace }) {
+function MobileSpaceRow({ accountId, space, mirrored }: {
+  accountId: string; space: ScopedDashboardSpace; mirrored: boolean;
+}) {
   const { messages, localeTag } = useI18n();
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const travel = useSpaceTravel();
@@ -202,20 +209,24 @@ function MobileSpaceRow({ accountId, space }: { accountId: string; space: Scoped
   const people = space.channels?.filter(channel => channel.channelType === "voice")
     .reduce((total, channel) => total + channel.participants.length, 0) ?? 0;
   return <li className="mobile-space-row" data-space-id={space.spaceId}>
-    <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare} className="mobile-list-row"
-      onClick={event => {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-        event.preventDefault();
-        travel({ spaceId: space.spaceId, origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
-      }}>
-      <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
-      <span className="mobile-space-row-copy mobile-list-copy">
-        <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
-        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, numbers.format(people))}</small>}
-      </span>
-      <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
-      <ChevronRight size={18} aria-hidden="true" /></span>
-    </Link>
+    <SpaceContextMenu accountId={accountId} spaceId={space.spaceId} name={space.name}
+      renderTarget={(targetProps) => (
+        <Link {...targetProps} to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare} className="mobile-list-row"
+          onClick={event => {
+            if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+            event.preventDefault();
+            travel({ spaceId: space.spaceId, origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
+          }}>
+          <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
+          <span className="mobile-space-row-copy mobile-list-copy">
+            <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
+            <SpaceMirrorBadge mirrored={mirrored} />
+            {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, numbers.format(people))}</small>}
+          </span>
+          <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
+          <ChevronRight size={18} aria-hidden="true" /></span>
+        </Link>
+      )} />
   </li>;
 }
 
@@ -235,8 +246,8 @@ function DashboardBanner({ id }: { id: CatalogImageId }) {
   );
 }
 
-function DashboardSpaceCard({ accountId, space, contacts, localName, voice, loading }: {
-  accountId: string; space: ScopedDashboardSpace; contacts: readonly ContactSnapshot[];
+function DashboardSpaceCard({ accountId, space, mirrored, contacts, localName, voice, loading }: {
+  accountId: string; space: ScopedDashboardSpace; mirrored: boolean; contacts: readonly ContactSnapshot[];
   localName: string | null; voice: ScopedDashboardVoiceActions; loading: boolean;
 }) {
   const { messages, localeTag } = useI18n();
@@ -259,7 +270,9 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
 
   return <li data-scope="spaces-dashboard" data-part="card" data-space-id={space.spaceId} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-card">
     <article aria-labelledby={`dashboard-space-${space.spaceId}`}>
-      <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...anatomyProps("a", {
+      <SpaceContextMenu accountId={accountId} spaceId={space.spaceId} name={space.name}
+        renderTarget={(targetProps) => (
+          <Link {...targetProps} to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...anatomyProps("a", {
 ...(prepare),
 "data-scope": "spaces-dashboard",
 "data-part": "space-link",
@@ -276,10 +289,12 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
         <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" data-user-text="">
           {space.name}
         </h2></HubTooltip>
+        <SpaceMirrorBadge mirrored={mirrored} />
         <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
           partial={space.mentionsPartial} />
         </span>
-      </Link>
+          </Link>
+        )} />
       <div data-scope="spaces-dashboard" data-part="body" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-body">
       <div data-scope="spaces-dashboard" data-part="facts" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-facts">
         <span>{space.memberCount === null ? text.dashboardUnknown :
@@ -351,7 +366,7 @@ function DashboardSyncingCard({ accountId, entry }: { accountId: string; entry: 
           </span>
         </button>
         <div data-scope="spaces-dashboard" data-part="body" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-body">
-          <SyncingSpaceSummary entry={entry} />
+          <p data-type="body">{messages.shell.syncingSpace.step[entry.state]}</p>
           <div data-scope="spaces-dashboard" data-part="syncing-actions"
             className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-syncing-actions">
             <SyncingSpaceActions entry={entry} name={name} />

@@ -266,7 +266,7 @@ function MemberTools({
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const member = view.member;
-  const roles = canManageScopedMemberRoles(context.standing, member);
+  const roles = context.roleControl !== false && canManageScopedMemberRoles(context.standing, member);
   if (!roles && items.length === 0) return null;
   const menuLabel = text.memberActions(view.name);
   return (

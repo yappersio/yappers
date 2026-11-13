@@ -8,6 +8,9 @@ import { rectangleTree } from "./rectangleTree";
 
 const DEFAULT_BOUNDS: WorkspaceRect = { x: 0, y: 0, width: 1200, height: 800 };
 const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(high, n));
+/** One CSS line: the thinnest gap that keeps both neighbours' own frames visible. */
+export const WORKSPACE_MIN_GAP = 1;
+export const layoutGap = (gaps: boolean, gap: number) => Math.max(gaps ? gap : 0, WORKSPACE_MIN_GAP);
 
 export function leaves(tree: WorkspaceNode | null): string[] {
   return tree === null ? [] : typeof tree === "string" ? [tree] : [...leaves(tree.a), ...leaves(tree.b)];
@@ -86,7 +89,7 @@ function divide(tree: WorkspaceNode | null, rect: WorkspaceRect, gap: number, pr
 /** Full desired geometry. Use projectWorkspace for actual readable presentation. */
 export function solveWorkspace(workspace: Workspace, bounds: WorkspaceRect, gap: number): WorkspaceProjection {
   const result: WorkspaceProjection = { rects: new Map(), splits: [], parked: [], visible: [] };
-  const actualGap = workspace.gaps ? gap : 0;
+  const actualGap = layoutGap(workspace.gaps, gap);
   divide(workspace.root, bounds, actualGap, result, { width: WORKSPACE_MIN_WIDTH, height: WORKSPACE_MIN_HEIGHT });
   for (const [id, rect] of Object.entries(workspace.floating)) result.rects.set(id, clampFloating(rect, bounds));
   result.visible = [...result.rects.keys()];
@@ -96,7 +99,7 @@ export function solveWorkspace(workspace: Workspace, bounds: WorkspaceRect, gap:
 export function projectWorkspace(workspace: Workspace, bounds: WorkspaceRect, gap: number): WorkspaceProjection {
   const parked: string[] = [];
   let root = workspace.root;
-  const actualGap = workspace.gaps ? gap : 0;
+  const actualGap = layoutGap(workspace.gaps, gap);
   while (root !== null) {
     const ids = leaves(root), size = minimumSize(root, actualGap);
     if (ids.length <= 1 || (size.width <= bounds.width && size.height <= bounds.height)) break;
@@ -155,7 +158,7 @@ function insertInRun(workspace: Workspace, id: string, anchorId: string | null, 
   const extent = axis === "x" ? Math.max(...runRects.map(rect => rect.x + rect.width)) - Math.min(...runRects.map(rect => rect.x))
     : Math.max(...runRects.map(rect => rect.y + rect.height)) - Math.min(...runRects.map(rect => rect.y));
   items.splice(index + (before ? 0 : 1), 0, id);
-  return replaceNode(root, run, equalizedRun(items, axis, extent, workspace.gaps ? gap : 0));
+  return replaceNode(root, run, equalizedRun(items, axis, extent, layoutGap(workspace.gaps, gap)));
 }
 /** Explicit stage-edge docking creates a whole outer column/row, never a split inside a leaf. */
 export function dockWindow(workspace: Workspace, id: string, edge: WorkspaceDockEdge, bounds: WorkspaceRect = DEFAULT_BOUNDS, gap = 8): Workspace {
@@ -165,7 +168,7 @@ export function dockWindow(workspace: Workspace, id: string, edge: WorkspaceDock
   const axis = edge === "left" || edge === "right" ? "x" : "y";
   const items = root === null ? [] : axisItems(root, axis);
   if (edge === "left" || edge === "top") items.unshift(id); else items.push(id);
-  return { ...base, root: equalizedRun(items, axis, axis === "x" ? bounds.width : bounds.height, base.gaps ? gap : 0), floating, focusedId: id };
+  return { ...base, root: equalizedRun(items, axis, axis === "x" ? bounds.width : bounds.height, layoutGap(base.gaps, gap)), floating, focusedId: id };
 }
 export function insertWindow(workspace: Workspace, window: WorkspaceWindow, options: InsertWindowOptions = {}): Workspace {
   if (workspace.windows[window.id] === undefined && Object.keys(workspace.windows).length >= MAX_WORKSPACE_WINDOWS) return workspace;
@@ -174,7 +177,7 @@ export function insertWindow(workspace: Workspace, window: WorkspaceWindow, opti
   const anchor = options.anchorId && tiled.includes(options.anchorId) ? options.anchorId : tiled.includes(base.focusedId ?? "") ? base.focusedId! : tiled.at(-1) ?? null;
   const projected = projectWorkspace(base, bounds, gap);
   const rect = anchor === null ? bounds : projected.rects.get(anchor) ?? bounds;
-  const axis = chooseInsertAxis(rect, options.direction, base.gaps ? gap : 0);
+  const axis = chooseInsertAxis(rect, options.direction, layoutGap(base.gaps, gap));
   const floating = { ...base.floating }; delete floating[window.id];
   let next: Workspace = { ...base, windows: { ...base.windows, [window.id]: window }, floating, focusedId: window.id,
     root: insertInRun(base, window.id, anchor, axis, options.direction === "left" || options.direction === "top", bounds, gap) };
@@ -232,7 +235,7 @@ export interface AlignedWidthBoundary { neighborId: string; rect: WorkspaceRect;
 /** An equal-height side neighbor can fill a width change without changing other rows. */
 export function alignedWidthBoundary(workspace: Workspace, id: string, side: "left" | "right", bounds: WorkspaceRect, gap = 8): AlignedWidthBoundary | null {
   if (workspace.floating[id]) return null;
-  const projection = projectWorkspace(workspace, bounds, gap), rect = projection.rects.get(id), actualGap = workspace.gaps ? gap : 0;
+  const projection = projectWorkspace(workspace, bounds, gap), rect = projection.rects.get(id), actualGap = layoutGap(workspace.gaps, gap);
   if (!rect || projection.parked.length) return null;
   for (const neighborId of leaves(workspace.root)) {
     if (neighborId === id) continue;
@@ -261,7 +264,7 @@ function resizeAlignedWidth(workspace: Workspace, id: string, side: "left" | "ri
   if (!pair) return null;
   const distance = clamp(delta, pair.minDelta, pair.maxDelta);
   if (Math.abs(distance) < .001) return workspace;
-  const root = widthPairTree(workspace, projectWorkspace(workspace, bounds, gap), id, side, pair, distance, bounds, workspace.gaps ? gap : 0);
+  const root = widthPairTree(workspace, projectWorkspace(workspace, bounds, gap), id, side, pair, distance, bounds, layoutGap(workspace.gaps, gap));
   return root === null ? null : { ...withoutPromotion(workspace), root };
 }
 export function resizeCorner(workspace: Workspace, id: string, corner: WorkspaceCorner, delta: { x: number; y: number }, bounds: WorkspaceRect, gap = 8): Workspace {
@@ -311,9 +314,9 @@ function balanced(ids: string[], rect: WorkspaceRect, gap: number): WorkspaceNod
 export function applyPreset(workspace: Workspace, preset: WorkspacePreset, bounds: WorkspaceRect = DEFAULT_BOUNDS, gap = 8): Workspace {
   const base = withoutPromotion(workspace), ids = [...leaves(base.root), ...Object.keys(base.floating)];
   let root: WorkspaceNode | null;
-  if (preset === "master") root = ids.length > 1 ? split("x", ids[0], balanced(ids.slice(1), { ...bounds, width: bounds.width * .4 }, gap)!, .6) : ids[0] ?? null;
+  if (preset === "master") root = ids.length > 1 ? split("x", ids[0], balanced(ids.slice(1), { ...bounds, width: bounds.width * .4 }, layoutGap(base.gaps, gap))!, .6) : ids[0] ?? null;
   else if (preset === "columns") root = chain(ids, "x");
-  else if (preset === "balanced") root = balanced(ids, bounds, base.gaps ? gap : 0);
+  else if (preset === "balanced") root = balanced(ids, bounds, layoutGap(base.gaps, gap));
   else { root = ids[0] ?? null; for (let i = 1; i < ids.length; i++) root = insertLeaf(root, ids[i], ids[i - 1], i % 2 ? "x" : "y"); }
   return { ...base, root, floating: {}, mode: preset === "master" ? "master" : "dwindle" };
 }
@@ -330,7 +333,7 @@ export function promoteWindow(workspace: Workspace, id: string, bounds: Workspac
   const visibleBefore = projectWorkspace(workspace, bounds, gap).visible;
   const ids = [...leaves(workspace.root), ...Object.keys(workspace.floating)].filter(candidate => candidate !== id);
   if (!ids.length) return workspace;
-  const actualGap = workspace.gaps ? gap : 0;
+  const actualGap = layoutGap(workspace.gaps, gap);
   for (const axis of ["x", "y"] as const) for (const ratio of [.6, .55, .5]) {
     const region = { ...bounds, ...(axis === "x" ? { width: (bounds.width - actualGap) * (1 - ratio) } : { height: (bounds.height - actualGap) * (1 - ratio) }) };
     const root = split(axis, id, balanced(ids, region, actualGap)!, ratio);

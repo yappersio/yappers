@@ -134,8 +134,21 @@ function capabilitySubscribe(listener: () => void): () => void {
 
 /**
  * What this device can share and watch: `null` until the probe has answered. "Share screen" shows
- * only where `canCapture` is true.
+ * only where `canCapture` is true. `enabled` is false for an owner that has no call to serve yet:
+ * mounting the shell must not start the WebCodecs probe.
  */
-export function useScreenShareCapabilities(): ScreenShareCapabilities | null {
-  return useSyncExternalStore(capabilitySubscribe, capabilitySnapshot, capabilitySnapshot);
+export function useScreenShareCapabilities(enabled = true): ScreenShareCapabilities | null {
+  return useSyncExternalStore(
+    enabled ? capabilitySubscribe : NEVER_SUBSCRIBE,
+    enabled ? capabilitySnapshot : NULL_CAPABILITIES,
+    enabled ? capabilitySnapshot : NULL_CAPABILITIES,
+  );
+}
+
+const NEVER_SUBSCRIBE = () => () => {};
+const NULL_CAPABILITIES = () => null;
+
+/** The last probe answer without subscribing; an action reads it, a screen never mounts it. */
+export function screenShareCapabilitiesNow(): ScreenShareCapabilities | null {
+  return known;
 }

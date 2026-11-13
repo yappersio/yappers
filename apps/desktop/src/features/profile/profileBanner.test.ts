@@ -18,6 +18,26 @@ describe("profileBannerImage", () => {
     expect(profileBannerImage(ACCOUNT, "horizon-region-anatolia", "sky-light")).toBe("horizon-region-anatolia");
     expect(profileBannerImage(ACCOUNT, "night-istanbul", "pixel-dark")).toBe("night-istanbul");
   });
+
+  it("gives a Terminal profile a real picture instead of the set's single black image", () => {
+    const image = profileBannerImage(ACCOUNT, null, "terminal-dark");
+    expect(image).not.toBe("terminal-abstract-01");
+    expect(image.startsWith("generative-")).toBe(true);
+    // A chosen black banner is still the person's own choice.
+    expect(profileBannerImage(ACCOUNT, "terminal-abstract-01", "terminal-dark"))
+      .toBe("terminal-abstract-01");
+  });
+
+  it("picks every account its own default in every look", () => {
+    const looks = [
+      "sky-light", "sky-dark", "night-dark", "lens-light", "lens-dark",
+      "horizon-dark", "pixel-light", "pixel-dark", "relay-dark", "terminal-dark",
+    ] as const;
+    for (const look of looks) {
+      expect(profileBannerImage("a".repeat(64), null, look))
+        .not.toBe(profileBannerImage("b".repeat(64), null, look));
+    }
+  });
 });
 
 describe("profileBannerPick and profileBannerChange", () => {

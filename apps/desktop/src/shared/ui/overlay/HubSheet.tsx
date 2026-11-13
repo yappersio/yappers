@@ -19,6 +19,7 @@ import { FloatingPortal } from "@floating-ui/react";
 import { CloseIcon } from "../icons/HubIcons";
 import { ArrowLeft } from "lucide-react";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { rememberSheetWidth, sessionSheetWidth } from "./sheetWidths";
 import {
   createContext,
   useCallback,
@@ -100,9 +101,6 @@ function publishSheetCover(): void {
 const RESIZE_STEP = 16;
 const RESIZE_MIN = 240;
 const RESIZE_MAX = 640;
-
-/** Resized widths by sheet id, for this session only (never written to the layout document). */
-const sessionWidths = new Map<string, number>();
 
 export interface HubSheetProps {
   presentation: SheetPresentation;
@@ -230,7 +228,7 @@ function DockedSheet({
   const generatedId = useId();
   const titleId = `${generatedId}-title`;
   const contentRef = useRef<HTMLElement | null>(null);
-  const [width, setWidth] = useState<number | null>(() => (id === undefined ? null : (sessionWidths.get(id) ?? null)));
+  const [width, setWidth] = useState<number | null>(() => sessionSheetWidth(id));
   const [measured, setMeasured] = useState<number | null>(null);
   const drag = useRef<{ x: number; width: number; pointer: number } | null>(null);
   const attach = useCallback((element: HTMLElement | null) => {
@@ -256,7 +254,7 @@ function DockedSheet({
   function commitWidth(next: number) {
     const clamped = Math.min(RESIZE_MAX, Math.max(RESIZE_MIN, Math.round(next)));
     setWidth(clamped);
-    if (id !== undefined) sessionWidths.set(id, clamped);
+    rememberSheetWidth(id, clamped);
   }
 
   function currentWidth(): number {

@@ -106,11 +106,15 @@ export function ScopedSpacesRoute({
   const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const dashboardEntry = useScopedSpaceQuery(accountId, SCOPED_SPACES_DASHBOARD_KEY);
   const spaces = useMemo(() => (listEntry?.kind === "spaceList" ? listEntry.spaces : []), [listEntry]);
+  const syncing = useMemo(() => (listEntry?.kind === "spaceList" ? listEntry.syncing : []), [listEntry]);
   const dashboardSpaces = useMemo(() => joinScopedDashboardSpaces(spaces,
     dashboardEntry?.kind === "spacesDashboard" ? dashboardEntry.spaces : []), [dashboardEntry, spaces]);
   const codes = useMemo(() => spaceCodes(spaces.map((space) => ({ id: space.spaceId, name: space.name }))), [spaces]);
   const activeSpaceId = selection.kind === "space" || selection.kind === "channel" ? selection.spaceId : null;
   const activeChannelId = selection.kind === "channel" ? selection.channelId : null;
+  const activeSyncing = activeSpaceId === null
+    ? null
+    : (syncing.find((entry) => entry.spaceId === activeSpaceId) ?? null);
 
   // -- departure ---------------------------------------------------------------------
   const lastListedSpace = useRef<ScopedListedSpace | null>(null);
@@ -190,6 +194,7 @@ export function ScopedSpacesRoute({
           accountId={accountId}
           spaceId={spaceId}
           space={spaces.find((space) => space.spaceId === spaceId) ?? null}
+          syncingEntry={spaceId === activeSpaceId ? activeSyncing : null}
           code={codes.get(spaceId) ?? ""}
           channelId={active ? activeChannelId : rememberedChannel(spaceId)}
           active={active}

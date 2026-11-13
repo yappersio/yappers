@@ -3,6 +3,7 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import { useDmSummaries } from "../messages/useDmSummaries";
 import { useI18n } from "../../i18n/I18nProvider";
 import { friendName } from "../people/personName";
+import { withoutPreviewSecrets } from "../messageBody/previewText";
 import { useGroups } from "./groupData";
 import { useGroupLabel } from "./groupMembers";
 import type { ChatRow } from "./chatModel";
@@ -17,12 +18,18 @@ export function useChatRows(accountId: string, contacts: readonly ContactSnapsho
   const data = useGroups(accountId);
   const { messages } = useI18n();
   const label = useGroupLabel();
+  const previewLabels = messages.notifications.toast;
   return useMemo(() => [
-    ...contacts.filter(c => c.state === "accepted").map<ChatRow>(c => ({ key: `dm:${c.accountId}`, name: friendName(c, messages),
-      preview: summaries[c.accountId]?.preview ?? null, updatedAt: summaries[c.accountId]?.updatedAt ?? null,
-      unread: summaries[c.accountId]?.unread ?? null, partial: summaries[c.accountId]?.unreadPartial ?? true })),
+    ...contacts.filter(c => c.state === "accepted").map<ChatRow>(c => {
+      const summary = summaries[c.accountId];
+      return { key: `dm:${c.accountId}`, name: friendName(c, messages),
+        preview: summary?.preview == null ? null : withoutPreviewSecrets(summary.preview, previewLabels, true),
+        updatedAt: summary?.updatedAt ?? null,
+        unread: summary?.unread ?? null, partial: summary?.unreadPartial ?? true };
+    }),
     ...data.groups.map<ChatRow>(g => { const message = data.previews[g.groupId]; return { key: `group:${g.groupId}`,
-      name: label(g), preview: message?.content.kind === "available" ? message.content.text : null,
+      name: label(g), preview: message?.content.kind === "available" && message.content.text !== null
+        ? withoutPreviewSecrets(message.content.text, previewLabels, false) : null,
       updatedAt: g.lastActivityMs, unread: g.unreadCount, partial: g.unreadPartial }; }),
-  ], [contacts, messages, summaries, data, label]);
+  ], [contacts, messages, summaries, data, label, previewLabels]);
 }

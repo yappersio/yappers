@@ -1,4 +1,3 @@
-import { useWorkspaceOpenProfile } from "../workspaces/sources/WorkspaceProfileContext";
 import {
   memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
@@ -8,7 +7,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -18,7 +17,7 @@ import { NotFriendMark } from "../../shared/ui/identity/AccountIdentity";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 import { shareStructure } from "../../state/structuralShare";
-import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
+import { MentionEnvironmentProvider, ChannelMentionProvider } from "../messageBody/mentionEnvironment";
 import { impersonatedFriendInLists } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
@@ -44,12 +43,16 @@ import {
   type ScopedTimelineGroup,
 } from "./scopedTimelineAdapter";
 import { openPersonProfile } from "../profile/PersonProfileModal";
+import { usePersonProfileHost } from "../profile/PersonProfileHost";
 import { ScopedMemberContextMenu, type MemberMenuTarget } from "./ScopedMemberContextMenu";
 
 export interface ScopedChannelTimelineProps {
   spaceId: string;
   channelId: string;
   channelName: string;
+  /** The Space's channels the reader can see: a "#name" in the text opens one (#220). */
+  channels?: readonly ScopedChannelSummary[];
+  onOpenChannel?(channelId: string): void;
   localAccountId: string;
   /** The reader's own profile name, when set. */
   localName: string | null;
@@ -113,6 +116,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   spaceId,
   channelId,
   channelName,
+  channels = [],
+  onOpenChannel,
   localAccountId,
   localName,
   contacts,
@@ -144,8 +149,14 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   onHighlightEnd,
 }: ScopedChannelTimelineProps) {
   const { localeTag, messages } = useI18n();
-  const workspaceProfile = useWorkspaceOpenProfile();
-  const openAuthor = workspaceProfile ?? openPersonProfile;
+  const personProfile = usePersonProfileHost();
+  const openAuthor = useCallback(
+    (peerAccountId: string, anchor?: HTMLElement | null) => {
+      if (personProfile !== null) personProfile(peerAccountId, anchor);
+      else openPersonProfile(peerAccountId);
+    },
+    [personProfile],
+  );
   // The member menu of an author's name or avatar (0.0.1 test #98), the members panel's own.
   const [authorMenu, setAuthorMenu] = useState<MemberMenuTarget | null>(null);
   const text = messages.scopedSpaces;
@@ -238,7 +249,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
             author={{ name: author.name, seed: group.author, roleLabel, roleIsUserText, color, badge }}
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
-            onOpenAuthor={() => openAuthor(group.author)}
+            onOpenAuthor={(anchor) => openAuthor(group.author, anchor)}
             onAuthorMenu={(position, anchor) => setAuthorMenu({ accountId: group.author, position, anchor })}
           >
             {group.messages.map((message) => (
@@ -246,6 +257,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
                 key={rows.current.rowKeys.get(message.messageId) ?? message.messageId}
                 editingStore={editing}
                 pendingId={rows.current.pendingIds.has(message.messageId) ? message.messageId : null}
+                keyPendingTip={group.keyPendingStarts?.has(message.messageId) ?? false}
                 spaceId={spaceId}
                 channelId={channelId}
                 channelName={channelName}
@@ -331,6 +343,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
 
   return (
+    <ChannelMentionProvider channels={channels} onOpen={onOpenChannel}>
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
       <HubTimeline
         groups={groups}
@@ -366,6 +379,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         <ScopedMemberContextMenu spaceId={spaceId} target={authorMenu} onClose={() => setAuthorMenu(null)} />
       )}
     </MentionEnvironmentProvider>
+    </ChannelMentionProvider>
   );
 });
 

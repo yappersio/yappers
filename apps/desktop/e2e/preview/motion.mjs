@@ -10,6 +10,16 @@
 //   node e2e/preview/motion.mjs --port 1421 --transitions route-change,dialog-open
 //     --look sky-light,night-dark --cpu 1,4 --scale 1,1.5 [--force]
 //
+// Run the shipped budgets against the production preview bundle:
+//
+//   npm run preview:motion:prod -- --transitions experience-switch,channel-switch ...
+//
+// The dev server's React development build adds `jsxDEV` work to every switch
+// and channel mount (60-100 ms on a capture), which is not in the release
+// bundle; the production runner builds `--mode preview` and serves `dist`, so
+// its numbers are the ones the budgets describe. The dev server remains the
+// right target while iterating on wiring, not on a frame budget.
+//
 // Most transition names in hub-rebuild-plan.md 6.4 belong to systems later
 // packages build (the experience packs, the shell, voice, Workspaces). Until
 // then, `TRANSITIONS` entries for them report "not wired yet" rather than
@@ -41,6 +51,15 @@
 //   no long frames, on transitions that are compositor-only by design. Both
 //   counts are corrected against an idle-page baseline the same way (see
 //   `measureDroppedFrameBaseline`), kept separately for full and partial.
+//   For the two timed transitions (`experience-switch`, `channel-switch`) the
+//   graded count is instead `presentedFrameDrops`: 60 Hz display slots with no
+//   produced `DrawFrame` between the transition's own marks. Under tracing Edge
+//   starts frames above the display rate, so during a composited crossfade raw
+//   `DroppedFrame` events count extra BeginFrames that no screen ever showed --
+//   a 250 ms crossfade drew every 4-23 ms while dozens were marked dropped.
+//   Raw counts stay in `fullDroppedFramesRaw`; both timed windows stop at
+//   settle (experience switch) or at the run's own end mark (channel switch),
+//   so an ambient loop resuming in the quiet tail is not graded as the switch.
 // - Compositing failures come from the CDP trace's `Animation` events
 //   (category `blink.animations`, needed alongside the frame categories --
 //   without it the event never appears). Confirmed empirically on a scratch
@@ -51,13 +70,15 @@
 //   a nonzero reason bitmask and `args.data.unsupportedProperties` naming
 //   the property that could not composite (`["width"]`,
 //   `["transform-origin"]`). Such an event inside a run's trace fails that
-//   run's transition regardless of every other number, except two reasons
+//   run's transition regardless of every other number, except reasons
 //   graded benign (`isBenignCompositingFailure`, reported but not gated):
-//   bitmask 131072 (a `visibility: hidden` target paints nothing, so it can
-//   never cost a visible frame) always, and bitmask 1024 (`ambientPolicy.ts`'s
-//   `holdAmbient()` pausing an ambient loop for a portal or an experience
-//   switch) only while `installAnimationWatch`'s live-animation watch never
-//   saw that element reach `"running"` during the whole measured window --
+//   bitmask 131072 (a target with no visible change, e.g. `visibility: hidden`,
+//   paints nothing, so it can never cost a visible frame) on its own, or with
+//   exactly the ambient-hold bit 1024 (`ambientPolicy.ts`'s `holdAmbient()`
+//   pausing an ambient loop for a portal or an experience switch, benign only
+//   while `installAnimationWatch`'s live-animation watch never saw that element
+//   reach `"running"` during the whole measured window). Any other combination,
+//   and every `unsupportedProperties` failure, still fails;
 //   `node motion.mjs --self-test` checks the grading against fixed trace
 //   fixtures, no browser. The reported reason is `unsupportedProperties`
 //   joined, or the raw bitmask if that array is empty.
@@ -111,6 +132,8 @@ const QUIET_WINDOW_MS = 300;
 const QUIET_POLL_MS = 50;
 const QUIET_TIMEOUT_MS = 4_000;
 const ACTION_TIMEOUT_MS = 5_000;
+/** A finite animation that keeps restarting fails the channel window instead of hanging it. */
+const FINITE_ANIMATION_TIMEOUT_MS = 5_000;
 
 /**
  * `experienceSwitch.ts`'s own mark names (design-system 2.10 step 3): a
@@ -123,6 +146,14 @@ const SWITCH_MARKS = {
   ready: "hub:switch:ready",
   settled: "hub:switch:settled",
 };
+
+/**
+ * The token-driving transitions a look swap must never start (design-system 2.10):
+ * `motion-suppression.css` holds every transition while the new tokens are applied, and
+ * these are the paint-work fades the compositor cannot run. A run that still sees one is
+ * a failed suppression, not a slow frame.
+ */
+const TOKEN_TRANSITION_PROPERTIES = ["color", "box-shadow"];
 
 /**
  * Every CDP trace this file starts uses the same categories: the frame and
@@ -365,6 +396,42 @@ function percentile(sortedValues, fraction) {
   return sortedValues[index];
 }
 
+/** One display refresh at 60 Hz. */
+const DISPLAY_FRAME_MS = 1000 / 60;
+
+/**
+ * The full drops a person can see: 60 Hz display slots with no new compositor
+ * frame between two `DrawFrame` events. Under CDP tracing Edge starts frames
+ * well above the display rate (the dropped-frame comment above measures about
+ * 300 BeginFrames/s against a 60 Hz screen), and during a composited animation
+ * it draws at that same high rate. A `DroppedFrame` event then means one of
+ * those extra BeginFrames produced nothing, not that the screen held a frame:
+ * an experience-switch crossfade has produced a frame every 4-23 ms while
+ * sixty-odd such events fired in its 250 ms. Counting *visible* slots from the
+ * frames that were actually drawn keeps the budget about what the eye sees.
+ * `drawTimes` and the window are in milliseconds; the function sorts the slice
+ * it uses. Null when the trace has too few frames to tell (grading then falls
+ * back to the raw `DroppedFrame` count).
+ */
+function presentedFrameDrops(drawTimes, from, to) {
+  const times = drawTimes.filter((time) => time >= from && time <= to).sort((a, b) => a - b);
+  if (times.length < 2) return null;
+  let drops = 0;
+  for (let index = 1; index < times.length; index += 1) {
+    const gap = times[index] - times[index - 1];
+    drops += Math.max(0, Math.round(gap / DISPLAY_FRAME_MS) - 1);
+  }
+  return drops;
+}
+
+function selfTestPresentedFrameDrops() {
+  const steady = Array.from({ length: 16 }, (_, index) => index * DISPLAY_FRAME_MS);
+  assert.equal(presentedFrameDrops(steady, 0, steady[steady.length - 1]), 0, "a steady 60 Hz frame stream drops nothing");
+  const late = [0, 16.7, 33.3, 50, 100, 116.7];
+  assert.equal(presentedFrameDrops(late, 0, 116.7), 2, "a 50 ms gap counts the two display slots it held");
+  assert.equal(presentedFrameDrops([100], 0, 200), null, "a trace without a pair of frames is not measurable");
+}
+
 // ---- transitions: how to trigger and confirm each one ----
 
 /** Waits for the dynamically-imported preview entry to install `window.__HUB_PREVIEW__` (`load` fires before it resolves). */
@@ -376,6 +443,19 @@ async function waitForPreviewControls(page) {
   // voice-join/voice-leave's own overall run budget (batch A round, item 7).
   await page.waitForFunction(() => window.__HUB_PREVIEW__ !== undefined, null, { timeout: ACTION_TIMEOUT_MS });
   await page.evaluate(() => window.__HUB_PREVIEW__.ready);
+}
+
+/**
+ * Waits for the product router itself, not a role selector: Playwright's role
+ * selector generation has crashed on the People heading in Edge, and the
+ * route is the fact this transition is about.
+ */
+async function waitForRoute(page, routePath) {
+  await page.waitForFunction(
+    (expected) => window.__HUB_PREVIEW__?.currentRoute?.() === expected,
+    routePath,
+    { timeout: ACTION_TIMEOUT_MS },
+  );
 }
 
 async function gotoRoute(page, routePath) {
@@ -571,13 +651,15 @@ const TRANSITIONS = {
       await gotoRoute(page, ROUTES.home);
     },
     async run(page) {
-      const peopleHeading = page.getByRole("heading", { name: "People", exact: true });
       // The system nav's links carry their badge in the name, e.g.
       // "People, 1 pending request".
       await page.getByRole("link", { name: /^People(,|$)/ }).click();
-      await peopleHeading.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+      await waitForRoute(page, "/people");
+      // The route is set before the view has painted; the heading is its own stable id.
+      await page.locator("#people-heading").waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
       await page.getByRole("link", { name: /^Home(,|$)/ }).click();
-      await peopleHeading.waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
+      await waitForRoute(page, "/home");
+      await page.locator("#people-heading").waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
     },
   },
   // The context column's side panels (ui-panels 2026-10-24): closed and reopened from the channel
@@ -997,11 +1079,17 @@ const BENIGN_COMPOSITING_PREFIX = "compositing note (hidden target, not gated)";
 /**
  * Whether a compositing failure of `bitmask` is benign given whether that
  * animation's target was ever seen `"running"` during the measured window
- * (`wasAdvancing`): pure and exported to its own name so a self-test can
- * check every case without a browser (round 5, item 4).
+ * (`wasAdvancing`) and the trace's own `unsupportedProperties`. Only the
+ * visibility-hidden reason alone is a blanket benign; the ambient-hold bit is
+ * benign only while the target was never seen running. Any named unsupported
+ * property is always a real fallback.
  */
-function isBenignCompositingFailure(bitmask, wasAdvancing) {
+function isBenignCompositingFailure(bitmask, wasAdvancing, unsupportedProperties = []) {
+  if (unsupportedProperties.length > 0) return false;
+  // The hidden target on its own paints nothing.
   if (bitmask === VISIBILITY_HIDDEN_COMPOSITE_BIT) return true;
+  // A hold released early is a real fallback; benign only when the element never ran.
+  if (bitmask === (VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT)) return !wasAdvancing;
   if (bitmask === AMBIENT_HOLD_COMPOSITE_BIT) return !wasAdvancing;
   return false;
 }
@@ -1042,39 +1130,95 @@ function compositingFailureReasons(traceEvents, advancingNodeIds) {
       const wasAdvancing = begin?.nodeId !== undefined && advancingNodeIds.has(begin.nodeId);
       return {
         text: target ? `${target}: ${reason}` : reason,
-        benign: isBenignCompositingFailure(bitmask, wasAdvancing),
+        benign: isBenignCompositingFailure(bitmask, wasAdvancing, Array.isArray(properties) ? properties : []),
       };
     });
 }
 
 /**
- * Marks every element whose animation is seen `"running"` (never `paused` or
- * `finished`) with `data-motion-seen-running`, on a real interval so a
- * throttled or dropped-frame page still gets checked (not `requestAnimationFrame`,
- * which the very jank this measures could starve): the one page-side signal
- * `compositingFailureReasons` needs to tell a `holdAmbient()` pause from an
- * animation that composited fine the whole time. Stopped by the returned
- * function; `collectAdvancingNodeIds` below reads the marks and clears them.
+ * Marks every element whose animation is seen `"running"` with `data-motion-seen-running`: the
+ * one page-side signal `compositingFailureReasons` needs to tell a `holdAmbient()` pause from an
+ * animation that composited fine the whole time. `document.getAnimations()` is sampled once per
+ * frame, so an `Element.animate()` loop started in the window and a CSS `animation-play-state`
+ * resume are both seen even though neither fires a start event; the initial scan covers
+ * animations already running at install time. `play()` is patched too, as a cheap early mark.
+ * The marks are written once when the watch stops, not per frame, so the watch adds no DOM
+ * writes to the transition it measures. Stopped by the returned function;
+ * `collectAdvancingNodeIds` reads the marks.
  */
 async function installAnimationWatch(page) {
   await page.evaluate(() => {
-    const seen = new WeakSet();
-    const tick = () => {
+    const marked = new Set();
+    const mark = (target) => {
+      if (!(target instanceof Element) || marked.has(target)) return;
+      marked.add(target);
+    };
+    const markRunning = () => {
       for (const animation of document.getAnimations()) {
-        if (animation.playState !== "running") continue;
-        const target = animation.effect?.target;
-        if (target instanceof Element && !seen.has(target)) {
-          seen.add(target);
-          target.setAttribute("data-motion-seen-running", "");
-        }
+        if (animation.playState === "running") mark(animation.effect?.target);
       }
     };
-    tick();
-    window.__motionWatchInterval__ = window.setInterval(tick, 50);
+    // `ambientPolicy.ts`'s resume calls `play()`: no animationstart or transition event follows.
+    const nativePlay = Animation.prototype.play;
+    Animation.prototype.play = function patchedPlay(...args) {
+      const result = nativePlay.apply(this, args);
+      mark(this.effect?.target);
+      return result;
+    };
+    const onStart = (event) => mark(event.target);
+    // Existing animations at install time; every later frame catches starts and play-state resumes.
+    markRunning();
+    let frame = window.requestAnimationFrame(function sample() {
+      markRunning();
+      frame = window.requestAnimationFrame(sample);
+    });
+    document.addEventListener("animationstart", onStart, true);
+    document.addEventListener("transitionrun", onStart, true);
+    document.addEventListener("transitionstart", onStart, true);
+    window.__motionWatchStop__ = () => {
+      document.removeEventListener("animationstart", onStart, true);
+      document.removeEventListener("transitionrun", onStart, true);
+      document.removeEventListener("transitionstart", onStart, true);
+      window.cancelAnimationFrame(frame);
+      Animation.prototype.play = nativePlay;
+      // One DOM write per seen element, after the measured window: a per-frame attribute
+      // write on every target would add style work to the transition it is measuring.
+      for (const element of marked) element.setAttribute("data-motion-seen-running", "");
+    };
   });
   return async () => {
-    await page.evaluate(() => window.clearInterval(window.__motionWatchInterval__));
+    await page.evaluate(() => window.__motionWatchStop__?.());
   };
+}
+
+/**
+ * Records `transitionrun` events for the token-driving properties while a look switch runs.
+ * Installed only around `experience-switch`; the returned stop function hands back every
+ * event with its page-clock time, so runOnce keeps only the span between the switch's own
+ * start and settled marks. A transition that still starts shows up here even when the trace
+ * names no compositing bit for it.
+ */
+async function installTokenTransitionWatch(page) {
+  await page.evaluate((properties) => {
+    const events = [];
+    const describe = (target) => {
+      if (!(target instanceof Element)) return "";
+      const classes = typeof target.className === "string"
+        ? target.className.trim().split(/\s+/).filter(Boolean)
+        : [];
+      return `${target.tagName.toLowerCase()}${target.id === "" ? "" : `#${target.id}`}${classes.length === 0 ? "" : `.${classes.join(".")}`}`;
+    };
+    const onRun = (event) => {
+      if (!properties.includes(event.propertyName)) return;
+      events.push({ property: event.propertyName, at: performance.now(), target: describe(event.target) });
+    };
+    document.addEventListener("transitionrun", onRun, true);
+    window.__motionTokenTransitionsStop__ = () => {
+      document.removeEventListener("transitionrun", onRun, true);
+      return events;
+    };
+  }, TOKEN_TRANSITION_PROPERTIES);
+  return async () => page.evaluate(() => window.__motionTokenTransitionsStop__?.() ?? []);
 }
 
 /** The backend node ids `installAnimationWatch` marked, then clears the marks so they never leak into the next sample. */
@@ -1104,8 +1248,14 @@ async function collectAdvancingNodeIds(page, client) {
  * on the first wrong grade.
  */
 function selfTestCompositingGrade() {
-  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, false), true, "a hidden target is always benign");
-  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, true), true, "a hidden target is benign even if it were somehow seen running");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, false), true, "a hidden target alone is benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, true), true, "a hidden target alone stays benign even if it were somehow seen running");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT, false), true, "hidden + a held ambient loop, never seen running: benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | AMBIENT_HOLD_COMPOSITE_BIT, true), false, "hidden + a held loop seen running: a real fallback");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | 32, true), false, "hidden + invalid-state is not proven benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | 32 | AMBIENT_HOLD_COMPOSITE_BIT, true), false, "hidden + invalid-state + hold is not proven benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT | 256, true), false, "an unverified reason combined with hidden is not benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, false, ["width"]), false, "a named unsupported property is never benign");
   assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, false), true, "held the whole window: benign");
   assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, true), false, "seen running: a real fallback, not just the hold");
   assert.equal(isBenignCompositingFailure(8, false), false, "an unrecognised reason is never graded benign");
@@ -1145,13 +1295,119 @@ function selfTestCompositingGrade() {
   );
 }
 
-function selfTest() {
-  const checks = [["compositing grade", selfTestCompositingGrade]];
+/**
+ * The animation watch against fake page globals: an `Element.animate()` loop started after
+ * install and a CSS animation resumed through `animation-play-state` are both running at a
+ * sampled frame, and the stop cancels the frame loop. No browser.
+ */
+async function selfTestAnimationWatch() {
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    Animation: globalThis.Animation,
+  };
+  class FakeElement {
+    marked = false;
+    setAttribute(name) {
+      if (name === "data-motion-seen-running") this.marked = true;
+    }
+  }
+  class FakeAnimation {
+    play() {}
+  }
+  const initial = new FakeElement();
+  const animated = new FakeElement();
+  const resumedElement = new FakeElement();
+  const animations = [{ playState: "running", effect: { target: initial } }];
+  const frames = [];
+  const cancelled = new Set();
+  let nextFrame = 0;
+  const fakeWindow = {
+    __motionWatchStop__: null,
+    requestAnimationFrame(callback) {
+      frames.push(callback);
+      nextFrame += 1;
+      return nextFrame;
+    },
+    cancelAnimationFrame(id) {
+      cancelled.add(id);
+    },
+  };
+  const fakeDocument = {
+    getAnimations: () => animations,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.window = fakeWindow;
+  globalThis.document = fakeDocument;
+  globalThis.Element = FakeElement;
+  globalThis.Animation = FakeAnimation;
+  try {
+    const fakePage = { evaluate: async (callback) => callback() };
+    const stop = await installAnimationWatch(fakePage);
+    // A loop started by Element.animate() during the window.
+    animations.push({ playState: "running", effect: { target: animated } });
+    // A CSS animation resumed by animation-play-state.
+    const resumed = { playState: "paused", effect: { target: resumedElement } };
+    animations.push(resumed);
+    resumed.playState = "running";
+    const frame = frames.shift();
+    assert.equal(typeof frame, "function", "the watch scheduled a frame");
+    frame();
+    assert.equal(animated.marked, false, "the watch writes no per-frame attribute");
+    assert.equal(resumedElement.marked, false, "the watch writes no per-frame attribute");
+    await stop();
+    assert.equal(initial.marked, true, "a running Element.animate loop at install is seen");
+    assert.equal(animated.marked, true, "an Element.animate loop started in the window is seen");
+    assert.equal(resumedElement.marked, true, "a CSS animation-play-state resume is seen");
+    assert.ok(cancelled.size > 0, "stopping cancels the frame loop");
+  } finally {
+    if (saved.window === undefined) delete globalThis.window; else globalThis.window = saved.window;
+    if (saved.document === undefined) delete globalThis.document; else globalThis.document = saved.document;
+    if (saved.Element === undefined) delete globalThis.Element; else globalThis.Element = saved.Element;
+    if (saved.Animation === undefined) delete globalThis.Animation; else globalThis.Animation = saved.Animation;
+  }
+}
+
+async function selfTest() {
+  const checks = [
+    ["compositing grade", selfTestCompositingGrade],
+    ["presented frame drops", selfTestPresentedFrameDrops],
+    ["animation watch", selfTestAnimationWatch],
+  ];
   for (const [label, check] of checks) {
-    check();
+    await check();
     process.stdout.write(`ok  ${label}\n`);
   }
   process.stdout.write(`${checks.length} self-test(s) passed\n`);
+}
+
+/**
+ * The channel switch ends on the product's settled frame, not when a placeholder first appears.
+ * Sample `document.getAnimations()` once per frame and close the window after two consecutive
+ * frames with no running finite animation (entrances, crossfades, route transitions); ambient
+ * loops are infinite and are left to `waitForQuiet`.
+ */
+async function waitForFiniteAnimations(page) {
+  await page.evaluate(async (timeoutMs) => {
+    const finite = (animation) => {
+      const end = animation.effect?.getComputedTiming?.().endTime;
+      return typeof end === "number" && Number.isFinite(end) && end > 0;
+    };
+    const deadline = performance.now() + timeoutMs;
+    let quietFrames = 0;
+    while (quietFrames < 2) {
+      if (performance.now() >= deadline) {
+        throw new Error(`finite animations kept restarting for ${timeoutMs} ms`);
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const running = document.getAnimations().some(
+        (animation) => finite(animation) && animation.playState === "running",
+      );
+      quietFrames = running ? 0 : quietFrames + 1;
+    }
+  }, FINITE_ANIMATION_TIMEOUT_MS);
 }
 
 /**
@@ -1172,6 +1428,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   });
   await installRecorder(page);
   const stopAnimationWatch = await installAnimationWatch(page);
+  const stopTokenWatch = name === "experience-switch" ? await installTokenTransitionWatch(page) : null;
 
   const traceEvents = [];
   const onData = (params) => {
@@ -1182,6 +1439,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   const windowStartedAt = Date.now();
 
   let switchMarks = null;
+  await page.evaluate(() => performance.mark("motion:run:start"));
   if (name === "experience-switch") {
     const target = ctx.nextLook();
     await page.evaluate((look) => window.__HUB_PREVIEW__?.setLook(look), target);
@@ -1196,7 +1454,9 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     // retried here rather than debugged away, since a re-render mid-click
     // is a real, if rare, thing a real user's click can race too.
     await retry(() => TRANSITIONS[name].run(page), 3);
+    if (name === "channel-switch") await waitForFiniteAnimations(page);
   }
+  await page.evaluate(() => performance.mark("motion:run:end"));
   await waitForQuiet(page);
   const windowMs = Date.now() - windowStartedAt;
 
@@ -1205,16 +1465,71 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   client.off("Tracing.dataCollected", onData);
   await client.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   await stopAnimationWatch();
+  const rawTokenTransitions = stopTokenWatch === null ? [] : await stopTokenWatch();
 
   const recorded = await teardownRecorder(page);
-  const dropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
+  const allDropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
+  // The trace's own marks time the visible span of a transition: the
+  // experience switch's start/settled, or the generic run start/end wrapped
+  // around `run()`. The wait-for-quiet tail after that span resumes ambient
+  // loops and is not part of the transition. Raw drop events outside the span
+  // are dropped from both the count and the baseline correction; the frames a
+  // person actually sees inside it are counted from DrawFrame gaps below.
+  const traceMarkTime = (name) => {
+    const event = traceEvents.find((entry) => entry.name === name);
+    return event === undefined ? null : event.ts / 1000;
+  };
+  const switchStart = traceMarkTime(SWITCH_MARKS.start);
+  const switchReady = traceMarkTime(SWITCH_MARKS.ready);
+  const switchSettled = traceMarkTime(SWITCH_MARKS.settled);
+  const runStart = traceMarkTime("motion:run:start");
+  const runEnd = traceMarkTime("motion:run:end");
+  const switchWindow = switchStart !== null && switchSettled !== null ? { start: switchStart, end: switchSettled } : null;
+  const runWindow = runStart !== null && runEnd !== null ? { start: runStart, end: runEnd } : null;
+  const measuredWindow = name === "experience-switch" ? switchWindow : name === "channel-switch" ? runWindow : null;
+  const dropWindowMs = measuredWindow === null ? windowMs : Math.max(0, measuredWindow.end - measuredWindow.start);
+  const dropEvents = measuredWindow === null
+    ? allDropEvents
+    : allDropEvents.filter((event) => {
+        const at = event.ts / 1000;
+        return at >= measuredWindow.start && at <= measuredWindow.end;
+      });
   const rawFullDroppedFrames = dropEvents.filter((event) => event.args?.hasPartialUpdate !== true).length;
   const rawPartialDroppedFrames = dropEvents.length - rawFullDroppedFrames;
-  const fullDroppedFrames = Math.max(0, Math.round(rawFullDroppedFrames - baseline.full.perMs * windowMs));
-  const partialDroppedFrames = Math.max(0, Math.round(rawPartialDroppedFrames - baseline.partial.perMs * windowMs));
+  const fullDroppedFrames = Math.max(0, Math.round(rawFullDroppedFrames - baseline.full.perMs * dropWindowMs));
+  const partialDroppedFrames = Math.max(0, Math.round(rawPartialDroppedFrames - baseline.partial.perMs * dropWindowMs));
+  const drawTimes = [];
+  const seenFrames = new Set();
+  for (const event of traceEvents) {
+    if (event.name !== "DrawFrame") continue;
+    const frameSeqId = event.args?.frameSeqId;
+    const layerTreeId = event.args?.layerTreeId;
+    const key = frameSeqId === undefined ? `event:${event.ts}` : `${layerTreeId ?? ""}:${frameSeqId}`;
+    if (seenFrames.has(key)) continue;
+    seenFrames.add(key);
+    drawTimes.push(event.ts / 1000);
+  }
+  const presentedDroppedFrames = measuredWindow === null
+    ? null
+    : presentedFrameDrops(
+        drawTimes,
+        name === "experience-switch" ? switchReady ?? measuredWindow.start : measuredWindow.start,
+        measuredWindow.end,
+      );
   const advancingNodeIds = await collectAdvancingNodeIds(page, client);
-  const compositingFailures = compositingFailureReasons(traceEvents, advancingNodeIds);
+  const compositingTrace = measuredWindow === null
+    ? traceEvents
+    : traceEvents.filter((event) => {
+        const at = event.ts / 1000;
+        return at >= measuredWindow.start && at < measuredWindow.end;
+      });
+  const compositingFailures = compositingFailureReasons(compositingTrace, advancingNodeIds);
   const portalEntry = await readLatestPortalEntry(page);
+  const tokenTransitions =
+    name === "experience-switch" && switchMarks !== null &&
+    switchMarks.start !== null && switchMarks.settled !== null
+      ? rawTokenTransitions.filter((event) => event.at >= switchMarks.start && event.at <= switchMarks.settled)
+      : [];
 
   return {
     longFrames: recorded.loFrames,
@@ -1225,8 +1540,11 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     rawFullDroppedFrames,
     partialDroppedFrames,
     rawPartialDroppedFrames,
+    presentedDroppedFrames,
     compositingFailures,
+    tokenTransitions,
     windowMs,
+    dropWindowMs,
     switchMarks,
     portalEntry,
   };
@@ -1240,7 +1558,10 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
   const overBudget = allLongFrames.filter((frame) => frame.duration > longFrameMs);
   const maxLongFrameMs = allLongFrames.reduce((max, frame) => Math.max(max, frame.duration), 0);
 
-  const maxFullDropped = samples.reduce((max, sample) => Math.max(max, sample.fullDroppedFrames), 0);
+  const maxFullDropped = samples.reduce(
+    (max, sample) => Math.max(max, sample.presentedDroppedFrames ?? sample.fullDroppedFrames),
+    0,
+  );
   const maxFullDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawFullDroppedFrames ?? 0), 0);
   const maxPartialDropped = samples.reduce((max, sample) => Math.max(max, sample.partialDroppedFrames), 0);
   const maxPartialDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawPartialDroppedFrames ?? 0), 0);
@@ -1316,10 +1637,13 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
   // Ready to settled: the normal long-frame/dropped-frame/compositing
   // budgets, with longFrames sliced to that sub-window by startTime (the
   // in-page recorder and performance.mark share the page's clock, so this
-  // slice needs no cross-clock correlation); the drop counts and
-  // compositing reasons are the whole run's, same as before the P0
-  // follow-up 2 split, since a trace event's own timestamp is on the CDP
-  // clock, not the page's.
+  // slice needs no cross-clock correlation). The trace's own start/settled
+  // marks slice drop events and compositing failures to the switch window in
+  // runOnce, and `gradeWindow` gates on *presented* display frames (DrawFrame
+  // gaps) rather than raw BeginFrame misses: under tracing Edge starts frames
+  // above the display rate, so a composited crossfade can draw every 4-23 ms
+  // while dozens of extra BeginFrames are marked dropped. The raw count stays
+  // in `fullDroppedFramesRaw` for the record.
   const readyToSettled = gradeWindow(
     samples.map((sample) => ({
       ...sample,
@@ -1333,13 +1657,27 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
     cpuMultiple,
   );
   reasons.push(...readyToSettled.reasons.map((reason) => `ready-to-settled: ${reason}`));
+  const tokenTransitions = samples.flatMap((sample) => sample.tokenTransitions ?? []);
+  if (tokenTransitions.length > 0) {
+    const details = [...new Set(tokenTransitions.map((entry) =>
+      entry.target === "" ? entry.property : `${entry.property} on ${entry.target}`))];
+    reasons.push(`token transition(s) ran during the switch: ${details.join("; ")}`);
+  }
   const failed = reasons.some(
-    (reason) => reason.includes("over the") || (reason.startsWith("ready-to-settled:") && readyToSettled.status === "fail"),
+    (reason) =>
+      reason.includes("over the") ||
+      reason.startsWith("token transition") ||
+      (reason.startsWith("ready-to-settled:") && readyToSettled.status === "fail"),
   );
   return {
     status: failed ? "fail" : "pass",
     reasons,
-    numbers: { ...readyToSettled.numbers, captureFrameMs: Number(maxCaptureMs.toFixed(1)) },
+    numbers: {
+      ...readyToSettled.numbers,
+      captureFrameMs: Number(maxCaptureMs.toFixed(1)),
+      captureFramesMs: captureMs.map((ms) => Number(ms.toFixed(1))),
+      tokenTransitions: tokenTransitions.length,
+    },
   };
 }
 
@@ -1518,6 +1856,6 @@ async function main() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  if (process.argv.includes("--self-test")) selfTest();
+  if (process.argv.includes("--self-test")) await selfTest();
   else await main();
 }

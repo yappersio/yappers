@@ -36,9 +36,20 @@ export function analyzeSeedInput(value: string): SeedInputAnalysis {
   };
 }
 
+/**
+ * The paste parser: spaces, newlines, commas and semicolon lists, numbered lines ("1. word",
+ * "2) word") and bullets, in any case. A list marker is dropped; a word keeps only its letters.
+ */
 export function splitSeedWords(value: string): string[] {
-  const normalized = normalizeSeedInput(value).toLocaleLowerCase("en");
-  return normalized.length === 0 ? [] : normalized.split(" ");
+  return value
+    .normalize("NFKC")
+    .toLocaleLowerCase("en")
+    .split(/[\s,;]+/u)
+    .map((token) => token
+      .replace(/^(?:\d{1,3}[.)\]:-]?|[-*•])+/u, "")
+      .replace(/^[^\p{L}]+/u, "")
+      .replace(/[^\p{L}]+$/u, ""))
+    .filter((token) => token.length > 0 && !/^\d+$/u.test(token));
 }
 
 export function composeSeedWords(words: readonly string[]): string {

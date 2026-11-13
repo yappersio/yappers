@@ -8,6 +8,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import {
   HubContextMenuLayer,
   type ContextMenuPosition,
@@ -293,36 +294,30 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
         standalone={false}
       />
       <span data-scope="voice-participant" data-part="name" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name">
-        <span
-          data-scope="voice-participant"
-          data-part="name-full"
-          data-truncate=""
-          data-user-text=""
-          style={look.style} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-full"
-        >
-          {shown}
-        </span>
-        <span
-          data-scope="voice-participant"
-          data-part="name-first"
-          data-truncate=""
-          data-user-text=""
-          style={look.style}
-          aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-first"
-        >
-          {voiceFirstName(shown)}
-        </span>
-        {look.badge}
-        {participant.isLocal && shown !== text.you && (
-          <small data-scope="voice-participant" data-part="you" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-you">
-            {text.youSuffix}
-          </small>
-        )}
-        {participant.isLocal && (
-          <span data-scope="voice-participant" data-part="you-tag" aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-you-tag">
-            {text.youTag}
+        <HubTooltip kind="truncation" content={shown}>
+          <span
+            data-scope="voice-participant"
+            data-part="name-full"
+            data-truncate=""
+            data-user-text=""
+            style={look.style} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-full"
+          >
+            {shown}
           </span>
-        )}
+        </HubTooltip>
+        <HubTooltip kind="truncation" content={shown}>
+          <span
+            data-scope="voice-participant"
+            data-part="name-first"
+            data-truncate=""
+            data-user-text=""
+            style={look.style}
+            aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-first"
+          >
+            {voiceFirstName(shown)}
+          </span>
+        </HubTooltip>
+        {look.badge}
         {participant.blocked && <ScopedVoiceBlockedTag />}
       </span>
       {speaking && <HubVisuallyHidden>{text.speaking}</HubVisuallyHidden>}
@@ -335,6 +330,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
             own={participant.isLocal}
             blocked={participant.blocked}
             size="sm"
+            compact
             onWatch={onWatch}
           />
         )}

@@ -1,8 +1,10 @@
 // Mutation orchestration for renaming and deleting a Space and for editing and
-// deleting a channel (test round 1, T29a and T29b). Like the rest of this
-// feature's actions, each calls exactly one bridge command and then re-runs the
-// cached fetch its change moves, so nothing here writes a row by hand and the
-// backend's own invalidation refetches the same entries again.
+// deleting a channel, and for setting a channel's slow mode (test round 1, T29a
+// and T29b). Like the rest of this feature's actions, each calls exactly one
+// bridge command and then re-runs the cached fetch its change moves, so nothing
+// here writes a row by hand and the backend's own invalidation refetches the
+// same entries again. The slow-mode setter is the thin exception: it only calls
+// the bridge and lets the channel's own invalidation refetch the list.
 //
 // A deletion whose target is already gone (`scoped_not_found`: another device
 // of the account, or the owner, got there first) is the outcome the caller
@@ -12,6 +14,7 @@
 // or a channel; `callImpact.ts`): the call stands in a room that is going, and
 // a call that will not end stops the deletion (`CALL_NOT_ENDED`).
 
+import { scopedSetSlowMode } from "../../bridge/scopedModerationBridge";
 import {
   scopedDeleteChannel,
   scopedDeleteSpace,
@@ -81,6 +84,20 @@ export async function updateScopedChannelAction(
   try {
     await scopedUpdateChannel(spaceId, channelId, update);
     await fetchScopedSpaceChannels(store, spaceId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** Sets a channel's slow mode; a thin bridge call so the Create channel flow can retry it. */
+export async function setScopedSlowModeAction(
+  spaceId: string,
+  channelId: string,
+  seconds: number,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedSetSlowMode(spaceId, channelId, seconds);
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

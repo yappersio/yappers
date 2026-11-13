@@ -219,20 +219,41 @@ export function MobileContextMenu({ label, items, children, renderTarget, focusF
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLElement | null>(null);
   const pending = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+  const swallow = useRef<{ listener: (event: MouseEvent) => void; timer: ReturnType<typeof setTimeout> } | null>(null);
   const id = useId();
   function cancel() { if (pending.current) clearTimeout(pending.current.timer); pending.current = null; }
-  useEffect(() => cancel, []);
+  function stopSwallow() {
+    if (swallow.current === null) return;
+    window.removeEventListener("click", swallow.current.listener, true);
+    clearTimeout(swallow.current.timer);
+    swallow.current = null;
+  }
+  // A long press opens the sheet under the finger; the click that follows the release would
+  // hit the scrim (or the row) and close or activate it at once. Swallow exactly that click.
+  function swallowNextClick() {
+    stopSwallow();
+    const listener = (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); stopSwallow(); };
+    swallow.current = { listener, timer: setTimeout(stopSwallow, 500) };
+    window.addEventListener("click", listener, true);
+  }
+  useEffect(() => () => { cancel(); stopSwallow(); }, []);
   useEffect(() => {
     window.addEventListener("hub:mobile-swipe-start", cancel);
     return () => window.removeEventListener("hub:mobile-swipe-start", cancel);
   }, []);
-  useEffect(() => { if (disabled) { cancel(); setOpen(false); } }, [disabled]);
-  function show(target: HTMLElement) { cancel(); if (!disabled) { anchor.current = focusFallback?.() ?? target; setOpen(true); } }
+  useEffect(() => { if (disabled) { cancel(); stopSwallow(); setOpen(false); } }, [disabled]);
+  function show(target: HTMLElement, fromLongPress = false) {
+    cancel();
+    if (disabled) return;
+    if (fromLongPress) swallowNextClick();
+    anchor.current = focusFallback?.() ?? target;
+    setOpen(true);
+  }
   const props: HubContextMenuTargetProps = {
     "aria-label": label, "aria-haspopup": disabled ? undefined : "menu", "aria-expanded": open, "aria-controls": open ? id : undefined,
     onContextMenu: (event) => { if (!disabled) { event.preventDefault(); show(event.currentTarget); } },
     onKeyDown: (event) => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); show(event.currentTarget); } },
-    onPointerDown: (event) => { cancel(); if (disabled || event.pointerType === "mouse" || !event.isPrimary) return; const target = event.currentTarget; pending.current = { x: event.clientX, y: event.clientY, timer: setTimeout(() => show(target), 420) }; },
+    onPointerDown: (event) => { cancel(); if (disabled || event.pointerType === "mouse" || !event.isPrimary) return; const target = event.currentTarget; pending.current = { x: event.clientX, y: event.clientY, timer: setTimeout(() => show(target, true), 420) }; },
     onPointerMove: (event) => { const value = pending.current; if (value && Math.hypot(value.x - event.clientX, value.y - event.clientY) > 10) cancel(); },
     onPointerUp: cancel, onPointerCancel: cancel,
   };

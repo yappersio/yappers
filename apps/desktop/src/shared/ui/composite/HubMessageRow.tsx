@@ -44,7 +44,12 @@ export type MessageRowContent =
       attachments?: ReactNode;
       emptyLabel?: string;
     }
-  | { kind: "keyPending"; label: string }
+  | {
+      kind: "keyPending";
+      label: string;
+      /** A note beside the label (one (?) per run of locked messages, #168). */
+      tip?: ReactNode;
+    }
   | { kind: "contentPending"; label: string }
   | { kind: "deleted"; label: string }
   | { kind: "malformed"; label: string };
@@ -263,6 +268,7 @@ function MessageRowBody({
         <p data-scope="message-row" data-part="status" data-type="body" data-status="pending" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status">
           <History aria-hidden="true" focusable={false} data-scope="message-row" data-part="status-icon" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status-icon" />
           <span>{content.label}</span>
+          {content.kind === "keyPending" ? content.tip : undefined}
         </p>
       );
     case "deleted":

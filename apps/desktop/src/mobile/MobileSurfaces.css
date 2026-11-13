@@ -28,8 +28,12 @@
   :root[data-mobile-runtime] .hub-scope-lock.hub-part-time {
     white-space: nowrap;
   }
-  :root[data-mobile-runtime][data-mobile-keyboard="open"] :is(.hub-scope-lock.hub-part-time, .hub-scope-lock.hub-part-date,
-    .hub-scope-lock.hub-part-root .hub-scope-onboarding-card.hub-part-lead) { display: none; }
+  @media (max-height: 640px) {
+    :root[data-mobile-runtime] .hub-scope-lock.hub-part-background {
+      inset-block-end: 0;
+    }
+  }
+  :root[data-mobile-runtime][data-mobile-keyboard="open"] :is(.hub-scope-lock.hub-part-time, .hub-scope-lock.hub-part-date) { display: none; }
   :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root .content { min-block-size: 0; overflow-y: auto; }
   :root[data-mobile-runtime] .onboarding-shell-frame { min-block-size: 0; block-size: 100%; }
   :root[data-mobile-runtime] .hub-scope-stream-stage.hub-part-fullscreen-layer {
@@ -163,12 +167,14 @@
     min-block-size: 0;
   }
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
-  /* One 12 px inset to the screen's edge, also where a skin floats the composer (Horizon's). */
+  /* One 12 px inset to the screen's edge, also where a skin floats the composer (Horizon's).
+     m41: the safe inset is the composer's own bottom padding, so its plate ends on the inset
+     boundary instead of above a second gap. */
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-root {
     flex-shrink: 0;
     inset-inline: 0;
     padding-inline: 12px;
-    padding-block-end: 8px;
+    padding-block-end: var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
   }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-root {
     --hub-composer-send-size: 48px;
@@ -257,6 +263,10 @@
   /* The Space header's action plates stand left of its 48 px Space menu, never under it. */
   :root:is(.hub-exp-horizon, .hub-exp-night, .hub-exp-relay)[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
     inset-inline-end: calc(48px + 2 * var(--hub-space-2));
+  }
+  /* Night's keys keep the cover's 16 px corner offset, the Space menu last in the same row. */
+  :root.hub-exp-night[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
+    inset-inline-end: var(--hub-space-4);
   }
   /* Relay's desktop plates were 26px apart; each mobile plate owns its full 48px hit box. */
   :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-top { inset-block-start: var(--hub-space-2); inset-inline: var(--hub-space-2); }

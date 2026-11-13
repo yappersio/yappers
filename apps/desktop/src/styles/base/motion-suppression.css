@@ -1,0 +1,16 @@
+/*
+ * Experience switch (design-system 2.10): a look changes every token on
+ * <html>, so any hover/edge transition reading a token would start across the
+ * whole screen while the root crossfade plays. Those fades are paint work the
+ * compositor cannot run, and motion.mjs reports them as compositing fallbacks
+ * (`color`, `box-shadow`) during the switch. The switch sets this attribute
+ * for its duration; suppressing transitions here keeps the theme swap to the
+ * view transition's own opacity crossfade. Purely presentational: no state,
+ * geometry or animation outside the swap changes.
+ */
+:root[data-hub-switching],
+:root[data-hub-switching] *,
+:root[data-hub-switching] *::before,
+:root[data-hub-switching] *::after {
+  transition: none !important;
+}

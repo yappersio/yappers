@@ -14,6 +14,7 @@ import { createRoot } from "react-dom/client";
 
 import {
   installPreviewBackend,
+  previewIds,
   resolveCatalogueScenario,
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
@@ -28,6 +29,7 @@ import { galleryViewForScenario, mountTokenGallery } from "../shared/theme/Token
 import { installPreviewControls } from "./previewControls";
 import { seedPreviewFullQuality, seedPreviewLook, seedPreviewRelayLabelsOff } from "./previewLook";
 import { chooseOnboardingMode } from "../features/groups/chatPreferences";
+import { setRecoverySource } from "../features/recovery/recoverySource";
 import { seedMockupLocalState } from "./previewMockupSeed";
 import { seedWorkspacePreview } from "./previewWorkspaceSeed";
 import { parsePreviewUrl } from "./previewUrl";
@@ -155,6 +157,18 @@ export function installPreview(root: HTMLElement): boolean {
   const installed = window.__HUB_PREVIEW__;
   if (installed !== undefined) {
     installPreviewControls({ scenario: installed.scenario, backend: installed.backend });
+  }
+  // Previews only: start at the account recovery gate, and optionally pre-answer the source step.
+  if (params.recovery !== null) {
+    const test = (window as Window & { __HUB_TEST__?: { setRecovery(revision: number, status: unknown): void } }).__HUB_TEST__;
+    test?.setRecovery(999, {
+      phase: params.recovery,
+      reason: params.recovery === "incomplete" ? "history_not_found" : null,
+      retrying: params.recovery === "incomplete",
+      binding: { accountId: previewIds.localAccountId, localDeviceId: previewIds.localDeviceId,
+        localDeviceGeneration: 1, sessionId: "1", networkGeneration: "1", attemptGeneration: "1" },
+    });
+    if (params.recoverySource !== null) setRecoverySource(previewIds.localAccountId, params.recoverySource);
   }
 
   const route = params.route ?? entry.route ?? defaultRoute ?? null;

@@ -13,6 +13,7 @@ function TabGlyph({ id }: MobileSlotProps["MobileTabGlyph"]) {
       stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
       {id === "people" ? <><path d="M7 6l3-3h2l3 3v3l-3 3h-2L7 9V6Z" /><path d="M3 23v-5l3-3h10l3 3v5M18 4h2l2 2v3l-2 2M20 15l3 3v5" /></>
         : id === "messages" ? <><path d="M3 3h17l3 3v14H9l-6 4V3Z" /><path d="M7 8h12M7 12h12M7 16h6" /></>
+        : id === "home" ? <><path d="M3 12 13 2l10 10" /><path d="M6 10v13h14V10M11 23v-7h5v7" /></>
         : id === "spaces" ? <><path d="M2 8h6v15H2V8ZM10 3h6v20h-6V3ZM18 6h6v17h-6V6Z" />
           <path d="M4 11h2M12 6h2M20 9h2M5 17h1M13 17h1M21 17h1" /></>
         : <><path d="M3 3h17l3 3v17H6l-3-3V3Z" /><path d="M7 9h12M7 17h12M10 7v4M16 15v4" /></>}

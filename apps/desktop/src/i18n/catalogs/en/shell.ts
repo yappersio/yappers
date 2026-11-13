@@ -81,7 +81,6 @@ export const shellMessages = {
     unpin: "Unpin",
     moveEarlier: "Move earlier",
     moveLater: "Move later",
-    addToDock: "Add to Dock",
     moveToGroup: "Move to group",
     newGroup: "New group",
     removeFromGroup: "Remove from group",
@@ -113,10 +112,10 @@ export const shellMessages = {
       noPeerReachable: "Waiting for an online member",
       unreachable: "Could not sync",
     },
-    explain: {
+    step: {
       connecting: "Getting this Space from a member.",
-      noPeerReachable: "It fills in as soon as a member comes online.",
-      unreachable: "No member has come online for over a day. Keep waiting, or leave the Space.",
+      noPeerReachable: "Waiting for an online member",
+      unreachable: "Could not sync",
     },
     lastTried: (ago: string) => `Last tried ${ago}`,
     lastTriedNow: "Last tried just now",

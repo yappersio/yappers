@@ -158,8 +158,7 @@
   --hub-tray-tile-radius: 0;
 
   .hub-scope-viewer-image.hub-part-toolbar,
-  .hub-scope-viewer-player.hub-part-controls,
-  .hub-scope-attachment-tray.hub-part-card {
+  .hub-scope-viewer-player.hub-part-controls {
     --_cut: var(--hub-cut-m);
     --_line: var(--hub-line-default);
     --_line-w: var(--hub-line-width);
@@ -172,8 +171,32 @@
     clip-path: var(--hub-cut-clip);
   }
 
+  /* The card's notch is painted on a layer of its own, not on the card: clipping the card
+     would also clip the remove badge that sits outside its top-right corner (#17). */
   .hub-scope-attachment-tray.hub-part-card {
     --_cut: var(--hub-cut-s);
+    --_line: var(--hub-line-default);
+    --_line-w: var(--hub-line-width);
+    position: relative;
+    isolation: isolate;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: none;
+  }
+
+  .hub-scope-attachment-tray.hub-part-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: var(--hub-layer-local-behind);
+    background: var(--hub-surface-raised);
+    clip-path: var(--hub-cut-clip);
+    pointer-events: none;
   }
 
   .hub-scope-attachment-tray.hub-part-card[data-state="error"],

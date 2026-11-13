@@ -20,7 +20,7 @@ import { useShareState } from "../screenShare/useScreenShare";
 import { callPeople } from "./callPeopleModel";
 import { useHeldVoicePresence } from "../scopedSpaces/voicePresenceStore";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
-import { useCallExpanded, setCallExpanded } from "./callPresentation";
+import { openCanvasCallIfActive, useCallExpanded, setCallExpanded } from "./callPresentation";
 
 const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
 export function useCallStrip() {
@@ -72,6 +72,8 @@ export function useCallStrip() {
   return { ...adapter, name, people, scope, expanded, flagsDisabled: false,
     sinceMs: channel ? people[0]?.sinceMs ?? null : call?.connectedAtMs ?? null,
     expand() { setCallExpanded(key, true);
+      // On a Canvas the floating panel is the call's place; do not leave the Canvas for it.
+      if (openCanvasCallIfActive()) return;
       if (location.pathname !== target) {
         void navigate(target, { state: productLocationState(accountId) });
       }

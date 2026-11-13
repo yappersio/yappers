@@ -23,6 +23,7 @@ export const voiceMessages = {
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
   cameraFocus: (name: string) => `Enlarge ${name}'s camera`,
   cameraUnfocus: (name: string) => `Shrink ${name}'s camera`,
+  personFocus: (name: string) => `Make ${name} big`,
   callPeople: (count: number) =>
     count === 1 ? "1 person in this call" : `${count} people in this call`,
 
@@ -212,6 +213,7 @@ export const voiceMessages = {
   // Per-person volume (test round 1, T12): the menu of a voice participant. Kept on this device
   // only; the other person is never told.
   participantActions: (name: string) => `Actions for ${name}`,
+  viewProfile: "View profile",
   participantVolume: "Volume",
   participantVolumeValue: (percent: number) => `${percent}%`,
   muteForMe: "Mute for me",

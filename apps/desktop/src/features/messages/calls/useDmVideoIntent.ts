@@ -4,7 +4,7 @@ import { bindCallMedia, callMediaVisible, useCallMediaBinding } from "../../call
 import { callMediaRuntime, type CallMediaRuntime } from "../../calls/callMediaRuntime";
 import type { CallMediaSession } from "../../calls/callMediaModel";
 import { screenShareStore } from "../../screenShare/screenShareStore";
-import { dmCallStore, type DmCallStore } from "./dmCallStore";
+import { dmCallStore, useDmCallStore, type DmCallStore } from "./dmCallStore";
 
 /** The call store supplies consent; the shared owner alone consumes it and owns media. */
 export function bindDmCallMedia(
@@ -30,6 +30,7 @@ export function bindDmCallMedia(
       requested: call.video,
       granted: call.video && (call.direction === "outgoing" || session.state.cameraOnAccept),
       available: now.available, streams, participants: streams.map(stream => stream.sharer), cap: 1,
+      autoWatchScreen: true,
       current: () => {
         const now = store.getState();
         return now.current() && now.activation === session.activation &&
@@ -50,4 +51,8 @@ function bindDmMedia(available: () => boolean | null) {
   }));
 }
 
-export function useDmVideoIntent(): void { useCallMediaBinding(bindDmMedia); }
+export function useDmVideoIntent(): void {
+  const active = useDmCallStore(state =>
+    state.state.mediaActive === true || state.state.call?.phase === "in_call");
+  useCallMediaBinding(bindDmMedia, active);
+}

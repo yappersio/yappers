@@ -49,8 +49,10 @@ use super::scoped_space_settings::{ScopedRedeemJoinLinkResponse, check_join_text
 use super::scoped_spaces::{map_scoped_room_error, parse_scoped_account_id, parse_scoped_room_id};
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
-/// How long a Space code for a join link lives: as long as an invite.
-const SPACE_JOIN_CODE_LIFETIME_MS: u64 = ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
+/// How long a Space code for a join link lives: seven days, independent of the
+/// targeted invite's thirty-day life (owner decision #74 covers single-person
+/// friend invites only).
+const SPACE_JOIN_CODE_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
 /// The short friend code, as shown: `XXXXX-XXXXX`.
 #[derive(Serialize)]
@@ -393,6 +395,7 @@ impl DesktopState {
         target_account_id: Option<String>,
     ) -> Result<SpaceShortCodeDto, DesktopStateError> {
         let issued_at = now_ms()?;
+        let targeted = target_account_id.is_some();
         let link_text = match target_account_id {
             Some(target_account_id) => {
                 self.scoped_create_invite_link(space_id, target_account_id)
@@ -410,8 +413,13 @@ impl DesktopState {
                 .link_text
             }
         };
+        let lifetime_ms = if targeted {
+            ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS
+        } else {
+            SPACE_JOIN_CODE_LIFETIME_MS
+        };
         let expires_at_ms = issued_at
-            .checked_add(SPACE_JOIN_CODE_LIFETIME_MS)
+            .checked_add(lifetime_ms)
             .ok_or(DesktopStateError::ShortCodeFailed)?;
         let client = self.short_code_client().await?;
         let code = client

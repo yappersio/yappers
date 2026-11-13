@@ -7,6 +7,7 @@ import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import type { ConversationSource, WorkspaceWindow as WindowModel } from "../model/types";
 import { WorkspaceSourceContent } from "../sources/WorkspaceSourceContent";
 import { WorkspaceRecipient } from "../sources/WorkspaceProfileContext";
+import { WorkspaceCallActions } from "./WorkspaceCallActions";
 import type { WorkspaceText } from "./workspaceCopy";
 const WindowBody = memo(WorkspaceSourceContent);
 
@@ -68,9 +69,15 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         onKeyDown={event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); event.stopPropagation(); props.onMenu(window.id, event); } }}>
         <Icon aria-hidden="true" className="workspace-window-kind" />
         <div className="workspace-window-identity"><HubTooltip kind="truncation" label={props.title}><span className="workspace-window-title" data-type="panel-title" data-user-text="">{props.title}</span></HubTooltip>{props.subtitle && <HubTooltip kind="truncation" label={props.subtitle}><span className="workspace-window-subtitle" data-type="caption" data-user-text="">{props.subtitle}</span></HubTooltip>}</div>
-        {/* More first, then the window's own tools, then Close last, always shown: no reserved
-            empty slot, and nothing moves when focus moves between windows (#110). */}
+        {/* More first, then the window's own tools, then Close last, always shown. The call
+            actions keep a fixed three-slot lane so joining, ringing or leaving never moves
+            More/Float/Close (#110); a text channel has no call actions at all. */}
         <div className="workspace-window-actions">
+          {(window.source.kind === "dm" || window.source.kind === "group") && (
+            <span className="workspace-window-calls">
+              <WorkspaceCallActions source={window.source as ConversationSource} accountId={props.accountId} />
+            </span>
+          )}
           <HubIconButton label={text.menu} size="compact" onClick={event => props.onMenu(window.id, event)}><MoreHorizontal size={14} /></HubIconButton>
           <HubIconButton
             label={props.floating ? text.tile : text.float}

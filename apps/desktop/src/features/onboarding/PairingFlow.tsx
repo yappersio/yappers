@@ -3,9 +3,10 @@
 // countdown ("Expires in 4:32", paused while the window is hidden, with
 // announcements at one minute, 30 and 10 seconds), the code to copy and
 // Cancel; an expired code says so until the backend reports the new state.
-// Catching up and installing: the experience's pairing motif (drawn by
-// styles/skins/onboarding.css; its static frame under reduced motion) with
-// its caption and Cancel; cancelling pauses the motif and keeps Cancel busy.
+// Catching up and installing: the shared status stage's large look animation, one step line
+// and Cancel; cancelling keeps Cancel busy. Recovery and failure show their result in the same
+// fixed stage. The pre-product card supplies the title and actions, so the flow keeps its frame
+// (a modal would replace it and add a close the flow must not have).
 // Recovery offers Resume and Cancel, a required discard only Discard, and a
 // failure Retry and Cancel, each with its diagnostic code.
 
@@ -14,6 +15,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
@@ -78,7 +80,6 @@ export function PairingFlow({
         <PairingProgress
           title={copy.accountSyncing}
           detail={copy.accountSyncingDetail}
-          motif="running"
           error={error}
           cancel={cancel(pending)}
         />
@@ -88,7 +89,6 @@ export function PairingFlow({
         <PairingProgress
           title={copy.devicePreparing}
           detail={copy.devicePreparingDetail}
-          motif="running"
           error={error}
           cancel={cancel(pending)}
         />
@@ -98,7 +98,6 @@ export function PairingFlow({
         <PairingProgress
           title={copy.pairingCancelling}
           detail={copy.pairingCancellingDetail}
-          motif="paused"
           error={error}
           cancel={cancel(true)}
         />
@@ -295,13 +294,11 @@ function WaitingPairing({
 function PairingProgress({
   title,
   detail,
-  motif,
   error,
   cancel,
 }: {
   title: string;
   detail: string;
-  motif: "running" | "paused";
   error: string | null;
   cancel: ReactNode;
 }) {
@@ -310,52 +307,12 @@ function PairingProgress({
       step="pair"
       path="pair"
       title={title}
-      lead={<p>{detail}</p>}
       status
       feedback={<ErrorLine error={error} />}
       actions={cancel}
     >
-      <PairingMotif state={motif} />
+      <HubStatusStage step={detail} />
     </OnboardingCard>
-  );
-}
-
-/**
- * This device and the other one, the link between them and what travels
- * along it: neutral parts every experience draws in its own language (Sky's
- * windows and paper plane, Night's stations and train light, Aperture's
- * focusing lenses, Horizon's beacons on an arc, Pixel's sprites and block,
- * Relay's doors and packet). Transform and opacity only; decorative.
- */
-function PairingMotif({ state }: { state: "running" | "paused" }) {
-  return (
-    <div data-scope="pairing-motif" data-part="root" data-state={state} aria-hidden="true"
-      className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-root"
-    >
-      <span data-scope="pairing-motif" data-part="track"
-        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-track"
-      />
-      <span data-scope="pairing-motif" data-part="end" data-end="this"
-        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-end"
-      >
-        <i data-scope="pairing-motif" data-part="focus"
-          className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-focus"
-        />
-      </span>
-      <span data-scope="pairing-motif" data-part="end" data-end="other"
-        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-end"
-      >
-        <i data-scope="pairing-motif" data-part="focus"
-          className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-focus"
-        />
-      </span>
-      <span data-scope="pairing-motif" data-part="traveller"
-        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-traveller"
-      />
-      <span data-scope="pairing-motif" data-part="base"
-        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-base"
-      />
-    </div>
   );
 }
 
@@ -375,10 +332,11 @@ function PairingResult({
       step="pair"
       path="pair"
       title={title}
-      lead={<p>{detail}</p>}
       feedback={<ErrorLine error={error} />}
       feedbackLines={2}
       actions={actions}
-    />
+    >
+      <HubStatusStage step="" result={detail} />
+    </OnboardingCard>
   );
 }

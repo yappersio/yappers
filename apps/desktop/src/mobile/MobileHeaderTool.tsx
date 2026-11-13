@@ -3,12 +3,11 @@ import { createPortal } from "react-dom";
 import { RegionHostsContext } from "../app/shell/RegionSlots";
 
 /**
- * A page's own action in the phone app bar, before its end button (#24: Add person on People), the
- * way MobileHeaderPrimary places the page's identity: a slot of its own that only a shown owner keeps
- * in the bar, so a page hidden by React's Activity takes its action out with it. A `leading` tool
- * (a tab's search) goes before the others whatever order they mount in.
+ * A page's own action in the phone app bar, left of the shell's search and bell (#24: Add person on
+ * People, m27): a slot of its own that only a shown owner keeps in the bar, so a page hidden by
+ * React's Activity takes its action out with it.
  */
-export function MobileHeaderTool({ leading = false, children }: { leading?: boolean; children: ReactNode }) {
+export function MobileHeaderTool({ children }: { children: ReactNode }) {
   const hosts = useContext(RegionHostsContext);
   const host = hosts?.mobileTools ?? null;
   const [slot] = useState(() => {
@@ -19,9 +18,8 @@ export function MobileHeaderTool({ leading = false, children }: { leading?: bool
   });
   useLayoutEffect(() => {
     if (host === null || slot === null) return undefined;
-    if (leading) host.prepend(slot);
-    else host.append(slot);
+    host.append(slot);
     return () => slot.remove();
-  }, [host, slot, leading]);
+  }, [host, slot]);
   return host === null || slot === null ? null : createPortal(children, slot);
 }

@@ -176,10 +176,6 @@ export function InviteCardView({
             {line}
           </span>
         ))}
-      </span>
-      <span data-scope="messages-invite" data-part="side"
-        className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-side"
-      >
         {status !== null && (
           <span
             data-scope="messages-invite"
@@ -191,6 +187,10 @@ export function InviteCardView({
             {status}
           </span>
         )}
+      </span>
+      <span data-scope="messages-invite" data-part="side"
+        className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-side"
+      >
         {facts.action !== null && (
           <HubButton
             type="button"

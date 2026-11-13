@@ -39,6 +39,68 @@ export function probeQuality({ state, look }) {
   };
   const paintNodes = [...document.querySelectorAll('[data-scope="horizon-world"][data-part="pane"]')];
   const backing = (node) => {
+    // A Space's cover is a sibling layer painted under the header text, so the ancestor walk below
+    // would stop at the nav surface and miss it. The name and meta sit on the cover's ::after
+    // scrim; read the scrim's real gradient stops at the text's four corners and model the
+    // worst-case (lightest for light text, darkest for dark text) cover art behind them. This
+    // replaces the old fixed 58% assumption and checks both axes.
+    const header = node.closest('[data-scope="space-nav"][data-part="header"]');
+    const cover = header
+      ? [...header.children].find((child) => child.matches('[data-scope="space-nav"][data-part="cover"]'))
+      : null;
+    if (cover) {
+      const coverBox = cover.getBoundingClientRect(), nodeBox = node.getBoundingClientRect();
+      const scrim = getComputedStyle(cover, '::after');
+      if (nodeBox.top >= coverBox.top && nodeBox.bottom <= coverBox.bottom &&
+        nodeBox.left >= coverBox.left && nodeBox.right <= coverBox.right &&
+        scrim.content !== 'none' && scrim.backgroundImage !== 'none') {
+        const image = scrim.backgroundImage;
+        const radialAt = image.indexOf('radial-gradient');
+        const linearText = radialAt < 0 ? image : image.slice(0, radialAt);
+        const radialText = radialAt < 0 ? '' : image.slice(radialAt);
+        const stopsOf = (text) => {
+          const stops = [];
+          const pattern = /rgba?\(\s*0\s*,\s*0\s*,\s*0\s*(?:,\s*([\d.]+)\s*)?\)\s*([\d.]+)%/gu;
+          for (const match of text.matchAll(pattern)) {
+            stops.push({ alpha: match[1] === undefined ? 1 : Number(match[1]), at: Number(match[2]) / 100 });
+          }
+          return stops.sort((a, b) => a.at - b.at);
+        };
+        const alphaAt = (stops, at) => {
+          if (stops.length === 0) return 0;
+          if (at <= stops[0].at) return stops[0].alpha;
+          for (let index = 1; index < stops.length; index += 1) {
+            const next = stops[index], previous = stops[index - 1];
+            if (at <= next.at) {
+              const span = next.at - previous.at;
+              return span === 0 ? next.alpha : previous.alpha + (next.alpha - previous.alpha) * (at - previous.at) / span;
+            }
+          }
+          return stops[stops.length - 1].alpha;
+        };
+        const linear = stopsOf(linearText), radial = stopsOf(radialText);
+        const width = coverBox.width || 1, height = coverBox.height || 1;
+        const corners = [
+          [nodeBox.left, nodeBox.top], [nodeBox.right, nodeBox.top],
+          [nodeBox.left, nodeBox.bottom], [nodeBox.right, nodeBox.bottom],
+        ];
+        let least = 1;
+        for (const [x, y] of corners) {
+          // `linear-gradient(to top)` stops count from the bottom; the radial starts at the
+          // cover's top-right and its default ellipse reaches the opposite corner.
+          const linearAlpha = alphaAt(linear, 1 - (y - coverBox.top) / height);
+          const distance = Math.hypot((coverBox.right - x) / width, (y - coverBox.top) / height);
+          const radialAlpha = alphaAt(radial, distance);
+          const alpha = 1 - (1 - linearAlpha) * (1 - radialAlpha);
+          least = Math.min(least, alpha);
+        }
+        const text = rgba(getComputedStyle(node).color);
+        const lightText = 0.2126 * text[0] + 0.7152 * text[1] + 0.0722 * text[2] > 140;
+        const base = lightText ? 255 : 0;
+        const gray = Math.round(base * (1 - least));
+        return { alpha: 1, color: [gray, gray, gray] };
+      }
+    }
     let color = [0, 0, 0, 0], image = false;
     for (let parent = node; parent && parent !== root; parent = parent.parentElement) {
       if (parent.dataset.scope === 'world' ||
@@ -99,8 +161,14 @@ export function probeQuality({ state, look }) {
     const x = (area.left + area.right) / 2, y = (area.top + area.bottom) / 2;
     const hit = document.elementFromPoint(x, y);
     const outside = box.width > innerWidth + 1 || box.height > innerHeight + 1;
+    // A card-wide open target can sit over an inline picture's own open button when the timeline
+    // clips the picture to its band; both press the same viewer. That is not a covered control.
+    const sameOpen = hit !== null && !node.contains(hit) && hit !== node &&
+      node.matches('[data-scope="inline-attachment"][data-part="image-open"]') &&
+      hit.closest('[data-scope="space-attachment"][data-part="open"]') !== null &&
+      hit.getAttribute('aria-label') === node.getAttribute('aria-label');
     controls.push({ target: target(node), outside,
-      covered: hit && !node.contains(hit) && hit !== node ? target(hit) : null });
+      covered: hit && !node.contains(hit) && hit !== node && !sameOpen ? target(hit) : null });
   }
   const text = [];
   const nodes = document.querySelectorAll('[data-type]');
@@ -117,7 +185,7 @@ export function probeQuality({ state, look }) {
     const fontSize = parseFloat(style.fontSize);
     text.push({ target: target(node), color, background: backed.color, backingAlpha: backed.alpha,
       requiresBacking, fontSize, minimumFont: /^(badge|code|mono|section-label)$/.test(type) ? 9 :
-        /^(caption|meta|nav-item|label)$/.test(type) ? 10 : 11,
+        /^(caption|meta|nav-item|label|micro)$/.test(type) ? 10 : 11,
       large: fontSize >= 24 || (fontSize >= 18.66 && Number(style.fontWeight) >= 700) });
   }
   const paint = [];

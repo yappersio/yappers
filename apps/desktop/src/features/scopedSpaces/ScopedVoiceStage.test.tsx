@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant, ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { PersonProfileProvider } from "../profile/PersonProfileHost";
 import {
   byRole,
   countRole,
@@ -255,6 +256,52 @@ describe("ScopedVoiceTile", () => {
     expect(rootTag(own)).not.toContain("tabindex");
   });
 
+  it("opens the person's profile from the avatar and the name, without leaving the call", () => {
+    if (tile === undefined) throw new Error("no tile");
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <PersonProfileProvider accountId={LOCAL}>
+          <ScopedVoiceTile tile={tile} speaking={false} />
+        </PersonProfileProvider>
+      </I18nProvider>,
+    );
+    expect(byRole(html, "button", "Mert Kaya's profile")).not.toBeNull();
+    expect(hasPart(html, "voice-tile", "avatar-open")).toBe(true);
+    expect(html).toMatch(/aria-hidden="true"[^>]*data-part="avatar-open"/);
+  });
+
+  it("keeps the card itself out of the button role when it holds profile buttons", () => {
+    if (tile === undefined) throw new Error("no tile");
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <PersonProfileProvider accountId={LOCAL}>
+          <ScopedVoiceTile tile={tile} speaking={false} pressable />
+        </PersonProfileProvider>
+      </I18nProvider>,
+    );
+    const root = html.match(/<li[^>]*data-scope="voice-tile"[^>]*>/)?.[0] ?? "";
+    expect(root).not.toContain('role="button"');
+    expect(byRole(html, "button", "Actions for Mert Kaya")).not.toBeNull();
+    expect(hasPart(html, "voice-tile", "tile-activate")).toBe(true);
+  });
+
+  it("renders no actions button when this device's own tile has no menu", () => {
+    if (ownTile === undefined) throw new Error("no tile");
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <ScopedVoiceTile tile={ownTile} speaking={false} pressable />
+      </I18nProvider>,
+    );
+    expect(byRole(html, "button", "Actions for Deniz Aydin")).toBeNull();
+    expect(hasPart(html, "voice-tile", "tile-activate")).toBe(false);
+  });
+
+  it("offers no profile action when the app has no profile to show", () => {
+    const html = renderTile(false);
+    expect(byRole(html, "button", "Mert Kaya's profile")).toBeNull();
+    expect(hasPart(html, "voice-tile", "avatar-open")).toBe(false);
+  });
+
   it("says Speaking from the speaking flag and keeps its ripple and level nodes mounted", () => {
     const quiet = renderTile(false);
     const speaking = renderTile(true);
@@ -316,7 +363,7 @@ describe("a voice tile of a device that shares its screen", () => {
 
   it("shows this device's own share as a sign that says so, never a Watch", () => {
     const html = renderLive(own);
-    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(byRole(html, "img", "You're sharing")).not.toBeNull();
     expect(byRole(html, "button", "Watch Deniz Aydin's screen")).toBeNull();
   });
 

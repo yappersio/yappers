@@ -8,7 +8,7 @@ import { useLiveBadgeMode, useShareHealthCause, useWatchHealthCause } from "./us
 /**
  * The LIVE badge of a device that shares (T13, SS5), for the voice rows, tiles and lists to put by
  * the name: it follows what this device watches (`useLiveBadgeMode`), so watching one sharer
- * leaves the others one click away. This device's own share is a sign that says "You're live", and
+ * leaves the others one click away. This device's own share is a sign that says "You're sharing", and
  * someone the reader blocked is a plain sign with no Watch. The dot says how the stream is doing:
  * this device's own share (`useShareHealthCause`) and the one it watches (`useWatchHealthCause`);
  * any other badge knows nothing of the stream and keeps a plain dot. Only a row that is live mounts it, so
@@ -21,6 +21,7 @@ export const ParticipantLiveBadge = memo(function ParticipantLiveBadge({
   own,
   blocked,
   size,
+  compact,
   onWatch,
 }: {
   accountId: string;
@@ -30,6 +31,7 @@ export const ParticipantLiveBadge = memo(function ParticipantLiveBadge({
   own: boolean;
   blocked: boolean;
   size: "sm" | "md";
+  compact?: boolean;
   onWatch?(): void;
 }) {
   const { messages } = useI18n();
@@ -40,10 +42,11 @@ export const ParticipantLiveBadge = memo(function ParticipantLiveBadge({
   return (
     <LiveBadge
       name={name}
-      label={own ? messages.screenShare.youAreLive : undefined}
+      label={own ? messages.screenShare.youAreSharing : undefined}
       mode={mode}
       healthCause={healthCause}
       size={size}
+      compact={compact}
       onWatch={onWatch}
     />
   );

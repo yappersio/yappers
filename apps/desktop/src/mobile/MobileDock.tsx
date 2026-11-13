@@ -2,6 +2,8 @@ import { Folder, Plus, LogIn, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, type PointerEvent } from "react";
 import type { SwitcherProps } from "../app/shell/useSwitcherItem";
 import { FolderArtGlyph } from "../features/dock/FolderArt";
+import { SpaceMirrorBadge } from "../features/scopedSpaces/SpaceMirrorBadge";
+import { useMirrorSpaces } from "../features/scopedSpaces/mirrorSpacesStore";
 import { useDecor } from "../shared/theme/decorSlots";
 import { switcherSpaceOrder } from "../app/shell/switcherModel";
 import { useI18n } from "../i18n/I18nProvider";
@@ -10,7 +12,7 @@ import "./mobileDock.css";
 
 
 /** The host retains folder expansion, layout mutations and menus; touch keeps native scrolling. */
-function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
+function DockItem({ props, index, mirrored }: { props: SwitcherProps; index: number; mirrored: boolean }) {
   const item = props.items[index];
   const bindings = props.itemProps(index);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -42,6 +44,7 @@ function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
       {item.kind === "space" ? <MobileSpaceArt item={item} current={Boolean(bindings["aria-current"])} index={index} /> : item.kind === "group"
         ? <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={32} spaces={item.children} />
         : item.kind === "create" ? <Plus size={24} aria-hidden="true" /> : <LogIn size={24} aria-hidden="true" />}
+      <SpaceMirrorBadge mirrored={mirrored} />
       {(item.kind === "space" || item.kind === "group") && item.unread !== null && item.unread > 0 && <span className="mobile-dock-badge" aria-hidden="true">{item.unread > 99 ? "99+" : item.unread}</span>}
       {item.kind === "space" && (item.syncing !== null || item.refreshing) && <span className="mobile-dock-state" aria-hidden="true">…</span>}
       {item.kind === "space" && item.voiceLive && <span className="mobile-dock-state" aria-hidden="true">◉</span>}
@@ -53,12 +56,14 @@ function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
 export function MobileDock(props: SwitcherProps) {
   const { messages } = useI18n();
   const Marks = useDecor("SpaceMarks");
+  const mirror = useMirrorSpaces();
   const ids = useMemo(() => switcherSpaceOrder(props.items).map(item => item.spaceId),
     [props.items]);
   return <Marks accountId={props.accountId} ids={ids}>
     {props.status === "loading" && <div className="mobile-dock-loading" role="status" aria-label={messages.shell.switcher.refreshing}>{[0, 1, 2].map(key => <span key={key} />)}</div>}
     {props.status === "error" && <button type="button" className="mobile-dock-space" aria-label={messages.common.retry} onClick={props.onRetry}><RefreshCw size={22} /></button>}
     <ul className="mobile-dock-items" data-scroller="">{props.items.map((item, index) =>
-      <DockItem key={item.id} props={props} index={index} />)}</ul>
+      <DockItem key={item.id} props={props} index={index}
+        mirrored={item.kind === "space" && mirror.spaces.has(item.spaceId)} />)}</ul>
   </Marks>;
 }
