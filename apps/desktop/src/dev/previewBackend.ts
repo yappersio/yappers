@@ -165,6 +165,7 @@ export function installPreview(root: HTMLElement): boolean {
       phase: params.recovery,
       reason: params.recovery === "incomplete" ? "history_not_found" : null,
       retrying: params.recovery === "incomplete",
+      startEmpty: params.recoverySource === "empty",
       binding: { accountId: previewIds.localAccountId, localDeviceId: previewIds.localDeviceId,
         localDeviceGeneration: 1, sessionId: "1", networkGeneration: "1", attemptGeneration: "1" },
     });

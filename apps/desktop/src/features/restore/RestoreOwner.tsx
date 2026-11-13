@@ -55,7 +55,7 @@ import { BackupMergeFacts } from "./BackupMergeFacts";
 import {
   closeRestoreAsk, dismissRestoreAsk, openRestoreAsk, restoreAskDismissed, restoreAskStore,
 } from "./restoreAskStore";
-import { takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
+import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
   askOffersItself, coalescedReads, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
   type MergeSummary, type RestorePhase,
@@ -117,6 +117,9 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
   const [devices, setDevices] = useState<OwnDeviceReview[] | null>(null);
   const reload = useRef(false);
   const completed = useRef(false);
+  // #179: the person chose Start empty; a later found copy is a bell item, never a blocking step.
+  const [startedEmpty, setStartedEmpty] = useState(false);
+  const startedEmptyRef = useRef(false);
   // A found copy the person said "Not now" to, by version, until the next start.
   const [deferred, setDeferred] = useState<string | null>(null);
   const phaseRef = useRef(phase);
@@ -141,7 +144,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
       id: `backup-found:${next.version}`, kind: "backupFound", at: Date.now(), actor: "", context: next.kind === "confirm_install" ? next.holderName ?? "" : "",
       source: { type: "status", key: `backup-found:${next.version}`, route: "/settings/privacy" }, ext: {},
     });
-    if (phaseRef.current === "idle" && restoreStepHolds(next, continuedVersion(accountId))) setPhase("backup");
+    if (phaseRef.current === "idle" && !startedEmptyRef.current && restoreStepHolds(next, continuedVersion(accountId))) setPhase("backup");
     if (next.kind === "installed" && !completed.current) {
       completed.current = true;
       try {
@@ -230,20 +233,23 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
 
   // #179: the source chosen with the recovery words. A device or a file suppresses the automatic
   // friend ask; a friend opens it as soon as the restored account may ask (the ask command needs a
-  // ready account), while no choice keeps the old automatic offer.
+  // ready account), while no choice keeps the old automatic offer. Start empty also survives a
+  // reload for this window session, so a copy found later stays a bell item, never a blocking step.
   const chosenSource = useRef<RecoverySource | null | undefined>(undefined);
   const sourceReadFor = useRef<string | null>(null);
   useEffect(() => {
     if (sourceReadFor.current === accountId) return;
     sourceReadFor.current = accountId;
     chosenSource.current = takeRecoverySource(accountId);
+    startedEmptyRef.current = chosenSource.current === "empty" || startedEmptyRemembered(accountId);
+    setStartedEmpty(startedEmptyRef.current);
   }, [accountId]);
 
   // #59: the ask offers itself once a first read shows no copy found or on its way.
   const offered = useRef(false);
   useEffect(() => {
     if (offered.current || chosenSource.current === undefined) return;
-    if (chosenSource.current === "device" || chosenSource.current === "file") {
+    if (chosenSource.current === "device" || chosenSource.current === "file" || chosenSource.current === "empty") {
       offered.current = true;
       return;
     }
@@ -364,11 +370,11 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     if (reload.current) window.location.reload();
   }
 
-  if (askOpen && phase !== "devices") {
+  if (askOpen && phase !== "devices" && !startedEmpty) {
     return <AskFriendDialog status={status} friends={contacts.filter((contact) => contact.state === "accepted")}
       onAsk={askFriend} onUnlock={unlockAsked} onDone={finishAsk} onClose={closeAsk} />;
   }
-  if (phase === "backup" && status !== null) {
+  if (!startedEmpty && phase === "backup" && status !== null) {
     return <BackupStep status={status} onAsk={available ? openRestoreAsk : undefined} onSkip={async () => {
       // Skipping is the person's "start fresh": a later backup may replace the old copies.
       const text = messages.devices.restore;
@@ -384,7 +390,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
       }} onUnlock={async () => { await acceptStatus.current(await confirmRestoreBackup(true)); }} />;
   }
   if (phase === "devices" && devices !== null) return <DevicesStep devices={devices} onDone={finishDevices} />;
-  if (status?.kind === "confirm_install" && deferred !== status.version && phase !== "backup") {
+  if (!startedEmpty && status?.kind === "confirm_install" && deferred !== status.version && phase !== "backup") {
     return <ConfirmInstall status={status} onAnswer={async (install) => {
       if (!install) { setDeferred(status.version); return; }
       try {

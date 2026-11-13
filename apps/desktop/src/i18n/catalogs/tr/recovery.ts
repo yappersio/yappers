@@ -54,6 +54,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   restorePhasePending: "Cihazların aranıyor",
   restorePhaseFetching: "Mesajların ve Space'lerin geri getiriliyor",
   restorePhaseAuthorizing: "Bu cihaz yetkilendiriliyor",
+  restoreStartingEmpty: "Hesabın boş başlatılıyor",
   restorePhaseActivating: "Hesabın tamamlanıyor",
   restoreWaitingForFriend: "Hesabın gelince arkadaşına sorulacak",
   restoreIncomplete: "Geri yükleme tamamlanamadı",

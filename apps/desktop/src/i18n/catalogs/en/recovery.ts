@@ -55,6 +55,7 @@ export const recoveryMessages = {
   restorePhaseFetching: "Bringing your messages and Spaces back",
   restorePhaseAuthorizing: "Authorizing this device",
   restorePhaseActivating: "Finishing your account",
+  restoreStartingEmpty: "Starting your account empty",
   restoreWaitingForFriend: "Waiting for your account, then asking your friend",
   restoreIncomplete: "Restore incomplete",
   restoreRetrying: "Retrying automatically.",

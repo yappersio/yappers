@@ -35,7 +35,7 @@ export interface PreviewUrlParams {
   /** `recovery=<phase>` starts the app at the account recovery gate in that restore phase. */
   readonly recovery: "pending" | "fetching_history" | "incomplete" | null;
   /** `recoverySource=<source>` pre-answers the source step for the gate's file/ask paths. */
-  readonly recoverySource: "device" | "friend" | "file" | null;
+  readonly recoverySource: "device" | "friend" | "file" | "empty" | null;
 }
 
 function parseDelay(value: string | null): number | null {
@@ -77,6 +77,7 @@ export function parsePreviewUrl(search: string): PreviewUrlParams {
     recovery: params.get("recovery") === "pending" || params.get("recovery") === "fetching_history" ||
       params.get("recovery") === "incomplete" ? params.get("recovery") as "pending" | "fetching_history" | "incomplete" : null,
     recoverySource: params.get("recoverySource") === "device" || params.get("recoverySource") === "friend" ||
-      params.get("recoverySource") === "file" ? params.get("recoverySource") as "device" | "friend" | "file" : null,
+      params.get("recoverySource") === "file" || params.get("recoverySource") === "empty"
+      ? params.get("recoverySource") as "device" | "friend" | "file" | "empty" : null,
   };
 }
