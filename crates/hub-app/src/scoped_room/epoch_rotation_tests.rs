@@ -2612,6 +2612,54 @@ fn a_retired_root_opens_through_the_history_link() {
     );
 }
 
+/// A retired root behind fifty exposure rotations opens with one pass over
+/// the Space line, not one grant search per successor.
+#[test]
+fn opening_an_old_root_through_a_long_chain_scans_it_once() {
+    let owner = TestAccount::create("f2-chain-owner");
+    let bob = TestAccount::create("f2-chain-bob");
+    let (room, channel) = room_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&owner, room).space_line();
+    let first = space_state(&owner, room)
+        .channel_key_epoch(line)
+        .unwrap()
+        .clone();
+    for index in 0..50_u64 {
+        let at = 1_100 + index * 100;
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room, bob.account_id(), at)
+            .expect("the owner kicks the member");
+        send(&owner, room, channel, "rotate", at + 1);
+        join_new_member(&owner, &bob, &[], room, channel, at + 10);
+    }
+    let late = TestAccount::create("f2-chain-late");
+    join_new_member(&owner, &late, &[&bob], room, channel, 6_200);
+    let late_state = space_state(&late, room);
+    let scans = super::audience_keys::audience_root_chain_scans();
+    let opened = late
+        .app
+        .scoped_rooms()
+        .open_audience_roots(late.device(), &late_state, &first, &[])
+        .unwrap()
+        .expect("the first root opens through fifty links");
+    assert_eq!(
+        super::audience_keys::audience_root_chain_scans() - scans,
+        1,
+        "one pass over the Space line"
+    );
+    let first_root = first.audience_root.as_ref().unwrap();
+    let key = opened
+        .0
+        .channel_key(first_root, &first.epoch_id_body)
+        .expect("the opened root derives the carrier's channel key");
+    assert_eq!(
+        hub_crypto::derive_channel_epoch_key_commitment(first.epoch_id, &key),
+        first.key_commitment
+    );
+}
+
 #[test]
 fn a_reader_without_the_history_root_does_not_follow_the_link() {
     let owner = TestAccount::create("s4-nohist-owner");
