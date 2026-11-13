@@ -128,6 +128,10 @@ pub enum RotationDiagnostic {
     MissingCarriedSet {
         checkpoint: OperationId,
     },
+    /// AP-5: the checkpoint's previous checkpoint is not held, or is not of a lower generation.
+    BrokenLineage {
+        checkpoint: OperationId,
+    },
     RecomputedCurrentSetMismatch {
         checkpoint: OperationId,
         carried_count: usize,
@@ -753,7 +757,17 @@ fn reduce_account_sources_inner(
         checkpoint_candidates(account_id, chains, documents)
     });
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.rank()));
+    let lineage: BTreeMap<OperationId, u32> = candidates
+        .iter()
+        .map(|candidate| (candidate.operation_id, candidate.core_generation))
+        .collect();
     for candidate in candidates {
+        if !lineage_holds(&candidate, &lineage) {
+            diagnostics.push(RotationDiagnostic::BrokenLineage {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
+        }
         let reductions = reduce_chains(
             account_id,
             governance,
@@ -915,6 +929,20 @@ fn checkpoint_candidates(
     candidates.into_values().collect()
 }
 
+/// AP-5: a checkpoint's generation lineage. A checkpoint that names a previous checkpoint
+/// applies only when that previous one is held and of a lower generation: a rotation never goes
+/// back, and never rests on a checkpoint nobody holds.
+///
+/// Gaps stay allowed: a sibling whose newest rotations a revocation froze out rotates from no
+/// applied checkpoint into the generation after the newest container it holds.
+fn lineage_holds(candidate: &Candidate, lineage: &BTreeMap<OperationId, u32>) -> bool {
+    candidate.checkpoint.previous.is_none_or(|previous| {
+        lineage
+            .get(&previous)
+            .is_some_and(|generation| *generation < candidate.core_generation)
+    })
+}
+
 fn reduce_chains(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -1030,3 +1058,7 @@ fn candidate_holds(
     }
     Some(kept)
 }
+
+#[cfg(test)]
+#[path = "checkpoint/lineage_tests.rs"]
+mod lineage_tests;
