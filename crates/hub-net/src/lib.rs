@@ -107,11 +107,11 @@ pub use protocols::friend_recovery;
 /// Bounded mailbox transport and connection-bound reader sessions.
 pub use protocols::mailbox;
 pub use protocols::{
-    ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
-    DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody, FriendPacketClient,
-    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
-    FriendReceipt, FriendRequestClient, FriendRequestClientError, FriendRequestHandler,
-    FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
+    CONNECTION_IDLE_TIMEOUT, ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError,
+    DeviceCatalogHandler, DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody,
+    FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
+    FriendPacketServiceError, FriendReceipt, FriendRequestClient, FriendRequestClientError,
+    FriendRequestHandler, FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
     FriendTypingSendOutcome, HubCardGovernanceBootstrapResponse,
     HubCardGovernanceBootstrapResponseBuildError, HubCardGovernanceBootstrapResponseBuilder,
     MAX_DEVICE_CATALOG_RESPONSE_BYTES, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,

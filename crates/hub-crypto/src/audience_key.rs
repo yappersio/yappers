@@ -12,14 +12,14 @@
 //! ```
 use crate::{
     ChannelEpochKey, ChannelHistoryKey, CryptoError, DeviceKeyBundle, EntropySource,
-    provider::{unwrap_two_keys_with_info, wrap_two_keys_with_info},
+    provider::{open_payload, seal_payload, unwrap_two_keys_with_info, wrap_two_keys_with_info},
 };
 use hub_core::{
     audience_key::{AudienceDomain, AudienceRootContext},
     channel_epoch_key_grant::{CompactKeyGrantAad, CompactKeyGrantDevice},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::encode_canonical_body,
-    wire::{ContentKeyCiphertext, HpkeEncapsulation, X25519PublicKey},
+    wire::{ChannelKeyHistoryLink, ContentKeyCiphertext, HpkeEncapsulation, X25519PublicKey},
 };
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -203,4 +203,223 @@ pub fn open_audience_root_grant(
         return Err(CryptoError::KeyUnwrapFailed);
     }
     Ok((key, history))
+}
+
+/// The key of `root`'s history link: BLAKE3 derive-key
+/// `hub.audience-history-link.v1` over the root's history key and root id.
+fn history_link_key(
+    history: &AudienceHistoryRootKey,
+    root: &AudienceRootContext,
+) -> Zeroizing<[u8; 32]> {
+    let mut material = Zeroizing::new([0_u8; 64]);
+    material[..32].copy_from_slice(&history.0);
+    material[32..].copy_from_slice(&root.root_id);
+    Zeroizing::new(blake3::derive_key(
+        AudienceDomain::HistoryLink.as_str(),
+        &material[..],
+    ))
+}
+
+/// The AAD of `root`'s history link: the new root id then the previous one.
+fn history_link_aad(root: &AudienceRootContext) -> Result<Zeroizing<[u8; 64]>, CryptoError> {
+    let previous_root_id = root.previous_root_id.ok_or(CryptoError::SelectorMismatch)?;
+    let mut aad = Zeroizing::new([0_u8; 64]);
+    aad[..32].copy_from_slice(&root.root_id);
+    aad[32..].copy_from_slice(&previous_root_id);
+    Ok(aad)
+}
+
+/// Seals `root`'s history link: the previous root's key and history root key
+/// (zero when `previous_history` is absent) under a key only `history` derives.
+/// `root` is the NEW root's context with `history_link` still `None`.
+pub fn seal_audience_history_link(
+    root: &AudienceRootContext,
+    history: &AudienceHistoryRootKey,
+    previous_key: &AudienceRootKey,
+    previous_history: Option<&AudienceHistoryRootKey>,
+    entropy: &mut impl EntropySource,
+) -> Result<ChannelKeyHistoryLink, CryptoError> {
+    if root.previous_root_id.is_none()
+        || history.commitment(&root.root_id) != root.history_commitment
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    let mut plaintext = Zeroizing::new([0_u8; 64]);
+    plaintext[..32].copy_from_slice(&previous_key.0);
+    if let Some(previous_history) = previous_history {
+        plaintext[32..].copy_from_slice(&previous_history.0);
+    }
+    let key = history_link_key(history, root);
+    let aad = history_link_aad(root)?;
+    let mut nonce = [0; 24];
+    entropy.fill(&mut nonce)?;
+    let sealed = seal_payload(&key, &nonce, &plaintext[..], &aad[..])?;
+    let sealed: [u8; ChannelKeyHistoryLink::BYTE_LEN - 24] = sealed
+        .try_into()
+        .map_err(|_| CryptoError::PayloadEncryptionFailed)?;
+    let mut link = [0; ChannelKeyHistoryLink::BYTE_LEN];
+    link[..24].copy_from_slice(&nonce);
+    link[24..].copy_from_slice(&sealed);
+    Ok(ChannelKeyHistoryLink::from_bytes(link))
+}
+
+/// Opens `root`'s history link with its history root key: the previous root's
+/// key and, unless the link names none, its history root key. The caller checks
+/// both against the previous root's announced commitments.
+pub fn open_audience_history_link(
+    root: &AudienceRootContext,
+    history: &AudienceHistoryRootKey,
+) -> Result<(AudienceRootKey, Option<AudienceHistoryRootKey>), CryptoError> {
+    if root.previous_root_id.is_none()
+        || history.commitment(&root.root_id) != root.history_commitment
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    let link = root.history_link.ok_or(CryptoError::KeyUnwrapFailed)?;
+    let key = history_link_key(history, root);
+    let aad = history_link_aad(root)?;
+    let opened = Zeroizing::new(open_payload(
+        &key,
+        link.as_bytes()[..24]
+            .try_into()
+            .map_err(|_| CryptoError::PayloadDecryptionFailed)?,
+        &link.as_bytes()[24..],
+        &aad[..],
+    )?);
+    if opened.len() != 64 {
+        return Err(CryptoError::PayloadDecryptionFailed);
+    }
+    let mut previous_key = [0_u8; 32];
+    previous_key.copy_from_slice(&opened[..32]);
+    let mut previous_history = [0_u8; 32];
+    previous_history.copy_from_slice(&opened[32..]);
+    let previous_history = if previous_history == [0; 32] {
+        None
+    } else {
+        Some(AudienceHistoryRootKey::from_bytes(previous_history)?)
+    };
+    Ok((AudienceRootKey::from_bytes(previous_key)?, previous_history))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::OsEntropy;
+    use hub_core::{
+        bounded::BoundedVec,
+        ids::{AccountId, DeviceId, RoomId, RoomOperationId},
+        room_scoped_operation::RoomScopedAnchor,
+        wire::WireVersion,
+    };
+
+    fn context(
+        key: &AudienceRootKey,
+        history: &AudienceHistoryRootKey,
+        previous_root_id: Option<[u8; 32]>,
+        nonce: u8,
+    ) -> AudienceRootContext {
+        let epoch = hub_core::audience_key::AudienceRootEpochIdBody {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            audience_id: [7; 32],
+            epoch: 1,
+            issuer_account_id: AccountId::from_bytes([3; 32]),
+            issuer_device_id: DeviceId::from_bytes([4; 32]),
+            issuer_device_generation: 1,
+            nonce: [nonce; 32],
+        };
+        let root_id = hub_core::audience_key::derive_audience_root_epoch_id(&epoch).unwrap();
+        AudienceRootContext {
+            epoch,
+            root_id,
+            key_commitment: key.commitment(&root_id),
+            history_commitment: history.commitment(&root_id),
+            anchor: RoomScopedAnchor {
+                space: BoundedVec::new(vec![RoomOperationId::from_bytes([9; 32])]).unwrap(),
+                channel: BoundedVec::new(vec![]).unwrap(),
+            },
+            previous_root_id,
+            history_link: None,
+        }
+    }
+
+    #[test]
+    fn a_history_link_opens_to_the_previous_roots() {
+        let previous_key = AudienceRootKey::generate(&mut OsEntropy).unwrap();
+        let previous_history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();
+        let history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();
+        let previous = context(&previous_key, &previous_history, None, 1);
+        let mut root = context(&previous_key, &history, Some(previous.root_id), 1);
+        let link = seal_audience_history_link(
+            &root,
+            &history,
+            &previous_key,
+            Some(&previous_history),
+            &mut OsEntropy,
+        )
+        .unwrap();
+        root.history_link = Some(link);
+        let (opened_key, opened_history) = open_audience_history_link(&root, &history).unwrap();
+        assert_eq!(
+            opened_key.commitment(&previous.root_id),
+            previous_key.commitment(&previous.root_id)
+        );
+        assert_eq!(
+            opened_history.unwrap().commitment(&previous.root_id),
+            previous_history.commitment(&previous.root_id)
+        );
+    }
+
+    #[test]
+    fn a_history_link_without_a_previous_history_key_opens_to_none() {
+        let previous_key = AudienceRootKey::generate(&mut OsEntropy).unwrap();
+        let history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();
+        let previous = context(&previous_key, &history, None, 1);
+        let mut root = context(&previous_key, &history, Some(previous.root_id), 2);
+        let link = seal_audience_history_link(&root, &history, &previous_key, None, &mut OsEntropy)
+            .unwrap();
+        root.history_link = Some(link);
+        let (_, opened_history) = open_audience_history_link(&root, &history).unwrap();
+        assert!(opened_history.is_none());
+    }
+
+    #[test]
+    fn a_history_link_does_not_open_under_another_root() {
+        let previous_key = AudienceRootKey::generate(&mut OsEntropy).unwrap();
+        let previous_history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();
+        let history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();
+        let previous = context(&previous_key, &previous_history, None, 1);
+        let mut root = context(&previous_key, &history, Some(previous.root_id), 2);
+        let link = seal_audience_history_link(
+            &root,
+            &history,
+            &previous_key,
+            Some(&previous_history),
+            &mut OsEntropy,
+        )
+        .unwrap();
+        root.history_link = Some(link);
+
+        let mut another = context(&previous_key, &history, Some(previous.root_id), 3);
+        another.history_link = Some(link);
+        assert!(open_audience_history_link(&another, &history).is_err());
+
+        let wrong_history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();
+        assert!(open_audience_history_link(&root, &wrong_history).is_err());
+    }
+
+    #[test]
+    fn a_link_needs_a_previous_root() {
+        let key = AudienceRootKey::generate(&mut OsEntropy).unwrap();
+        let history = AudienceHistoryRootKey::generate(&mut OsEntropy).unwrap();
+        let root = context(&key, &history, None, 1);
+        assert!(matches!(
+            seal_audience_history_link(&root, &history, &key, None, &mut OsEntropy),
+            Err(CryptoError::SelectorMismatch)
+        ));
+        assert!(matches!(
+            open_audience_history_link(&root, &history),
+            Err(CryptoError::SelectorMismatch)
+        ));
+    }
 }

@@ -27,6 +27,14 @@ class AndroidVoiceService : Service() {
     fun updateIfCurrent(key:Long,muted:Boolean,idle:Boolean,capture:Boolean){current?.get()?.let{service->if(service.key==key&&!service.ending){service.muted=muted;service.idle=idle;service.capture=capture;service.refresh()}}}
     fun stopIfCurrent(key:Long){current?.get()?.let{service->if(service.key==key){service.ending=true;service.generation+=1;service.cancelStartup();service.handler.removeCallbacks(service.privacyWatchdog);service.stopSelfResult(service.lastStart)}}}
     fun refreshLocale(){current?.get()?.let{service->if(!service.ending&&service.key>0)service.refresh()}}
+    /** H5: whether a voice notice can be shown at all; the plugin asks before it starts the service. */
+    fun noticeAllowed(context:android.content.Context):Boolean{
+      val manager=context.getSystemService(NotificationManager::class.java)
+      return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED&&
+        manager.areNotificationsEnabled()&&
+        manager.getNotificationChannel("hub_voice")?.importance?.let{it==NotificationManager.IMPORTANCE_NONE}!=true&&
+        (Build.VERSION.SDK_INT<33||context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
+    }
   }
   private var key = 0L
   private var kind = "space"
@@ -97,7 +105,7 @@ class AndroidVoiceService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     lastStart=startId
     val expected = intent?.getLongExtra("sessionKey", 0) ?: 0
-    if(intent?.action!=null&&key==0L){ending=true;stopSelfResult(startId);return START_NOT_STICKY}
+    if(intent?.action!=null&&key==0L){ending=true;satisfyForeground();stopSelfResult(startId);return START_NOT_STICKY}
     when (intent?.action) {
       "end" -> if (expected == key && key > 0) endCurrent()
       "stop" -> if(expected==key){ending=true;stopSelfResult(startId)}
@@ -108,9 +116,9 @@ class AndroidVoiceService : Service() {
         cancelStartup();handler.removeCallbacks(privacyWatchdog)
         generation+=1;requested=false;observed=false;idle=false;capture=false
         key=expected;kind=intent?.getStringExtra("kind") ?: "space";muted=intent?.getBooleanExtra("muted",false) ?: false
-        if (key <= 0) { ending=true;stopSelf();return START_NOT_STICKY }
+        if (key <= 0) { ending=true;satisfyForeground();stopSelf();return START_NOT_STICKY }
         try { show(); observeStartup() }
-        catch (_: Exception) { AndroidAudioPlugin.serviceFailed(key);endCurrent() }
+        catch (_: Exception) { satisfyForeground();AndroidAudioPlugin.serviceFailed(key);endCurrent() }
       }
     }
     return START_NOT_STICKY
@@ -135,6 +143,21 @@ class AndroidVoiceService : Service() {
     if(Build.VERSION.SDK_INT>=30) startForeground(830,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
     else if(Build.VERSION.SDK_INT>=29) startForeground(830,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(830,notice)
     requested=true
+  }
+  /**
+   * H5: a service started with startForegroundService must call startForeground before it stops,
+   * or Android ends the app. A failed start posts a bare notice under the playback type, which
+   * needs no runtime permission, and is removed with the service at once.
+   */
+  private fun satisfyForeground(){
+    if(requested)return
+    try{
+      val manager=getSystemService(NotificationManager::class.java)
+      manager.createNotificationChannel(NotificationChannel("hub_voice",getString(R.string.voice_service_direct),NotificationManager.IMPORTANCE_LOW))
+      val bare=Notification.Builder(this,"hub_voice").setSmallIcon(android.R.drawable.stat_sys_phone_call).setContentTitle(getString(R.string.voice_service_direct)).build()
+      if(Build.VERSION.SDK_INT>=29)startForeground(830,bare,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(830,bare)
+      requested=true
+    }catch(_:Exception){}
   }
   override fun onTaskRemoved(rootIntent:Intent?) { endCurrent() }
   override fun onDestroy() { destroyed=true;generation+=1;cancelStartup();handler.removeCallbacks(privacyWatchdog);if(!ending&&key>0)AndroidAudioPlugin.action(key,0);AndroidAudioPlugin.serviceStopped(key);stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy() }

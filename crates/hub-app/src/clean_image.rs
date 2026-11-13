@@ -65,13 +65,23 @@ const GIF_MAX_OUTPUT_PIXELS: u64 = 16 * 1024 * 1024;
 pub const CLEAN_GIF_OUTPUT_MAX_BYTES: usize = 24 * 1024 * 1024;
 /// NeuQuant's sampling step for a frame of more than 256 colours (1 best, 30 fastest).
 const GIF_ENCODE_SPEED: i32 = 20;
-const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// B10: a phone keeps half, as the system ends a background app that holds much memory sooner.
+const CACHE_MAX_BYTES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+    16 * 1024 * 1024
+} else {
+    32 * 1024 * 1024
+};
 /// Animated GIF outputs have a lane of their own: ordinary long animations
 /// measure 7-12 MiB out (`gif_clean_timings`), so the stills' 32 MiB would
 /// hold two and let them evict each other, re-encoding for seconds on every
 /// remount. 64 MiB holds five such or two at the 24 MiB cap; with the
 /// stills' lane, clean images take at most 96 MiB.
-const GIF_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+const GIF_CACHE_MAX_BYTES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+    // Still one GIF at the 24 MiB output cap.
+    32 * 1024 * 1024
+} else {
+    64 * 1024 * 1024
+};
 
 /// A fresh encoding of a received image's pixels.
 #[derive(Debug, PartialEq, Eq)]
@@ -625,6 +635,14 @@ fn lane(result: &CleanImageResult) -> usize {
 }
 
 impl CleanImageCache {
+    /// B10: lets go of every clean image while nothing shows them (the window hidden to the
+    /// tray); the next view decodes again.
+    pub fn clear(&self) {
+        for lane in &self.lanes {
+            *lane.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
+        }
+    }
+
     pub fn get(&self, key: &[u8; 32]) -> Option<CleanImageResult> {
         self.lanes.iter().find_map(|lane| {
             let mut guard = lane.lock().unwrap_or_else(PoisonError::into_inner);

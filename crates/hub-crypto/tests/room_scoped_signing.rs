@@ -7,7 +7,6 @@ use hub_core::{
     codec::decode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, ManifestId, RoomId, RoomOperationId},
-    room_scope::derive_room_scope_id,
     room_scoped_operation::{
         RoomScopedGrantKind, RoomScopedGrantReference, RoomScopedOperationIdBody,
         RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
@@ -77,9 +76,8 @@ fn group_fixture() -> (DeviceKeyBundle, RoomScopedOperationUnsigned) {
     body.author_seq = 1;
     body.previous_operation_id = None;
     body.causal_parents = BoundedVec::new(vec![]).unwrap();
-    body.authority.space_proof.scope = body.scope;
-    body.authority.space_proof.generation.scope_id = derive_room_scope_id(&body.scope).unwrap();
-    body.authority.channel_proof = None;
+    body.authority.space_scope = body.scope;
+    body.authority.channel_scope = None;
     body.authority.authorizing_grant = RoomScopedGrantReference {
         kind: RoomScopedGrantKind::PUBLIC_GENESIS,
         operation_id: None,
@@ -222,6 +220,52 @@ fn scoped_signature_matches_independent_ed25519_and_transcript_vectors() {
 }
 
 #[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_room_scoped_signing_vectors() {
+    let (device, unsigned) = fixture();
+    let signed = device.sign_room_scoped_operation(unsigned).unwrap();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    println!(
+        "public_key={}",
+        hex(device.signing_key().public_key().as_bytes())
+    );
+    println!(
+        "transcript={}",
+        hex(&signature_preimage(
+            SignatureDomain::RoomScopedOperation,
+            &encode_canonical_body(&signed.unsigned).unwrap()
+        )
+        .unwrap())
+    );
+    println!("signature={}", hex(signed.device_signature.as_bytes()));
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_group_genesis_vectors() {
+    let (device, unsigned) = group_fixture();
+    let signed = device.sign_room_scoped_operation(unsigned).unwrap();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let unsigned_bytes = encode_canonical_body(&signed.unsigned).unwrap();
+    println!("unsigned={}", hex(&unsigned_bytes));
+    println!(
+        "transcript={}",
+        hex(&signature_preimage(SignatureDomain::RoomScopedOperation, &unsigned_bytes).unwrap())
+    );
+    println!("signature={}", hex(signed.device_signature.as_bytes()));
+}
+
+#[test]
 fn scoped_signature_rejects_another_devices_key() {
     let (device, unsigned) = fixture();
     let signed = device.sign_room_scoped_operation(unsigned).unwrap();
@@ -234,13 +278,12 @@ fn scoped_signature_rejects_another_devices_key() {
 }
 
 #[test]
-fn scoped_signature_binds_scope_account_manifest_grant_and_generation() {
+fn scoped_signature_binds_scope_account_manifest_and_grant() {
     let (device, unsigned) = fixture();
     let signed = device.sign_room_scoped_operation(unsigned).unwrap();
-    let changes: [fn(&mut RoomScopedOperationIdBody); 5] = [
+    let changes: [fn(&mut RoomScopedOperationIdBody); 4] = [
         |body| body.author_account_id = AccountId::from_bytes([8; 32]),
         |body| body.author_manifest_id = ManifestId::from_bytes([8; 32]),
-        |body| body.authority.space_proof.generation.frontier_commitment = [8; 32],
         |body| {
             body.authority.authorizing_grant = RoomScopedGrantReference {
                 kind: RoomScopedGrantKind::PUBLIC_OPERATION,
@@ -249,9 +292,7 @@ fn scoped_signature_binds_scope_account_manifest_grant_and_generation() {
         },
         |body| {
             body.scope.room_id = RoomId::from_bytes([8; 32]);
-            body.authority.space_proof.scope.room_id = body.scope.room_id;
-            body.authority.space_proof.generation.scope_id =
-                derive_room_scope_id(&body.authority.space_proof.scope).unwrap();
+            body.authority.space_scope.room_id = body.scope.room_id;
         },
     ];
     for change in changes {

@@ -296,9 +296,9 @@ impl EntropySource for FillEntropy {
 }
 
 #[test]
-fn text_sealing_and_opening_refuse_more_than_four_thousand_characters() {
+fn text_sealing_and_opening_enforce_only_the_byte_bound() {
     let (device, binding) = fixture(1);
-    for (length, valid) in [(4000, true), (4001, false)] {
+    for (length, valid) in [(4000, true), (4001, true)] {
         let text = "x".repeat(length);
         assert_eq!(
             seal_local_message(&device, &binding, text.as_bytes(), &mut FillEntropy(10)).is_ok(),
@@ -318,4 +318,9 @@ fn text_sealing_and_opening_refuse_more_than_four_thousand_characters() {
             valid
         );
     }
+    let too_long = "x".repeat(MAX_LOCAL_MESSAGE_BYTES + 1);
+    assert!(matches!(
+        seal_local_message(&device, &binding, too_long.as_bytes(), &mut FillEntropy(30)),
+        Err(LocalMessageError::MessageTooLarge)
+    ));
 }

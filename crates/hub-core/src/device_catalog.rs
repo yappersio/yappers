@@ -47,8 +47,11 @@ pub const MAX_CATALOG_PAGES: usize =
 pub const MAX_CATALOG_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_PAGE_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
-/// Accepted contacts' HubCards a catalog carries at most; see [`MAX_CATALOG_MANIFESTS`].
-pub const MAX_CATALOG_HUB_CARDS: usize = 512;
+/// Accepted contacts' HubCards a catalog may carry on the wire at most; see
+/// [`MAX_CATALOG_MANIFESTS`].
+pub const MAX_CATALOG_HUB_CARDS: usize = crate::limits::MAX_RELATIONSHIP_PEERS;
+/// The hub cards this build puts in one catalog exchange.
+pub const CATALOG_HUB_CARDS_PER_EXCHANGE: usize = 512;
 pub const MAX_CATALOG_PAGE_HUB_CARDS: usize = 256;
 pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
@@ -160,7 +163,10 @@ pub struct CatalogRequestUnsigned {
     pub initiator_endpoint_id: IrohEndpointId,
     pub responder_endpoint_id: IrohEndpointId,
     pub request_nonce: CatalogRequestNonce,
-    pub peer_governance_summaries: PeerGovernanceSummaries,
+    /// The catalog id the requester last verified from this responder, when its own state has
+    /// not changed since; the responder may then answer with one empty page that carries the
+    /// same id.
+    pub known_catalog_id: Option<CatalogId>,
     pub limit: u16,
     pub ext: crate::codec::OpaqueExtensions,
 }
@@ -240,6 +246,7 @@ pub struct DeviceCatalogBody {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CatalogProfileRevision {
     pub account_id: AccountId,
+    pub manifest_generation: u32,
     pub profile_revision: u64,
 }
 
@@ -316,10 +323,15 @@ extensions! {
 
 impl CatalogRequestUnsigned {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
-        if self.requester_device_generation == 0 || !(1..=256).contains(&self.limit) {
+        if self.requester_device_generation == 0
+            || !(1..=256).contains(&self.limit)
+            || self
+                .known_catalog_id
+                .is_some_and(|catalog_id| catalog_id.as_bytes().iter().all(|byte| *byte == 0))
+        {
             return Err(DeviceCatalogShapeError::InvalidRequest);
         }
-        validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())
+        Ok(())
     }
 }
 

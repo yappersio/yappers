@@ -3,13 +3,13 @@ use super::*;
 use hub_core::direct_message::{DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DirectMessageEdit};
 
 #[test]
-fn modified_peer_text_reply_caption_and_edit_admission_enforces_four_thousand_scalars() {
+fn modified_peer_text_reply_caption_and_edit_admission_shows_four_thousand_and_one_scalars() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(1);
     let account = test_account(1);
     let peer = test_account(2);
-    for (n, expected) in [(4_000, true), (4_001, false)] {
+    for n in [4_000, 4_001] {
         // Both ASCII and multibyte letters exercise characters independently of bytes.
         for character in ['x', 'ş'] {
             let text = character.to_string().repeat(n);
@@ -57,13 +57,7 @@ fn modified_peer_text_reply_caption_and_edit_admission_enforces_four_thousand_sc
                     1_000,
                     &mut TestEntropy(50),
                 );
-                assert_eq!(result.is_ok(), expected, "{kind}, {n} chars, {character}");
-                if !expected {
-                    assert!(matches!(
-                        result,
-                        Err(MessageArchiveStoreError::InvalidPlaintext)
-                    ));
-                }
+                assert!(result.is_ok(), "{kind}, {n} chars, {character}");
             }
         }
     }

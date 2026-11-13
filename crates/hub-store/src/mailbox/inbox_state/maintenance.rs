@@ -142,10 +142,13 @@ impl MailboxRepository<'_> {
                         continue;
                     }
                 }
-                if now_ms
-                    > row
-                        .not_after
-                        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+                // Only an identity charged to its peer's share gives a place back there; an
+                // own-history identity with the same peer was charged to the device pool alone.
+                if row.ext.peer_share == Some(true)
+                    && now_ms
+                        > row
+                            .not_after
+                            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
                 {
                     storage::release_peer_share(
                         &write,

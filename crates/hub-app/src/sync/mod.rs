@@ -28,6 +28,7 @@ pub use document::{
     DocumentMetrics, ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,
     SignedOpDocument,
 };
+pub(crate) use network::DeviceSyncPass;
 pub use network::{
     DeviceSyncAppliedDocument, DeviceSyncClient, DeviceSyncErrorDetail, DeviceSyncHandler,
     DeviceSyncNetworkError, DeviceSyncReport, DeviceSyncRuntimeConfig, DeviceSyncTarget,

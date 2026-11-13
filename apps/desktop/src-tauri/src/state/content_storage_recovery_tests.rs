@@ -95,6 +95,59 @@ async fn content_storage_that_opens_later_joins_the_running_network() {
     assert!(!revisions.is_empty());
 }
 
+/// D4: one app run's corruption-class failures keep the store; a failure in a second app run
+/// moves its folder aside and opens an empty one, and reconciliation then drops pins with no
+/// blob behind them.
+#[tokio::test]
+async fn a_corrupt_content_store_moves_aside_on_a_later_run_and_starts_empty() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        state.create_account().await.unwrap();
+    }
+    let root = directory.path().join(CONTENT_BLOB_DIRECTORY);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("pin-journal-v1.redb"), b"not a redb journal").unwrap();
+
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    // Two failures in this app run never move the folder: the same damage on every retry is not
+    // yet a reason to throw the content away.
+    for _ in 0..2 {
+        assert!(state.initialize_content_storage().await.is_err());
+        assert!(state.content_blobs.lock().await.is_none());
+    }
+    let mut retry = super::read_content_store_retry(directory.path()).expect("the retry record");
+    retry.runs.insert(7); // a second app run
+    super::write_content_store_retry(directory.path(), &retry).unwrap();
+    state
+        .initialize_content_storage()
+        .await
+        .expect("a second app run's failure moves the folder aside and opens an empty one");
+    assert!(state.content_blobs.lock().await.is_some());
+    assert!(
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("content-blobs.moved-")),
+        "the damaged content store was moved aside"
+    );
+    assert!(
+        super::read_content_store_retry(directory.path()).is_none(),
+        "the fresh store clears the corruption record"
+    );
+}
+
 /// A pin record whose blob-store pin a crash lost (the blob is complete)
 /// is pinned again at the next start, and the network starts.
 #[tokio::test]

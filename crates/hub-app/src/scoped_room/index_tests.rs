@@ -1175,6 +1175,596 @@ fn forged_opened_by(
         .expect("sign the forged operation")
 }
 
+/// L4: an account's lanes of a channel are read alone, never among every
+/// member's: the owner's read names the owner's lane only.
+#[test]
+fn an_accounts_channel_lanes_are_read_alone() {
+    let owner = TestAccount::create("l4-owner");
+    let member = TestAccount::create("l4-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1110)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let store = owner.app.store();
+    let all = index::channel_lanes(store, room_id, channel_id).unwrap();
+    assert!(all.len() >= 2, "{all:?}");
+    let own = index::account_channel_lanes(store, room_id, channel_id, owner.account_id()).unwrap();
+    let expected: BTreeSet<RoomOperationId> = all
+        .iter()
+        .filter(|(account, _)| *account == owner.account_id())
+        .map(|(_, membership)| *membership)
+        .collect();
+    assert_eq!(own, expected);
+    assert_eq!(own.len(), 1);
+}
+
+/// M2: a chain forked at two positions, a long way apart, ends with the same
+/// fork floor -- the lower fork -- and so the same verdicts on every device,
+/// whichever fork arrived first: a fork that lowers the floor is never
+/// refused for the retained-row budget.
+#[test]
+fn the_fork_floor_is_the_same_in_both_arrival_orders() {
+    const LENGTH: u64 = 262;
+    let owner = TestAccount::create("m2-owner");
+    let member = TestAccount::create("m2-member");
+    let observer = TestAccount::create("m2-observer");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&observer]);
+    import_governance(&owner, &observer, room_id, channel_id);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    import_lanes_of(&member, &observer, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2..=LENGTH {
+        let mut nonce = [0x61; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork_at = |seq: u64, byte: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+            Vec::new(),
+        )
+    };
+    let (high, low) = (fork_at(LENGTH - 2, 0x62), fork_at(5, 0x63));
+    let probe = chain[20];
+    let mut standings = Vec::new();
+    for (device, order) in [(&owner, [&high, &low]), (&observer, [&low, &high])] {
+        let report = device
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations.clone(), Vec::new())
+            .unwrap();
+        assert!(report.rejected.is_empty(), "{report:?}");
+        for fork in order {
+            device
+                .app
+                .scoped_rooms()
+                .admit_batch(room_id, vec![fork.clone()], Vec::new())
+                .expect("a fork never fails the admission");
+        }
+        assert!(
+            authoring::find_scope_operation(device.app.store(), scope, low.unsigned.operation_id)
+                .unwrap()
+                .is_some(),
+            "the fork lowering the floor is kept"
+        );
+        standings.push(standing(device, probe));
+    }
+    assert_eq!(
+        standings[0], standings[1],
+        "the same verdict above the floor"
+    );
+}
+
+/// M3: a causal parent other than an operation's previous one never blocks
+/// it, on any device: a device holding the lane whole and one holding it from
+/// a floor admit the same operation naming a parent that does not exist.
+#[test]
+fn full_and_floored_devices_admit_alike_past_a_missing_cross_chain_parent() {
+    use hub_core::room_scope::derive_room_scope_id;
+    let owner = TestAccount::create("m3-owner");
+    let member = TestAccount::create("m3-member");
+    let floored = TestAccount::create("m3-floored");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&floored]);
+    import_governance(&owner, &floored, room_id, channel_id);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    import_lanes_of(&member, &floored, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    // The second device holds another chain of the lane from a floor.
+    floored
+        .app
+        .store()
+        .set_room_scoped_lane_floor(
+            scope_id,
+            DeviceId::from_bytes([0x55; 32]),
+            1,
+            Some(hub_store::RoomScopedLaneFloor {
+                seq: 5,
+                operation_id: RoomOperationId::from_bytes([0x56; 32]),
+                previous: RoomOperationId::from_bytes([0x57; 32]),
+            }),
+        )
+        .unwrap();
+    let operation = forged_opened_by(
+        &member,
+        member.device(),
+        room_id,
+        channel_id,
+        incarnation,
+        1,
+        None,
+        [0x58; 32],
+        vec![RoomOperationId::from_bytes([0x59; 32])],
+    );
+    let operation_id = operation.unsigned.operation_id;
+    for device in [&owner, &floored] {
+        let report = device
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![operation.clone()], Vec::new())
+            .unwrap();
+        assert!(report.admitted.contains(&operation_id), "{report:?}");
+    }
+}
+
+/// H2: forks of an account's lane, each adding a head to the lane scope every
+/// device chain of the account shares, are refused one by one past the lane's
+/// head bound -- alone or in one batch, from any of its devices -- and never
+/// fail a commit, so the scope stays within what the store takes.
+#[test]
+fn forks_past_the_lane_head_bound_are_refused_alone_and_never_fail_a_commit() {
+    use hub_core::room_scope::derive_room_scope_id;
+    const BOUND: usize = 4;
+    let owner = TestAccount::create("h2-owner");
+    let member = TestAccount::create("h2-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let generation = authoring::genesis_generation_id(scope_id).unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_lane_fork_heads(BOUND);
+    let heads = |account: &TestAccount| {
+        account
+            .app
+            .store()
+            .room_scoped_heads(scope_id, generation)
+            .unwrap()
+            .len()
+    };
+    let fork = |index: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            1,
+            None,
+            [index; 32],
+            Vec::new(),
+        )
+    };
+    // One at a time: forks add heads up to the bound, then are refused.
+    let mut admitted = 0;
+    let mut refused = 0;
+    for index in 0..6u8 {
+        let operation = fork(100 + index);
+        let operation_id = operation.unsigned.operation_id;
+        let report = owner
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![operation], Vec::new())
+            .expect("a fork never fails the admission");
+        if report.admitted.contains(&operation_id) {
+            admitted += 1;
+        } else {
+            refused += 1;
+            assert!(
+                report
+                    .rejected
+                    .iter()
+                    .any(|rejection| rejection.operation_id == operation_id
+                        && rejection.reason == ScopedAdmissionRejectReason::HostileChainCapacity),
+                "{report:?}"
+            );
+        }
+    }
+    assert!(
+        admitted > 0 && refused > 0,
+        "{admitted} admitted, {refused} refused"
+    );
+    assert!(heads(&owner) <= BOUND, "{} heads", heads(&owner));
+    // Many forks in one batch: the batch commits, the bound holds.
+    let batch: Vec<_> = (0..20u8).map(|index| fork(150 + index)).collect();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, batch, Vec::new())
+        .expect("a batch of forks never fails the admission");
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(heads(&owner) <= BOUND, "{} heads", heads(&owner));
+}
+
+/// S2: a fork that lowers the chain's floor is admitted even when the lane is
+/// at its head bound, so M2's floor stays deterministic; a fork that does not
+/// lower it is still refused there.
+#[test]
+fn a_floor_lowering_fork_is_admitted_at_the_lane_head_bound() {
+    use hub_core::room_scope::derive_room_scope_id;
+    const BOUND: usize = 2;
+    const LENGTH: u64 = 10;
+    let owner = TestAccount::create("s2-owner");
+    let member = TestAccount::create("s2-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_lane_fork_heads(BOUND);
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2..=LENGTH {
+        let mut nonce = [0x21; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork_at = |seq: u64, byte: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+            Vec::new(),
+        )
+    };
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, operations, Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    let heads = |account: &TestAccount| {
+        account
+            .app
+            .store()
+            .room_scoped_heads(
+                scope_id,
+                authoring::genesis_generation_id(scope_id).unwrap(),
+            )
+            .unwrap()
+            .len()
+    };
+    let high = fork_at(LENGTH - 1, 0x31);
+    let normal = fork_at(LENGTH, 0x32);
+    let low = fork_at(3, 0x33);
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high], Vec::new())
+        .unwrap();
+    assert_eq!(heads(&owner), BOUND, "the first fork reaches the bound");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![normal], Vec::new())
+        .unwrap();
+    assert!(
+        report.rejected.iter().any(|rejection| {
+            rejection.reason == ScopedAdmissionRejectReason::HostileChainCapacity
+        }),
+        "a fork that does not lower the floor is still refused at the bound: {report:?}"
+    );
+    let low_id = low.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![low], Vec::new())
+        .unwrap();
+    assert!(
+        report.admitted.contains(&low_id),
+        "the floor-lowering fork is admitted at the bound: {report:?}"
+    );
+    assert!(
+        authoring::find_scope_operation(owner.app.store(), scope, low_id)
+            .unwrap()
+            .is_some(),
+        "the floor-lowering fork is stored"
+    );
+}
+
+/// S3: an unforked lane leaves sync on the store's own heads.
+#[test]
+fn an_unforked_lane_scope_has_no_sync_heads_of_its_own() {
+    let owner = TestAccount::create("s3-sync-unforked-owner");
+    let member = TestAccount::create("s3-sync-unforked-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = hub_core::room_scope::derive_room_scope_id(&scope).unwrap();
+    assert!(
+        index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// S3: a forked chain lists the two ids at its floor and digests one synthetic
+/// id that is none of them.
+#[test]
+fn a_forked_chain_lists_its_fork_proof_and_digests_its_floor() {
+    use hub_core::room_scope::derive_room_scope_id;
+    let owner = TestAccount::create("s3-sync-forked-owner");
+    let member = TestAccount::create("s3-sync-forked-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2_u64..=6 {
+        let mut nonce = [0x41; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork = forged_opened_by(
+        &member,
+        member.device(),
+        room_id,
+        channel_id,
+        incarnation,
+        5,
+        Some(chain[3]),
+        [0x42; 32],
+        Vec::new(),
+    );
+    let fork_id = fork.unsigned.operation_id;
+    let stored_at_floor = chain[4];
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, operations, Vec::new())
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![fork], Vec::new())
+        .unwrap();
+    let heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+        .unwrap()
+        .expect("the chain is forked");
+    let mut proof = vec![stored_at_floor, fork_id];
+    proof.sort_unstable();
+    assert_eq!(heads.listed, proof);
+    assert_eq!(heads.digest.len(), 1);
+    assert!(!heads.digest.contains(&stored_at_floor));
+    assert!(!heads.digest.contains(&fork_id));
+}
+
+/// S3: two peers holding different forks above the same floor digest alike.
+#[test]
+fn the_digest_of_a_forked_chain_ignores_which_forks_are_held() {
+    use hub_core::room_scope::derive_room_scope_id;
+    let owner = TestAccount::create("s3-sync-order-owner");
+    let member = TestAccount::create("s3-sync-order-member");
+    let observer = TestAccount::create("s3-sync-order-observer");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&observer]);
+    import_governance(&owner, &observer, room_id, channel_id);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    import_lanes_of(&member, &observer, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2_u64..=10 {
+        let mut nonce = [0x51; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork = |seq: u64, byte: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+            Vec::new(),
+        )
+    };
+    let low = fork(3, 0x52);
+    let high_a = fork(9, 0x53);
+    let high_b = fork(8, 0x54);
+    for account in [&owner, &observer] {
+        account
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations.clone(), Vec::new())
+            .unwrap();
+        account
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![low.clone()], Vec::new())
+            .unwrap();
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high_a], Vec::new())
+        .unwrap();
+    observer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high_b], Vec::new())
+        .unwrap();
+    let owner_heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+        .unwrap()
+        .expect("the chain is forked");
+    let observer_heads = index::lane_sync_heads(observer.app.store(), room_id, scope_id)
+        .unwrap()
+        .expect("the chain is forked");
+    assert_eq!(owner_heads.digest, observer_heads.digest);
+}
+
 #[test]
 fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
     use hub_core::{
@@ -3990,5 +4580,102 @@ fn a_refused_sync_leaves_the_move_to_stand_alone() {
             .unwrap()
             .channel_permission_source(channel_id),
         Some(category)
+    );
+}
+
+/// S9: a pin changes what a reader's page shows above its after-cursor, so the next after-read
+/// asks for the newest page instead of returning nothing.
+#[test]
+fn a_pin_gives_an_after_read_a_gap() {
+    let owner = TestAccount::create("s9-pin-owner");
+    let member = TestAccount::create("s9-pin-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let target = send(&owner, room_id, channel_id, "pin target", 1_100);
+    let after = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read the newest page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
+    owner
+        .app
+        .scoped_rooms()
+        .pin_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            target.message_id,
+            1_120,
+        )
+        .expect("pin the message");
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .messages_after(owner.device(), room_id, channel_id, after, 10)
+            .expect("read after the pin")
+            .is_none(),
+        "the pin changes a message below the cursor and asks for the newest page"
+    );
+}
+
+/// S9: a pin admitted from a peer bumps the channel counter too, so an after-read over the
+/// reader's page gaps as well.
+#[test]
+fn a_received_pin_gives_an_after_read_a_gap() {
+    let owner = TestAccount::create("s9-peer-pin-owner");
+    let member = TestAccount::create("s9-peer-pin-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let target = send(&owner, room_id, channel_id, "pin target", 1_100);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    let after = member
+        .app
+        .scoped_rooms()
+        .messages(
+            member.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read the newest page")
+        .after_cursor
+        .expect("a newest page starts an after-read");
+    owner
+        .app
+        .scoped_rooms()
+        .pin_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            target.message_id,
+            1_120,
+        )
+        .expect("pin the message");
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .messages_after(member.device(), room_id, channel_id, after, 10)
+            .expect("read after the received pin")
+            .is_none(),
+        "the received pin changes a message below the cursor and asks for the newest page"
     );
 }

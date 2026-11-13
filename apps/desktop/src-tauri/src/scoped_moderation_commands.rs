@@ -107,7 +107,7 @@ pub async fn scoped_prune_preview(
 pub async fn scoped_set_slow_mode(
     space_id: String,
     channel_id: String,
-    seconds: u16,
+    seconds: u32,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
@@ -119,7 +119,7 @@ pub async fn scoped_set_slow_mode(
 #[tauri::command]
 pub async fn scoped_set_new_member_wait(
     space_id: String,
-    minutes: u16,
+    minutes: u32,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state

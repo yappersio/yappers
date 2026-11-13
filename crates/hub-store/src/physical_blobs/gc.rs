@@ -312,9 +312,6 @@ pub(crate) fn claim_in_write(
     let claims = write.open_table(GC_CLAIMS)?;
     if let Some(v) = claims.get(claim_key(key).as_slice())? {
         let old = decode_claim(key, v.value())?;
-        if now < old.claimed_at_ms {
-            return Err(PhysicalBlobStoreError::InvalidTime);
-        };
         return if old.token == token
             && old.exact_bytes == bytes
             && old.record_revision == revision

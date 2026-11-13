@@ -39,7 +39,7 @@
 //! Parsing rejects a ticket whose explicit `room_id` disagrees with the
 //! `room_id` the `invite_operation` itself binds
 //! (`invite_operation.unsigned.id_body.scope.room_id`, validated as equal
-//! to the operation's own `authority.space_proof` room id by
+//! to the operation's own `authority.space_scope` room id by
 //! `RoomScopedOperationIdBody::validate_shape`): an invite link is
 //! attacker-supplied input, and this is the one cheap structural
 //! consistency check the operation's own shape affords at this boundary.
@@ -698,5 +698,290 @@ mod tests {
                 "{hint:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod link_text_vectors {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use std::collections::BTreeMap;
+
+    use data_encoding::BASE64URL_NOPAD;
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        ids::{AccountId, ManifestId, RoomId, RoomOperationId},
+        room::RoomName,
+        room_operation::RoomOperationKind,
+        room_scope::{RoomScopeIdBody, RoomScopeKind},
+        room_scoped_operation::{
+            RoomScopedGrantKind, RoomScopedGrantReference, RoomScopedOperationAuthority,
+            RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+            derive_room_scoped_operation_id,
+        },
+        wire::WireVersion,
+    };
+    use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, RoomJoinLinkKey};
+    use hub_net::IrohEndpointAddr;
+    use zeroize::Zeroizing;
+
+    use crate::{
+        SCOPED_JOIN_LINK_PREFIX, ScopedEndpointHint, ScopedInviteTicket, ScopedJoinLink,
+        ScopedLinkDisplayHint,
+    };
+
+    use super::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink};
+
+    const ROOM_MARKER: u8 = 0x11;
+    const DISPLAY_NAME: &str = "Yappers";
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    fn room_id() -> RoomId {
+        RoomId::from_bytes([ROOM_MARKER; 32])
+    }
+
+    fn endpoint_secret() -> iroh::SecretKey {
+        iroh::SecretKey::from_bytes(&[0x42; 32])
+    }
+
+    fn endpoint_hint() -> ScopedEndpointHint {
+        let address = IrohEndpointAddr::new(endpoint_secret().public())
+            .with_ip_addr("127.0.0.1:4433".parse().unwrap())
+            .with_relay_url("https://relay.example".parse().unwrap());
+        ScopedEndpointHint::from_endpoint_addr(&address).expect("a dialable hint")
+    }
+
+    fn display_hint() -> ScopedLinkDisplayHint {
+        ScopedLinkDisplayHint::sign(
+            &endpoint_secret(),
+            room_id(),
+            RoomName::new(DISPLAY_NAME.to_owned()).unwrap(),
+        )
+        .expect("a named hint")
+    }
+
+    fn room_scope() -> RoomScopeIdBody {
+        RoomScopeIdBody {
+            version: WireVersion::new(),
+            kind: RoomScopeKind::SPACE_GOVERNANCE,
+            room_id: room_id(),
+            channel_id: None,
+            subject_account_id: None,
+            authority_grant_id: None,
+        }
+    }
+
+    /// A deterministic invite operation; the link codec only needs a canonical
+    /// scoped operation whose scope names the ticket's room.
+    fn invite_operation() -> SignedRoomScopedOperation {
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(5)).unwrap();
+        let body = RoomScopedOperationIdBody {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            scope: room_scope(),
+            author_account_id: AccountId::from_bytes([3; 32]),
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: ManifestId::from_bytes([6; 32]),
+            author_seq: 1,
+            previous_operation_id: None,
+            causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+            authority: RoomScopedOperationAuthority {
+                space_scope: room_scope(),
+                channel_scope: None,
+                authorizing_grant: RoomScopedGrantReference {
+                    kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                    operation_id: None,
+                },
+            },
+            created_at_ms: 1_700_000_000_000,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(vec![0x44]).unwrap(),
+        };
+        let operation_id = derive_room_scoped_operation_id(&body).unwrap();
+        device
+            .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                version: WireVersion::new(),
+                operation_id,
+                id_body: body,
+            })
+            .unwrap()
+    }
+
+    fn invite_ticket() -> ScopedInviteTicket {
+        ScopedInviteTicket {
+            room_id: room_id(),
+            invite_operation: invite_operation(),
+            issuer_endpoint_hint: Some(endpoint_hint()),
+        }
+    }
+
+    fn join_link() -> ScopedJoinLink {
+        ScopedJoinLink::new(
+            room_id(),
+            RoomOperationId::from_bytes([0x33; 32]),
+            RoomJoinLinkKey::from_seed(Zeroizing::new([0x44; 32])),
+            endpoint_hint(),
+        )
+    }
+
+    fn invite_text(with_display: bool) -> String {
+        let link = ScopedInviteLink::from_ticket(invite_ticket()).expect("wrap ticket");
+        let link = if with_display {
+            link.with_display_hint(Some(display_hint()))
+                .expect("the endpoint key signed it")
+        } else {
+            link
+        };
+        link.into_text().expect("encode text")
+    }
+
+    fn join_text(with_display: bool) -> String {
+        let link = join_link();
+        let link = if with_display {
+            link.with_display_hint(Some(display_hint()))
+                .expect("the endpoint key signed it")
+        } else {
+            link
+        };
+        link.into_text().expect("encode text")
+    }
+
+    fn vectors() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("INVITE_LINK_TEXT", invite_text(false).into_bytes()),
+            (
+                "INVITE_LINK_TEXT_WITH_DISPLAY_HINT",
+                invite_text(true).into_bytes(),
+            ),
+            ("JOIN_LINK_TEXT", join_text(false).into_bytes()),
+            (
+                "JOIN_LINK_TEXT_WITH_DISPLAY_HINT",
+                join_text(true).into_bytes(),
+            ),
+        ]
+    }
+
+    const GOLDEN: &str = include_str!("../../../testdata/wire-protocol/link-text-vectors.txt");
+
+    #[test]
+    fn link_text_vectors_match_the_checked_in_file() {
+        let expected = parse_vectors(GOLDEN);
+        let actual = vectors();
+        assert_eq!(actual.len(), 4, "vector count changed");
+        assert_eq!(expected.len(), actual.len(), "vector count changed");
+        for (name, bytes) in actual {
+            assert_eq!(expected.get(name).expect(name), &bytes, "{name}");
+        }
+    }
+
+    #[test]
+    fn link_texts_parse_back_to_their_parts() {
+        let operation = invite_operation();
+        for (with_display, expected) in [(false, None), (true, Some(display_hint()))] {
+            let text = invite_text(with_display);
+            let parsed = ScopedInviteLink::parse(&text).expect("parse invite text");
+            assert_eq!(parsed.room_id(), room_id());
+            assert_eq!(parsed.invite_operation(), &operation);
+            assert_eq!(parsed.issuer_endpoint_hint(), &endpoint_hint());
+            assert_eq!(parsed.display_hint(), expected.as_ref());
+
+            let text = join_text(with_display);
+            let parsed = ScopedJoinLink::parse(&text).expect("parse join text");
+            let expected_link = if with_display {
+                join_link()
+                    .with_display_hint(Some(display_hint()))
+                    .expect("the endpoint key signed it")
+            } else {
+                join_link()
+            };
+            assert_eq!(parsed, expected_link);
+            assert_eq!(parsed.room_id(), room_id());
+            assert_eq!(
+                parsed.link_operation_id(),
+                RoomOperationId::from_bytes([0x33; 32])
+            );
+            assert_eq!(parsed.display_hint(), expected.as_ref());
+        }
+    }
+
+    #[test]
+    fn a_changed_name_character_makes_the_link_fail_to_parse() {
+        let hint_len = endpoint_hint().encode().expect("encode hint").len();
+        let invite_name_start = 1 + RoomId::BYTE_LEN + hint_len + 2;
+        let join_name_start = 1 + RoomId::BYTE_LEN + RoomOperationId::BYTE_LEN + 32 + hint_len + 2;
+        for (text, prefix, name_start, is_invite) in [
+            (
+                invite_text(true),
+                SCOPED_INVITE_LINK_PREFIX,
+                invite_name_start,
+                true,
+            ),
+            (
+                join_text(true),
+                SCOPED_JOIN_LINK_PREFIX,
+                join_name_start,
+                false,
+            ),
+        ] {
+            let body = text.strip_prefix(prefix).expect("link prefix");
+            let mut binary = BASE64URL_NOPAD.decode(body.as_bytes()).expect("decode");
+            assert_eq!(
+                &binary[name_start..name_start + DISPLAY_NAME.len()],
+                DISPLAY_NAME.as_bytes()
+            );
+            binary[name_start] = b'X';
+            let tampered = format!("{prefix}{}", BASE64URL_NOPAD.encode(&binary));
+            let rejected = if is_invite {
+                ScopedInviteLink::parse(&tampered).is_err()
+            } else {
+                ScopedJoinLink::parse(&tampered).is_err()
+            };
+            assert!(rejected, "{prefix} link with a changed name parsed");
+        }
+    }
+
+    #[test]
+    #[ignore = "manual golden fixture regeneration"]
+    fn print_link_text_vectors() {
+        let mut rendered = String::from(
+            "# Golden vectors for the invite and join link text formats (freeze W6).\n",
+        );
+        for (name, bytes) in vectors() {
+            rendered.push_str(name);
+            rendered.push('=');
+            rendered.push_str(&data_encoding::HEXLOWER.encode(&bytes));
+            rendered.push('\n');
+        }
+        if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+            std::fs::write(path, rendered).expect("write requested golden output");
+        } else {
+            print!("{rendered}");
+        }
+    }
+
+    fn parse_vectors(input: &str) -> BTreeMap<&str, Vec<u8>> {
+        let mut vectors = BTreeMap::new();
+        for line in input.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (name, hex) = line.split_once('=').expect("golden NAME=HEX line");
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+                .collect();
+            assert!(vectors.insert(name, bytes).is_none(), "duplicate {name}");
+        }
+        vectors
     }
 }

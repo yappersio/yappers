@@ -213,10 +213,8 @@ fn governance_and_signed_op_use_derived_ids_and_separate_messages() {
 #[test]
 fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
     let mut revoked = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 1,
@@ -235,10 +233,8 @@ fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
 #[test]
 fn code_three_freezes_source_and_commits_lane_map() {
     let payload = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 2,
@@ -334,10 +330,8 @@ fn governance_required_identifiers_reject_zero() {
     );
 
     let zero_device = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([0; 32]),
         device_generation: 1,
@@ -352,10 +346,8 @@ fn governance_required_identifiers_reject_zero() {
     );
 
     let zero_head = DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms: Some(1),
-            ..Default::default()
-        },
+        revoked_at_ms: 1,
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(2)),
         device_generation: 1,
@@ -397,6 +389,75 @@ fn assert_manifest_id_body_rejected(
     assert!(matches!(
         decode_wire_frame::<DeviceManifest>(&frame),
         Err(CanonicalWireError::InvalidShape { .. })
+    ));
+}
+
+#[test]
+fn a_manifest_region_up_to_its_cap_is_kept() {
+    fn push_varint(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    fn varint_len(mut value: usize) -> usize {
+        let mut len = 1;
+        while value >= 0x80 {
+            value >>= 7;
+            len += 1;
+        }
+        len
+    }
+    fn manifest_with_region(encoded_bytes: usize) -> DeviceManifest {
+        // Field 60000 (an ignorable even field), then a value that fills the region.
+        let field = 60_000_usize;
+        let field_len = varint_len(field);
+        let mut content_len = encoded_bytes - varint_len(encoded_bytes);
+        while varint_len(content_len) + content_len != encoded_bytes {
+            content_len -= 1;
+        }
+        let value_len = content_len - field_len - varint_len(content_len - field_len);
+        let mut content = Vec::new();
+        push_varint(field, &mut content);
+        push_varint(value_len, &mut content);
+        content.resize(content.len() + value_len, 0x5a);
+        let mut raw = Vec::new();
+        push_varint(content.len(), &mut raw);
+        raw.extend_from_slice(&content);
+        assert_eq!(raw.len(), encoded_bytes);
+        let mut manifest = manifest(
+            AccountId::from_bytes(bytes32(1)),
+            DeviceId::from_bytes(bytes32(2)),
+        );
+        manifest.id_body.ext = postcard::from_bytes(&raw).unwrap();
+        if encoded_bytes > hub_core::limits::MANIFEST_EXTENSION_BYTES {
+            manifest.manifest_id = ManifestId::from_bytes([1; 32]);
+        } else {
+            manifest.manifest_id = derive_manifest_id(&manifest.id_body).unwrap();
+        }
+        manifest
+    }
+
+    let at_cap = manifest_with_region(hub_core::limits::MANIFEST_EXTENSION_BYTES);
+    let encoded = encode_canonical_body(&at_cap).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DeviceManifest>(&encoded).unwrap(),
+        at_cap
+    );
+    assert_eq!(
+        encode_canonical_body(&decode_canonical_body::<DeviceManifest>(&encoded).unwrap()).unwrap(),
+        encoded
+    );
+
+    let over = manifest_with_region(hub_core::limits::MANIFEST_EXTENSION_BYTES + 1);
+    assert!(matches!(
+        encode_canonical_body(&over.id_body),
+        Err(hub_core::codec::CanonicalWireError::ExtensionTooLarge { .. })
     ));
 }
 
@@ -771,14 +832,10 @@ fn governance_signer_tags_round_trip_in_nested_closure() {
     assert_eq!(postcard::to_allocvec(&device).unwrap()[0], 0);
 }
 
-/// ADR 0062 R5: a device removal names its instant; one without it, or at 0, is no valid removal.
+/// ADR 0062 R5: a device removal names its instant; one at 0 is no valid removal.
 #[test]
-fn a_removal_without_its_instant_is_invalid() {
-    let removal = |revoked_at_ms: Option<u64>| DeviceRevokedWithLanesPayload {
-        ext: hub_core::governance::DeviceRevokedExt {
-            revoked_at_ms,
-            ..Default::default()
-        },
+fn a_device_removal_without_an_instant_is_refused() {
+    let removal = |revoked_at_ms: u64| DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([7; 32]),
         device_generation: 1,
@@ -786,13 +843,16 @@ fn a_removal_without_its_instant_is_invalid() {
         frozen_head: None,
         relationship_lane_map_root: SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
+        revoked_at_ms,
+        ext: Default::default(),
     };
-    assert!(
-        removal(Some(1_700_000_000_000))
-            .validate_freeze_point()
-            .is_ok()
+    let value = removal(1_700_000_000_000);
+    value.validate_freeze_point().unwrap();
+    let encoded = hub_core::codec::encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        hub_core::codec::decode_canonical_body::<DeviceRevokedWithLanesPayload>(&encoded).unwrap(),
+        value
     );
-    assert!(removal(None).validate_freeze_point().is_err());
-    assert!(removal(Some(0)).validate_freeze_point().is_err());
-    assert!(hub_core::codec::encode_canonical_body(&removal(None)).is_err());
+    assert!(removal(0).validate_freeze_point().is_err());
+    assert!(hub_core::codec::encode_canonical_body(&removal(0)).is_err());
 }

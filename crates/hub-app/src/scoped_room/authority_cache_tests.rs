@@ -19,7 +19,9 @@ use hub_store::{LocalIdentity, ManifestPutOutcome, RoomAccountAuthorityStamp, Va
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
-use super::authority_cache::AuthorityCache;
+use super::authority_cache::{
+    AuthorityCache, CACHE_MARGIN, MAX_CACHED_ACCOUNTS, MIN_CACHED_ACCOUNTS,
+};
 
 /// One locally created account, closed over its own `HubApp`, with the
 /// password its vaults open with.
@@ -318,6 +320,21 @@ fn resolve_through(
         .expect("an authority is built");
 }
 
+/// S8: several held Spaces size the cache to the largest one plus a margin,
+/// never below its floor and never above its ceiling.
+#[test]
+fn authority_cache_is_sized_to_the_largest_held_space_and_capped() {
+    let cache = AuthorityCache::default();
+    let first = RoomId::from_bytes([0x51; 32]);
+    let second = RoomId::from_bytes([0x52; 32]);
+    cache.note_members(first, 100);
+    assert_eq!(cache.capacity(), MIN_CACHED_ACCOUNTS);
+    cache.note_members(second, 4_000);
+    assert_eq!(cache.capacity(), 4_000 + CACHE_MARGIN);
+    cache.note_members(first, usize::MAX);
+    assert_eq!(cache.capacity(), MAX_CACHED_ACCOUNTS);
+}
+
 /// P2.1 (A-3): the cache is keyed by account: one account's authorities of
 /// several rooms take one place, and past its bound it evicts the least
 /// recently used account, a hit counting as a use.
@@ -351,28 +368,4 @@ fn authority_cache_evicts_the_least_recently_used_account_past_its_bound() {
         "the least recently used account is evicted"
     );
     assert!(cache.holds(rooms[0], ids[2]));
-}
-
-/// P2.1 (A-3): the cache holds as many accounts as the noted Spaces have
-/// members, past its least bound.
-#[test]
-fn authority_cache_grows_with_the_members_of_the_spaces_held() {
-    let accounts = [
-        TestAccount::create("p21-authority-a"),
-        TestAccount::create("p21-authority-b"),
-        TestAccount::create("p21-authority-c"),
-    ];
-    let room_id = RoomId::from_bytes([4; 32]);
-    let cache = AuthorityCache::with_capacity(2);
-    cache.note_members(room_id, 3);
-    for account in &accounts {
-        let (authority, stamp) = authority_of(account, room_id);
-        resolve_through(&cache, room_id, &authority, &stamp);
-    }
-    for account in &accounts {
-        assert!(
-            cache.holds(room_id, account.account_id()),
-            "every member of the Space stays cached"
-        );
-    }
 }

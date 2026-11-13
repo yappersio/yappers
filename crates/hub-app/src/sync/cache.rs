@@ -84,6 +84,17 @@ pub struct DocumentSchemaCacheWork {
     pub candidate_touched_values: u64,
 }
 impl VerifiedDocumentCache {
+    /// B10: drops every parsed document while the app sits idle in the tray; the next read
+    /// parses from the store again.
+    pub(crate) fn clear(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.entries.clear();
+        state.charge = 0;
+    }
+
     pub(crate) fn with_document<T>(
         &self,
         summary: &DocumentSummary,

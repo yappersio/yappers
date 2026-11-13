@@ -4,7 +4,7 @@ use region_growth::encode_canonical_body;
 
 use data_encoding::HEXLOWER;
 use hub_core::{
-    device_catalog::{CatalogRequestUnsigned, PeerGovernanceSummaries, derive_catalog_request_id},
+    device_catalog::{CatalogRequestUnsigned, derive_catalog_request_id},
     ids::{AccountId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PacketId},
     manifest_authority::derive_receipt_authority_subject_id,
     peer_governance_exchange::{
@@ -121,7 +121,7 @@ fn catalog_authority_subject_has_exact_preimage_id_and_wrong_domain_vector() {
         initiator_endpoint_id: IrohEndpointId::from_bytes([0x24; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([0x25; 32]),
         request_nonce: CatalogRequestNonce::from_bytes([0x26; 32]),
-        peer_governance_summaries: PeerGovernanceSummaries::new(Vec::new()).unwrap(),
+        known_catalog_id: None,
         limit: 5,
     };
 

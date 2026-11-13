@@ -588,6 +588,31 @@ fn stores_card_of(owner: &TestAccount, room_id: RoomId, member: AccountId) -> bo
 }
 
 /// A `MemberCardsRequest` on `room_id`'s topic for `wanted`, each account
+/// with the manifest generation and profile revision held of it.
+fn cards_request_at_generation(
+    room_id: RoomId,
+    mut wanted: Vec<(AccountId, u32, u64)>,
+) -> RoomScopedFrameKind {
+    wanted.sort_unstable();
+    RoomScopedFrameKind::MemberCardsRequest {
+        topic: space_topic(room_id),
+        wanted: RoomScopedWantedCards::new(
+            wanted
+                .into_iter()
+                .map(
+                    |(account_id, held_manifest_generation, held_revision)| RoomScopedWantedCard {
+                        account_id,
+                        held_manifest_generation,
+                        held_revision,
+                    },
+                )
+                .collect(),
+        )
+        .expect("bounded wanted cards"),
+    }
+}
+
+/// A `MemberCardsRequest` on `room_id`'s topic for `wanted`, each account
 /// with the profile revision held of it.
 fn cards_request(room_id: RoomId, mut wanted: Vec<(AccountId, u64)>) -> RoomScopedFrameKind {
     wanted.sort_unstable();
@@ -598,6 +623,7 @@ fn cards_request(room_id: RoomId, mut wanted: Vec<(AccountId, u64)>) -> RoomScop
                 .into_iter()
                 .map(|(account_id, held_revision)| RoomScopedWantedCard {
                     account_id,
+                    held_manifest_generation: 0,
                     held_revision,
                 })
                 .collect(),
@@ -743,6 +769,7 @@ async fn lost_member_profile_cache_is_refetched_after_restart_over_an_authentica
         wanted,
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
+            held_manifest_generation: 0,
             held_revision: 0
         }])
     );
@@ -862,6 +889,7 @@ async fn a_store_reopen_forgets_the_kept_names_and_asks_for_the_lost_card() {
         wanted,
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
+            held_manifest_generation: 0,
             held_revision: 0
         }])
     );
@@ -1281,8 +1309,9 @@ async fn card_request_returns_only_newer_cards() {
         "the other member's card was never stored"
     );
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (88, 89)).await;
-    // Nothing newer than what the member holds of the other member.
-    peer.start(cards_request(room_id, vec![(other_id, 4)]))
+    // Nothing newer than what the member holds of the other member:
+    // the same generation, the same revision.
+    peer.start(cards_request_at_generation(room_id, vec![(other_id, 1, 4)]))
         .await;
     let greeted = peer
         .next_frame(LIVE_BOUND, |kind| carried_name(kind, owner_id))
@@ -1293,8 +1322,11 @@ async fn card_request_returns_only_newer_cards() {
         .await;
     assert_eq!(leaked, None, "a card no newer than the one held was sent");
 
-    peer.write(cards_request(room_id, vec![(owner_id, 0), (other_id, 3)]))
-        .await;
+    peer.write(cards_request_at_generation(
+        room_id,
+        vec![(owner_id, 1, 0), (other_id, 1, 3)],
+    ))
+    .await;
     let answered = peer
         .next_frame(LIVE_BOUND, |kind| match kind {
             RoomScopedFrameKind::MemberProfiles { cards, .. } => Some(
@@ -1312,6 +1344,44 @@ async fn card_request_returns_only_newer_cards() {
         Some(BTreeSet::from([owner_id, other_id])),
         "the newer cards held, the answerer's own included"
     );
+
+    peer.stop().await;
+    from_other.stop().await;
+}
+
+/// P-PRESENCE-SCALE section 3 (FRZ-4b): a card under a newer manifest
+/// generation wins even over a much higher revision the asker holds of an
+/// older generation.
+#[tokio::test(start_paused = true)]
+async fn a_peer_holding_a_higher_revision_of_an_older_generation_is_sent_the_newer_card() {
+    let owner = TestAccount::create("ps3-generation-owner", "Owner").await;
+    let member = TestAccount::create("ps3-generation-member", "Member").await;
+    let other = TestAccount::create("ps3-generation-other", "Other").await;
+    let room_id = space_with_members(&owner, &[&member, &other], 1_000);
+    let other_id = other.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut from_other = ManualPeer::connect(&network, &other, &owner, room_id, (92, 93)).await;
+    from_other
+        .start(member_profiles(
+            room_id,
+            vec![signed_card(&other, room_id, 4, "Other")],
+        ))
+        .await;
+    assert!(
+        eventually(LIVE_BOUND, || stores_card_of(&owner, room_id, other_id)).await,
+        "the other member's card was never stored"
+    );
+
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (94, 95)).await;
+    // Generation 0 is older than the held card's; the revision alone is far
+    // higher. The generation decides first, so the card is still sent.
+    peer.start(cards_request(room_id, vec![(other_id, u64::MAX)]))
+        .await;
+    let answer = peer
+        .next_frame(LIVE_BOUND, |kind| carried_name(kind, other_id))
+        .await;
+    assert_eq!(answer.as_deref(), Some("Other"));
 
     peer.stop().await;
     from_other.stop().await;
@@ -1341,6 +1411,7 @@ async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
         greeted,
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
+            held_manifest_generation: 0,
             held_revision: 0,
         }]),
         "the greeting asks for the peer's own card"
@@ -1354,6 +1425,7 @@ async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
         wanted,
         Some(vec![RoomScopedWantedCard {
             account_id: member_id,
+            held_manifest_generation: 0,
             held_revision: 0,
         }]),
         "the member's card, never the local account's own"

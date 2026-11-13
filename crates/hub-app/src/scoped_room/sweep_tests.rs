@@ -346,9 +346,9 @@ fn nothing_unrecorded(account: &TestAccount, room_id: RoomId, channel_id: RoomCh
 
 /// An Admin reads a private channel's whole retained history (ADR 0055
 /// owner decision 32): the owner's appointment seals every admitted epoch of
-/// the channel -- the one a revoke rotated away included -- to the new
-/// Admin in the same batch, so it reads what was written before and after
-/// that rotation, in a channel no grant names it in.
+/// the channel -- the one the owner's next send rotated away included -- to
+/// the new Admin in the same batch, so it reads what was written before and
+/// after that rotation, in a channel no grant names it in.
 #[test]
 fn an_appointed_admin_reads_a_private_channels_whole_history() {
     let owner = TestAccount::create("s34d2-history-owner");
@@ -382,9 +382,17 @@ fn an_appointed_admin_reads_a_private_channels_whole_history() {
     owner_rooms
         .revoke_channel_access(owner.device(), room_id, staff, dave_grant, 2_200)
         .expect("revoke dave's grant");
-    let second_epoch = current_epoch(&owner, room_id, staff);
-    assert_ne!(second_epoch, first_epoch, "the revoke rotates the key");
+    assert_eq!(
+        current_epoch(&owner, room_id, staff),
+        first_epoch,
+        "a revoke rotates nothing by itself"
+    );
     send(&owner, room_id, staff, "second", 2_300);
+    let second_epoch = current_epoch(&owner, room_id, staff);
+    assert_ne!(
+        second_epoch, first_epoch,
+        "the owner's send rotates the key"
+    );
 
     owner_rooms
         .appoint_admin(owner.device(), room_id, bob_account, 3_000)
@@ -412,10 +420,10 @@ fn an_appointed_admin_reads_a_private_channels_whole_history() {
 
 /// Removing an Admin (ADR 0055 owner decisions 32 and 33) states nothing in
 /// a private channel where the Admin wrote (P-SPACE-AUTHZ): what it wrote
-/// there is kept by its anchor, and the channel's key rotates to its
-/// remaining readers: the former Admin no longer lists the channel and holds
-/// no key of the new epoch, while a member the channel's grant names reads
-/// everything.
+/// there is kept by its anchor, and the owner's next send rotates the
+/// channel's key to its remaining readers: the former Admin no longer lists
+/// the channel and holds no key of the new epoch, while a member the
+/// channel's grant names reads everything.
 #[test]
 fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
     let owner = TestAccount::create("s34d2-removal-owner");
@@ -459,14 +467,19 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
     );
+    assert_eq!(
+        current_epoch(&owner, room_id, staff),
+        replaced,
+        "the removal rotates nothing by itself"
+    );
+    send(&owner, room_id, staff, "after", 3_100);
     let rotated = current_epoch(&owner, room_id, staff);
-    assert_ne!(rotated, replaced, "the removal's batch rotates the key");
+    assert_ne!(rotated, replaced, "the owner's send rotates the key");
     assert_eq!(
         sealed_accounts(&owner, &owner_staff, rotated),
         BTreeSet::from([owner.account_id(), carol.account_id()])
     );
 
-    send(&owner, room_id, staff, "after", 3_100);
     import_space(&owner, &carol, room_id);
     import_channel(&owner, &carol, room_id, staff);
     import_lane(&owner, &carol, room_id, staff);
@@ -484,6 +497,95 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
         .resolve_channel_epoch_key(room_id, staff, bob.device(), rotated)
         .expect("resolve bob's key for the new epoch");
     assert!(bob_key.is_none(), "no key of the new epoch reached bob");
+}
+
+/// A role assignment gives its subject the channels the role's grant opens
+/// (ADR 0055 owner decision 32): its own batch seals the current epoch of
+/// such a channel to the subject, which then reads what was written there
+/// before, while a member without the role still sees nothing of it.
+/// F4: a kicker that sends nothing still rotates once its sweep is due. The
+/// first kick is in-batch, the second inside the window is lazy, and the
+/// owner's due sweep makes the rotation.
+#[test]
+fn an_in_window_kick_rotates_when_the_kickers_sweep_is_due() {
+    let owner = TestAccount::create("f4-sweep-owner");
+    let bob = TestAccount::create("f4-sweep-bob");
+    let carol = TestAccount::create("f4-sweep-carol");
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("the owner kicks bob");
+    let before = current_epoch(&owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), 700_010)
+        .expect("the owner kicks carol inside the window");
+    assert_eq!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the second kick is lazy"
+    );
+
+    sweep(&owner, room_id, 700_020);
+
+    assert_ne!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the due sweep rotates the lazy loss"
+    );
+}
+
+/// F4: a non-manager's send does not consume the window a lazy loss leaves;
+/// a manager's send still makes the rotation.
+#[test]
+fn a_non_managers_send_does_not_rotate_a_lazy_loss() {
+    let owner = TestAccount::create("f4-sender-owner");
+    let bob = TestAccount::create("f4-sender-bob");
+    let carol = TestAccount::create("f4-sender-carol");
+    let dave = TestAccount::create("f4-sender-dave");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    import_channel(&owner, &carol, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("the owner kicks bob");
+    import_space(&owner, &carol, room_id);
+    import_channel(&owner, &carol, room_id, channel);
+    import_lane(&owner, &carol, room_id, channel);
+    let before = current_epoch(&owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), 700_010)
+        .expect("the owner kicks dave inside the window");
+
+    send(&carol, room_id, channel, "carol", 700_020);
+    assert_eq!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "a non-manager's send leaves the lazy loss for a manager"
+    );
+
+    send(&owner, room_id, channel, "owner", 700_030);
+    assert_ne!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the manager's send rotates it"
+    );
 }
 
 /// A role assignment gives its subject the channels the role's grant opens
@@ -676,6 +778,77 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
     );
 }
 
+/// A loss this device authored asks for a sweep of every channel: its batch
+/// carries no rotation, so the ranked sweep owes it.
+#[test]
+fn an_authored_loss_asks_for_a_sweep_of_every_channel() {
+    let owner = TestAccount::create("s6-authored-loss-owner");
+    let bob = TestAccount::create("s6-authored-loss-bob");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    let kick = owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("the owner kicks bob");
+    let operation =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .expect("read the owner's Space scope")
+            .into_iter()
+            .find(|operation| operation.unsigned.operation_id == kick)
+            .expect("the owner holds its kick");
+    let created_at_ms = operation.unsigned.id_body.created_at_ms;
+    let admission = ScopedLiveAdmission {
+        operations: vec![ScopedLiveOperation {
+            operation,
+            path: ScopedAdmissionPath::Broadcast,
+        }],
+        origin: None,
+    };
+    let (target, floor_ms, trigger) =
+        sweep_trigger(&admission).expect("an authored loss asks for a sweep");
+    assert_eq!(target.channels, SweptChannels::Every);
+    assert_eq!(target.losses, Some(BTreeSet::from([kick])));
+    assert_eq!(floor_ms, created_at_ms);
+    assert_eq!(trigger, kick.into_bytes());
+}
+
+/// A grant this device authored asks for no sweep: its batch carried its own
+/// keys and records.
+#[test]
+fn an_authored_grant_asks_for_no_sweep() {
+    let owner = TestAccount::create("s6-authored-grant-owner");
+    let bob = TestAccount::create("s6-authored-grant-bob");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Readers",
+            RoomPermissions::VIEW_CHANNEL,
+            Default::default(),
+            1_500,
+        )
+        .expect("define a role");
+    let assignment = rooms
+        .assign_role(owner.device(), room_id, role, bob.account_id(), 2_000)
+        .expect("assign the role");
+    let operation =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .expect("read the owner's Space scope")
+            .into_iter()
+            .find(|operation| operation.unsigned.operation_id == assignment)
+            .expect("the owner holds its assignment");
+    let admission = ScopedLiveAdmission {
+        operations: vec![ScopedLiveOperation {
+            operation,
+            path: ScopedAdmissionPath::Broadcast,
+        }],
+        origin: None,
+    };
+    assert_eq!(sweep_trigger(&admission), None);
+}
+
 /// A leave rotates nothing (its author holds no `manage_channels`), so both
 /// `manage_channels` holders that read the channel -- the owner and an
 /// Admin -- rotate it in their sweeps at once, each without the other's new
@@ -762,7 +935,7 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
 /// alone -- no grant names its lane -- keeps its messages after the role is
 /// unassigned (ADR 0055 owner decision 33): the unassignment states nothing
 /// in any channel (P-SPACE-AUTHZ), the holder's anchor keeps what it wrote,
-/// and the key rotates away from it.
+/// and the owner's next send rotates the key away from it.
 #[test]
 fn an_unassigned_role_holders_messages_stay_readable() {
     let owner = TestAccount::create("s34d2-unassign-owner");
@@ -828,11 +1001,14 @@ fn an_unassigned_role_holders_messages_stay_readable() {
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
     );
-    let rotated = current_epoch(&owner, room_id, staff);
-    assert_ne!(
-        rotated, replaced,
-        "the unassignment's batch rotates the key"
+    assert_eq!(
+        current_epoch(&owner, room_id, staff),
+        replaced,
+        "the unassignment rotates nothing by itself"
     );
+    send(&owner, room_id, staff, "after", 3_100);
+    let rotated = current_epoch(&owner, room_id, staff);
+    assert_ne!(rotated, replaced, "the owner's send rotates the key");
     assert_eq!(
         sealed_accounts(&owner, &space_state(&owner, room_id), rotated),
         BTreeSet::from([owner.account_id()])

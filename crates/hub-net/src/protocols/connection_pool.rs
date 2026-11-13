@@ -21,7 +21,7 @@ use std::ops::Deref;
 const MAX_REUSE_IDLE: Duration = Duration::from_secs(15);
 /// How long a handler keeps a connection that carries no request before it
 /// closes it.
-pub(crate) const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Pooled connections one pool keeps; each holds one of its dialer's
 /// connection permits, so the rest stay free for new destinations.
 const MAX_POOLED_CONNECTIONS: usize = 8;

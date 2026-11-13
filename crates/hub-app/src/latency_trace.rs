@@ -82,6 +82,9 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::MessageClock => formatter.write_str("clock")?,
                 StateInvalidationScope::Mirror => formatter.write_str("mirror")?,
                 StateInvalidationScope::BackupBuddies => formatter.write_str("backup_buddies")?,
+                StateInvalidationScope::ContactProfiles => {
+                    formatter.write_str("contact_profiles")?
+                }
                 StateInvalidationScope::Conversation { peer_account_id } => {
                     write!(
                         formatter,
@@ -103,11 +106,26 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::Space { room_id } => {
                     write!(formatter, "space:{}", Short(room_id.as_bytes()))?;
                 }
+                StateInvalidationScope::SpaceMember { account_id, .. } => {
+                    write!(formatter, "spaceMember:{}", Short(account_id.as_bytes()))?;
+                }
+                StateInvalidationScope::SpaceRoles { room_id } => {
+                    write!(formatter, "spaceRoles:{}", Short(room_id.as_bytes()))?;
+                }
+                StateInvalidationScope::SpaceChannels { room_id } => {
+                    write!(formatter, "spaceChannels:{}", Short(room_id.as_bytes()))?;
+                }
+                StateInvalidationScope::SpaceModeration { room_id } => {
+                    write!(formatter, "spaceModeration:{}", Short(room_id.as_bytes()))?;
+                }
                 StateInvalidationScope::SpaceReports { room_id } => {
                     write!(formatter, "spaceReports:{}", Short(room_id.as_bytes()))?;
                 }
                 StateInvalidationScope::SpaceChannel { channel_id, .. } => {
                     write!(formatter, "spaceChannel:{}", Short(channel_id.as_bytes()))?;
+                }
+                StateInvalidationScope::SpaceChannelMention { channel_id, .. } => {
+                    write!(formatter, "mention:{}", Short(channel_id.as_bytes()))?;
                 }
                 StateInvalidationScope::SpacePresence { room_id } => {
                     write!(formatter, "spacePresence:{}", Short(room_id.as_bytes()))?;

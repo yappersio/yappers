@@ -207,6 +207,7 @@ fn verified_entry(owner: &TestAccount) -> (RoomId, registry::PendingScopedOperat
         .expect("the genesis verifies")
         .into_owned_token();
     let entry = registry::PendingScopedOperation {
+        since: tokio::time::Instant::now(),
         operation,
         token: Some(token),
         objects: Vec::new(),

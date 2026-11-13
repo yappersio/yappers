@@ -3,15 +3,9 @@ mod region_growth;
 use region_growth::encode_canonical_body;
 
 use hub_core::{
-    bounded::BoundedBytes,
-    channel_publication::*,
-    channel_tombstone::*,
-    codec::decode_canonical_body,
-    ids::*,
-    room_operation::RoomOperationKind,
-    room_scope::{RoomScopeKind, derive_room_scope_id},
-    room_scoped_operation::*,
-    wire::*,
+    bounded::BoundedBytes, channel_publication::*, channel_tombstone::*,
+    codec::decode_canonical_body, ids::*, room_operation::RoomOperationKind,
+    room_scope::RoomScopeKind, room_scoped_operation::*, wire::*,
 };
 fn bytes(source: &str, name: &str) -> Vec<u8> {
     let h = source
@@ -73,6 +67,31 @@ fn envelope(value: ChannelMessageTombstone, account: u8, device: u8) -> SignedRo
 }
 
 #[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_channel_tombstone_vectors() {
+    let value = target();
+    let op = envelope(value, 10, 5);
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    println!(
+        "tombstone.body={}",
+        hex(&encode_canonical_body(&target()).unwrap())
+    );
+    println!(
+        "tombstone.operation_id={}",
+        hex(op.unsigned.operation_id.as_bytes())
+    );
+    println!(
+        "tombstone.unsigned={}",
+        hex(&encode_canonical_body(&op.unsigned).unwrap())
+    );
+}
+
+#[test]
 fn tombstone_body_and_moderator_envelope_match_independent_vectors() {
     let value = target();
     let encoded = encode_canonical_body(&value).unwrap();
@@ -124,15 +143,14 @@ fn tombstone_rejects_wrong_envelope_and_exact_create_context() {
     assert!(decode_scoped_channel_tombstone(&wrong).is_err());
     let mut wrong = envelope(target(), 10, 5);
     wrong.unsigned.id_body.scope.channel_id = Some(RoomChannelId::from_bytes([20; 32]));
-    let proof = wrong
+    let channel_scope = wrong
         .unsigned
         .id_body
         .authority
-        .channel_proof
+        .channel_scope
         .as_mut()
         .unwrap();
-    proof.scope.channel_id = wrong.unsigned.id_body.scope.channel_id;
-    proof.generation.scope_id = derive_room_scope_id(&proof.scope).unwrap();
+    channel_scope.channel_id = wrong.unsigned.id_body.scope.channel_id;
     rehash(&mut wrong);
     assert!(decode_scoped_channel_tombstone(&wrong).is_err());
     for index in 0..3 {

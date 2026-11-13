@@ -180,7 +180,7 @@ fn request() -> CatalogRequest {
         initiator_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
         responder_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
         request_nonce: CatalogRequestNonce::from_bytes([6; 32]),
-        peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
+        known_catalog_id: None,
         limit: 2,
     };
     CatalogRequest {
@@ -500,7 +500,14 @@ fn identifiers_cursor_and_order_fail_closed() {
 
 #[test]
 fn hub_card_refs_and_pages_are_bounded_canonical_and_exclusive() {
-    assert_eq!(MAX_CATALOG_HUB_CARDS, 512);
+    assert_eq!(
+        MAX_CATALOG_HUB_CARDS,
+        hub_core::limits::MAX_RELATIONSHIP_PEERS
+    );
+    assert_eq!(
+        hub_core::device_catalog::CATALOG_HUB_CARDS_PER_EXCHANGE,
+        512
+    );
     assert_eq!(MAX_CATALOG_PAGE_HUB_CARDS, 256);
     assert_eq!(MAX_CATALOG_HUB_CARD_BYTES, 8 * 1024 * 1024);
 
@@ -682,6 +689,7 @@ fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
             [3_u8, 4]
                 .map(|marker| CatalogProfileRevision {
                     account_id: AccountId::from_bytes([marker; 32]),
+                    manifest_generation: 1,
                     profile_revision: u64::from(marker),
                 })
                 .to_vec(),
@@ -884,4 +892,43 @@ fn regenerate_current_profile_vectors() {
             + "\n",
     )
     .unwrap();
+}
+
+#[test]
+fn catalog_request_known_id_shape_and_round_trip() {
+    use hub_core::{codec::encode_canonical_body, ids::CatalogId};
+
+    let mut unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: AccountId::from_bytes([1; 32]),
+        requester_device_id: DeviceId::from_bytes([2; 32]),
+        requester_device_generation: 1,
+        requester_manifest_id: ManifestId::from_bytes([3; 32]),
+        initiator_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+        responder_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
+        request_nonce: CatalogRequestNonce::from_bytes([6; 32]),
+        known_catalog_id: None,
+        limit: 16,
+    };
+    assert_eq!(unsigned.validate_shape(), Ok(()));
+    unsigned.known_catalog_id = Some(CatalogId::from_bytes([0; 32]));
+    assert!(unsigned.validate_shape().is_err());
+    assert!(
+        encode_canonical_body(&unsigned).is_err(),
+        "an all-zero known catalog id is not a valid request"
+    );
+    unsigned.known_catalog_id = Some(CatalogId::from_bytes([9; 32]));
+    assert_eq!(unsigned.validate_shape(), Ok(()));
+    let request = CatalogRequest {
+        version: WireVersion::new(),
+        request_id: derive_catalog_request_id(&unsigned).unwrap(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+    };
+    let bytes = encode_canonical_body(&request).unwrap();
+    assert_eq!(
+        decode_canonical_body::<CatalogRequest>(&bytes).unwrap(),
+        request
+    );
 }

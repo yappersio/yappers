@@ -58,7 +58,7 @@
 //! self-revocation a device key can sign (only a root key revokes).
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
@@ -91,6 +91,11 @@ const ACTIVITY_MAGIC: &[u8; 8] = b"HUBDHA1\0";
 const ACTIVITY_WRITE_ATTEMPTS: u8 = 5;
 const ACTIVITY_RETRY_DELAY: Duration = Duration::from_millis(50);
 const WIPE_MARKER_FILE: &str = "deadhand.wipe";
+/// S7: a wipe that could not delete every entry after the keys were gone leaves this marker, so
+/// every later start retries the leftovers before the store opens.
+const WIPE_INCOMPLETE_FILE: &str = "deadhand.wipe-incomplete";
+/// S7: what an entry that survives a wipe is renamed to, so its live name never opens again.
+const WIPE_LEFTOVER_PREFIX: &str = "wipe-leftover.";
 /// What Start fresh puts between the data directory's name and its stamp.
 const MOVED_ASIDE_INFIX: &[u8] = b".moved-";
 /// When the inactivity wipe was armed (see the module doc), big-endian ms.
@@ -433,6 +438,11 @@ impl HubApp {
                 tracing::warn!(%error, "the deadhand wipe finds moved-aside folders at the next start");
             }
         }
+        // T3: the mobile build's old root goes too, keys first.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(old) = old_mobile_store_root(data_dir) {
+            destroy_moved_aside_keys(&old).await;
+        }
         Ok(())
     }
 
@@ -579,15 +589,23 @@ impl HubApp {
 }
 
 /// Runs at the start of a process, before the store in `data_dir` opens: it
+/// retries a wipe that could not delete everything after the keys were gone,
 /// finishes a wipe that was begun (by any trigger, or cut short by a crash),
 /// or wipes when the inactivity timer's period has passed. Everything in
 /// `data_dir` is deleted except the entries named in `keep` (files the
-/// calling process holds, such as its startup lock).
+/// calling process holds, such as its startup lock). D9b: once the keys are
+/// gone, an entry that still cannot be deleted is renamed among the leftovers
+/// and logged; S7: a durable marker keeps the retry going at every later
+/// start, and no leftover store or identity file ever opens as live data.
 pub async fn deadhand_start(
     data_dir: &Path,
     now_ms: u64,
     keep: &[&str],
 ) -> Result<DeadhandStart, DeadhandError> {
+    if wipe_incomplete_present(data_dir)? {
+        retry_incomplete_wipe(data_dir, keep).await?;
+        return Ok(DeadhandStart::FinishedWipe);
+    }
     if wipe_marker_present(data_dir)? {
         finish_wipe(data_dir, keep).await?;
         return Ok(DeadhandStart::FinishedWipe);
@@ -1024,11 +1042,57 @@ fn wipe_marker_present(data_dir: &Path) -> Result<bool, DeadhandError> {
     }
 }
 
+/// S7: whether a finished wipe still owes leftovers a retry.
+fn wipe_incomplete_present(data_dir: &Path) -> Result<bool, DeadhandError> {
+    let path = data_dir.join(WIPE_INCOMPLETE_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Ok(true),
+        Err(source) if source.kind() == ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(io_error("read the wipe-incomplete marker", &path, source)),
+    }
+}
+
+fn write_wipe_incomplete(data_dir: &Path) -> Result<(), DeadhandError> {
+    let path = data_dir.join(WIPE_INCOMPLETE_FILE);
+    write_synced(&path, WIPE_MARKER)
+        .map_err(|source| io_error("write the wipe-incomplete marker", &path, source))?;
+    sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
+}
+
+fn clear_wipe_incomplete(data_dir: &Path) -> Result<(), DeadhandError> {
+    let path = data_dir.join(WIPE_INCOMPLETE_FILE);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(source) if source.kind() == ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error("remove the wipe-incomplete marker", &path, source)),
+    }
+    sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
+}
+
 /// Destroys the keys (again, for a wipe cut short) of the data directory and
 /// of every folder Start fresh moved aside from it, deletes everything else
-/// and those folders, and last the marker.
+/// and those folders, and lasts the wipe marker. S7: an entry that cannot be
+/// deleted after the keys are gone is renamed among the leftovers, and a
+/// durable incomplete marker keeps retrying it at every later start; the wipe
+/// itself still finishes, so this start is never a dead end. S8: an old mobile
+/// root that cannot be cleaned follows the same path instead of failing.
 async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
     destroy_keys(data_dir).await?;
+    let mut incomplete = false;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(old) = old_mobile_store_root(data_dir) {
+        // T3: the keys of the old root's vault records, then the known entries.
+        destroy_moved_aside_keys(&old).await;
+        if let Err(error) = remove_old_mobile_store(data_dir) {
+            // The live store moved away from this root (H3), but a leftover there is still this
+            // device's data and must not survive a wipe.
+            tracing::warn!(
+                %error,
+                "the deadhand wipe could not delete the old mobile store; the next start retries"
+            );
+            incomplete = true;
+        }
+    }
     let siblings = moved_aside_siblings(data_dir)?;
     for sibling in &siblings {
         destroy_moved_aside_keys(sibling).await;
@@ -1036,16 +1100,68 @@ async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError
     let mut attempt = 1;
     while let Err(error) = delete_data(data_dir, keep).and(delete_moved_aside(&siblings)) {
         if attempt == DELETE_ATTEMPTS {
-            return Err(error);
+            // The keys are already gone, so nothing this device can open survives. A file another
+            // process still holds must not dead-end every start: keep the incomplete marker and
+            // retry the leftovers at the next start (S7).
+            tracing::warn!(%error, "the deadhand wipe could not delete every entry; the keys are gone");
+            incomplete = true;
+            break;
         }
         attempt += 1;
         tokio::time::sleep(DELETE_RETRY_DELAY).await;
+    }
+    if incomplete {
+        write_wipe_incomplete(data_dir)?;
+    } else {
+        clear_wipe_incomplete(data_dir)?;
     }
     let marker = data_dir.join(WIPE_MARKER_FILE);
     match fs::remove_file(&marker) {
         Ok(()) => {}
         Err(source) if source.kind() == ErrorKind::NotFound => {}
         Err(source) => return Err(io_error("remove wipe marker", &marker, source)),
+    }
+    sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
+}
+
+/// S7: retries the leftovers a finished wipe could not delete, before the store opens. A live
+/// `hub.redb` or `identity.current` is moved among the leftovers first, so the store always starts
+/// empty; until every entry is gone the incomplete marker stays for the next start.
+async fn retry_incomplete_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
+    quarantine_live_store_files(data_dir)?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let mut incomplete =
+        old_mobile_store_root(data_dir).is_some_and(|_| remove_old_mobile_store(data_dir).is_err());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let mut incomplete = false;
+    let siblings = moved_aside_siblings(data_dir)?;
+    if let Err(error) = delete_data(data_dir, keep).and(delete_moved_aside(&siblings)) {
+        tracing::warn!(%error, "the deadhand wipe still cannot delete an entry; the next start retries");
+        incomplete = true;
+    }
+    if incomplete {
+        write_wipe_incomplete(data_dir)
+    } else {
+        clear_wipe_incomplete(data_dir)
+    }
+}
+
+/// S7: with an incomplete wipe pending, the live store and identity must never open again: their
+/// keys are gone, and any content they still hold is a survivor. Renames them among the leftovers
+/// (deleted with the rest later); a rename that fails refuses the start rather than opening them.
+fn quarantine_live_store_files(data_dir: &Path) -> Result<(), DeadhandError> {
+    for name in ["hub.redb", "identity.current"] {
+        let path = data_dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let leftover = leftover_path(data_dir, OsStr::new(name));
+                fs::rename(&path, &leftover).map_err(|source| {
+                    io_error("move a wipe survivor among the leftovers", &path, source)
+                })?;
+            }
+            Err(source) if source.kind() == ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error("read a wipe survivor", &path, source)),
+        }
     }
     sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
 }
@@ -1067,9 +1183,143 @@ async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
     remove_vault_directory(data_dir).map_err(DeadhandError::Store)
 }
 
+/// The known entries the mobile app kept at its old data root before H3: files and folders with
+/// literal, app-created names (T3). Anything else in that root is not ours and stays.
+const OLD_MOBILE_ROOT_FILES: &[&str] = &[
+    "hub.redb",
+    ".hub.lock",
+    "identity.current",
+    "connection-privacy.json",
+    "relay-settings.json",
+    "presence-settings.json",
+    "push-settings.json",
+    "link-previews.json",
+    "space-relay-trust.json",
+    "mirror-spaces.json",
+    "mirror-frees.json",
+    "syncing-spaces.json",
+    "device-book.json",
+    "device-cleanup.json",
+    "dm-call-log.json",
+    "backup-preferences.json",
+    "backup-settings.json",
+    "voice-settings.json",
+    "voice-peer-volumes.json",
+    "screen-share-settings.json",
+    "mailbox-settings.json",
+    "short-codes.v3",
+    "deadhand.bin",
+    "deadhand.activity",
+    "deadhand.armed",
+    "deadhand.bin.tmp",
+    "deadhand.activity.tmp",
+    "pairing-attempt.current",
+    "paired-identity.pending",
+];
+const OLD_MOBILE_ROOT_DIRECTORIES: &[&str] = &[
+    "content-blobs",
+    "scoped-content-staging",
+    "pasted-attachments",
+];
+
+/// T3: the app root the mobile build used before the store moved into a folder of its own:
+/// `<root>/files/yappers` on Android, `<root>/yappers` on iOS. `None` for any other layout.
+pub fn old_mobile_store_root(data_dir: &Path) -> Option<PathBuf> {
+    let name = data_dir.file_name()?;
+    if name != "yappers" {
+        return None;
+    }
+    let parent = data_dir.parent()?;
+    if parent.file_name()? == "files" {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// T3: deletes the known store entries left in the mobile app's old data root. Only literal,
+/// app-created names are touched, and a link is never followed. Called at every mobile start and
+/// by the wipe; a missing root is already clean.
+pub fn remove_old_mobile_store(data_dir: &Path) -> std::io::Result<()> {
+    let Some(root) = old_mobile_store_root(data_dir) else {
+        return Ok(());
+    };
+    let mut failure = None;
+    for name in OLD_MOBILE_ROOT_FILES {
+        if let Err(error) = remove_real_file(&root.join(name)) {
+            failure.get_or_insert(error);
+        }
+    }
+    for name in OLD_MOBILE_ROOT_DIRECTORIES {
+        if let Err(error) = remove_real_directory(&root.join(name)) {
+            failure.get_or_insert(error);
+        }
+    }
+    for name in ["app.log", "app.1.log", "app.2.log"] {
+        if let Err(error) = remove_real_file(&root.join("logs").join(name)) {
+            failure.get_or_insert(error);
+        }
+    }
+    if let Err(error) = remove_vault_files_in(&root.join("vault")) {
+        failure.get_or_insert(error);
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn remove_vault_files_in(directory: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if is_real_directory(&metadata) => {}
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let entries = fs::read_dir(directory)?;
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.ends_with(".vault") || name.ends_with(".vault.tmp") {
+            remove_real_file(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_real_file(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => fs::remove_file(path),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_real_directory(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if is_real_directory(&metadata) => fs::remove_dir_all(path),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A real directory, never a symlink or a Windows junction.
+fn is_real_directory(metadata: &fs::Metadata) -> bool {
+    let file_type = metadata.file_type();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        file_type.is_dir() && !file_type.is_symlink() && !file_type.is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        file_type.is_dir() && !file_type.is_symlink()
+    }
+}
+
 /// Whether `candidate` names a folder Start fresh moved aside from a data
-/// directory named `data_dir_name`: exactly `<data_dir_name>.moved-<stamp>`,
-/// where the stamp is digits in one to three dash-separated groups (the
+/// directory named `data_dir_name`: exactly `<data_dir_name>.moved-<stamp>`,/// where the stamp is digits in one to three dash-separated groups (the
 /// desktop's `20261006-141320`, the mobile builds' Unix seconds, and a `-2`,
 /// `-3` for a taken name). Anything else beside the data directory is not ours.
 pub fn is_moved_aside_name(data_dir_name: &OsStr, candidate: &OsStr) -> bool {
@@ -1099,6 +1349,8 @@ fn moved_aside_siblings(data_dir: &Path) -> Result<Vec<PathBuf>, DeadhandError> 
     };
     let entries = match fs::read_dir(parent) {
         Ok(entries) => entries,
+        // A parent the app may not list may hold a moved-aside folder this wipe must delete:
+        // it is unfinished, never "no folder of ours" (T3).
         Err(source) if source.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => return Err(io_error("read directory", parent, source)),
     };
@@ -1145,8 +1397,10 @@ fn delete_moved_aside(siblings: &[PathBuf]) -> Result<(), DeadhandError> {
     failure.map_or(Ok(()), Err)
 }
 
-/// One pass over `data_dir`: deletes every entry but the wipe marker and
-/// `keep`, going on past a failure, and reports the first one.
+/// One pass over `data_dir`: deletes every entry but the wipe markers and
+/// `keep`, going on past a failure, and reports the first one. S7: an entry
+/// that cannot be deleted is renamed among the leftovers so its live name
+/// never opens again.
 fn delete_data(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
     let entries =
         fs::read_dir(data_dir).map_err(|source| io_error("read directory", data_dir, source))?;
@@ -1155,7 +1409,10 @@ fn delete_data(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
         let entry = entry.map_err(|source| io_error("read directory", data_dir, source))?;
         let name = entry.file_name();
         let name = name.as_os_str();
-        if name == WIPE_MARKER_FILE || keep.iter().any(|kept| name == *kept) {
+        if name == WIPE_MARKER_FILE
+            || name == WIPE_INCOMPLETE_FILE
+            || keep.iter().any(|kept| name == *kept)
+        {
             continue;
         }
         let path = entry.path();
@@ -1168,11 +1425,48 @@ fn delete_data(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
             Ok(()) => {}
             Err(source) if source.kind() == ErrorKind::NotFound => {}
             Err(source) => {
+                let name = name.to_os_string();
+                if !name.to_string_lossy().starts_with(WIPE_LEFTOVER_PREFIX) {
+                    let leftover = leftover_path(data_dir, &name);
+                    match fs::rename(&path, &leftover) {
+                        Ok(()) => tracing::warn!(
+                            %source,
+                            path = %leftover.display(),
+                            "an entry a wipe cannot delete was moved among the leftovers"
+                        ),
+                        Err(error) => tracing::warn!(
+                            %error,
+                            path = %path.display(),
+                            "an entry a wipe cannot delete or move aside stays"
+                        ),
+                    }
+                }
                 failure.get_or_insert_with(|| io_error("delete", &path, source));
             }
         }
     }
     failure.map_or(Ok(()), Err)
+}
+
+/// S7: where an entry that survives a wipe is kept: `wipe-leftover.<name>`, with `-2`, `-3` and on
+/// for a taken name. A rename that still fails leaves the live name, which only the incomplete
+/// start's quarantine may then refuse.
+fn leftover_path(data_dir: &Path, name: &OsStr) -> PathBuf {
+    let mut base = OsString::from(WIPE_LEFTOVER_PREFIX);
+    base.push(name);
+    let candidate = data_dir.join(&base);
+    if fs::symlink_metadata(&candidate).is_err() {
+        return candidate;
+    }
+    for attempt in 2..=100 {
+        let mut unique = base.clone();
+        unique.push(format!("-{attempt}"));
+        let candidate = data_dir.join(unique);
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    data_dir.join(base)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

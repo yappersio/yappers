@@ -106,7 +106,7 @@ impl ModerationPrune {
 pub struct ModerationSetting {
     pub operation_id: RoomOperationId,
     pub created_at_ms: u64,
-    pub value: u16,
+    pub value: u32,
 }
 
 /// One effective moderation record, as the governance state keeps it.
@@ -260,7 +260,7 @@ impl SpaceModeration {
     /// `channel_id`'s slow-mode interval in seconds in force for a create
     /// signed at `created_at_ms` (decision D4), 0 for off.
     #[must_use]
-    pub fn slow_mode_seconds_at(&self, channel_id: RoomChannelId, created_at_ms: u64) -> u16 {
+    pub fn slow_mode_seconds_at(&self, channel_id: RoomChannelId, created_at_ms: u64) -> u32 {
         self.slow_modes
             .get(&channel_id)
             .map_or(0, |settings| setting_at(settings, created_at_ms))
@@ -268,20 +268,20 @@ impl SpaceModeration {
 
     /// `channel_id`'s current slow-mode interval in seconds, 0 for off.
     #[must_use]
-    pub fn slow_mode_seconds(&self, channel_id: RoomChannelId) -> u16 {
+    pub fn slow_mode_seconds(&self, channel_id: RoomChannelId) -> u32 {
         self.slow_mode_seconds_at(channel_id, u64::MAX)
     }
 
     /// The new-member wait in minutes in force for a create signed at
     /// `created_at_ms` (decision D4), 0 for off.
     #[must_use]
-    pub fn new_member_wait_minutes_at(&self, created_at_ms: u64) -> u16 {
+    pub fn new_member_wait_minutes_at(&self, created_at_ms: u64) -> u32 {
         setting_at(&self.waits, created_at_ms)
     }
 
     /// The current new-member wait in minutes, 0 for off.
     #[must_use]
-    pub fn new_member_wait_minutes(&self) -> u16 {
+    pub fn new_member_wait_minutes(&self) -> u32 {
         self.new_member_wait_minutes_at(u64::MAX)
     }
 
@@ -297,7 +297,7 @@ impl SpaceModeration {
 
     /// Values selected by the governance subject resolver at a signed position.
     #[must_use]
-    pub fn pacing_values(&self, channel: RoomChannelId, records: &[RoomOperationId]) -> (u16, u16) {
+    pub fn pacing_values(&self, channel: RoomChannelId, records: &[RoomOperationId]) -> (u32, u32) {
         let value = |settings: &[ModerationSetting]| {
             settings
                 .iter()
@@ -322,7 +322,7 @@ impl SpaceModeration {
 
 /// The latest of `settings`, ascending by signed time, signed no later than
 /// `created_at_ms` plus the skew (decision D4); 0 before the first.
-fn setting_at(settings: &[ModerationSetting], created_at_ms: u64) -> u16 {
+fn setting_at(settings: &[ModerationSetting], created_at_ms: u64) -> u32 {
     let bound = created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
     settings
         .iter()
@@ -355,7 +355,7 @@ pub fn rate_limit_free_at(previous: &[u64]) -> Option<u64> {
 /// When an author whose previous create in the channel was signed at
 /// `previous` may create there again under a slow mode of `seconds`.
 #[must_use]
-pub fn slow_mode_free_at(previous: Option<u64>, seconds: u16) -> Option<u64> {
+pub fn slow_mode_free_at(previous: Option<u64>, seconds: u32) -> Option<u64> {
     if seconds == 0 {
         return None;
     }
@@ -366,21 +366,21 @@ pub fn slow_mode_free_at(previous: Option<u64>, seconds: u16) -> Option<u64> {
 /// `seconds` after its author's previous create there, signed at
 /// `previous`.
 #[must_use]
-pub fn within_slow_mode(created_at_ms: u64, previous: Option<u64>, seconds: u16) -> bool {
+pub fn within_slow_mode(created_at_ms: u64, previous: Option<u64>, seconds: u32) -> bool {
     slow_mode_free_at(previous, seconds).is_some_and(|free_at| created_at_ms < free_at)
 }
 
 /// When a member who joined at `joined_at_ms` may first create under a
 /// new-member wait of `minutes`.
 #[must_use]
-pub fn new_member_wait_free_at(joined_at_ms: u64, minutes: u16) -> Option<u64> {
+pub fn new_member_wait_free_at(joined_at_ms: u64, minutes: u32) -> Option<u64> {
     (minutes > 0).then(|| joined_at_ms.saturating_add(u64::from(minutes) * 60_000))
 }
 
 /// Whether a create signed at `created_at_ms` lies within a new-member wait
 /// of `minutes` after its author joined at `joined_at_ms`.
 #[must_use]
-pub fn within_new_member_wait(created_at_ms: u64, joined_at_ms: u64, minutes: u16) -> bool {
+pub fn within_new_member_wait(created_at_ms: u64, joined_at_ms: u64, minutes: u32) -> bool {
     new_member_wait_free_at(joined_at_ms, minutes).is_some_and(|free_at| created_at_ms < free_at)
 }
 
@@ -398,7 +398,7 @@ pub const NEWCOMER_MENTIONS: usize = 3;
 /// `joined_at_ms`, while a new-member wait of `wait_minutes` is in force:
 /// a Space without the wait keeps no probation.
 #[must_use]
-pub fn within_newcomer_probation(at_ms: u64, joined_at_ms: u64, wait_minutes: u16) -> bool {
+pub fn within_newcomer_probation(at_ms: u64, joined_at_ms: u64, wait_minutes: u32) -> bool {
     wait_minutes > 0 && at_ms < joined_at_ms.saturating_add(NEWCOMER_PROBATION_MS)
 }
 

@@ -517,17 +517,25 @@ pub enum GenericFrameIoError {
 pub const PEER_UNSUPPORTED_CODE: u32 = 0x4e57;
 
 impl FrameIoError {
-    /// Whether the peer sent a message, kind or critical field this build does not know (a newer
-    /// peer), as opposed to a malformed or failed exchange.
+    /// Whether the peer sent a message, kind or critical field this build does not know, or a
+    /// frame of another version or with unknown flags (a newer peer), as opposed to a malformed
+    /// or failed exchange.
     #[must_use]
     pub const fn is_unknown_to_this_build(&self) -> bool {
         matches!(
             self,
-            Self::Frame(FrameError::UnknownMessageType(_))
-                | Self::Canonical(
-                    CanonicalWireError::Unknown(_)
-                        | CanonicalWireError::Frame(FrameError::UnknownMessageType(_))
-                )
+            Self::Frame(
+                FrameError::UnknownMessageType(_)
+                    | FrameError::UnsupportedVersion(_)
+                    | FrameError::UnsupportedFlags(_)
+            ) | Self::Canonical(
+                CanonicalWireError::Unknown(_)
+                    | CanonicalWireError::Frame(
+                        FrameError::UnknownMessageType(_)
+                            | FrameError::UnsupportedVersion(_)
+                            | FrameError::UnsupportedFlags(_)
+                    )
+            )
         )
     }
 }
@@ -540,13 +548,29 @@ fn frame_abort_code() -> VarInt {
 mod tests {
     use std::time::Duration;
 
-    use hub_core::{frame::FRAME_HEADER_LEN, message::MessageType};
+    use hub_core::{
+        codec::CanonicalWireError,
+        frame::{FRAME_HEADER_LEN, FrameError},
+        message::MessageType,
+    };
 
-    use super::{AuthorityExchangeFrameBudget, FrameHeader, prepare_authority_frame};
+    use super::{AuthorityExchangeFrameBudget, FrameHeader, FrameIoError, prepare_authority_frame};
     use crate::{
         AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AuthorityExchangeDeadline,
         AuthorityExchangePolicy, AuthorityTransferResources, ProtocolResourceError,
     };
+
+    #[test]
+    fn another_frame_version_counts_as_unknown_to_this_build() {
+        for error in [
+            FrameIoError::Frame(FrameError::UnsupportedVersion(2)),
+            FrameIoError::Canonical(CanonicalWireError::Frame(FrameError::UnsupportedVersion(2))),
+            FrameIoError::Frame(FrameError::UnsupportedFlags(1)),
+            FrameIoError::Canonical(CanonicalWireError::Frame(FrameError::UnsupportedFlags(1))),
+        ] {
+            assert!(error.is_unknown_to_this_build());
+        }
+    }
 
     #[test]
     fn authority_exchange_rejects_cumulative_declared_headers_before_body_allocation_and_releases_permit()

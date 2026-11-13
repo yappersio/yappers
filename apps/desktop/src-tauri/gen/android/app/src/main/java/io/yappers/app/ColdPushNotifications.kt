@@ -53,11 +53,15 @@ internal object ColdPushNotifications {
         if (!permitted(c) || wakeClass !in 1..2) return false
         val copy = strings(c)
         val calls = wakeClass == 2
-        val channel = if (calls) AndroidNotificationEngine.CALLS else AndroidNotificationEngine.AUDIBLE
+        // L11: a cold message notice follows the in-app sounds choice, as a warm one does.
+        val sounds = prefs(c).getBoolean("pushSounds", true)
+        val channel = if (calls) AndroidNotificationEngine.CALLS
+            else if (sounds) AndroidNotificationEngine.AUDIBLE else AndroidNotificationEngine.SILENT
         // Reuse existing channel preferences; never change an existing channel's visibility/sound.
         if (manager(c).getNotificationChannel(channel) == null) manager(c).createNotificationChannel(
             NotificationChannel(channel, copy.getString(if (calls) R.string.locked_call_title else R.string.push_new_message),
-                if (calls) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT))
+                if (calls) NotificationManager.IMPORTANCE_HIGH
+                else if (sounds) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
         if (manager(c).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val title = copy.getString(if (calls) R.string.locked_call_title else R.string.app_name)
         val builder = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)

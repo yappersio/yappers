@@ -61,6 +61,10 @@
 //!   [`rotation_delay`] each room whose outbound dials are all in use swaps
 //!   its oldest outbound session no private channel needs for a random member
 //!   it holds no session with (ADR 0055 plan slice M11h, [`rotate_sessions`]).
+//!   B8: the delay doubles with each rotation, from a minute up to about half
+//!   an hour, so a quiet device stops churning sessions, and starts over at a
+//!   minute when this account's network routes change -- what a split
+//!   healing, or this device moving, shows.
 //! - For every candidate pair selected this pass -- current member, no
 //!   active session, no attempt already in flight, and no still-cooling-down
 //!   retry, now also within this room's own remaining fan-out budget -- it
@@ -656,6 +660,10 @@ const SESSION_ROTATION_PERIOD: Duration = Duration::from_secs(60);
 /// ([`rotation_delay`]), so devices that started together do not rotate in
 /// lockstep.
 const SESSION_ROTATION_JITTER: Duration = Duration::from_secs(30);
+
+/// B8: how many times the rotation period doubles while nothing signals a
+/// change: 60 s up to 32 min.
+const SESSION_ROTATION_DOUBLINGS: u32 = 5;
 
 /// ADR 0055 plan slice M11h: a room holding fewer live sessions than this on
 /// this device rotates none. Closing one of so few could leave a gossip
@@ -1284,6 +1292,9 @@ pub(crate) struct ScopedRoomSessionRuntime {
     /// OR-3: the task showing content dated ahead once it is due
     /// (`super::due_content`).
     due_content: JoinHandle<()>,
+    /// M17 and L4: owed join seals and purged content, at start and on a timer
+    /// (`super::maintenance`).
+    maintenance: JoinHandle<()>,
     /// #35: the task asking again about the join requests this device
     /// waits on (`super::outgoing_join`).
     outgoing_joins: JoinHandle<()>,
@@ -1399,6 +1410,8 @@ impl ScopedRoomSessionRuntime {
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let relayed_flush = super::relayed_flush::spawn(Arc::clone(&app), cancel.clone());
         let due_content = super::due_content::spawn(Arc::clone(&app), cancel.clone());
+        let maintenance =
+            super::maintenance::spawn(Arc::clone(&app), Arc::clone(&device), cancel.clone());
         let client_app = Arc::downgrade(&app);
         let client = ScopedRoomSessionClient {
             commands: commands_tx,
@@ -1424,6 +1437,7 @@ impl ScopedRoomSessionRuntime {
             client,
             relayed_flush,
             due_content,
+            maintenance,
             outgoing_joins,
         }
     }
@@ -1436,10 +1450,12 @@ impl ScopedRoomSessionRuntime {
         let sessions = self.join.await;
         let flush = self.relayed_flush.await;
         let due = self.due_content.await;
+        let maintenance = self.maintenance.await;
         let outgoing = self.outgoing_joins.await;
         sessions
             .and(flush)
             .and(due)
+            .and(maintenance)
             .and(outgoing)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }
@@ -3011,6 +3027,8 @@ async fn run(
     // whether the reconcile pass below runs one.
     let mut rotate_at = None;
     let mut rotation_due = false;
+    // B8: how many rotations ran since the routes last changed.
+    let mut rotations_quiet = 0_u32;
 
     loop {
         if reconcile_needed {
@@ -3425,18 +3443,14 @@ async fn run(
 
         inbound_endpoints.refresh(&app, local_account_id, &directory);
         // R-NET-1: the members' devices keep their handshake budget.
-        if let Some(members) = inbound_endpoints.take_changed() {
-            let members = members
-                .iter()
-                .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint.as_bytes()).ok());
-            let known = app.scoped_room_runtime.known_peers();
-            known.replace(hub_net::KnownPeerGroup::Spaces, members);
-        }
+        // S5: the router's member group is replaced once at start; B12: only
+        // what changed after that, never the whole set again.
+        inbound_endpoints.sync_known_peers(app.scoped_room_runtime.known_peers());
 
         if sessions.values().all(|entry| entry.handle.is_finished()) {
             rotate_at = None;
         } else if rotate_at.is_none() {
-            rotate_at = Some(Instant::now() + rotation_delay());
+            rotate_at = Some(Instant::now() + rotation_delay(rotations_quiet));
         }
         tokio::select! {
             biased;
@@ -3505,6 +3519,7 @@ async fn run(
                                     matches!(scope,
                                         StateInvalidationScope::SpaceList
                                             | StateInvalidationScope::Space { .. }
+                                            | StateInvalidationScope::SpaceMember { .. }
                                             | StateInvalidationScope::NetworkRoutes)
                                 }))
                             {
@@ -3514,6 +3529,9 @@ async fn run(
                                     // Contact/bootstrap refreshes announce root-authority changes
                                     // through the account routes as well as the room broadcast.
                                     inbound_endpoints.invalidate_all();
+                                    // B8: a route change may be a split healing; rotation
+                                    // starts over at its shortest period.
+                                    note_rotation_traffic(&mut rotations_quiet, &mut rotate_at);
                                     // Accepted route updates wake only previously failed rooms.
                                     // Successful and unrelated rooms keep the separate audit cadence.
                                     for room in retries.route_changed_rooms(){room_work.mark(room);}
@@ -3619,6 +3637,7 @@ async fn run(
                         false,
                     )
                     .await;
+                    note_rotation_traffic(&mut rotations_quiet, &mut rotate_at);
                     retries.note_connected(key);
                     super::attachment_retries::holder_linked(&app, room_id, peer_account_id);
                     bootstrap_failures.remove(&room_id);
@@ -3706,6 +3725,7 @@ async fn run(
                                             true,
                                         )
                                         .await;
+                                        note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);
                                         retries.note_connected(key);
                                         ScopedJoinLinkRedemption::Joined(room_id)
                                     }
@@ -3784,6 +3804,7 @@ async fn run(
                                         true,
                                     )
                                     .await;
+                                    note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);
                                     if visit_attempt
                                         && !adopt_canonical_visit(&mut sessions, key, Some(reached), dial_started_at)
                                     {
@@ -3851,6 +3872,7 @@ async fn run(
                                     true,
                                 )
                                 .await;
+                                note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);
                                 retries.note_connected(installed);
                                 if let Some(redemption_reply) = redemption_reply {
                                     let _ = redemption_reply.send(Ok(key.0));
@@ -3939,7 +3961,7 @@ async fn run(
                     Ok(super::registry::ScopedRuntimeEvent::PushWake)=>{priorities.push_wake();room_work.audit_after_lag();retries.rearm(|_|true);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;},
-                    Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
+                    Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{note_rotation_traffic(&mut rotations_quiet,&mut rotate_at);priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Authored(room))=>{if retries.rearm_after_post(room,Instant::now()){room_work.mark(room);}reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>{priorities.notice(&app,room_id,channel_id,operation_id);room_work.mark(room_id);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);retries.rearm(|key|key.0==room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
@@ -4323,7 +4345,10 @@ async fn run(
             () = retry_due(rotate_at) => {
                 rotation_due = true;
                 reconcile_needed = true;
-                rotate_at = Some(Instant::now() + rotation_delay());
+                rotations_quiet = rotations_quiet
+                    .saturating_add(1)
+                    .min(SESSION_ROTATION_DOUBLINGS);
+                rotate_at = Some(Instant::now() + rotation_delay(rotations_quiet));
             }
         }
     }
@@ -6311,17 +6336,33 @@ fn peers_of(sessions: &[RoomSession]) -> usize {
 }
 
 /// ADR 0055 plan slice M11h: the wait until this device's next session
-/// rotation: [`SESSION_ROTATION_PERIOD`] plus a uniformly random share of
+/// rotation: [`SESSION_ROTATION_PERIOD`], doubled for each of `quiet`
+/// rotations since the routes last changed, at most
+/// [`SESSION_ROTATION_DOUBLINGS`] times (B8), plus a uniformly random share of
 /// [`SESSION_ROTATION_JITTER`], drawn from OS entropy; none of it should
 /// that fail, as [`schedule_retry`]'s own jitter falls back.
-fn rotation_delay() -> Duration {
+pub(super) fn rotation_delay(quiet: u32) -> Duration {
+    let period = SESSION_ROTATION_PERIOD * (1 << quiet.min(SESSION_ROTATION_DOUBLINGS));
     let mut entropy = OsEntropy;
     let mut bytes = [0_u8; 8];
     if entropy.fill(&mut bytes).is_err() {
-        return SESSION_ROTATION_PERIOD;
+        return period;
     }
     let share = u64::from_le_bytes(bytes) as f64 / u64::MAX as f64;
-    SESSION_ROTATION_PERIOD + SESSION_ROTATION_JITTER.mul_f64(share)
+    period + SESSION_ROTATION_JITTER.mul_f64(share)
+}
+
+/// B8/F7: notes real traffic -- an admitted operation or a new session --
+/// in some Space: the quiet rotations since the routes last changed start
+/// over, and a rotation already scheduled far out is brought to one short
+/// period from now rather than left there.
+pub(super) fn note_rotation_traffic(quiet: &mut u32, rotate_at: &mut Option<Instant>) {
+    if *quiet == 0 {
+        return;
+    }
+    *quiet = 0;
+    let short = Instant::now() + rotation_delay(0);
+    *rotate_at = rotate_at.map(|due| due.min(short));
 }
 
 /// Shuffles `items` into a fresh, uniformly random order using OS entropy

@@ -12,7 +12,7 @@ use super::{
     },
     clean_images,
     dm_attachments::DmAttachmentErrorKind,
-    now_ms,
+    lock_unpoisoned, now_ms,
     scoped_spaces::ScopedErrorKind,
 };
 use hub_app::{CLEAN_IMAGE_INLINE_EDGE, attachment_inline_image_is_bounded};
@@ -93,10 +93,7 @@ impl DesktopState {
                 return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
             }
         }
-        let selected = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+        let selected = lock_unpoisoned(&self.attachment_selections)
             .thumbnail_file(
                 &selection_token,
                 account,
@@ -127,10 +124,7 @@ impl DesktopState {
         {
             return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
         }
-        let current = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+        let current = lock_unpoisoned(&self.attachment_selections)
             .thumbnail_file(
                 &selection_token,
                 account,

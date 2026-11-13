@@ -61,9 +61,23 @@ fn print_friend_history_fixture_payloads() {
         "snapshot-payload={}",
         hex(encode_canonical_body(snapshot.as_ref()).unwrap())
     );
+    println!(
+        "snapshot-frame={}",
+        hex(encode_canonical_body(
+            &frame(FriendRecoveryKind::SNAPSHOT, [1; 16], snapshot.as_ref()).unwrap()
+        )
+        .unwrap())
+    );
     let first = pages.next_page().unwrap().unwrap();
     println!(
         "page-payload={}",
         hex(encode_canonical_body(&first).unwrap())
+    );
+    println!(
+        "page-frame={}",
+        hex(
+            encode_canonical_body(&frame(FriendRecoveryKind::PAGE, [1; 16], &first).unwrap())
+                .unwrap()
+        )
     );
 }

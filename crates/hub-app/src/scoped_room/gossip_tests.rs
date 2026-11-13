@@ -1041,7 +1041,9 @@ async fn an_eager_neighbour_that_only_announces_is_grafted_at_once() {
 /// announcement's grace has passed, and arrives within the grace and one
 /// repair round, never at the next digest round. The member announces a
 /// message the owner lacks and leaves the owner's graft unanswered; the
-/// owner then asks for it by `WantOps`, and holds it once answered.
+/// owner then asks for it by `WantOps`, and holds it once answered. R2: the
+/// member is the only neighbour reading the topic, so its one announcement
+/// is enough.
 #[tokio::test(start_paused = true)]
 async fn an_announced_operation_no_graft_brings_is_repaired_after_the_grace() {
     let owner = TestAccount::create("pb-d-unanswered-owner").await;
@@ -1058,13 +1060,9 @@ async fn an_announced_operation_no_graft_brings_is_repaired_after_the_grace() {
     let started = tokio::time::Instant::now();
     peer.write(ihave(topic, message_id)).await;
     let bound = GOSSIP_ANNOUNCED_GRACE + Duration::from_secs(1);
-    let asked = peer
-        .next_frame(bound, |kind| wants(kind, message_id).then_some(()))
-        .await;
-    assert!(
-        asked.is_some(),
-        "the owner never asked for the announced message within {bound:?}"
-    );
+    peer.next_frame(bound, |kind| wants(kind, message_id).then_some(()))
+        .await
+        .expect("the owner never asked for the announced message within {bound:?}");
     peer.write(ops_push(vec![message], objects)).await;
     let sessions = [&peer.owner_session];
     assert!(

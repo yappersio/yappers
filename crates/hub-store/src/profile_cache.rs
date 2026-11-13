@@ -442,6 +442,9 @@ fn classify_update(
     {
         return Err(ProfileCacheStoreError::StaleProfile);
     }
+    if proposed.unsigned.manifest_generation > current.unsigned.manifest_generation {
+        return Ok(ProfileCachePutOutcome::Updated);
+    }
     if proposed.unsigned.profile_revision < current.unsigned.profile_revision {
         return Err(ProfileCacheStoreError::StaleProfile);
     }
@@ -449,9 +452,7 @@ fn classify_update(
         if !same_profile(proposed, current) {
             return Err(ProfileCacheStoreError::ConflictingProfile);
         }
-        if proposed.unsigned.manifest_generation == current.unsigned.manifest_generation {
-            return Ok(ProfileCachePutOutcome::AlreadyPresent);
-        }
+        return Ok(ProfileCachePutOutcome::AlreadyPresent);
     }
     Ok(ProfileCachePutOutcome::Updated)
 }

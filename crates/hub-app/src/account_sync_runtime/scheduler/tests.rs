@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use super::{
     AccountSyncFailureClass, FAILED_ROUTE_WAKE_SPACING, FAILURE_RETRY_BASE, FAILURE_RETRY_CAP,
     PendingRoutes, RouteKey, SIBLING_WAKE_SPACING, WAKE_DEBOUNCE, classify_sync_failure,
-    failure_detail, initial_route_map, run_with_attempt_timeout, runtime_task_failure_report,
+    failure_detail, initial_route_map, run_with_idle_timeout, runtime_task_failure_report,
 };
 use crate::{
     AccountSyncError, AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig,
@@ -514,10 +514,61 @@ fn runtime_task_failure_report_is_bounded_and_fully_classified() {
 
 #[tokio::test]
 async fn account_sync_attempt_timeout_releases_a_stalled_future() {
-    let result =
-        run_with_attempt_timeout(Duration::from_millis(1), std::future::pending::<()>()).await;
+    let progress = crate::account_sync::PassProgress::default();
+    let result = run_with_idle_timeout(
+        Duration::from_millis(45_000),
+        &progress,
+        std::future::pending::<()>(),
+    )
+    .await;
 
-    assert!(result.is_none());
+    assert!(matches!(result, super::PassEnd::TimedOut));
+}
+
+#[tokio::test]
+async fn a_pass_that_keeps_ticking_finishes_after_three_minutes() {
+    tokio::time::pause();
+    let progress = crate::account_sync::PassProgress::default();
+    let ticking = progress.clone();
+    let result = run_with_idle_timeout(Duration::from_secs(45), &progress, async move {
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            ticking.tick();
+        }
+        7_u8
+    })
+    .await;
+
+    assert!(matches!(result, super::PassEnd::Finished(7)));
+}
+
+#[tokio::test]
+async fn a_pass_that_stalls_after_two_ticks_is_not_a_timeout() {
+    tokio::time::pause();
+    let progress = crate::account_sync::PassProgress::default();
+    let ticking = progress.clone();
+    let result = run_with_idle_timeout(Duration::from_secs(45), &progress, async move {
+        ticking.tick();
+        ticking.tick();
+        std::future::pending::<()>().await;
+    })
+    .await;
+
+    assert!(matches!(result, super::PassEnd::StalledAfterProgress));
+}
+
+#[tokio::test]
+async fn a_pass_that_stalls_after_the_catalog_tick_is_a_timeout() {
+    tokio::time::pause();
+    let progress = crate::account_sync::PassProgress::default();
+    let ticking = progress.clone();
+    let result = run_with_idle_timeout(Duration::from_secs(45), &progress, async move {
+        ticking.tick();
+        std::future::pending::<()>().await;
+    })
+    .await;
+
+    assert!(matches!(result, super::PassEnd::TimedOut));
 }
 
 #[tokio::test]

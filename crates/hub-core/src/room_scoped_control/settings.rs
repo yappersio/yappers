@@ -371,7 +371,7 @@ impl RoomWordFilterSetAction {
         {
             return Err(RoomScopedControlShapeError::InvalidWordFilterPresets);
         }
-        if !(1..=ROOM_WORD_FILTER_MAX_HOLD_DAYS).contains(&self.hold_days) {
+        if self.hold_days == 0 {
             return Err(RoomScopedControlShapeError::InvalidWordFilterHoldDays);
         }
         Ok(())

@@ -149,7 +149,10 @@ fn rejects_tampered_same_size_envelope() {
             envelopes,
             Vec::new(),
         ),
-        Err(RoomAccountAuthorityError::InvalidCommitment)
+        // The commitment binds identity bytes, which leave the signature out (a re-signed copy
+        // keeps its identity), so the operation with the bad signature is rejected by the
+        // governance reduction instead.
+        Err(RoomAccountAuthorityError::RejectedGovernance)
     ));
 }
 

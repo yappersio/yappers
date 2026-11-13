@@ -58,11 +58,20 @@ pub(crate) fn manifest_and_summaries_from_checkpoint(
     app: &HubApp,
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
 ) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
+    // R-1: a retired peer's document is no longer listed, so its governance summary is not
+    // either.
+    let retired: BTreeSet<AccountId> = app
+        .store()
+        .relationships()
+        .retired_peers(checkpoint.account_id)?
+        .into_iter()
+        .collect();
     let summaries = checkpoint
         .frontier
         .peer_governance
         .as_slice()
         .iter()
+        .filter(|frontier| !retired.contains(&frontier.peer_account))
         .map(|frontier| peer_governance_summary(app, frontier))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((

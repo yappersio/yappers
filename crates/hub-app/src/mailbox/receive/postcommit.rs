@@ -47,7 +47,7 @@ pub(super) fn ordinary(app: &crate::HubApp, account: AccountId, action: &Action,
                         | hub_store::ProfileCachePutOutcome::Updated)
                 )
             {
-                app.notify_account_projection_changed(account);
+                app.notify_contact_profiles_changed(account);
             }
         }
         Action::Receipt {

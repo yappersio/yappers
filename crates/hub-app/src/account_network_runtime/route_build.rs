@@ -45,15 +45,35 @@ pub(super) fn build_routes(
     device: Arc<hub_crypto::DeviceKeyBundle>,
     authority: &crate::CurrentManifestAuthority,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
-    let checkpoint = app.rebuild_account_view(identity.account_id())?;
-    let removal_peers =
-        crate::queued_friend_control::owned_removals(app, &device, identity.account_id()).map_err(
-            |error| {
-                DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
-                    Box::new(error),
-                ))
-            },
-        )?;
+    // T8: a relationship publication left for the network holds its gate, which refuses an
+    // ordinary view rebuild (SW-23). Routes are read-only, so they fold the complete evidence
+    // for reading, as the account projection does, and the network starts to complete it.
+    let checkpoint = match app.rebuild_account_view(identity.account_id()) {
+        Ok(checkpoint) => checkpoint,
+        Err(error) if error.publication_in_flight() => {
+            crate::account_view_publication::prepare_account_view_for_reading(
+                app.store(),
+                identity.account_id(),
+                None,
+            )
+            .map_err(crate::RebuildAccountViewError::from)?
+            .checkpoint
+            .checkpoint()
+            .clone()
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let removal_peers = crate::queued_friend_control::owned_removals_for_view(
+        app,
+        &device,
+        identity.account_id(),
+        &checkpoint,
+    )
+    .map_err(|error| {
+        DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
+            Box::new(error),
+        ))
+    })?;
     build_routes_selected(
         app,
         identity,

@@ -943,8 +943,8 @@ async fn denial_refusals_are_typed_and_author_nothing() {
     let after_ban = space_operation_count(&owner);
     assert_eq!(
         after_ban,
-        owner_before + 2,
-        "the accepted denial and its public Space root"
+        owner_before + 1,
+        "the accepted denial alone: its rotation waits for the sweep or a send"
     );
     assert!(matches!(
         owner_use_cases.ban_member(&owner.device, room_id, carol_account, None, 2_100),

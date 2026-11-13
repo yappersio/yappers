@@ -10,6 +10,9 @@ use hub_core::{
 use super::{MailboxSigningKey, scalar, tx};
 use crate::{CryptoError, provider};
 
+/// The signed signup Describe's transcript domain.
+pub(crate) const SIGNUP_DOMAIN: &str = "hub.mailbox.signup.v1";
+
 /// Closed signature-domain registry; each variant fixes its extra context count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PersistentDomain {
@@ -100,7 +103,7 @@ impl MailboxSigningKey {
     ) -> Result<Ed25519Signature, CryptoError> {
         validate_command(request_id, unsigned_describe)?;
         Ok(self.0.sign(&tx(
-            "hub.mailbox.signup.v1",
+            SIGNUP_DOMAIN,
             &[
                 exporter,
                 request_id,
@@ -200,7 +203,7 @@ pub fn verify_signup(
 ) -> Result<(), CryptoError> {
     validate_command(request_id, unsigned_describe)?;
     let message = tx(
-        "hub.mailbox.signup.v1",
+        SIGNUP_DOMAIN,
         &[
             exporter,
             request_id,

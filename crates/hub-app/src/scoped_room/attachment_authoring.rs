@@ -963,6 +963,7 @@ impl StagedAttachment {
             plaintext_bytes: self.reference_plaintext_bytes,
             file_name: self.file_name.clone(),
             media_type: self.media_type.clone(),
+            ext: Default::default(),
         }
     }
 }
