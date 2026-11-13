@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  scopedAcceptOwnership,
   scopedAppointAdmin,
   scopedAssignRole,
+  scopedCloseOwnershipOffer,
   scopedDefineRole,
   scopedDeleteRole,
+  scopedOfferOwnership,
   scopedRemoveAdmin,
   scopedSpaceRoles,
-  scopedTransferOwnership,
   scopedUnassignRole,
   scopedUpdateRole,
 } from "../../bridge/scopedRolesBridge";
@@ -15,13 +17,16 @@ import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import { scopedListSpaces, scopedSpaceMembersPage } from "../../bridge/scopedSpacesBridge";
 
 import {
+  acceptScopedOwnershipAction,
   appointScopedAdminAction,
+  declineScopedOwnershipOfferAction,
   defineScopedRoleAction,
   deleteScopedRoleAction,
+  offerScopedOwnershipAction,
   removeScopedAdminAction,
   setScopedMemberRoleAction,
-  transferScopedOwnershipAction,
   updateScopedRoleAction,
+  withdrawScopedOwnershipOfferAction,
 } from "./scopedRoleActions";
 import {
   SCOPED_SPACE_LIST_KEY,
@@ -40,7 +45,9 @@ vi.mock("../../bridge/scopedRolesBridge", () => ({
   scopedUnassignRole: vi.fn(),
   scopedAppointAdmin: vi.fn(),
   scopedRemoveAdmin: vi.fn(),
-  scopedTransferOwnership: vi.fn(),
+  scopedOfferOwnership: vi.fn(),
+  scopedAcceptOwnership: vi.fn(),
+  scopedCloseOwnershipOffer: vi.fn(),
 }));
 vi.mock("../../bridge/scopedModerationBridge", () => ({
   scopedSpaceModeration: vi.fn(),
@@ -90,11 +97,13 @@ beforeEach(() => {
   vi.mocked(scopedUnassignRole).mockReset();
   vi.mocked(scopedAppointAdmin).mockReset();
   vi.mocked(scopedRemoveAdmin).mockReset();
-  vi.mocked(scopedTransferOwnership).mockReset();
+  vi.mocked(scopedOfferOwnership).mockReset();
+  vi.mocked(scopedAcceptOwnership).mockReset();
+  vi.mocked(scopedCloseOwnershipOffer).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceMembersPage).mockReset();
-  vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS] });
+  vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS], offers: [] });
   vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [MEMBER], next: null, total: 1 });
   vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
 });
@@ -275,44 +284,86 @@ describe("appointScopedAdminAction/removeScopedAdminAction", () => {
   });
 });
 
-describe("transferScopedOwnershipAction", () => {
-  it("transfers, then refetches the member rows, the Space list and moderation", async () => {
-    vi.mocked(scopedTransferOwnership).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceModeration).mockResolvedValue({
-      canKick: true,
-      canBan: true,
-      canUnban: true,
-      canLeave: true,
-      canPurge: false,
-      canPrune: false,
-      canSetNewMemberWait: false,
-      newMemberWaitMinutes: 0,
-    });
+const MODERATION = {
+  canKick: true,
+  canBan: true,
+  canUnban: true,
+  canLeave: true,
+  canPurge: false,
+  canPrune: false,
+  canSetNewMemberWait: false,
+  newMemberWaitMinutes: 0,
+};
+
+describe(".offerScopedOwnershipAction", () => {
+  it("offers with the root password, then refetches roles, members, the Space list and moderation", async () => {
+    vi.mocked(scopedOfferOwnership).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue(MODERATION);
     const store = createScopedSpaceQueryStore();
 
-    await expect(transferScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({ ok: true });
+    await expect(
+      offerScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID, "pw"),
+    ).resolves.toEqual({ ok: true });
 
-    expect(scopedTransferOwnership).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID);
+    expect(scopedOfferOwnership).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID, "pw");
     expect(scopedSpaceMembersPage).toHaveBeenCalledWith(SPACE_ID, null, 500);
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
     expect(scopedSpaceModeration).toHaveBeenCalledWith(SPACE_ID);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({ kind: "roles" });
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({ kind: "members" });
     expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ kind: "spaceList" });
     expect(store.getState().entries[scopedModerationKey(SPACE_ID)]).toMatchObject({ kind: "moderation" });
   });
 
-  it("leaves the store saying the reader no longer owns the Space", async () => {
-    vi.mocked(scopedTransferOwnership).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceModeration).mockResolvedValue({
-      canKick: true,
-      canBan: true,
-      canUnban: true,
-      canLeave: true,
-      canPurge: false,
-      canPrune: false,
-      canSetNewMemberWait: false,
-      newMemberWaitMinutes: 0,
+  it("passes a device with no password as null and surfaces a refusal's own code", async () => {
+    vi.mocked(scopedOfferOwnership).mockRejectedValue({ code: "ownership_offer_not_owner" });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(
+      offerScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID, ""),
+    ).resolves.toEqual({
+      ok: false,
+      errorCode: "ownership_offer_not_owner",
     });
+    expect(scopedOfferOwnership).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID, undefined);
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
+    expect(scopedListSpaces).not.toHaveBeenCalled();
+    expect(store.getState().entries).toEqual({});
+  });
+});
+
+describe("withdrawScopedOwnershipOfferAction/declineScopedOwnershipOfferAction", () => {
+  it("closes the offer with the root password and refetches the role list", async () => {
+    vi.mocked(scopedCloseOwnershipOffer).mockResolvedValue({ operationId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(
+      withdrawScopedOwnershipOfferAction(store, SPACE_ID, OPERATION_ID, "pw"),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      declineScopedOwnershipOfferAction(store, SPACE_ID, OPERATION_ID, ""),
+    ).resolves.toEqual({ ok: true });
+
+    expect(scopedCloseOwnershipOffer).toHaveBeenNthCalledWith(1, SPACE_ID, OPERATION_ID, "pw");
+    expect(scopedCloseOwnershipOffer).toHaveBeenNthCalledWith(2, SPACE_ID, OPERATION_ID, undefined);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({ kind: "roles" });
+  });
+
+  it("surfaces a closed offer's own code and writes nothing", async () => {
+    vi.mocked(scopedCloseOwnershipOffer).mockRejectedValue({ code: "ownership_offer_closed" });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(
+      withdrawScopedOwnershipOfferAction(store, SPACE_ID, OPERATION_ID, "pw"),
+    ).resolves.toEqual({ ok: false, errorCode: "ownership_offer_closed" });
+    expect(store.getState().entries).toEqual({});
+  });
+});
+
+describe("acceptScopedOwnershipAction", () => {
+  it("accepts with the root password and refetches roles, members, the Space list and moderation", async () => {
+    vi.mocked(scopedAcceptOwnership).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue(MODERATION);
     const summary = {
       spaceId: SPACE_ID,
       name: "Tokyo Crew",
@@ -329,32 +380,35 @@ describe("transferScopedOwnershipAction", () => {
       status: "ready",
       requestGeneration: 0,
       errorCode: null,
-      spaces: [{ ...summary, ownerAccountId: "f".repeat(64), isOwner: true, isAdmin: false }],
+      spaces: [{ ...summary, ownerAccountId: "f".repeat(64), isOwner: false, isAdmin: true }],
       syncing: [],
     });
     vi.mocked(scopedListSpaces).mockResolvedValue({
-      spaces: [{ ...summary, ownerAccountId: ACCOUNT_ID, isOwner: false, isAdmin: true }],
+      spaces: [{ ...summary, ownerAccountId: ACCOUNT_ID, isOwner: true, isAdmin: false }],
       syncing: [],
     });
 
-    await transferScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID);
+    await expect(
+      acceptScopedOwnershipAction(store, SPACE_ID, OPERATION_ID, "pw"),
+    ).resolves.toEqual({ ok: true });
 
+    expect(scopedAcceptOwnership).toHaveBeenCalledWith(SPACE_ID, OPERATION_ID, "pw");
+    expect(scopedSpaceMembersPage).toHaveBeenCalledWith(SPACE_ID, null, 500);
     const list = store.getState().entries[SCOPED_SPACE_LIST_KEY];
     expect(list?.kind === "spaceList" ? list.spaces[0] : null).toMatchObject({
-      isOwner: false,
-      isAdmin: true,
+      isOwner: true,
+      isAdmin: false,
       ownerAccountId: ACCOUNT_ID,
     });
   });
 
-  it("surfaces the refusal's own code and refetches nothing", async () => {
-    vi.mocked(scopedTransferOwnership).mockRejectedValue({ code: "scoped_not_member" });
+  it("surfaces a closed offer's own code and refetches nothing", async () => {
+    vi.mocked(scopedAcceptOwnership).mockRejectedValue({ code: "ownership_offer_closed" });
     const store = createScopedSpaceQueryStore();
 
-    await expect(transferScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({
-      ok: false,
-      errorCode: "scoped_not_member",
-    });
+    await expect(
+      acceptScopedOwnershipAction(store, SPACE_ID, OPERATION_ID, ""),
+    ).resolves.toEqual({ ok: false, errorCode: "ownership_offer_closed" });
     expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(scopedListSpaces).not.toHaveBeenCalled();
     expect(store.getState().entries).toEqual({});
