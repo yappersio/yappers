@@ -8,7 +8,17 @@ pub use journal::{CheckedCiphertext, CiphertextInventory, ContentPinMutationObse
 pub mod providers;
 use bounded_get::BoundedGet;
 
-use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    ops::Deref,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use bytes::Bytes;
 
 use hub_core::{
     content::CONTENT_MAX_CIPHERTEXT_BYTES,
@@ -26,7 +36,7 @@ use iroh_blobs::{
     provider::events::EventSender,
     store::fs::{FsStore, options::Options},
 };
-use n0_future::StreamExt;
+use n0_future::{Stream, StreamExt};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{
@@ -80,6 +90,99 @@ pub struct FilesystemBlobStore {
     pin_observer: Arc<std::sync::OnceLock<Arc<dyn ContentPinMutationObserver>>>,
     stream_capacity: Arc<tokio::sync::Semaphore>,
     connection_capacity: Arc<tokio::sync::Semaphore>,
+}
+
+/// The write end of a streaming ciphertext import (P7 5.6): a blocking writer
+/// that feeds `blobs().add_stream` through a bounded channel. Use it on a
+/// blocking thread only; [`std::io::Write::write`] blocks while the import
+/// catches up.
+pub struct CiphertextSink {
+    sender: Option<tokio::sync::mpsc::Sender<std::io::Result<Bytes>>>,
+}
+
+impl std::io::Write for CiphertextSink {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let Some(sender) = self.sender.as_ref() else {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        };
+        sender
+            .blocking_send(Ok(Bytes::copy_from_slice(buffer)))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for CiphertextSink {
+    fn drop(&mut self) {
+        self.sender.take();
+    }
+}
+
+/// One imported ciphertext, still held by its temp tag and not yet durable or
+/// journalled. [`FilesystemBlobStore::record_streamed_scoped_attachment`]
+/// completes it under the caller's physical-blob barrier.
+pub struct ImportedCiphertext {
+    pub hash: CiphertextBlobHash,
+    pub ciphertext_size: u64,
+    temp_tag: TempTag,
+}
+
+impl std::fmt::Debug for ImportedCiphertext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ImportedCiphertext")
+            .field("hash", &self.hash)
+            .field("ciphertext_size", &self.ciphertext_size)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The async side of a streaming ciphertext import.
+pub struct CiphertextImport {
+    task: Option<tokio::task::JoinHandle<Result<ImportedCiphertext, BlobStoreError>>>,
+}
+
+impl CiphertextImport {
+    /// Drives the import to its temp-tagged blob. `None` never happens: a
+    /// handle completes once.
+    pub async fn complete(mut self) -> Result<ImportedCiphertext, BlobStoreError> {
+        let Some(task) = self.task.take() else {
+            return Err(BlobStoreError::upstream(
+                "streamed import",
+                "the import handle was already completed",
+            ));
+        };
+        task.await
+            .map_err(|error| BlobStoreError::upstream("streamed import task", error))?
+    }
+}
+
+impl Drop for CiphertextImport {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// The bounded byte stream `add_stream` consumes.
+struct ImportChannel {
+    receiver: Mutex<tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>>,
+}
+
+impl Stream for ImportChannel {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.receiver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .poll_recv(context)
+    }
 }
 
 impl FilesystemBlobStore {
@@ -675,6 +778,101 @@ impl FilesystemBlobStore {
         )
         .await?;
         Ok(staged.stored())
+    }
+
+    /// Starts a streaming scoped-attachment import (P7 5.6): the caller
+    /// encrypts straight into the returned [`CiphertextSink`] on a blocking
+    /// thread while [`CiphertextImport::complete`] consumes it. No staging
+    /// file and no second ciphertext pass exist.
+    pub fn stream_scoped_attachment_import(
+        &self,
+        content_id: ContentId,
+    ) -> Result<(CiphertextSink, CiphertextImport), BlobStoreError> {
+        if content_id.as_bytes() == &[0; 32] {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        let store = self.clone();
+        let task = tokio::spawn(async move {
+            let _operation = store.operations.read().await;
+            let blobs = store.inner.blobs().clone();
+            let progress = blobs
+                .add_stream(ImportChannel {
+                    receiver: Mutex::new(receiver),
+                })
+                .await;
+            let temp_tag = progress.temp_tag().await.map_err(|error| {
+                BlobStoreError::upstream("stream scoped attachment import", error)
+            })?;
+            if temp_tag.format() != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedBlobFormat);
+            }
+            let hash = temp_tag.hash();
+            let ciphertext_size = match blobs.status(hash).await.map_err(|error| {
+                BlobStoreError::upstream("verify streamed attachment import", error)
+            })? {
+                BlobStatus::Complete { size } => size,
+                BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                    return Err(BlobStoreError::IncompleteScopedAttachment);
+                }
+            };
+            Ok(ImportedCiphertext {
+                hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
+                ciphertext_size,
+                temp_tag,
+            })
+        });
+        Ok((
+            CiphertextSink {
+                sender: Some(sender),
+            },
+            CiphertextImport { task: Some(task) },
+        ))
+    }
+
+    /// Verifies, syncs and journals one streamed import before the caller
+    /// records its owner (P7 5.6), returning the same verified handle every
+    /// other import path does.
+    pub async fn record_streamed_scoped_attachment(
+        &self,
+        imported: ImportedCiphertext,
+        content_id: ContentId,
+        expected_bytes: u64,
+    ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
+        if content_id.as_bytes() == &[0; 32] || expected_bytes == 0 {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        self.refuse_condemned(imported.hash).await?;
+        if imported.ciphertext_size != expected_bytes {
+            return Err(BlobStoreError::ScopedAttachmentSizeMismatch(content_id));
+        }
+        match self
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(imported.hash.into_bytes()))
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify streamed attachment", error))?
+        {
+            BlobStatus::Complete { size } if size == expected_bytes => {}
+            BlobStatus::Complete { .. } => {
+                return Err(BlobStoreError::ScopedAttachmentSizeMismatch(content_id));
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteScopedAttachment);
+            }
+        }
+        let _operation = self.operations.read().await;
+        self.sync_imported_blob(Hash::from_bytes(imported.hash.into_bytes()))
+            .await?;
+        self.pin_journal.record_blob(imported.hash).await?;
+        self.finish_download(imported.hash).await?;
+        Ok(VerifiedSpaceBlobDownload {
+            stored: StoredCiphertextBlob {
+                hash: imported.hash,
+                ciphertext_size: imported.ciphertext_size,
+            },
+            _temp_tag: imported.temp_tag,
+        })
     }
 
     /// Unsigned staging holds only an exact verified TempTag. Abandonment

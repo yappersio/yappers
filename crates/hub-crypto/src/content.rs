@@ -213,6 +213,69 @@ pub(crate) fn encrypt_content_container_with_key(
     )
 }
 
+/// The streaming counterpart of [`encrypt_content_container_with_key`]:
+/// writes a complete container to a plain `Write` with the manifest already
+/// known, so an import stream needs no seek and the caller hashes the
+/// plaintext once ahead of it. The ciphertext hash comes from the blob import.
+pub(crate) fn encrypt_content_container_stream_with_key(
+    reader: &mut impl Read,
+    plaintext_bytes: u64,
+    writer: &mut impl Write,
+    content_id: ContentId,
+    content_key: ContentKey,
+    plaintext_blake3: [u8; 32],
+    entropy: &mut impl EntropySource,
+) -> Result<EncryptedContent, ContentCryptoError> {
+    let mut nonce_prefix = [0_u8; 16];
+    entropy
+        .fill(&mut nonce_prefix)
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+    let header = ContentContainerHeader::new(content_id, nonce_prefix, plaintext_bytes)?;
+    let container_key = derive_container_key(&content_key, content_id)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&container_key[..])
+        .map_err(|_| ContentCryptoError::KeyDerivationFailed)?;
+
+    writer.write_all(&header.encode())?;
+    let manifest = ContentManifest::for_header(header, plaintext_blake3);
+    let mut manifest_ciphertext = Zeroizing::new(manifest.encode());
+    let manifest_aad = header.manifest_aad().map_err(ContentFormatError::from)?;
+    let manifest_tag = cipher
+        .encrypt_inout_detached(
+            &XNonce::from(header.manifest_nonce()),
+            &manifest_aad,
+            (&mut manifest_ciphertext[..]).into(),
+        )
+        .map_err(|_| ContentCryptoError::EncryptionFailed)?;
+    writer.write_all(&manifest_ciphertext[..])?;
+    writer.write_all(manifest_tag.as_ref())?;
+
+    let mut written = (CONTENT_CONTAINER_HEADER_BYTES + CONTENT_MANIFEST_CIPHERTEXT_BYTES) as u64;
+    for chunk_index in 0..header.chunk_count {
+        let chunk_len = header.chunk_plaintext_len(chunk_index)? as usize;
+        let mut chunk = Zeroizing::new(vec![0_u8; chunk_len]);
+        read_exact_plaintext(reader, &mut chunk[..])?;
+        let nonce = header.chunk_nonce(chunk_index)?;
+        let aad = header.chunk_aad(chunk_index)?;
+        let tag = cipher
+            .encrypt_inout_detached(&XNonce::from(nonce), &aad, (&mut chunk[..]).into())
+            .map_err(|_| ContentCryptoError::EncryptionFailed)?;
+        writer.write_all(&chunk)?;
+        writer.write_all(tag.as_ref())?;
+        written = written.saturating_add(chunk_len as u64 + CONTENT_AEAD_TAG_BYTES as u64);
+    }
+    ensure_plaintext_end(reader)?;
+    if written != header.ciphertext_bytes()? {
+        return Err(ContentCryptoError::CiphertextSizeMismatch);
+    }
+
+    Ok(EncryptedContent {
+        header,
+        manifest,
+        ciphertext_bytes: written,
+        content_key,
+    })
+}
+
 fn encrypt_content_container_with_material(
     reader: &mut impl Read,
     plaintext_bytes: u64,

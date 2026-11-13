@@ -29,6 +29,39 @@ async fn a_slow_space_blob_get_that_keeps_progressing_is_not_dropped() {
         .expect("a GET that keeps making progress is never dropped");
 }
 
+/// P7 5.6: an import that finishes but is dropped before its record (a crash
+/// between import and record) has no pin to name it, so collection can take
+/// it; nothing records it as an owned single-owner blob.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_import_dropped_before_record_names_no_pin() {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let content_id = ContentId::from_bytes([0x31; 32]);
+    let ciphertext = vec![0x32_u8; 256 * 1024];
+    let (mut sink, import) = store.stream_scoped_attachment_import(content_id).unwrap();
+    let written = ciphertext.clone();
+    tokio::task::spawn_blocking(move || sink.write_all(&written).unwrap())
+        .await
+        .unwrap();
+    let imported = import.complete().await.unwrap();
+    assert_eq!(imported.ciphertext_size, ciphertext.len() as u64);
+    let hash = imported.hash;
+    drop(imported);
+
+    assert!(
+        store
+            .physical_pins_for_hash(PhysicalBlobHash::from_bytes(*hash.as_bytes()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.scoped_attachment_pin(content_id).await.unwrap(), None);
+}
+
 #[tokio::test]
 async fn load_rejects_non_directory_root_without_hanging() {
     let directory = tempfile::tempdir().unwrap();

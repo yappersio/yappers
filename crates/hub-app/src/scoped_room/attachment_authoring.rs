@@ -68,7 +68,8 @@
 
 use super::index::PermissionTarget;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
+    io::{Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, atomic::Ordering},
 };
@@ -82,7 +83,7 @@ use hub_core::{
     },
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
-        derive_room_scoped_message_id,
+        derive_channel_object_id, derive_room_scoped_message_id,
     },
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
@@ -99,7 +100,7 @@ use hub_core::{
     wire::{ContentType, WireVersion},
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_net::FilesystemBlobStore;
+use hub_net::{CiphertextSink, FilesystemBlobStore};
 use hub_room::LaneChainId;
 use hub_store::{
     ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwnerKind, PhysicalBlobRecord,
@@ -127,6 +128,11 @@ use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
 /// computed yet.
 pub const SCOPED_ATTACHMENT_MAX_FILE_BYTES: u64 =
     CONTENT_MAX_PLAINTEXT_BYTES - CHANNEL_OBJECT_IDENTITY_BYTES as u64;
+
+/// Files of one message encrypting into the blob store at a time (P7 5.6):
+/// enough to overlap disk and encryption without holding several large
+/// ciphertexts at once.
+const STAGING_CONCURRENCY: usize = 3;
 
 /// Stands in for every origin id while the message body is checked before
 /// the first origin is signed (audit BE-04): an origin id is a fixed 32
@@ -284,8 +290,9 @@ impl ScopedRoomUseCases {
     /// 0055 plan slice S23d): everything sending them needs short of
     /// signing. Resolves the local account's channel access, the channel's
     /// current epoch and this device's own opened key for it, then encrypts
-    /// each attachment under that key off the async executor and imports,
-    /// temporarily holds its ciphertext in `blobs`, one at a time (see
+    /// each attachment under that key off the async executor straight into
+    /// the blob store's import stream, two or three at a time, and
+    /// temporarily holds its ciphertext in `blobs` (see
     /// this module's own "Blocking work off the executor" and "Custody key"
     /// docs). Prepares the writer lane and its anchor, and holds the room lock for
     /// that preparation and the send path's rotation hook (ADR 0055 plan slice S32,
@@ -297,12 +304,7 @@ impl ScopedRoomUseCases {
     /// same device, since admission refuses an origin whose identity names
     /// another.
     ///
-    /// `staging_directory` holds each attachment's ciphertext only for the
-    /// short window between encrypting it and handing it to `blobs` for
-    /// import; nothing durable is ever read back from it, so the caller may
-    /// point it at any directory this process can create temporary files
-    /// in (the account's own content-staging area, not necessarily the
-    /// blob store's own directory). `now_ms` stamps each custody row.
+    /// `now_ms` stamps each custody row.
     ///
     /// Refuses more than [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] attachments, or
     /// any single attachment over [`SCOPED_ATTACHMENT_MAX_FILE_BYTES`], with
@@ -321,7 +323,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         attachments: Vec<ScopedOutgoingAttachment>,
-        staging_directory: &Path,
+        _staging_directory: &Path,
         now_ms: u64,
     ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
         crate::content_reconcile::observe_pin_changes(&self.app, blobs);
@@ -430,73 +432,90 @@ impl ScopedRoomUseCases {
             self.refuse_newcomer_attachments(room_id, until)
         })?;
 
-        // Off the room lock and off the async executor: encrypt, hash,
-        // import and temporarily hold every attachment's ciphertext. See
-        // this module's own "Custody key" doc for exactly why this whole
-        // phase needs no room lock at all.
+        // Off the room lock and off the async executor: two or three
+        // attachments encrypt straight into the blob store's import stream at
+        // a time (P7 5.6). See this module's own "Custody key" doc for exactly
+        // why this whole phase needs no room lock at all.
         let mut staged = Vec::with_capacity(attachments.len());
-        for attachment in attachments {
-            let mut object_nonce = [0_u8; 32];
-            OsEntropy.fill(&mut object_nonce)?;
-            let identity = ChannelObjectIdentity {
-                version: WireVersion::new(),
-                scope: writer,
-                kind: ChannelObjectKind::ATTACHMENT,
-                author_account_id: account_id,
-                author_device_id: device.device_id(),
-                author_device_generation: device.generation(),
-                object_nonce,
-                message: None,
-            };
-            let identity_bytes = encode_canonical_body(&identity)?;
-
-            let staging_directory = staging_directory.to_path_buf();
-            let source_path = attachment.source_path.clone();
-            let epoch_key_handle = Arc::clone(&epoch_key);
-            let task: BlockingContentTask<PreparedEncryption, ScopedRoomError> =
-                BlockingContentTask::spawn(move |_cancelled| {
-                    encrypt_attachment_to_staging(
-                        &epoch_key_handle,
-                        &identity,
-                        &source_path,
-                        &staging_directory,
-                    )
+        let mut pending: VecDeque<PendingAttachment> = VecDeque::new();
+        let mut attachments = attachments.into_iter();
+        loop {
+            while pending.len() < STAGING_CONCURRENCY {
+                let Some(attachment) = attachments.next() else {
+                    break;
+                };
+                let mut object_nonce = [0_u8; 32];
+                OsEntropy.fill(&mut object_nonce)?;
+                let identity = ChannelObjectIdentity {
+                    version: WireVersion::new(),
+                    scope: writer,
+                    kind: ChannelObjectKind::ATTACHMENT,
+                    author_account_id: account_id,
+                    author_device_id: device.device_id(),
+                    author_device_generation: device.generation(),
+                    object_nonce,
+                    message: None,
+                };
+                let identity_bytes = encode_canonical_body(&identity)?;
+                let content_id = derive_channel_object_id(&identity)?;
+                let (sink, import) = blobs.stream_scoped_attachment_import(content_id)?;
+                let source_path = attachment.source_path.clone();
+                let epoch_key_handle = Arc::clone(&epoch_key);
+                let task: BlockingContentTask<StreamedAttachment, ScopedRoomError> =
+                    BlockingContentTask::spawn(move |_cancelled| {
+                        encrypt_attachment_to_stream(
+                            &epoch_key_handle,
+                            &identity,
+                            &source_path,
+                            sink,
+                        )
+                    });
+                pending.push_back(PendingAttachment {
+                    attachment,
+                    identity,
+                    identity_bytes: identity_bytes.len() as u64,
+                    task,
+                    import,
                 });
-            let PreparedEncryption {
-                staging,
-                commitment,
-                file_bytes,
-            } = task.wait().await.map_err(ScopedRoomError::from)??;
-            let reference_plaintext_bytes = (identity_bytes.len() as u64)
-                .checked_add(file_bytes)
-                .ok_or(ScopedRoomError::AttachmentFileSizeInvalid {
-                max: SCOPED_ATTACHMENT_MAX_FILE_BYTES,
-                actual: file_bytes,
-            })?;
+            }
+            let Some(PendingAttachment {
+                attachment,
+                identity,
+                identity_bytes,
+                task,
+                import,
+            }) = pending.pop_front()
+            else {
+                break;
+            };
+            let StreamedAttachment { object, file_bytes } =
+                task.wait().await.map_err(ScopedRoomError::from)??;
+            let imported = import.complete().await?;
+            let commitment = object.commitment(&identity, imported.hash)?;
+            let reference_plaintext_bytes = identity_bytes.checked_add(file_bytes).ok_or(
+                ScopedRoomError::AttachmentFileSizeInvalid {
+                    max: SCOPED_ATTACHMENT_MAX_FILE_BYTES,
+                    actual: file_bytes,
+                },
+            )?;
 
             let content_id = commitment.binding.content_id;
-            let key =
-                PhysicalBlobKey::from_bytes(*commitment.binding.ciphertext_blob_hash.as_bytes());
+            let key = PhysicalBlobKey::from_bytes(*imported.hash.as_bytes());
             let bytes = commitment.binding.ciphertext_bytes;
             // Test 0.0.1 #27: the physical-blob barrier is held from the
-            // import, which journals the hash, until this stage records the
-            // blob itself. Content reconciliation admits a journaled blob
-            // with no record as an unowned orphan under this barrier, with
-            // its own clock, later than `now_ms` read before the encryption;
-            // the record written below was then refused as a time
-            // regression. The worker finds the record once it gets the
-            // barrier and leaves it as it is.
+            // import's journal record until this stage records the blob
+            // itself. Content reconciliation admits a journaled blob with no
+            // record as an unowned orphan under this barrier, with its own
+            // clock, later than `now_ms` read before the encryption; the
+            // record written below was then refused as a time regression. The
+            // worker finds the record once it gets the barrier and leaves it
+            // as it is.
             let blob_operation = self.app.acquire_physical_blob_operation().await;
-            let verified = blobs
-                .import_staged_scoped_attachment_ciphertext(
-                    staging.path(),
-                    content_id,
-                    commitment.binding.ciphertext_blob_hash,
-                    bytes,
-                )
-                .await?;
             #[cfg(test)]
             crate::custody_hook::run(&self.app, key, bytes);
+            let verified = blobs
+                .record_streamed_scoped_attachment(imported, content_id, bytes)
+                .await?;
             let app = Arc::clone(&self.app);
             tokio::task::spawn_blocking(move || {
                 app.store()
@@ -506,13 +525,6 @@ impl ScopedRoomUseCases {
             .await
             .map_err(ScopedRoomError::from)??;
             drop(blob_operation);
-            // The blob store took its own copy (`add_path` imports with
-            // `ImportMode::Copy`), so the staging ciphertext is released
-            // here rather than held to the end of this call: for a large
-            // attachment, keeping every staging file alive until the last
-            // one is imported would briefly need twice each file's size on
-            // disk for no reason.
-            drop(staging);
 
             staged.push(StagedAttachment {
                 commitment,
@@ -991,50 +1003,54 @@ fn attachment_message_body(
     Ok(ChannelMessageBody { payload, reply_to }.encode()?)
 }
 
-/// One attachment's off-executor encryption result: the staged ciphertext
-/// file, its immutable commitment, and the plain file byte count (excludes
-/// the identity prefix -- see
-/// [`hub_crypto::VerifiedChannelAttachment::file_bytes`]'s own doc comment
-/// for the symmetric fact on open).
-struct PreparedEncryption {
-    staging: tempfile::NamedTempFile,
-    commitment: ChannelObjectCommitment,
+/// One attachment waiting for its encryption and import to finish; at most
+/// [`STAGING_CONCURRENCY`] are in flight.
+struct PendingAttachment {
+    attachment: ScopedOutgoingAttachment,
+    identity: ChannelObjectIdentity,
+    /// The canonical identity prefix's own byte count, added to the file's.
+    identity_bytes: u64,
+    task: BlockingContentTask<StreamedAttachment, ScopedRoomError>,
+    import: hub_net::CiphertextImport,
+}
+
+/// One attachment's off-executor encryption result: its content identity and
+/// ciphertext size, and the plain file byte count (excludes the identity
+/// prefix -- see [`hub_crypto::VerifiedChannelAttachment::file_bytes`]'s own
+/// doc comment for the symmetric fact on open).
+struct StreamedAttachment {
+    object: hub_crypto::StreamedChannelObject,
     file_bytes: u64,
 }
 
 /// Runs entirely on a blocking thread (see this module's own "Blocking work
-/// off the executor" doc): opens `source_path`, stream-encrypts it under
-/// `epoch_key`/`identity` into a fresh [`tempfile::NamedTempFile`] inside
-/// `staging_directory` -- the same temp-file staging shape
-/// `crate::content_prepare::stage_encrypted_content` already uses for the
-/// legacy outgoing-content path, reused here rather than hand-rolled --
-/// and returns the staged file so the caller can hand its path to
-/// [`FilesystemBlobStore::import_staged_scoped_attachment_ciphertext`]
-/// without ever needing to read it back into memory itself.
-fn encrypt_attachment_to_staging(
+/// off the executor" doc): opens `source_path`, hashes its plaintext once (the
+/// container manifest sits before the chunks and the import stream cannot
+/// seek back), then stream-encrypts it under `epoch_key`/`identity` straight
+/// into `sink`. No staging file and no ciphertext hash pass exist; the hash
+/// comes from the blob import.
+fn encrypt_attachment_to_stream(
     epoch_key: &ChannelEpochKey,
     identity: &ChannelObjectIdentity,
     source_path: &Path,
-    staging_directory: &Path,
-) -> Result<PreparedEncryption, ScopedRoomError> {
+    mut sink: CiphertextSink,
+) -> Result<StreamedAttachment, ScopedRoomError> {
     let mut source = ContentSourceFile::open(source_path)?;
     let file_bytes = source.byte_len();
-    let mut staging = tempfile::NamedTempFile::new_in(staging_directory)?;
+    let plaintext_blake3 =
+        hub_crypto::channel_attachment_plaintext_hash(identity, source.reader(), file_bytes)?;
+    source.reader().seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
-    let commitment = hub_crypto::encrypt_channel_attachment_with_epoch(
+    let object = hub_crypto::encrypt_channel_attachment_stream_with_epoch(
         epoch_key,
         identity,
         file_bytes,
+        plaintext_blake3,
         source.reader(),
-        staging.as_file_mut(),
+        &mut sink,
         &mut entropy,
     )?;
-    staging.as_file().sync_all()?;
-    Ok(PreparedEncryption {
-        staging,
-        commitment,
-        file_bytes,
-    })
+    Ok(StreamedAttachment { object, file_bytes })
 }
 
 /// Names the persistent pin of one committed origin's staged ciphertext.

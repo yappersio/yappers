@@ -72,9 +72,10 @@ pub use audio_session::{
     bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
 };
 pub use channel_key_epoch::{
-    ChannelEpochKey, ChannelHistoryKey, VerifiedChannelAttachment,
-    derive_channel_epoch_key_commitment, derive_channel_history_key_commitment,
-    derive_channel_message_key, encrypt_channel_attachment_with_epoch,
+    ChannelEpochKey, ChannelHistoryKey, StreamedChannelObject, VerifiedChannelAttachment,
+    channel_attachment_plaintext_hash, derive_channel_epoch_key_commitment,
+    derive_channel_history_key_commitment, derive_channel_message_key,
+    encrypt_channel_attachment_stream_with_epoch, encrypt_channel_attachment_with_epoch,
     encrypt_channel_object_with_epoch, open_channel_attachment_with_epoch,
     open_channel_history_link, open_channel_object_with_epoch, open_reaction_set,
     seal_channel_history_link, seal_reaction_set,

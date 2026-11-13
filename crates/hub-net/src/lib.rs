@@ -73,8 +73,8 @@ pub use blobs::providers::{
 };
 pub use blobs::{
     BlobStoreError, CheckedCiphertext, CiphertextBlobLease, CiphertextBlobReader,
-    CiphertextBlobStatus, CiphertextGcGuard, CiphertextInventory, ContentPin,
-    ContentPinMutationObserver, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
+    CiphertextBlobStatus, CiphertextGcGuard, CiphertextImport, CiphertextInventory, CiphertextSink,
+    ContentPin, ContentPinMutationObserver, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
     PlannedSpaceBlobSpan, PreparedSpaceBlobFetch, PreparedSpaceBlobRange,
     SPACE_BLOB_GET_IDLE_TIMEOUT, ScopedAttachmentPin, SpaceAttachmentPinInstall,
     SpaceBlobFetchPreparation, SpaceBlobRangesPreparation, SpaceBlobSpanPreparation,
