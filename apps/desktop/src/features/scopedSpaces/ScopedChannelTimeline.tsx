@@ -21,6 +21,7 @@ import { MentionEnvironmentProvider, ChannelMentionProvider } from "../messageBo
 import { impersonatedFriendInLists } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
+import { publishAuthorFacts, useAuthorFacts, type AuthorFacts } from "./scopedAuthorFacts";
 import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
 import { ScopedRoleBadge } from "./ScopedRoleName";
 import { useRoleSurfaces } from "./useRoleColor";
@@ -185,7 +186,16 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const memberIndex = useMemo(() => scopedMemberIndex(members), [members]);
   // The colour and badge of each author's top roles (test round 1, T10).
   const memberLooks = useMemo(() => memberLookIndex(members, roles), [members, roles]);
-  const memberNames = useMemo(() => scopedMemberNames(members ?? []), [members]);
+  // F1: a member list change with the same names keeps the map, so rows see the same `naming`.
+  const previousMemberNames = useRef<ReadonlyMap<string, string> | null>(null);
+  const memberNames = useMemo(() => {
+    const next = scopedMemberNames(members ?? []);
+    const before = previousMemberNames.current;
+    if (before !== null && before.size === next.size &&
+      [...next].every(([accountId, name]) => before.get(accountId) === name)) return before;
+    previousMemberNames.current = next;
+    return next;
+  }, [members]);
   const naming = useMemo(
     () => ({ localAccountId, localName, youLabel: text.authorYou, contacts, memberNames }),
     [contacts, localAccountId, localName, memberNames, text.authorYou],
@@ -210,6 +220,27 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const { backgrounds } = useRoleSurfaces();
   const people = packPalette(effective.look).people;
   const personColor = useCallback((accountId: string) => people[fnv1a32(accountId) % people.length]?.ink, [people]);
+  // F1: each author's name and look, published per account so only that author's header re-renders.
+  const authorEntries = useMemo(() => {
+    const entries: [string, AuthorFacts][] = [];
+    for (const accountId of new Set(newestFirst.map((message) => message.authorAccountId))) {
+      const author = scopedAuthor(accountId, naming);
+      const roleLabel = scopedRoleLabel(accountId, memberIndex, roles, ownerAccountId, roleLabels);
+      const roleIsUserText = roleLabel !== null && roleLabel !== roleLabels.owner && roleLabel !== roleLabels.admin;
+      const { color, badge } = nameLookFor(memberLooks.get(accountId), effective.look, backgrounds);
+      const copied = author.kind === "member" ? impersonatedFriendInLists(contacts, accountId, author.name) : null;
+      entries.push([accountId, { name: author.name, roleLabel, roleIsUserText, color, badge,
+        copiedName: copied?.name ?? null }]);
+    }
+    return entries;
+  }, [backgrounds, contacts, effective.look, memberIndex, memberLooks, naming, newestFirst, ownerAccountId, roleLabels, roles]);
+  // The first paint needs the facts before the headers read them; later changes publish after it.
+  const factsPublished = useRef(false);
+  if (!factsPublished.current) {
+    publishAuthorFacts(authorEntries);
+    factsPublished.current = true;
+  }
+  useLayoutEffect(() => publishAuthorFacts(authorEntries), [authorEntries]);
   const editingGroup = scopedGroupKeyOf(groups, editingId);
   const keepMounted = useMemo(() => (editingGroup === null ? [] : [editingGroup]), [editingGroup]);
   // The edited message, read by each row: an edit starting or ending re-renders two rows.
@@ -220,83 +251,41 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const revealed = useMemo(() => createRevealedStore(), []);
 
   const renderAuthorGroup = useCallback(
-    (group: ScopedMessageGroup, info: TimelineGroupInfo) => {
-      const author = scopedAuthor(group.author, naming);
-      const own = group.author === localAccountId;
-      const roleLabel = scopedRoleLabel(group.author, memberIndex, roles, ownerAccountId, roleLabels);
-      // Owner and Admin are UI words; any other label is a role the Space named.
-      const roleIsUserText = roleLabel !== null && roleLabel !== roleLabels.owner && roleLabel !== roleLabels.admin;
-      // A role's colour wins over the look's people palette, moved to read in this look.
-      const { color, badge: mark } = nameLookFor(
-        memberLooks.get(group.author), effective.look, backgrounds);
-      // A friend's distinctive name on an author who is not that friend: once per author and friends list.
-      const copied = author.kind === "member" ? impersonatedFriendInLists(contacts, group.author, author.name) : null;
-      const badge =
-        mark === null && copied === null ? undefined : (
-          <>
-            {copied !== null && <NotFriendMark friendName={copied.name} />}
-            {mark !== null && <ScopedRoleBadge badge={mark.icon} roleName={mark.roleName} color={color} />}
-          </>
-        );
-      return (
-        <div
-          data-scope="space-message-group"
-          data-part="root"
-          style={{ "--person-color": personColor(group.author) } as CSSProperties}
-          className="hub-has-scope hub-scope-space-message-group hub-has-part hub-part-root"
-        >
-          <HubMessageGroup
-            author={{ name: author.name, seed: group.author, roleLabel, roleIsUserText, color, badge }}
-            time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
-            own={own}
-            onOpenAuthor={(anchor) => openAuthor(group.author, anchor)}
-            onAuthorMenu={(position, anchor) => setAuthorMenu({ accountId: group.author, position, anchor })}
-          >
-            {group.messages.map((message) => (
-              <TimelineRow
-                key={rows.current.rowKeys.get(message.messageId) ?? message.messageId}
-                editingStore={editing}
-                pendingId={rows.current.pendingIds.has(message.messageId) ? message.messageId : null}
-                keyPendingTip={group.keyPendingStarts?.has(message.messageId) ?? false}
-                spaceId={spaceId}
-                channelId={channelId}
-                channelName={channelName}
-                message={message}
-                localAccountId={localAccountId}
-                timeFormat={timeFormat}
-                highlighted={info.highlightedKey === message.messageId}
-                canDeleteOthers={canDeleteOthers}
-                canPin={canPin}
-                canReact={canReact}
-                naming={naming}
-                onEdit={onEdit}
-              />
-            ))}
-          </HubMessageGroup>
-        </div>
-      );
-    },
+    (group: ScopedMessageGroup, info: TimelineGroupInfo) => (
+      <AuthorGroup
+        group={group}
+        highlightedKey={info.highlightedKey}
+        spaceId={spaceId}
+        channelId={channelId}
+        channelName={channelName}
+        localAccountId={localAccountId}
+        timeFormat={timeFormat}
+        canDeleteOthers={canDeleteOthers}
+        canPin={canPin}
+        canReact={canReact}
+        editingStore={editing}
+        rowKeys={rows.current.rowKeys}
+        pendingIds={rows.current.pendingIds}
+        naming={naming}
+        onEdit={onEdit}
+        openAuthor={openAuthor}
+        onAuthorMenu={setAuthorMenu}
+        personColor={personColor}
+      />
+    ),
     [
-      backgrounds,
       canDeleteOthers,
       canPin,
       canReact,
       channelId,
       channelName,
-      contacts,
       editing,
-      effective.look,
       localAccountId,
-      memberIndex,
-      memberLooks,
       naming,
-      openAuthor,
-      setAuthorMenu,
       onEdit,
-      ownerAccountId,
+      openAuthor,
       personColor,
-      roleLabels,
-      roles,
+      setAuthorMenu,
       spaceId,
       timeFormat,
     ],
@@ -392,6 +381,101 @@ const TimelineRow = memo(function TimelineRow({ editingStore, ...props }:
   Omit<ScopedMessageRowProps, "editing"> & { editingStore: StoreApi<EditingState> }) {
   const editing = useStore(editingStore, (state) => state.id === props.message.messageId);
   return <ScopedMessageRow {...props} editing={editing} />;
+});
+
+/**
+ * F1: one author's group header. It reads that author's name and look from the per-account store,
+ * so a member-list change re-renders only the authors whose facts changed.
+ */
+const AuthorGroup = memo(function AuthorGroup({
+  group,
+  highlightedKey,
+  spaceId,
+  channelId,
+  channelName,
+  localAccountId,
+  timeFormat,
+  canDeleteOthers,
+  canPin,
+  canReact,
+  editingStore,
+  rowKeys,
+  pendingIds,
+  naming,
+  onEdit,
+  openAuthor,
+  onAuthorMenu,
+  personColor,
+}: {
+  group: ScopedMessageGroup;
+  highlightedKey: string | null;
+  spaceId: string;
+  channelId: string;
+  channelName: string;
+  localAccountId: string;
+  timeFormat: Intl.DateTimeFormat;
+  canDeleteOthers: boolean;
+  canPin: boolean;
+  canReact: boolean;
+  editingStore: StoreApi<EditingState>;
+  rowKeys: ReadonlyMap<string, string>;
+  pendingIds: ReadonlySet<string>;
+  naming: ScopedMessageRowProps["naming"];
+  onEdit: ScopedMessageRowProps["onEdit"];
+  openAuthor(accountId: string, anchor?: HTMLElement | null): void;
+  onAuthorMenu(target: MemberMenuTarget): void;
+  personColor(accountId: string): string | undefined;
+}) {
+  const facts = useAuthorFacts(group.author);
+  if (facts === undefined) return null;
+  const own = group.author === localAccountId;
+  const badge =
+    facts.badge === null && facts.copiedName === null ? undefined : (
+      <>
+        {facts.copiedName !== null && <NotFriendMark friendName={facts.copiedName} />}
+        {facts.badge !== null && (
+          <ScopedRoleBadge badge={facts.badge.icon} roleName={facts.badge.roleName} color={facts.color} />
+        )}
+      </>
+    );
+  return (
+    <div
+      data-scope="space-message-group"
+      data-part="root"
+      style={{ "--person-color": personColor(group.author) } as CSSProperties}
+      className="hub-has-scope hub-scope-space-message-group hub-has-part hub-part-root"
+    >
+      <HubMessageGroup
+        author={{ name: facts.name, seed: group.author, roleLabel: facts.roleLabel,
+          roleIsUserText: facts.roleIsUserText, color: facts.color, badge }}
+        time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
+        own={own}
+        onOpenAuthor={(anchor) => openAuthor(group.author, anchor)}
+        onAuthorMenu={(position, anchor) => onAuthorMenu({ accountId: group.author, position, anchor })}
+      >
+        {group.messages.map((message) => (
+          <TimelineRow
+            key={rowKeys.get(message.messageId) ?? message.messageId}
+            editingStore={editingStore}
+            pendingId={pendingIds.has(message.messageId) ? message.messageId : null}
+            keyPendingTip={group.keyPendingStarts?.has(message.messageId) ?? false}
+            spaceId={spaceId}
+            channelId={channelId}
+            channelName={channelName}
+            message={message}
+            localAccountId={localAccountId}
+            timeFormat={timeFormat}
+            highlighted={highlightedKey === message.messageId}
+            canDeleteOthers={canDeleteOthers}
+            canPin={canPin}
+            canReact={canReact}
+            naming={naming}
+            onEdit={onEdit}
+          />
+        ))}
+      </HubMessageGroup>
+    </div>
+  );
 });
 
 /** Groups whose first message was a pending row keep that row's key once confirmed (pure). */
