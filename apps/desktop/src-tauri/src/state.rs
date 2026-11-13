@@ -1686,7 +1686,9 @@ impl DesktopState {
     }
 
     /// A read of a ready account's store: shares `operations` with other reads, checks the
-    /// account, and runs `work` off the async worker. `work` must not change anything.
+    /// account, and runs `work` off the async worker. `work` changes no account state the
+    /// commands own; the lazy writes a read may do (index chunks, the own read marker,
+    /// settled permissions) are serialised by their own room-owner or `rooms` lock.
     pub(crate) async fn read_ready<T>(
         &self,
         work: impl FnOnce() -> Result<T, DesktopStateError>,
