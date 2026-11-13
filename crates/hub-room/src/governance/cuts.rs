@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    ids::{AccountId, RoomOperationId},
+    ids::{AccountId, RoomOperationId, RoomScopeId},
     room_scoped_control::DecodedRoomScopedControlAction as Action,
 };
 
@@ -80,7 +80,10 @@ fn rankable(graph: &Graph, node: NodeId) -> bool {
 
 /// The key of a self-loss (OWN-7): one subject's leave of itself, or one of
 /// its cutoffs naming that same leave. Many forks of one chain share it.
-fn self_loss_key(graph: &Graph, node: NodeId) -> Option<(u8, AccountId, RoomOperationId)> {
+fn self_loss_key(
+    graph: &Graph,
+    node: NodeId,
+) -> Option<(u8, AccountId, RoomOperationId, RoomScopeId)> {
     graph.self_loss_key(node)
 }
 
@@ -148,7 +151,7 @@ pub(super) struct Cuts {
     /// Each self-loss to its group key: one subject's leaves of one
     /// incarnation, or its cutoffs naming one leave. No edge is ever added
     /// between two members.
-    self_group_of: BTreeMap<NodeId, (u8, AccountId, RoomOperationId)>,
+    self_group_of: BTreeMap<NodeId, (u8, AccountId, RoomOperationId, RoomScopeId)>,
     /// Every pair of losses checked for a cut, for tests that bound the work.
     #[cfg(test)]
     pub(super) checks: u64,

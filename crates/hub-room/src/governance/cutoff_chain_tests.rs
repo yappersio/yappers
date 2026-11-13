@@ -90,6 +90,31 @@ fn a_thousand_forked_leaves_stay_near_linear() {
     );
 }
 
+/// R3: one subject's own records of one leave in two different channels are
+/// separate self-loss groups; they never cut each other.
+#[test]
+fn r3_own_records_of_one_leave_in_two_channels_are_separate_groups() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_802, member_bits());
+    let (member, _) = join_both(&mut story);
+    let (first_channel, first_created) = story.create_channel(0);
+    let (second_channel, second_created) = story.create_channel(0);
+    let leave = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    let first = story.record(2, first_channel, leave, MEMBER, vec![first_created]);
+    let second = story.record(2, second_channel, leave, MEMBER, vec![second_created]);
+    let evaluator = assert_order_independent(&story, 9_802);
+    for record in [first, second] {
+        assert_eq!(verdict(&evaluator, record), GovernanceVerdict::Effective);
+        assert_eq!(evaluator.cut_component_size(record), 1);
+    }
+}
+
 #[test]
 fn a_chain_of_records_naming_records_is_refused_in_near_linear_time() {
     let cast = cast();

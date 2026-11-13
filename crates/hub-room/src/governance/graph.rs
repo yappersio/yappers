@@ -11,9 +11,9 @@ use std::{
 use hub_core::{
     ids::{
         AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
-        RoomOperationId,
+        RoomOperationId, RoomScopeId,
     },
-    room_scope::RoomScopeIdBody,
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::DecodedRoomScopedControlAction,
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, decode_governance_record,
@@ -314,8 +314,9 @@ pub(super) struct Graph {
     /// Each ownership offer to its closes.
     pub(super) closes_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
     /// Each subject incarnation's self-losses (OWN-7): its own leaves and
-    /// cutoffs naming one, by (kind, subject, incarnation).
-    pub(super) self_losses_by_key: BTreeMap<(u8, AccountId, RoomOperationId), Vec<NodeId>>,
+    /// cutoffs naming one, by (kind, subject, incarnation, scope).
+    pub(super) self_losses_by_key:
+        BTreeMap<(u8, AccountId, RoomOperationId, RoomScopeId), Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -411,9 +412,13 @@ impl Graph {
 
     /// The key of a self-loss (OWN-7): one subject's leave of itself, or one
     /// of its cutoffs naming that same leave.
-    pub(super) fn self_loss_key(&self, node: NodeId) -> Option<(u8, AccountId, RoomOperationId)> {
+    pub(super) fn self_loss_key(
+        &self,
+        node: NodeId,
+    ) -> Option<(u8, AccountId, RoomOperationId, RoomScopeId)> {
         let record = &self.nodes[node];
         let author = record.author();
+        let scope = derive_room_scope_id(&record.body().scope).ok()?;
         match &record.action {
             DecodedRoomScopedControlAction::Denial(denial)
                 if denial.kind
@@ -422,7 +427,7 @@ impl Graph {
             {
                 denial
                     .grant_operation_id
-                    .map(|incarnation| (0, author, incarnation))
+                    .map(|incarnation| (0, author, incarnation, scope))
             }
             DecodedRoomScopedControlAction::RevocationCutoff(cutoff)
                 if cutoff.subject_account_id == author =>
@@ -436,7 +441,7 @@ impl Graph {
                             && denial.subject_account_id == author
                             && self.nodes[loss].author() == author
                 )
-                .then_some((1, author, cutoff.revocation_id))
+                .then_some((1, author, cutoff.revocation_id, scope))
             }
             _ => None,
         }
