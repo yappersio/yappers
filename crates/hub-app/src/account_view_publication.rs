@@ -979,7 +979,7 @@ struct PeerContext {
 }
 mod request_nodes;
 mod request_parents;
-pub(crate) use request_parents::requested_parents;
+pub(crate) use request_parents::{accepted_pair_events, requested_parents};
 
 fn build_peer_contexts(
     peers: &[AccountViewPeerGovernanceEvidence],

@@ -1,56 +1,101 @@
 //! Current lane, contact and local-device checks for explicit friend actions.
 use super::*;
+use hub_core::view::TrustedRelationshipLaneHead;
+
+/// The relationship heads of `local_account`'s own lanes, bucketed by the peer they face: one
+/// read of the account view serves every blocked or ignored peer of a pass.
+pub(crate) fn relationship_heads_by_peer(
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    local_account: AccountId,
+) -> BTreeMap<AccountId, Vec<TrustedRelationshipLaneHead>> {
+    let mut heads: BTreeMap<AccountId, Vec<TrustedRelationshipLaneHead>> = BTreeMap::new();
+    for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
+        if head.event_account == local_account {
+            heads
+                .entry(head.peer_account)
+                .or_default()
+                .push(head.clone());
+        }
+    }
+    heads
+}
+
 /// Plan slice S40c: every friendship `local_account` and `peer_account` still
-/// hold in public, as (its acceptance, its request): an acceptance on a lane
-/// of the pair, in either direction, that no removal on any lane of the pair
-/// names -- read from every lane this device holds that the account view
-/// trusts. A block hides the contact from the local account alone; each of
-/// these the peer still shows as a friendship until a removal ends it. A
-/// relationship publication in flight leaves the current view unpublished
-/// until it completes, so the view is read once it settles.
+/// hold in public, as (its acceptance, its request), read once the view has settled.
 pub(crate) fn standing_friendships(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
     let (view, _) = app.friend_view(local_account, crate::SettleWait::Wait)?;
-    let checkpoint = view.checkpoint();
-    let mut accepted = BTreeMap::new();
-    let mut removed = BTreeSet::new();
-    for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
-        let direction = (head.event_account, head.peer_account);
-        if direction != (local_account, peer_account) && direction != (peer_account, local_account)
-        {
-            continue;
-        }
+    let heads = relationship_heads_by_peer(view.checkpoint(), local_account);
+    standing_friendships_in_view(
+        app,
+        view.checkpoint(),
+        local_account,
+        peer_account,
+        heads.get(&peer_account).map_or(&[], Vec::as_slice),
+    )
+}
+
+/// [`standing_friendships`] over a view already read for a whole pass: `heads` are
+/// `local_account`'s own relationship heads facing `peer_account`. A removal is owed only for
+/// an acceptance on the local account's own lanes that the relationship reduction accepted
+/// against a real request; a peer's own acceptance never makes this device author one.
+pub(crate) fn standing_friendships_in_view(
+    app: &HubApp,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    local_account: AccountId,
+    peer_account: AccountId,
+    heads: &[TrustedRelationshipLaneHead],
+) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
+    let mut has_acceptance = false;
+    for head in heads {
         let selector = RelationshipLaneSelector {
             event_account: head.event_account,
             peer_account: head.peer_account,
             device_id: head.device_id,
             device_generation: head.device_generation,
         };
-        let Some(lane) = app
+        if app
             .store()
             .relationships()
             .load_lane(local_account, selector)?
-        else {
-            continue;
-        };
-        for event in &lane.events {
-            let body = &event.unsigned.id_body;
-            let bytes = body.event_body.as_slice();
-            if body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED {
-                let selected = decode_canonical_body::<RelationshipContactAccepted>(bytes)?;
-                accepted.insert(event.unsigned.event_id, selected.request_id);
-            } else if body.event_kind == RelationshipEventKind::CONTACT_REMOVED {
-                let selected = decode_canonical_body::<RelationshipContactRemoved>(bytes)?;
-                removed.insert(selected.accepted_event_id);
-            }
+            .is_some_and(|lane| {
+                lane.events.iter().any(|event| {
+                    event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
+                })
+            })
+        {
+            has_acceptance = true;
+            break;
         }
     }
+    if !has_acceptance {
+        return Ok(Vec::new());
+    }
+    let accepted = crate::account_view_publication::accepted_pair_events(
+        app.store(),
+        local_account,
+        peer_account,
+        checkpoint,
+    )
+    .map_err(|error| {
+        AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
+    })?;
+    let removed = accepted
+        .iter()
+        .filter(|event| event.kind == hub_viewbase::PublicRelationshipEventKind::Removed)
+        .filter_map(|event| event.referenced_event_id)
+        .collect::<BTreeSet<_>>();
     Ok(accepted
         .into_iter()
-        .filter(|(event_id, _)| !removed.contains(event_id))
+        .filter(|event| {
+            event.kind == hub_viewbase::PublicRelationshipEventKind::Accepted
+                && event.event_account == local_account
+                && !removed.contains(&event.event_id)
+        })
+        .map(|event| (event.event_id, event.request_id))
         .collect())
 }
 

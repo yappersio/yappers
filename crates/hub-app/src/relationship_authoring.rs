@@ -7,7 +7,7 @@ use std::{
 
 use hub_core::{
     bounded::BoundedBytes,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::encode_canonical_body,
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FriendDecisionBody, FriendDecisionPayload, FriendDisplayName,
         FriendRequestBody,
@@ -61,8 +61,10 @@ mod end;
 mod enqueue;
 mod helpers;
 mod types;
-pub(crate) use helpers::standing_friendships;
 use helpers::*;
+pub(crate) use helpers::{
+    relationship_heads_by_peer, standing_friendships, standing_friendships_in_view,
+};
 pub use types::*;
 
 /// One friend decision [`FriendRequestAuthoring::enqueue_decision`] authors:

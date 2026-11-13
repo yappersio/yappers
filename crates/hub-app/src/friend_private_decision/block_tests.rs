@@ -2522,6 +2522,35 @@ async fn a_live_dm_burst_over_the_bucket_is_deferred_then_delivered() {
     deliver_dm(&bob, &alice, &mailed, Path::Mailbox).expect("the mailbox path is not metered");
 }
 
+/// REL-2: the acceptance that stands belongs to the peer's own lane. A blocked or ignored peer
+/// publishing it never makes this device author a removal, because the local account never
+/// accepted that request against the peer.
+#[tokio::test]
+async fn a_peer_acceptance_on_its_own_lane_owes_no_removal() {
+    let Friends { alice, bob } = friends().await;
+    let decisions = alice.app.friend_private_decisions();
+    decisions
+        .block(&alice.device, bob.account_id, 3_000)
+        .unwrap();
+    assert!(
+        crate::relationship_authoring::standing_friendships(
+            &alice.app,
+            alice.account_id,
+            bob.account_id
+        )
+        .unwrap()
+        .is_empty(),
+        "Bob's acceptance is not Alice's own lane acceptance"
+    );
+    assert_eq!(
+        decisions
+            .end_owed_friendships(&alice.device, bob.account_id, 3_100)
+            .unwrap(),
+        0,
+        "a peer-triggered acceptance authors nothing here"
+    );
+}
+
 /// AP-1: a block written without ending the friendship -- one that beat an acceptance it had
 /// not seen -- owes the removal: the next applied view writes it once, and never again.
 #[tokio::test]

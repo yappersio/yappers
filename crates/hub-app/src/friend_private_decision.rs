@@ -1,4 +1,5 @@
 use hub_core::{
+    account_view::AccountViewCheckpoint,
     bounded::LimitError,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
@@ -9,6 +10,7 @@ use hub_core::{
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
         RequestExpired, RequestIgnored,
     },
+    view::TrustedRelationshipLaneHead,
     wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, OsEntropy};
@@ -18,7 +20,7 @@ use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
     RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
     account_view_publication::lost_view_publication,
-    relationship_authoring::standing_friendships,
+    relationship_authoring::{relationship_heads_by_peer, standing_friendships_in_view},
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -225,7 +227,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         )?;
         // Enqueue captures the ticket's mailbox destinations atomically with each removal.
         // Keep the ticket on any failure so a retry can enqueue the remaining removals.
-        let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        let ended = self.end_standing_friendships_current(device, peer_account, created_at_ms)?;
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
@@ -247,7 +249,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer_account: AccountId,
         created_at_ms: u64,
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
-        let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        let ended = self.end_standing_friendships_current(device, peer_account, created_at_ms)?;
         self.retire_peer_ticket(device, peer_account)?;
         self.revoke_peer_grants(device, peer_account);
         if ended.is_empty() {
@@ -596,15 +598,44 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .is_some())
     }
 
-    /// Ends every friendship the local account still holds with
-    /// `peer_account`, for [`Self::block_ending_friendship`] and
-    /// [`Self::remove_friend`]; nothing when none stands, which needs no
-    /// local HubCard.
-    fn end_standing_friendships(
+    fn end_standing_friendships_current(
         &self,
         device: &DeviceKeyBundle,
         peer_account: AccountId,
         created_at_ms: u64,
+    ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        let (view, _) = self
+            .app
+            .friend_view(account_id, SettleWait::Wait)
+            .map_err(|error| end_friendship_error(error.into()))?;
+        let heads = relationship_heads_by_peer(view.checkpoint(), account_id);
+        self.end_standing_friendships_in_view(
+            device,
+            peer_account,
+            created_at_ms,
+            view.checkpoint(),
+            heads.get(&peer_account).map_or(&[], Vec::as_slice),
+        )
+    }
+
+    /// Ends every friendship the local account still holds with
+    /// `peer_account`, for [`Self::block_ending_friendship`] and
+    /// [`Self::remove_friend`]; nothing when none stands, which needs no
+    /// local HubCard. `checkpoint` and `heads` are the view read once for the
+    /// pass and `local_account`'s own relationship heads facing the peer.
+    fn end_standing_friendships_in_view(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+        checkpoint: &AccountViewCheckpoint,
+        heads: &[TrustedRelationshipLaneHead],
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
         // One ending at a time: the next reads the friendships after the previous one's removal
         // is in the published view, so no friendship is ever removed twice (AP-1).
@@ -619,12 +650,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
             .account_id();
-        // The friendships are read from the current view once any relationship publication in
-        // flight settles (`standing_friendships`), here and again in the removal itself.
-        if standing_friendships(self.app, account_id, peer_account)
-            .map_err(end_friendship_error)?
-            .is_empty()
-        {
+        let standing =
+            standing_friendships_in_view(self.app, checkpoint, account_id, peer_account, heads)
+                .map_err(end_friendship_error)?;
+        if standing.is_empty() {
             return Ok(Vec::new());
         }
         let local_card = self
@@ -639,12 +668,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
         self.app
             .friend_authoring()
-            .end_friendship(
+            .end_friendship_standing(
                 device,
                 authority,
                 local_card.card(),
                 peer_account,
                 created_at_ms,
+                standing,
                 &mut OsEntropy,
             )
             .map_err(end_friendship_error)
@@ -673,6 +703,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .app
             .friend_view(account_id, SettleWait::Wait)
             .map_err(|error| end_friendship_error(error.into()))?;
+        let heads = relationship_heads_by_peer(view.checkpoint(), account_id);
         let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
         let owes = contacts
             .binary_search_by_key(&peer_account, |contact| contact.peer_account)
@@ -685,7 +716,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Ok(0);
         }
         Ok(self
-            .end_standing_friendships(device, peer_account, created_at_ms)?
+            .end_standing_friendships_in_view(
+                device,
+                peer_account,
+                created_at_ms,
+                view.checkpoint(),
+                heads.get(&peer_account).map_or(&[], Vec::as_slice),
+            )?
             .len())
     }
 
