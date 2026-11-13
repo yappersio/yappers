@@ -67,6 +67,25 @@ pub(crate) enum InvalidationScope {
         space_id: String,
         account_ids: Option<Vec<String>>,
     },
+    /// B4: these members of the Space joined, left, were removed, banned, unbanned or purged;
+    /// nothing else of the Space changed. `account_ids` is `None` when more than
+    /// [`MAX_MEMBER_PROFILE_ACCOUNTS`] did in one batch.
+    SpaceMembers {
+        space_id: String,
+        account_ids: Option<Vec<String>>,
+    },
+    /// B4: the Space's roles, their permissions or who holds them changed.
+    SpaceRoles {
+        space_id: String,
+    },
+    /// B4: the Space's channels or categories changed.
+    SpaceChannels {
+        space_id: String,
+    },
+    /// B4: the Space's moderation settings changed.
+    SpaceModeration {
+        space_id: String,
+    },
     /// #37: whether this device's clock is off enough to tell its user changed
     /// (`message_clock_notice`).
     MessageClock,
@@ -406,6 +425,7 @@ impl InvalidationBatch {
     pub(crate) fn prepare_for(self, account_id: AccountId) -> Option<PreparedInvalidation> {
         let mut scopes = BTreeSet::new();
         let mut member_profiles: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
+        let mut members: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
         let mut matched = false;
         let mut full_cause = self.full.then_some(FullCause::Lag);
         let mut refresh_network = full_cause.is_some();
@@ -428,6 +448,14 @@ impl InvalidationBatch {
                         .insert(account_id);
                     continue;
                 }
+                if let StateInvalidationScope::SpaceMember {
+                    room_id,
+                    account_id,
+                } = *scope
+                {
+                    members.entry(room_id).or_default().insert(account_id);
+                    continue;
+                }
                 if let Some(visible) = map_scope(*scope) {
                     scopes.insert(visible);
                 }
@@ -445,6 +473,19 @@ impl InvalidationBatch {
                     .collect()
             });
             scopes.insert(InvalidationScope::SpaceMemberProfiles {
+                space_id: encode_id(room_id.as_bytes()),
+                account_ids,
+            });
+        }
+        // B4: one scope per Space however many of its members changed.
+        for (room_id, accounts) in members {
+            let account_ids = (accounts.len() <= MAX_MEMBER_PROFILE_ACCOUNTS).then(|| {
+                accounts
+                    .iter()
+                    .map(|account_id| encode_id(account_id.as_bytes()))
+                    .collect()
+            });
+            scopes.insert(InvalidationScope::SpaceMembers {
                 space_id: encode_id(room_id.as_bytes()),
                 account_ids,
             });
@@ -490,6 +531,10 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
             | InvalidationScope::SpaceMemberProfiles { .. }
+            | InvalidationScope::SpaceMembers { .. }
+            | InvalidationScope::SpaceRoles { .. }
+            | InvalidationScope::SpaceChannels { .. }
+            | InvalidationScope::SpaceModeration { .. }
             | InvalidationScope::SpaceReports { .. }
             | InvalidationScope::MessageClock
             | InvalidationScope::Mirror
@@ -540,11 +585,21 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         StateInvalidationScope::SpacePresence { room_id } => InvalidationScope::SpacePresence {
             space_id: encode_id(room_id.as_bytes()),
         },
+        StateInvalidationScope::SpaceRoles { room_id } => InvalidationScope::SpaceRoles {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceChannels { room_id } => InvalidationScope::SpaceChannels {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceModeration { room_id } => InvalidationScope::SpaceModeration {
+            space_id: encode_id(room_id.as_bytes()),
+        },
         StateInvalidationScope::MessageClock => InvalidationScope::MessageClock,
         StateInvalidationScope::Mirror => InvalidationScope::Mirror,
         StateInvalidationScope::BackupBuddies => InvalidationScope::Account,
         // Folded per Space by `InvalidationBatch::prepare_for`.
-        StateInvalidationScope::SpaceMemberProfile { .. } => return None,
+        StateInvalidationScope::SpaceMemberProfile { .. }
+        | StateInvalidationScope::SpaceMember { .. } => return None,
     })
 }
 

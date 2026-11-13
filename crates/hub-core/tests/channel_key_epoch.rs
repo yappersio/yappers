@@ -3,6 +3,10 @@ mod region_growth;
 use region_growth::encode_canonical_body;
 
 use hub_core::{
+    audience_key::{
+        AudienceChannelBinding, AudienceRootContext, AudienceRootEpochIdBody,
+        derive_audience_root_epoch_id,
+    },
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{CompactKeyGrantAad, CompactKeyGrantDevice, CompactKeyGrantGroup},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
@@ -20,7 +24,10 @@ use hub_core::{
     room_scoped_control::*,
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
-    wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion},
+    wire::{
+        ChannelKeyHistoryLink, ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation,
+        WireVersion,
+    },
 };
 
 fn scope(
@@ -542,4 +549,134 @@ fn compact_key_grant_rejects_zero_selectors_ciphertexts_and_trailing_bytes() {
     for end in 0..canonical.len() {
         assert!(decode_canonical_body::<CompactKeyGrantAad>(&canonical[..end]).is_err());
     }
+}
+
+/// A root carrier: a Space-line epoch whose binding names no operation and
+/// whose root context carries the public audience.
+fn root_carrier() -> ChannelKeyEpochAnnouncementAction {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let line = derive_space_key_line_id(room_id);
+    let epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id,
+        channel_id: line,
+        epoch: 1,
+        issuer_account_id: AccountId::from_bytes([3; 32]),
+        issuer_device_id: DeviceId::from_bytes([4; 32]),
+        issuer_device_generation: 1,
+        nonce: [6; 32],
+    };
+    let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
+    let root_epoch = AudienceRootEpochIdBody {
+        version: WireVersion::new(),
+        room_id,
+        audience_id: [7; 32],
+        epoch: 1,
+        issuer_account_id: epoch.issuer_account_id,
+        issuer_device_id: epoch.issuer_device_id,
+        issuer_device_generation: epoch.issuer_device_generation,
+        nonce: carrier_id.into_bytes(),
+    };
+    let root_id = derive_audience_root_epoch_id(&root_epoch).unwrap();
+    let root = AudienceRootContext {
+        epoch: root_epoch,
+        root_id,
+        key_commitment: [8; 32],
+        history_commitment: [9; 32],
+        anchor: RoomScopedAnchor {
+            space: BoundedVec::new(vec![RoomOperationId::from_bytes([10; 32])]).unwrap(),
+            channel: BoundedVec::new(vec![]).unwrap(),
+        },
+        previous_root_id: None,
+        history_link: None,
+    };
+    let binding = AudienceChannelBinding {
+        root_id,
+        policy_stamp: [11; 32],
+        audience_id: [7; 32],
+        channel: line,
+        epoch: carrier_id,
+        operation: None,
+    };
+    ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [12; 32],
+        ext: ChannelKeyEpochExtensions {
+            audience: Some(binding),
+            audience_root: Some(root),
+            ..Default::default()
+        },
+    }
+}
+
+/// A channel announcement bound to a root carrier by `operation`.
+fn bound_announcement() -> ChannelKeyEpochAnnouncementAction {
+    ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: epoch_id_body(1, 1),
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [13; 32],
+        ext: ChannelKeyEpochExtensions {
+            audience: Some(AudienceChannelBinding {
+                root_id: [20; 32],
+                policy_stamp: [21; 32],
+                audience_id: [7; 32],
+                channel: RoomChannelId::from_bytes([2; 32]),
+                epoch: ChannelKeyEpochId::from_bytes([22; 32]),
+                operation: Some(RoomOperationId::from_bytes([23; 32])),
+            }),
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn a_bound_channel_announcement_carries_no_bundle() {
+    let bound = bound_announcement();
+    bound.validate_shape().unwrap();
+    let mut bundled = bound.clone();
+    bundled.ext.key_bundle = Some(ChannelKeyBundleCommitment {
+        hash: [1; 32],
+        bytes: 1,
+        chunks: 1,
+    });
+    assert!(bundled.validate_shape().is_err());
+}
+
+#[test]
+fn an_audience_announcement_carries_no_channel_history_link() {
+    let mut bound = bound_announcement();
+    bound.ext.history = Some(ChannelKeyHistory {
+        key_commitment: [1; 32],
+        link: Some(ChannelKeyHistoryLink::from_bytes(
+            [2; ChannelKeyHistoryLink::BYTE_LEN],
+        )),
+    });
+    assert!(bound.validate_shape().is_err());
+
+    bound.ext.history = Some(ChannelKeyHistory {
+        key_commitment: [1; 32],
+        link: None,
+    });
+    bound.validate_shape().unwrap();
+}
+
+#[test]
+fn a_root_carrier_may_commit_to_a_bundle() {
+    let mut carrier = root_carrier();
+    carrier.ext.key_bundle = Some(ChannelKeyBundleCommitment {
+        hash: [7; 32],
+        bytes: 1,
+        chunks: 1,
+    });
+    carrier.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&carrier).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelKeyEpochAnnouncementAction>(&encoded).unwrap(),
+        carrier
+    );
 }

@@ -5,10 +5,11 @@
 //! checkpoint, whose stub stands in for it (`GOV_STUBS`); and (P-RANGED-HISTORY
 //! part 1) an operation a writer lane references below a floor this device
 //! holds one of the lane's chains from (`crate::room_scoped_lane_floor`).
-//! Admission stores a lane operation only when what it rests on is held or
-//! lies below its own chain's floor, or -- a causal parent on another chain,
-//! whose position it does not name -- when the lane is floored, so a missing
-//! reference in a floored lane is one of those.
+//! Admission stores a lane operation only when its previous operation is held
+//! or lies below its own chain's floor, so a missing previous in a floored
+//! lane is one of those. A writer-lane causal parent other than the previous
+//! one never blocks admission on any device (M3); the walks treat it as
+//! optional themselves (`room_scoped_durable::optional_dependencies`).
 
 use redb::ReadTransaction;
 

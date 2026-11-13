@@ -352,10 +352,6 @@ async fn check_provider(
             report.passed = 15;
             if check.cleanup_pending {
                 cleanup(&reader, &check, &roster).await?;
-                app.store().mailbox().retain_mailbox_probe_revocation(
-                    &check,
-                    grant_update(&check, &roster, GrantState::REVOKED, 2)?,
-                )?;
                 observe_probe_cleanup(
                     app,
                     device,
@@ -505,10 +501,6 @@ async fn check_provider(
                 return Err(InitialSetupError::Binding);
             }
             cleanup(&read, &check, &roster).await?;
-            app.store().mailbox().retain_mailbox_probe_revocation(
-                &check,
-                grant_update(&check, &roster, GrantState::REVOKED, 2)?,
-            )?;
             observe_probe_cleanup(app, device, configured.pin().service_key(), &read, &roster)
                 .await?;
             close_checked_source(
@@ -1176,17 +1168,15 @@ pub(in crate::mailbox) async fn resume(
     let mut jobs = Vec::new();
     if let Some(checkpoint) = checkpoint {
         // MC-1: only a contact with a ticket this device can send through gets a job. MC-6: a
-        // pending contact whose request carried a reply ticket learns the new stores too.
+        // request this account sent and is still pending learns the new stores too; an
+        // incoming request nobody answered gets no job and no grant (an acceptance issues it).
         for contact in checkpoint
             .snapshot
             .id_body
             .contacts
             .as_slice()
             .iter()
-            .filter(|contact| {
-                contact.state == hub_core::wire::ContactState::ACCEPTED
-                    || contact.state == hub_core::wire::ContactState::PENDING
-            })
+            .filter(|contact| switch_informs(contact, account))
         {
             if app
                 .store()
@@ -1221,6 +1211,20 @@ pub(in crate::mailbox) async fn resume(
     }
     prepare_all_friend_grants(&mut state, &providers, &jobs)?;
     install_state(app, state, &catalog, &jobs)
+}
+
+/// Whether a provider switch tells `contact` of `account`'s new stores: an accepted contact,
+/// or a pending request `account` itself sent (MC-6, B2).
+fn switch_informs(
+    contact: &hub_core::view::ContactView,
+    account: hub_core::ids::AccountId,
+) -> bool {
+    contact.state == hub_core::wire::ContactState::ACCEPTED
+        || contact.state == hub_core::wire::ContactState::PENDING
+            && contact
+                .requested
+                .as_ref()
+                .is_some_and(|node| node.event_account == account)
 }
 
 fn prepare_all_friend_grants(

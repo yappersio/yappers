@@ -1350,3 +1350,36 @@ fn five_hundred_member_space_converges_under_drops_churn_and_forgeries() {
         drop_per_mille: 20,
     }));
 }
+
+/// M6: announcements are unsigned, so a neighbour announcing ids nobody holds
+/// fills only its own share of what a topic tracks as announced. Another
+/// neighbour's announcement after the flood is still taken, and grafted.
+#[test]
+fn a_flood_of_announcements_fills_only_its_announcer_s_share() {
+    let mut node = Harness::new(1, &[2, 3]);
+    let flood: Vec<RoomGossipAnnouncement> = (0..4_096)
+        .map(|index| announcement(operation_id(0xf1, index), 1))
+        .collect();
+    let actions = node.core.ihave(TOPIC, account(2), &flood, node.at(0));
+    node.keep(actions);
+    let honest = operation(7);
+    let actions = node
+        .core
+        .ihave(TOPIC, account(3), &[announcement(honest, 1)], node.at(1));
+    node.keep(actions);
+    let produced = node.advance(node.at(1) + ROOM_GOSSIP_GRAFT_TIMEOUT);
+    assert!(
+        grafts(&produced)
+            .iter()
+            .any(|(to, operation, _)| *to == account(3) && *operation == Some(honest)),
+        "the honest announcement is taken and grafted"
+    );
+    let flooded = grafts(&produced)
+        .iter()
+        .filter(|(to, _, _)| *to == account(2))
+        .count();
+    assert!(
+        flooded <= 2_048,
+        "the flooding neighbour holds at most half: {flooded}"
+    );
+}

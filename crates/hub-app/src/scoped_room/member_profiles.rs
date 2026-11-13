@@ -265,9 +265,16 @@ pub(super) struct ScopedMemberProfiles {
 struct HeldNames {
     by_account: BTreeMap<AccountId, RoomScopedMemberName>,
     by_photo: BTreeMap<CiphertextBlobHash, BTreeSet<AccountId>>,
-    /// #52: each name from each of its word starts on, lowercased.
-    by_word: BTreeSet<(String, AccountId)>,
+    /// #52: each name from each of its word starts on, lowercased. B11: built
+    /// only when a search asks for it, and dropped once no search used it for
+    /// [`WORD_INDEX_IDLE`]: a Space no one searches holds no index.
+    by_word: Option<BTreeSet<(String, AccountId)>>,
+    /// B11: when a search last used `by_word`.
+    searched: Option<std::time::Instant>,
 }
+
+/// B11: how long a Space's word index outlives its last search.
+const WORD_INDEX_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// #52: the most word starts of one name the index keeps.
 pub(super) const NAME_INDEX_WORDS: usize = 8;
@@ -320,7 +327,7 @@ impl HeldNames {
     /// begins, after `after`, reading at most `budget` index rows. An
     /// account counts once, at its first matching word.
     fn search(
-        &self,
+        &mut self,
         query: &str,
         after: Option<&(String, AccountId)>,
         limit: usize,
@@ -333,11 +340,21 @@ impl HeldNames {
             Some(after) => Bound::Excluded(after.clone()),
             None => Bound::Included((query.to_owned(), AccountId::from_bytes([0; 32]))),
         };
+        self.searched = Some(std::time::Instant::now());
+        let by_account = &self.by_account;
+        let by_word = self.by_word.get_or_insert_with(|| {
+            by_account
+                .values()
+                .flat_map(|name| {
+                    name_words(&name.display_name)
+                        .into_iter()
+                        .map(|word| (word, name.account_id))
+                })
+                .collect()
+        });
         let mut accounts = Vec::new();
         let mut last = None;
-        for (examined, (word, account_id)) in
-            self.by_word.range((start, Bound::Unbounded)).enumerate()
-        {
+        for (examined, (word, account_id)) in by_word.range((start, Bound::Unbounded)).enumerate() {
             if !word.starts_with(query) {
                 return NameSearch {
                     accounts,
@@ -351,8 +368,7 @@ impl HeldNames {
                 };
             }
             last = Some((word.clone(), *account_id));
-            let first = self
-                .by_account
+            let first = by_account
                 .get(account_id)
                 .and_then(|name| name_match(&name.display_name, query));
             if first.as_deref() == Some(word.as_str()) {
@@ -365,10 +381,24 @@ impl HeldNames {
         }
     }
 
+    /// B11: the word index while a search used it recently; an idle one is
+    /// dropped here, to be built again by the next search.
+    fn live_index(&mut self) -> Option<&mut BTreeSet<(String, AccountId)>> {
+        if self
+            .searched
+            .is_none_or(|searched| searched.elapsed() >= WORD_INDEX_IDLE)
+        {
+            self.by_word = None;
+        }
+        self.by_word.as_mut()
+    }
+
     fn insert(&mut self, name: RoomScopedMemberName) {
         self.remove(name.account_id);
-        for word in name_words(&name.display_name) {
-            self.by_word.insert((word, name.account_id));
+        if let Some(by_word) = self.live_index() {
+            for word in name_words(&name.display_name) {
+                by_word.insert((word, name.account_id));
+            }
         }
         if let Some(photo) = name.photo {
             self.by_photo
@@ -383,8 +413,10 @@ impl HeldNames {
         let Some(old) = self.by_account.remove(&account_id) else {
             return;
         };
-        for word in name_words(&old.display_name) {
-            self.by_word.remove(&(word, account_id));
+        if let Some(by_word) = self.live_index() {
+            for word in name_words(&old.display_name) {
+                by_word.remove(&(word, account_id));
+            }
         }
         if let Some(photo) = old.photo
             && let Some(accounts) = self.by_photo.get_mut(&photo.hash)
@@ -398,6 +430,23 @@ impl HeldNames {
 }
 
 impl ScopedMemberProfiles {
+    /// S10/B11: drops `room_id`'s word index once no search used it for
+    /// [`WORD_INDEX_IDLE`], on the presence tick rather than only at the next
+    /// change.
+    pub(super) fn expire_idle_word_index(&self, room_id: RoomId) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(names) = held.get_mut(&room_id) else {
+            return;
+        };
+        if names.by_word.is_some()
+            && names
+                .searched
+                .is_none_or(|searched| searched.elapsed() >= WORD_INDEX_IDLE)
+        {
+            names.by_word = None;
+        }
+    }
+
     /// The local account `account_id`'s profile (see
     /// [`Self::local_profile`]'s field): the kept one, else the account
     /// view's as it stands now (`HubApp::current_account_view`), kept when
@@ -425,9 +474,14 @@ impl ScopedMemberProfiles {
     /// Runs `read` over `room_id`'s names rows (see the module doc's
     /// "Reads"): the kept ones, else the store's, kept. A failed read is
     /// not kept, and reads as no rows.
-    fn with_held<T>(&self, app: &HubApp, room_id: RoomId, read: impl FnOnce(&HeldNames) -> T) -> T {
+    fn with_held<T>(
+        &self,
+        app: &HubApp,
+        room_id: RoomId,
+        read: impl FnOnce(&mut HeldNames) -> T,
+    ) -> T {
         let mut held = self.held();
-        if let Some(names) = held.get(&room_id) {
+        if let Some(names) = held.get_mut(&room_id) {
             return read(names);
         }
         match app.store().room_scoped_member_names(room_id) {
@@ -443,7 +497,7 @@ impl ScopedMemberProfiles {
                     ?error,
                     "scoped member profiles: reading the names rows failed"
                 );
-                read(&HeldNames::default())
+                read(&mut HeldNames::default())
             }
         }
     }
@@ -1759,8 +1813,46 @@ mod tests {
         names.remove(account(2));
         assert_eq!(names.search("mac", None, 10, 40).accounts, vec![account(1)]);
         assert_eq!(names.search("ze", None, 10, 40).accounts, vec![account(3)]);
-        assert_eq!(names.by_word.len(), 4);
+        assert_eq!(names.by_word.as_ref().map_or(0, BTreeSet::len), 4);
     }
+    /// S10/B11: the timer check drops a word index no search used for
+    /// [`WORD_INDEX_IDLE`], without waiting for the next name change.
+    #[test]
+    fn an_idle_word_index_is_dropped_on_the_timer_check() {
+        let profiles = ScopedMemberProfiles::default();
+        let room_id = RoomId::from_bytes([7; 32]);
+        {
+            let mut held = profiles.held.lock().unwrap();
+            let mut names = HeldNames::default();
+            names.insert(RoomScopedMemberName {
+                account_id: account(1),
+                profile_revision: 1,
+                display_name: "Caner".to_owned(),
+                photo: None,
+            });
+            names.search("can", None, 10, 40);
+            assert!(names.by_word.is_some(), "the search built the index");
+            held.insert(room_id, names);
+        }
+        profiles.expire_idle_word_index(room_id);
+        assert!(
+            profiles.held.lock().unwrap()[&room_id].by_word.is_some(),
+            "a recently used index stays"
+        );
+        profiles
+            .held
+            .lock()
+            .unwrap()
+            .get_mut(&room_id)
+            .unwrap()
+            .searched = Some(std::time::Instant::now() - WORD_INDEX_IDLE);
+        profiles.expire_idle_word_index(room_id);
+        assert!(
+            profiles.held.lock().unwrap()[&room_id].by_word.is_none(),
+            "an idle index is dropped by the timer check"
+        );
+    }
+
     #[test]
     fn member_names_fold_diacritics_turkish_i_and_combining_marks() {
         for (name, query) in [
