@@ -78,6 +78,8 @@ export const callsMessages = {
         return "No answer";
       case "declined":
         return incoming ? "You declined" : "Declined";
+      case "declined_try_later":
+        return "Declined. Try again later.";
       case "busy":
         return incoming ? "Missed call (you were busy)" : "Busy";
       case "unavailable":
@@ -95,6 +97,7 @@ export const callsMessages = {
   noticeBusyIncoming: (name: string) => `${name} called while you were in a call`,
   noticeNoAnswer: (name: string) => `${name} didn't answer`,
   noticeDeclined: (name: string) => `${name} declined the call`,
+  noticeDeclinedTryLater: (name: string) => `${name} declined. Try again later.`,
   noticeBusy: (name: string) => `${name} is in another call`,
   noticeUnavailable: (name: string) => `${name} can't be reached right now`,
   noticeMissed: (name: string) => `Missed call from ${name}`,

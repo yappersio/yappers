@@ -149,6 +149,10 @@ export const scopedSpacesMessages = {
   attachmentPending: "Waiting…",
   attachmentUnavailable: "Unavailable",
   attachmentWaitingHolder: "Waiting for someone who has this file to come online",
+  attachmentPaused: (received: string, total: string) => `Paused, ${received} of ${total}`,
+  attachmentRetrying: (received: string, total: string) => `Retrying, ${received} of ${total}`,
+  attachmentRetryingShort: "Retrying",
+  attachmentRetry: "Retry",
   attachmentCancelWait: "Cancel download",
   attachmentHeld: "On hold",
   attachmentNewcomerHeld: "Files like this from new members are held back for a while",
@@ -628,6 +632,12 @@ export const scopedSpacesMessages = {
   joinRequestsLoading: "Loading requests…",
   joinRequestsErrorTitle: "Requests unavailable",
   joinRequestsEmpty: "No pending requests.",
+  joinRequestsRefused: (count: number, when: string | null): string => {
+    const base = count === 1
+      ? "1 request was turned away because the list was full."
+      : `${count} requests were turned away because the list was full.`;
+    return when === null ? base : `${base} Last one ${when}.`;
+  },
   joinRequestUnnamed: "Someone",
   approveRequest: "Approve",
   denyRequest: "Deny",
@@ -691,6 +701,8 @@ export const scopedSpacesMessages = {
   channelMissingDescription: "It was deleted, or you no longer have access to it.",
   spaceDepartedTitle: "No longer a member",
   invitePeople: "Invite people",
+  markAllRead: "Mark all as read",
+  markAllReadFailed: "Couldn't mark the Space as read.",
   spaceMenu: (name: string) => `${name} menu`,
   changeBackdrop: "Change backdrop…",
   backdropTitle: (name: string) => `Backdrop for ${name}`,

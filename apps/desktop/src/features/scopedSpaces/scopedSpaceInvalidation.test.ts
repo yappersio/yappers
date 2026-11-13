@@ -82,6 +82,8 @@ const readyJoinRequests: ScopedQueryEntry = {
   spaceId: SPACE_ID,
   status: "ready",
   requests: [],
+  refusedCount: 0,
+  lastRefusedAtMs: null,
   requestGeneration: 1,
   errorCode: null,
 };
@@ -238,6 +240,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(loadScopedChannelMessages).not.toHaveBeenCalled();
 
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     applyScopedInvalidation(store, [scope]);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
@@ -303,6 +306,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     ] as const) {
       store.getState().replace(key, entry);
     }
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     applyScopedInvalidation(store, [{ kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID }]);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
     expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
@@ -315,6 +319,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
   it("handles channel scopes first, and asks for each entry once per event", () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     store.getState().replace(scopedChannelsKey(SPACE_ID), readyChannels);
     store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
     const order: string[] = [];
@@ -361,6 +366,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     store.getState().replace(scopedRolesKey(SPACE_ID), readyRoles);
     store.getState().replace(scopedChannelAccessKey(SPACE_ID, CHANNEL_ID), readyChannelAccess);
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
     store
       .getState()
       .replace(scopedVoiceParticipantsKey(SPACE_ID, CHANNEL_ID), readyVoiceParticipants);

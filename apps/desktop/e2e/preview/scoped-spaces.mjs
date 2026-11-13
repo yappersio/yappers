@@ -764,23 +764,30 @@ export function spaceHandlers(context) {
       };
     },
     // Preview only: pads a Space with `count` members named "Member 0001"… (the #52 scale check).
+    // `named: false` adds members with no name, for a member-list change that leaves every
+    // mention name as it was (F1's row-render check).
     preview_pad_members(args) {
       const space = context.memberSpace(args.spaceId);
       const start = space.members.length;
       for (let index = 0; index < (args.count ?? 5000); index += 1) {
         const label = `pad:${space.spaceId}:${start + index}`;
         space.members.push({ accountId: hexId(label), membershipOperationId: hexId(`membership:${label}`), isAdmin: false, roleIds: [],
-          searchName: `Member ${String(start + index).padStart(4, "0")}` });
+          ...(args.named === false ? {} : { searchName: `Member ${String(start + index).padStart(4, "0")}` }) });
       }
       context.invalidate(scope.space(space.spaceId));
       return null;
     },
     scoped_pending_join_requests(args) {
       const space = context.memberSpace(args.spaceId);
+      // A capture may seed the refusals a full list caused (`?joinRefused=&joinRefusedAt=`).
+      const search = typeof window === "undefined"
+        ? new URLSearchParams() : new URLSearchParams(window.location.search);
+      const refused = Number.parseInt(search.get("joinRefused") ?? "", 10);
+      const lastRefused = Number.parseInt(search.get("joinRefusedAt") ?? "", 10);
       return {
         requests: space.joinRequests.map((request) => ({ ...request })),
-        refusedCount: 0,
-        lastRefusedAtMs: null,
+        refusedCount: Number.isSafeInteger(refused) && refused > 0 ? refused : 0,
+        lastRefusedAtMs: Number.isSafeInteger(lastRefused) && lastRefused > 0 ? lastRefused : null,
       };
     },
     scoped_approve_join_request(args) {

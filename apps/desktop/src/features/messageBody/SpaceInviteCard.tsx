@@ -61,7 +61,7 @@ export function inviteCardLines(
   const lines: string[] = [];
   switch (facts.tone) {
     case "plain":
-      lines.push(text.kind(kind));
+      lines.push(facts.action === "load" ? text.loadHint : text.kind(kind));
       break;
     case "waiting":
       lines.push(text.waiting);
@@ -129,7 +129,13 @@ export function InviteCardView({
   const text = messages.messageBody.invite;
   const { title, lines, status } = inviteCardLines(facts, kind, text, nowMs, localeTag);
   const label =
-    facts.action === "open" ? text.open : facts.action === "retry" ? text.retry : text.join;
+    facts.action === "open"
+      ? text.open
+      : facts.action === "retry"
+        ? text.retry
+        : facts.action === "load"
+          ? text.loadPreview
+          : text.join;
   const name = facts.name ?? text.title;
   return (
     <div

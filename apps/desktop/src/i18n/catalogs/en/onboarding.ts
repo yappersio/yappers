@@ -82,6 +82,8 @@ export const onboardingMessages = {
   importSourceFriendHint: "Ask the friend who keeps an encrypted copy of your account.",
   importSourceFile: "I have a backup file",
   importSourceFileHint: "Open the file you exported from Yappers.",
+  importSourceEmpty: "Start empty",
+  importSourceEmptyHint: "Enter the account now; your devices and a friend's copy sync in later.",
   seedWordLabel: (position: number) => `Word ${position}`,
   seedPasteHint: "Paste a full phrase, or type each word.",
   seedLengthLabel: "Number of words",

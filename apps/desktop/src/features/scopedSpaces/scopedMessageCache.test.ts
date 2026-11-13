@@ -151,6 +151,7 @@ function shown(store: ScopedSpaceQueryStore, index: number): ScopedMessage | und
 }
 
 async function loadPages(store: ScopedSpaceQueryStore, pages: number): Promise<void> {
+  store.getState().retain(store.getState().accountId ?? "", scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
   await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
   for (let page = 1; page < pages; page += 1) {
     await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);

@@ -27,6 +27,7 @@ import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge"
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
+import { dropSpacePhotoMarks } from "../../state/photos/personPhotos";
 import type {
   ScopedCategorySummary,
   ScopedChannelSummary,
@@ -84,6 +85,9 @@ export interface ScopedJoinRequestsEntry extends ScopedEntryBase {
   kind: "joinRequests";
   spaceId: string;
   requests: ScopedJoinRequestSummary[];
+  /** US-08: requests this device refused because the list was full, and when it last did. */
+  refusedCount: number;
+  lastRefusedAtMs: number | null;
 }
 
 export interface ScopedSpaceModerationEntry extends ScopedEntryBase {
@@ -147,6 +151,8 @@ export interface ScopedChannelMessagesEntry extends ScopedEntryBase {
   changedAt?: number;
   /** Which way a `loadingMore` load pages. */
   paging?: "older" | "newer";
+  /** #F2: a change arrived while no reader held the channel; the next showing reads it. */
+  stale?: boolean;
 }
 
 export type ScopedQueryEntry =
@@ -172,6 +178,8 @@ export interface ScopedSpaceQueryState {
   remove(key: string): void;
   /** Protects a visible reader's key until cleanup; several readers may share it. */
   retain(accountId: string, key: string): () => void;
+  /** Whether a visible reader holds `key` now. */
+  isLeased(key: string): boolean;
   /** Workspace-owned cached keys do not refresh while no visible view retains them. */
   retainWorkspace(accountId: string, key: string): () => void;
   shouldRefresh(key: string): boolean;
@@ -229,6 +237,8 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
           const boundedOrder = order.filter((candidate) => {
             if (excess === 0 || candidate === SCOPED_SPACE_LIST_KEY || visible?.has(candidate)) return true;
             refresh.cancel(candidate);
+            const removed = entries[candidate];
+            if (removed?.kind === "members") dropSpacePhotoMarks(removed.spaceId);
             delete entries[candidate];
             excess -= 1;
             return false;
@@ -258,10 +268,13 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
         return get().retain(accountId, key);
       },
       shouldRefresh: (key) => !workspaceKeys.has(key) || (leases.get(get().accountId ?? "")?.get(key) ?? 0) > 0,
+      isLeased: (key) => (leases.get(get().accountId ?? "")?.get(key) ?? 0) > 0,
       remove: (key) =>
         set((state) => {
           refresh.cancel(key);
           if (!(key in state.entries)) return state;
+          const removed = state.entries[key];
+          if (removed?.kind === "members") dropSpacePhotoMarks(removed.spaceId);
           const entries = { ...state.entries };
           delete entries[key];
           return { entries, order: state.order.filter((candidate) => candidate !== key) };

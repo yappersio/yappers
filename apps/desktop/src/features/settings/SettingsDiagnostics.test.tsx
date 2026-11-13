@@ -210,6 +210,30 @@ describe("DiagnosticsView", () => {
     expect(rowValue(html, "Last device sync failure")).toBe("Sync failed");
   });
 
+  it("shows the latest Space file transfers as a compact table", () => {
+    const snapshot: DiagnosticsSnapshot = {
+      ...SNAPSHOT,
+      network: { kind: "ready", value: { ...NETWORK, attachmentTransfers: [
+        { bytes: 2_048, elapsedMs: 450, bytesPerSecond: 4_551, ranges: 3, holders: 2,
+          transport: "direct", rttMs: 120, meanRangeMs: 150, complete: true },
+        { bytes: 1_048_576, elapsedMs: 8_000, bytesPerSecond: 131_072, ranges: 9, holders: 1,
+          transport: "relay", rttMs: null, meanRangeMs: 900, complete: false },
+      ] } },
+    };
+    const html = render({ snapshot });
+    expect(html).toContain("File transfers");
+    expect(html).toContain("Ranges");
+    expect(html).toContain("Min RTT");
+    expect(html).toContain("Direct");
+    expect(html).toContain("Relay");
+    expect(html).toContain("2 KB");
+    expect(html).toContain("450 ms");
+    expect(html).toContain("120 ms");
+    const turkish = render({ snapshot, locale: "tr" });
+    expect(turkish).toContain("Dosya aktarımları");
+    expect(turkish).toContain("Doğrudan");
+  });
+
   it("shows no id in full", () => {
     const html = render();
     for (const id of [SOURCE_SHA, FRONTEND_SHA, SPACE, PEER]) expect(html).not.toContain(id);

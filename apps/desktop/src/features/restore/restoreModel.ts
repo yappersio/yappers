@@ -86,9 +86,10 @@ export function preselectedDevices(devices: readonly OwnDeviceReview[]): Set<str
   return new Set(devices.filter((device) => device.unused).map((device) => device.deviceId));
 }
 
-/** The account's other devices the strip names: unused, not removed. */
+/** The account's other devices the strip names: unused, not removed, not already being removed. */
 export function unusedDevices(devices: readonly DeviceSnapshot[]): DeviceSnapshot[] {
-  return devices.filter((device) => !device.isLocal && device.status !== "revoked" && device.unused === true);
+  return devices.filter((device) =>
+    !device.isLocal && device.status !== "revoked" && device.unused === true && device.removal == null);
 }
 
 /**

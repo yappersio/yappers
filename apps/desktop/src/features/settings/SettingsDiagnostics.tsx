@@ -2,6 +2,7 @@ import { Copy, RefreshCw, Save, Share2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { formatBytes, formatNumber } from "../../i18n/format";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useSingleFlight } from "../../shared/hooks/singleFlight";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -20,6 +21,7 @@ import {
   unresolvedRoutes,
   type DiagnosticsSnapshot,
 } from "./diagnosticsModel";
+import type { AttachmentTransferDiagnostic } from "../../bridge/diagnosticsBridge";
 import { runSaveLogs, saveLogsNotice } from "./saveLogs";
 import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
 
@@ -258,6 +260,9 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
       <SettingsRow label={text.livePaths} description={text.pathsNote(paths.spaces, paths.unread)} wide>
         <Value>{text.paths(paths.direct, paths.relayed, paths.unknown)}</Value>
       </SettingsRow>
+      {network.kind === "ready" && (network.value.attachmentTransfers ?? []).length > 0 && (
+        <AttachmentTransfersTable transfers={network.value.attachmentTransfers ?? []} />
+      )}
       {network.kind === "unavailable" && <Unreadable />}
       {network.kind === "ready" && network.value.routes !== null && (
         <SettingsRow label={text.unresolvedRoutes}>
@@ -270,6 +275,52 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
         </SettingsRow>
       )}
     </SettingsGroup>
+  );
+}
+
+function AttachmentTransfersTable({ transfers }: { transfers: readonly AttachmentTransferDiagnostic[] }) {
+  const { messages, localeTag } = useI18n();
+  const text = messages.diagnostics;
+  const transport = (code: string): string =>
+    Object.hasOwn(text.attachmentTransport, code)
+      ? text.attachmentTransport[code as keyof typeof text.attachmentTransport]
+      : text.attachmentTransport.unknown;
+  return (
+    <div data-scope="settings-page" data-part="transfers"
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-transfers"
+    >
+      <span data-type="section-label">{text.attachmentTransfersTitle}</span>
+      <div data-scope="settings-page" data-part="transfers-scroll"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-transfers-scroll"
+      >
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{text.attachmentTransferBytes}</th>
+              <th scope="col">{text.attachmentTransferTime}</th>
+              <th scope="col">{text.attachmentTransferRanges}</th>
+              <th scope="col">{text.attachmentTransferHolders}</th>
+              <th scope="col">{text.attachmentTransferTransport}</th>
+              <th scope="col">{text.attachmentTransferRtt}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {transfers.map((transfer, index) => (
+              <tr key={`${transfer.elapsedMs}:${index}`}>
+                <td data-numeric="">{formatBytes(transfer.bytes, localeTag, messages.common.units)}</td>
+                <td data-numeric="">{text.attachmentTransferMs(formatNumber(transfer.elapsedMs, localeTag, 0))}</td>
+                <td data-numeric="">{formatNumber(transfer.ranges, localeTag, 0)}</td>
+                <td data-numeric="">{formatNumber(transfer.holders, localeTag, 0)}</td>
+                <td>{transport(transfer.transport)}</td>
+                <td data-numeric="">{transfer.rttMs === null
+                  ? text.attachmentTransferNone
+                  : text.attachmentTransferMs(formatNumber(transfer.rttMs, localeTag, 0))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 

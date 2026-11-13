@@ -22,7 +22,10 @@ beforeEach(() => {
   vi.mocked(previewScopedAttachment).mockReset();
 });
 
-function attachment(state: ScopedAttachmentState): ScopedMessageAttachment {
+function attachment(
+  state: ScopedAttachmentState,
+  overrides: Partial<ScopedMessageAttachment> = {},
+): ScopedMessageAttachment {
   return {
     originOperationId: "f".repeat(64),
     fileName: "report.pdf",
@@ -30,10 +33,11 @@ function attachment(state: ScopedAttachmentState): ScopedMessageAttachment {
     ciphertextBytes: 2_048,
     plaintextBytes: 2_000,
     state,
+    ...overrides,
   };
 }
 
-function render(state: ScopedAttachmentState) {
+function render(state: ScopedAttachmentState, overrides: Partial<ScopedMessageAttachment> = {}) {
   return renderToStaticMarkup(
     <I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <ul>
@@ -42,7 +46,7 @@ function render(state: ScopedAttachmentState) {
           spaceId={SPACE_ID}
           channelId={CHANNEL_ID}
           createOperationId={CREATE_OPERATION_ID}
-          attachment={attachment(state)}
+          attachment={attachment(state, overrides)}
           channelName="general"
         />
       </ul>
@@ -83,6 +87,29 @@ describe("ScopedMessageAttachmentView (ADR 0055 S7b2d brief item 3)", () => {
     expect(html).toContain("report.pdf");
     // 2,000 plaintext bytes -> "2 KB" per this catalog's own byte units.
     expect(html).toContain("2 KB");
+  });
+
+  it("waiting -> says how much is paused and offers a visible Retry", () => {
+    const html = render("waiting", { wait: { receivedBytes: 1_024, retrying: false } });
+    expect(html).toContain("Paused, 1 KB of 2 KB");
+    expect(byRole(html, "button", "Retry")).not.toBeNull();
+    expect(html).toContain('data-attachment-state="waiting"');
+  });
+
+  it("waiting while retrying -> says Retrying and disables the action", () => {
+    const html = render("waiting", { wait: { receivedBytes: 1_024, retrying: true } });
+    expect(html).toContain("Retrying, 1 KB of 2 KB");
+    const retrying = byRole(html, "button", "Retrying");
+    expect(retrying).not.toBeNull();
+    expect(retrying?.attrs["aria-disabled"]).toBe("true");
+  });
+
+  it("an unavailable video has no Play control until its bytes are here", () => {
+    const waiting = render("waiting", { fileName: "clip.mp4", mediaType: "video/mp4",
+      wait: { receivedBytes: 1_024, retrying: false } });
+    expect(waiting).not.toContain('data-part="play"');
+    const available = render("available", { fileName: "clip.mp4", mediaType: "video/mp4" });
+    expect(available).toContain('data-part="play"');
   });
 });
 

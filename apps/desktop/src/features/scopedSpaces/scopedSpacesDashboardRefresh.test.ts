@@ -40,6 +40,7 @@ function cachedStore(): ScopedSpaceQueryStore {
   store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), { kind: "messages",
     spaceId: SPACE_ID, channelId: CHANNEL_ID, status: "ready", messages: [], nextCursor: null,
     requestGeneration: 1, errorCode: null });
+  store.getState().retain(ACCOUNT_ID, scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID));
   return store;
 }
 

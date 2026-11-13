@@ -43,6 +43,8 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     join: "Katıl",
     open: "Aç",
     retry: "Tekrar dene",
+    loadPreview: "Önizlemeyi yükle",
+    loadHint: "Özel bağlantı. Önizlemesini yükle.",
     joinLabel: (name) => `Katıl: ${name}`,
     openLabel: (name) => `Aç: ${name}`,
     member: "Üyesin",

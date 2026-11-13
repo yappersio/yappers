@@ -38,10 +38,38 @@ export interface PhotoMark {
 }
 
 interface PhotoMarksState {
-  marks: Readonly<Record<string, PhotoMark>>;
+  marks: ReadonlyMap<string, PhotoMark>;
 }
 
-export const photoMarks = createStore<PhotoMarksState>(() => ({ marks: {} }));
+/** F7: one mutable map, never copied whole; each account's views hear only its own change. */
+const marks = new Map<string, PhotoMark>();
+const markListeners = new Map<string, Set<() => void>>();
+
+export const photoMarks = createStore<PhotoMarksState>(() => ({ marks }));
+
+/** F7: one account's mark changes, without waking every other avatar. */
+export function subscribePhotoMark(accountId: string, listener: () => void): () => void {
+  let listeners = markListeners.get(accountId);
+  if (listeners === undefined) {
+    listeners = new Set();
+    markListeners.set(accountId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) markListeners.delete(accountId);
+  };
+}
+
+export function photoMarkOf(accountId: string): PhotoMark | undefined {
+  return marks.get(accountId);
+}
+
+function notifyMarks(accountIds: Iterable<string>): void {
+  for (const accountId of accountIds) {
+    for (const listener of markListeners.get(accountId) ?? []) listener();
+  }
+}
 
 /**
  * Whether `mark` replaces the `known` one. A newer revision always does. Concurrent edits can share
@@ -65,19 +93,32 @@ export function photoMarkVersion(mark: PhotoMark | undefined): string | null {
 }
 
 /**
- * Merges `entries` into the marks (`replacesPhotoMark`); the marks object is replaced only when a
- * mark changed, so views of unchanged accounts do not render again.
+ * Merges `entries` into the marks (`replacesPhotoMark`); only the accounts whose mark changed hear
+ * it, so a member list of hundreds never re-renders every avatar.
  */
 export function publishPhotoMarks(entries: Iterable<readonly [string, PhotoMark]>): void {
-  const current = photoMarks.getState().marks;
-  let next: Record<string, PhotoMark> | null = null;
+  const changed: string[] = [];
   for (const [accountId, mark] of entries) {
-    const known = (next ?? current)[accountId];
-    if (!replacesPhotoMark(known, mark)) continue;
-    next ??= { ...current };
-    next[accountId] = mark;
+    if (!replacesPhotoMark(marks.get(accountId), mark)) continue;
+    marks.set(accountId, mark);
+    changed.push(accountId);
   }
-  if (next !== null) photoMarks.setState({ marks: next });
+  if (changed.length === 0) return;
+  photoMarks.setState({ marks });
+  notifyMarks(changed);
+}
+
+/** F7: drops every mark a Space's member card named, once its member entry is evicted. */
+export function dropSpacePhotoMarks(spaceId: string): void {
+  const dropped: string[] = [];
+  for (const [accountId, mark] of marks) {
+    if (mark.spaceId !== spaceId) continue;
+    marks.delete(accountId);
+    dropped.push(accountId);
+  }
+  if (dropped.length === 0) return;
+  photoMarks.setState({ marks });
+  notifyMarks(dropped);
 }
 
 /**
@@ -137,7 +178,7 @@ export function marksOfMembers(
 
 export const personPhotoLoader: ImageLoader<string> = createImageLoader<string>({
   async load(accountId) {
-    const spaceId = photoMarks.getState().marks[accountId]?.spaceId ?? null;
+    const spaceId = marks.get(accountId)?.spaceId ?? null;
     const photo =
       spaceId === null ? await readProfileAvatar(accountId) : await scopedMemberPhoto(spaceId, accountId);
     return photo === null ? null : { bytes: photo.bytes, mediaType: photo.mediaType };
@@ -148,7 +189,9 @@ export const personPhotoLoader: ImageLoader<string> = createImageLoader<string>(
 
 /** Forgets every mark and photo: the account changed, and another account's people are not these. */
 export function resetPersonPhotos(): void {
-  photoMarks.setState({ marks: {} });
+  marks.clear();
+  photoMarks.setState({ marks });
+  for (const accountId of markListeners.keys()) notifyMarks([accountId]);
   personPhotoLoader.clear();
 }
 
@@ -174,10 +217,12 @@ feedPhotoMarks(canonicalStore.getState().loadState);
  */
 export function usePersonPhoto(accountId: string | undefined): string | null {
   const id = accountId !== undefined && accountId.length === 64 ? accountId : null;
-  // Read from the store's current state on the server render too (zustand's own hook reads its
-  // initial state there), so a markup test sees the marks the app holds.
-  const readMark = () => (id === null ? undefined : photoMarks.getState().marks[id]);
-  const mark = useSyncExternalStore(photoMarks.subscribe, readMark, readMark);
-  const version = photoMarkVersion(mark);
+  // F7: a per-account subscription, so an avatar renders only when its own photo changes.
+  const readVersion = () => (id === null ? null : photoMarkVersion(marks.get(id)));
+  const version = useSyncExternalStore(
+    (listener) => (id === null ? () => undefined : subscribePhotoMark(id, listener)),
+    readVersion,
+    readVersion,
+  );
   return useImageUrl(personPhotoLoader, id, version, id ?? "");
 }

@@ -794,7 +794,6 @@ describe("ScopedMemberSections windowing", () => {
             rolesEntry: null,
             held: MEMBER_PERMISSIONS,
             hidingSelf: false,
-            nowMs: 0,
             onModerate: () => {},
             onTransfer: () => {},
             relationOf: () => null,

@@ -15,6 +15,7 @@
 //                                     nothing (nothing)
 //   ?askPhaseMs=<ms>                  how long each ask phase lasts (1200 by default)
 //   ?unusedDevices=1                  the laptop is unused (the strip shows)
+//   ?deviceRemoval=<state>            the laptop is being removed, or its removal failed
 //   ?clockOffset=<ms>                 this device's clock is off by that much
 //
 // `window.__HUB_PREVIEW__.restore.set(kind)` moves the search on (a walk's "the friend answered").
@@ -44,17 +45,22 @@ export function readRestoreParams(search) {
     backupMerge: params.get("backupMerge"),
     askPhaseMs: params.has("askPhaseMs") && Number.isFinite(phaseMs) ? phaseMs : 1_200,
     unusedDevices: params.get("unusedDevices") === "1",
+    deviceRemoval: params.get("deviceRemoval") === "removing" || params.get("deviceRemoval") === "publishing" ||
+      params.get("deviceRemoval") === "failed" ? params.get("deviceRemoval") : null,
     clockOffsetMs: params.has("clockOffset") && Number.isFinite(offset) ? offset : null,
   };
 }
 
 /** Marks the world's laptop unused before the shell mock copies the snapshot. */
 export function applyRestoreParams(world, params) {
-  if (!params.unusedDevices) return;
+  if (!params.unusedDevices && params.deviceRemoval === null) return;
   for (const device of world.snapshot?.account?.devices?.items ?? []) {
     if (!device.isLocal && device.status === "active") {
-      device.unused = true;
-      device.lastActiveAtMs = Date.now() - 20 * DAY_MS;
+      if (params.unusedDevices) {
+        device.unused = true;
+        device.lastActiveAtMs = Date.now() - 20 * DAY_MS;
+      }
+      if (params.deviceRemoval !== null) device.removal = params.deviceRemoval;
     }
   }
 }
@@ -134,7 +140,7 @@ export function createRestoreBackend({ params, world, revoke }) {
         case "remove_devices": {
           let last = null;
           for (const device of args.devices) last = await revoke(device.deviceId, device.deviceGeneration);
-          return { revision: last?.revision ?? 0, snapshot: last?.snapshot ?? null, removed: args.devices.length, incomplete: false };
+          return { revision: last?.revision ?? 0, snapshot: last?.snapshot ?? null, removed: args.devices.length, pending: 0, incomplete: false };
         }
         case "keep_unused_device": kept.add(args.deviceId); return Date.now() + 30 * DAY_MS;
         case "message_clock_notice": return params.clockOffsetMs;

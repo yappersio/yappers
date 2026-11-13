@@ -15,6 +15,12 @@ export const SPACES_ADMIN_SCENARIOS = [
     crowd: true,
     route: `/spaces/${spaceId("crowd-large-space")}`,
   },
+  {
+    id: "spaces-members-500-timeline",
+    world: "default",
+    crowd: true,
+    route: `/spaces/${spaceId("crowd-large-space")}/channels/${channelId("crowd-large-space", "general")}`,
+  },
   { id: "spaces-space-settings", world: "default", route: `/spaces/${spaceId("tokyo")}` },
   // R7-4: a member's view of Film Club's relays, with the trust switch; in privacy mode with
   // its hint, and outside it without.
@@ -51,6 +57,28 @@ export const SPACES_ADMIN_SCENARIOS = [
     world: "default",
     route: tokyo,
     steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-join-requests-refused",
+    world: "default",
+    route: tokyo,
+    params: { joinRefused: "3", joinRefusedAt: "1784893700000" },
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-join-requests-refused-mobile",
+    world: "default",
+    route: tokyo,
+    params: { joinRefused: "3", joinRefusedAt: "1784893700000" },
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 700 },
       { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
       { kind: "wait", ms: 900 },
     ],

@@ -14,6 +14,7 @@ import type { DeviceSnapshot } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 import { DevicesRoute } from "./DevicesRoute";
+import { DeviceRemovalNotice } from "./DeviceRemovalNotice";
 import type { DevicesProjection } from "./deviceModel";
 
 function device(
@@ -21,6 +22,7 @@ function device(
   deviceGeneration: number,
   status: DeviceSnapshot["status"],
   isLocal: boolean,
+  details: Partial<DeviceSnapshot> = {},
 ): DeviceSnapshot {
   return {
     deviceId,
@@ -32,6 +34,7 @@ function device(
     platform: null,
     addedAtMs: null,
     lastActiveAtMs: null, unused: false, inactive: false,
+    ...details,
   };
 }
 
@@ -115,6 +118,32 @@ describe("DevicesRoute", () => {
     );
     expect(html).toContain(">Removed<");
     expect(html).not.toContain("cutoff");
+  });
+
+  it("shows where a background removal stands on its own row", () => {
+    const html = render(
+      <DevicesRoute
+        projection={projection({
+          devices: [
+            device("local", 1, "active", true),
+            device("b", 1, "active", false, { removal: "removing" }),
+          ],
+        })}
+      />,
+    );
+    expect(html).toContain("Removing");
+    expect(byRole(html, "button", "Open details for Another device Removing…")).not.toBeNull();
+  });
+
+  it("lists a device removal with its state on the phone's Devices page", () => {
+    const html = render(
+      <DeviceRemovalNotice
+        devices={[device("b", 1, "active", false, { removal: "failed" })]}
+        onSelect={() => undefined}
+      />,
+    );
+    expect(html).toContain("Another device");
+    expect(html).toContain("Removal didn");
   });
 
   it("speaks Turkish", () => {

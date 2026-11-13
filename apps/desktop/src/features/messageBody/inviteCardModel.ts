@@ -36,7 +36,7 @@ export type InviteCardTone =
   | "unreachable"
   | "needsUpdate";
 
-export type InviteCardAction = "join" | "open" | "retry";
+export type InviteCardAction = "join" | "open" | "retry" | "load";
 
 export interface InviteCardFacts {
   tone: InviteCardTone;
@@ -95,6 +95,8 @@ export function inviteCardFacts(state: InviteCardState, unnamed: (spaceId: strin
           return { ...shown, tone: "member", action: "open" };
         case "unreachable":
           return { ...shown, tone: "unreachable", action: "retry" };
+        case "needsClick":
+          return { ...shown, tone: "plain", action: "load" };
         case "expired":
         case "revoked":
         case "notForYou":

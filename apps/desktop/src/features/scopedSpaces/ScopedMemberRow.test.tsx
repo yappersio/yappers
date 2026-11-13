@@ -60,7 +60,6 @@ function context(
     rolesEntry: null,
     held: SCOPED_PERMISSIONS,
     hidingSelf: false,
-    nowMs: 0,
     register: () => {},
     onModerate: () => {},
     onTransfer,

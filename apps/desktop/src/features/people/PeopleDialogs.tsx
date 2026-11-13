@@ -1,4 +1,4 @@
-import { friendRequestNotice } from "./friendRequestSession";
+import { FRIEND_REQUEST_NOTICE_MS, friendRequestNotice } from "./friendRequestSession";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
@@ -41,9 +41,6 @@ import {
   type FriendCodePreview,
 } from "./friendCodePreview";
 import { peopleSessionStore, usePeopleSessionStore } from "./peopleSessionStore";
-
-/** A request that did not leave this device says so once, briefly. */
-const REQUEST_NOTICE_MS = 3_500;
 
 interface DialogStateProps {
   busy: boolean;
@@ -107,7 +104,7 @@ export function FriendRequestModal({
       const notice = settled.phase === "settled" ? friendRequestNotice(settled.outcome) : null;
       if (notice !== null) {
         const copy = messages.people.requestNotice[notice];
-        toast.show({ tone: "warning", title: copy.title, description: copy.detail, duration: REQUEST_NOTICE_MS,
+        toast.show({ tone: "warning", title: copy.title, description: copy.detail, duration: FRIEND_REQUEST_NOTICE_MS,
           owner: "friend-request" });
       } else {
         toast.show({ tone: "positive", title: messages.people.requestSent, owner: "friend-request" });

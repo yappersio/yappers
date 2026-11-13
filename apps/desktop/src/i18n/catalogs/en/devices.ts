@@ -170,6 +170,18 @@ export const deviceMessages = {
         return "Inactive";
     }
   },
+  removal: (removal: NonNullable<DeviceSnapshot["removal"]>): string => {
+    switch (removal) {
+      case "removing":
+        return "Removing…";
+      case "publishing":
+        return "Finishing the removal…";
+      case "failed":
+        return "Removal didn't finish";
+    }
+  },
+  retryRemoval: (count: number) => count === 1 ? "Retry removal" : `Retry ${count} removals`,
+  removalTitle: "Device removals",
   // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
   // unused-device strip.
   restore: {
@@ -193,6 +205,7 @@ export const deviceMessages = {
     notSeen: "Not seen since the restore",
     removeSelected: (count: number) => `Remove selected (${count})`,
     keepAll: "Keep all",
+    reviewDone: "Done",
     removeTitle: (count: number) => (count === 1 ? "Remove 1 device?" : `Remove ${count} devices?`),
     removeDescription: "They stop getting your messages. A device you still have can be paired again.",
     removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),

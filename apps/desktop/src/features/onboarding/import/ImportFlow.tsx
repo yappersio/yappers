@@ -11,10 +11,10 @@
 // imports from there. The typed words are erased when the flow is left, so
 // Back asks first once there are words, as Clear does.
 
-import { Eye, EyeOff, FileUp, Laptop, Trash2, UserCheck } from "lucide-react";
+import { Eye, EyeOff, FileUp, Laptop, LogIn, Trash2, UserCheck } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 
-import { commandErrorCode, importAccount, type AppSnapshot } from "../../../bridge/backend";
+import { commandErrorCode, importAccount, startAccountRestoreEmpty, type AppSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
@@ -176,8 +176,11 @@ export function ImportFlow({
       const accountId = snapshot.account.state === "recovery_required"
         ? snapshot.account.accountId : null;
       if (source !== null && accountId !== null) setRecoverySource(accountId, source);
+      // #179 Start empty: the imported restore enters at once, with empty local data; a later
+      // device or friend copy syncs in, and the restore owner keeps it off the blocking screen.
+      const started = source === "empty" ? await startAccountRestoreEmpty() : snapshot;
       clearSeed();
-      if (mounted.current && token === requestToken.current) onImported(snapshot);
+      if (mounted.current && token === requestToken.current) onImported(started);
       return null;
     } catch (error) {
       return mounted.current && token === requestToken.current ? commandErrorCode(error) : null;
@@ -248,6 +251,15 @@ export function ImportFlow({
             </span>
             <strong data-part="choice-title" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-title">{copy.importSourceFile}</strong>
             <span data-part="choice-copy" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-copy">{copy.importSourceFileHint}</span>
+          </button>
+          <button type="button" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice hub-part-source-choice"
+            onClick={() => choose("empty")}>
+            <span data-scope="onboarding" data-part="source-choice-icon" aria-hidden="true"
+              className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-icon">
+              <LogIn size={20} />
+            </span>
+            <strong data-part="choice-title" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-title">{copy.importSourceEmpty}</strong>
+            <span data-part="choice-copy" className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-copy">{copy.importSourceEmptyHint}</span>
           </button>
         </div>
       </OnboardingCard>

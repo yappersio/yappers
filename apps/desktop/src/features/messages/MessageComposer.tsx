@@ -58,7 +58,7 @@ import { dmDrafts, keepDmDraft, clearDmDraft } from "./dmDrafts";
  * The attach button (test round 1, T29h) opens the native picker over the
  * conversation's tray (`dmTrayStore.ts`, which any other way of adding files
  * shares): the picked files show as the attachment tray, a file the send
- * would refuse is marked, and the caption is also bounded at 8,192 bytes
+ * would refuse is marked, and the caption is also bounded at 16,384 bytes
  * (`dmComposerLimit`): Send stays off for a caption the send would refuse,
  * before sending. Selections are session-only, so files and caption stay in
  * the composer until the native send accepts them. A failed earlier send

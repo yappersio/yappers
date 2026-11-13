@@ -41,7 +41,7 @@ import {
   mergeMemberSearch,
   type MemberView,
 } from "./memberSections";
-import { memberStatus, type MemberRowContext } from "./ScopedMemberRow";
+import { memberStatus, useMinuteNow, type MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { SectionHead } from "./ScopedMemberPanel";
 import { useScopedModeration } from "./ScopedModerationDialog";
@@ -126,9 +126,18 @@ export function ScopedSpaceMembersSection({
   );
   const naming = useScopedNaming(spaceId, members);
   const viewsOf = useMemo(() => createMemberViewCache(), []);
+  // F5: a presence answer that changes nothing visible keeps the views.
+  const presenceKey = useMemo(
+    () => presence === null ? "" : `${presence.sharing}:` + presence.members
+      .map((member) => `${member.accountId}:${member.online ? 1 : 0}:${member.lastSeenMs ?? ""}:${member.mirror ? 1 : 0}`)
+      .sort().join("|"),
+    [presence],
+  );
+  const presenceRef = useRef(presence);
+  presenceRef.current = presence;
   const allViews = useMemo(
-    () => viewsOf(members, presence, naming, roles),
-    [members, naming, presence, roles, viewsOf],
+    () => viewsOf(members, presenceRef.current, naming, roles),
+    [members, naming, presenceKey, roles, viewsOf],
   );
   const loadedIds = useMemo(() => new Set(loadedMembers.map((member) => member.accountId)), [loadedMembers]);
   const indexedIds = useMemo(() => new Set(search.members.map((member) => member.accountId)), [search.members]);
@@ -168,7 +177,7 @@ export function ScopedSpaceMembersSection({
   const moderate = useScopedModeration(spaceId);
   const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
   const personPresenceOf = usePersonPresenceLookup(accountId);
-  const nowMs = useMemo(() => Date.now(), [presence]);
+  const nowMs = useMinuteNow();
   const standing = useMemo(
     () => ({ isOwner, isAdmin, permissions }),
     [isAdmin, isOwner, permissions],
@@ -212,7 +221,6 @@ export function ScopedSpaceMembersSection({
       rolesEntry,
       held: permissions,
       hidingSelf: presence !== null && !presence.sharing,
-      nowMs,
       onModerate: moderate,
       onTransfer: transfer.start,
       // Settings members act through the Space's management actions, not the person menu.
@@ -229,9 +237,8 @@ export function ScopedSpaceMembersSection({
       confirmRoleToggle,
       moderation,
       moderate,
-      nowMs,
       permissions,
-      presence,
+      presence?.sharing,
       rolesEntry,
       spaceId,
       standing,
@@ -264,7 +271,7 @@ export function ScopedSpaceMembersSection({
   const alone = !searching && loadedMembers.length <= 1;
 
   const statusOf = (view: MemberView) =>
-    memberStatus(view, context, personPresenceOf, localeTag, admin).status;
+    memberStatus(view, context, personPresenceOf, localeTag, admin, nowMs).status;
 
   return (
     <div data-scope="space-settings" data-part="section-body"
@@ -318,7 +325,7 @@ export function ScopedSpaceMembersSection({
           onQuery={setQuery}
           onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
           onShown={onShown}
-          onOpen={(view) => openPersonProfile(view.accountId)}
+          onOpen={(view) => openPersonProfile(view.accountId, spaceId)}
           statusOf={statusOf}
           actionsOf={(view, viewRoles) =>
             memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}

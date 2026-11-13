@@ -3,12 +3,10 @@
 // set of entries. The dock's own pin, folder, notification, mirror and leave actions live here
 // once; the other surfaces only add the target props the shared menu primitive already provides.
 //
-// "Mark all as read" is deliberately absent: `scoped_mark_channel_read` needs each channel's
-// newest operation id, and `ScopedChannelSummary` carries only its unread count. A Space-wide
-// mark-read command, or a `newestOperationId` on every channel summary, is the missing backend
-// piece; nothing is guessed here.
+// "Mark all as read" calls the Space-wide command (#217); it shows only while a loaded channel
+// list or dashboard says the Space has unread messages.
 
-import { ArrowDown, ArrowUp, Building2, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff, Settings, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, Building2, CheckCheck, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff, Settings, UserPlus } from "lucide-react";
 import { Suspense, lazy, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { useStore } from "zustand";
@@ -24,7 +22,8 @@ import { buildSpaceRoute } from "../../app/router/routeDescriptors";
 import { spaceActionLocationState } from "../../app/shell/spaceIntents";
 import { useSyncingSpaceActions } from "../../app/shell/SyncingSpaceDialog";
 import { useScopedSpaceQuery, scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
+import { SCOPED_SPACE_LIST_KEY, SCOPED_SPACES_DASHBOARD_KEY, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
+import { markScopedSpaceRead } from "./scopedSpaceReadActions";
 import { usableScopedPermissions, scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { useMirrorControls, mirrorMenuEntry } from "./ScopedMirrorControl";
@@ -89,6 +88,9 @@ function useSpaceMenu(accountId: string, spaceId: string, fallbackName: string):
   // The notification entries read these stores; subscribing keeps an open menu's mute state fresh.
   useNotificationPreferences((state) => state.preferences);
   useStore(notificationLevelsStore, (state) => state.levels);
+  // #217: the loaded unread counts decide whether "Mark all as read" has anything to do.
+  const dashboardEntry = useScopedSpaceQuery(accountId, SCOPED_SPACES_DASHBOARD_KEY);
+  const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
   const [buildingTarget, setBuildingTarget] = useState<{ spaceId: string; name: string } | null>(null);
   const buildingRequest = useRef(0);
   const name = summary?.name ?? fallbackName;
@@ -128,14 +130,40 @@ function useSpaceMenu(accountId: string, spaceId: string, fallbackName: string):
 
   if (summary === null) return { label, entries: [], dialogs: null };
 
+  const channelUnread = channelsEntry?.kind === "channels"
+    ? channelsEntry.channels.reduce((total, channel) => total + channel.unreadCount, 0)
+    : null;
+  const dashboardUnread = dashboardEntry?.kind === "spacesDashboard"
+    ? dashboardEntry.spaces.find((space) => space.spaceId === spaceId)?.unreadCount ?? null
+    : null;
+  const unread = channelUnread ?? dashboardUnread;
+  const showMarkRead = unread === null || unread > 0;
+
   const store = uiLayoutStore.getState();
-  const entries: HubMenuEntry[] = [
+  const entries: HubMenuEntry[] = [];
+  if (showMarkRead) {
+    entries.push({
+      id: "mark-read",
+      label: messages.scopedSpaces.markAllRead,
+      icon: <CheckCheck size={14} aria-hidden="true" />,
+      onSelect: () => {
+        void markScopedSpaceRead(scopedSpaceQueryStore, spaceId).catch(() => {
+          toast.show({
+            tone: "danger",
+            title: messages.scopedSpaces.markAllReadFailed,
+            dedupeKey: `space-mark-read:${spaceId}`,
+          });
+        });
+      },
+    });
+  }
+  entries.push(
     placement.pinned
       ? { id: "unpin", label: text.unpin, icon: <PinOff size={14} aria-hidden="true" />,
           onSelect: () => void commit(store.unpin(placement.ref)) }
       : { id: "pin", label: text.pin, icon: <Pin size={14} aria-hidden="true" />,
           onSelect: () => void commit(store.pin(placement.ref)) },
-  ];
+  );
 
   if (placement.docked) {
     entries.push(

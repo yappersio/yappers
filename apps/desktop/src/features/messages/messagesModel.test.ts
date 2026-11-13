@@ -139,10 +139,10 @@ describe("the DM composer's limit", () => {
 
   it.each([
     ["4,000 ASCII characters", "a".repeat(4_000), true],
-    ["4,001 ASCII characters, within 8,192 bytes", "a".repeat(4_001), false],
+    ["4,001 ASCII characters, within 16,384 bytes", "a".repeat(4_001), false],
     ["4,000 Turkish letters, 8,000 bytes", "ş".repeat(4_000), true],
-    ["2,048 emoji, exactly 8,192 bytes", "\u{1f600}".repeat(2_048), true],
-    ["2,049 emoji, within 4,000 characters", "\u{1f600}".repeat(2_049), false],
+    ["4,000 emoji, 16,000 bytes", "\u{1f600}".repeat(4_000), true],
+    ["4,001 emoji, over 4,000 characters", "\u{1f600}".repeat(4_001), false],
   ])("judges a caption of %s as the send does", (_label, caption, fits) => {
     expect(sendable(caption, true)).toBe(fits);
     expect(fitsDmCaption(caption)).toBe(fits);

@@ -128,7 +128,8 @@ describe("a code's failures, in words", () => {
     for (const code of [...CODES, "code_wrong_kind", "code_target_changed"]) {
       expect(isInlineCodeError(code)).toBe(true);
     }
-    expect(isInlineCodeError("member_friend_code_unavailable")).toBe(false);
+    expect(isInlineCodeError("member_friend_code_unavailable")).toBe(true);
+    expect(isInlineCodeError("member_unreachable")).toBe(false);
     expect(isInlineCodeError("friend_network_unavailable")).toBe(false);
   });
 
@@ -146,6 +147,10 @@ describe("a code's failures, in words", () => {
         ...CODES,
         "code_target_changed",
         "member_friend_code_unavailable",
+        "member_unreachable",
+        "member_invite_timeout",
+        "member_friend_requests_refused",
+        "member_invite_busy",
         "space_codes_full",
       ]) {
         expect(catalog.people.error(code)).not.toBe(generic);

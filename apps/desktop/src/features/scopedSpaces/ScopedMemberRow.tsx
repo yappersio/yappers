@@ -6,7 +6,7 @@ import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceSt
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { useNotFriendMark } from "../../shared/ui/identity/AccountIdentity";
 import { MoreHorizontal } from "lucide-react";
-import { memo, useCallback, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -46,6 +46,16 @@ export function opensContextMenu(key: string, shiftKey: boolean): boolean {
  * list's roving focus (`tabbable`); its tools join it only while it is the
  * list's active row. Memoized: the list re-renders only rows that changed.
  */
+/** The "last seen" clock, one tick a minute: presence changes no longer re-render every row. */
+export function useMinuteNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
 export const ScopedMemberRow = memo(function ScopedMemberRow({
   itemKey,
   view,
@@ -82,7 +92,8 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   // An offline member's name is dimmed like the rest of the row, so it wears no role colour.
   const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
   const pills = memberRolePills(view, text);
-  const { status, detail: statusDetail } = memberStatus(view, context, presenceOf, localeTag, admin);
+  const nowMs = useMinuteNow();
+  const { status, detail: statusDetail } = memberStatus(view, context, presenceOf, localeTag, admin, nowMs);
   const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
   // What presence proved, with this device's path and round trip: the avatar's tooltip.
   const statusLine = [
@@ -104,7 +115,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     if (event.target !== event.currentTarget) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      openPersonProfile(view.accountId);
+      openPersonProfile(view.accountId, context.spaceId);
       return;
     }
     if (items.length === 0) return;
@@ -135,7 +146,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
           if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
           // The row's own buttons (More, the extra roles) act on their own.
           if (event.target instanceof Element && event.target.closest("button") !== null) return;
-          openPersonProfile(view.accountId);
+          openPersonProfile(view.accountId, context.spaceId);
         }}
         data-focus-origin="person-profile-trigger"
         style={{
@@ -216,10 +227,11 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
  */
 export function memberStatus(
   view: MemberView,
-  context: Pick<MemberRowContext, "hidingSelf" | "nowMs" | "relationOf">,
+  context: Pick<MemberRowContext, "hidingSelf" | "relationOf">,
   presenceOf: ReturnType<typeof usePersonPresenceLookup>,
   localeTag: string,
   admin: MessageCatalog["spaceAdmin"],
+  nowMs: number = Date.now(),
 ): { status: string; detail: string | null } {
   if (view.isLocal) {
     const status = context.hidingSelf ? admin.ownStatusHidden : view.presence === "online" ? admin.online : "";
@@ -229,10 +241,10 @@ export function memberStatus(
   const scoped = view.presence === "unknown" ? null : { state: view.presence, hidden: false, lastSeenMs: view.lastSeenMs };
   const evidence = friend?.presence !== null && friend?.presence !== undefined && friend.presence.state !== "unknown" ? friend.presence : scoped;
   if (evidence === null) return { status: "", detail: null };
-  const shown = personPresenceLabel(evidence, friend?.chosenStatus ?? null, context.nowMs, localeTag, admin);
+  const shown = personPresenceLabel(evidence, friend?.chosenStatus ?? null, nowMs, localeTag, admin);
   if (shown.dot !== "offline") return { status: shown.label, detail: null };
   const seenMs = evidence.hidden ? null : evidence.lastSeenMs;
-  const short = shortLastSeen(context.nowMs, seenMs, localeTag, admin.lastSeenNowShort);
+  const short = shortLastSeen(nowMs, seenMs, localeTag, admin.lastSeenNowShort);
   return {
     status: short ?? "",
     detail: short !== null && seenMs !== null ? admin.lastSeen(

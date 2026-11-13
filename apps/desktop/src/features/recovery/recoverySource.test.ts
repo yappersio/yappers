@@ -18,4 +18,11 @@ describe("the recovery source chosen with the words", () => {
     setRecoverySource("", "device");
     expect(peekRecoverySource("")).toBeNull();
   });
+
+  it("carries Start empty like any other source", () => {
+    setRecoverySource("c".repeat(64), "empty");
+    expect(peekRecoverySource("c".repeat(64))).toBe("empty");
+    expect(takeRecoverySource("c".repeat(64))).toBe("empty");
+    expect(takeRecoverySource("c".repeat(64))).toBeNull();
+  });
 });

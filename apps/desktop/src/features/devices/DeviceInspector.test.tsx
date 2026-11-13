@@ -161,6 +161,25 @@ describe("DeviceInspector", () => {
     expect(noAdmin).toContain("To revoke devices, first enable administration on this device.");
   });
 
+  it("shows where a removal stands and offers Retry when it failed", () => {
+    const failed = device("remote", "active", false, "endpoint-remote", { removal: "failed" });
+    const html = render([LOCAL, failed], "remote");
+    const { visible } = splitText(html);
+    expect(visible).toContain("Removal didn");
+    expect(visible).toContain("finish");
+    expect(byRole(html, "button", "Retry removal")).not.toBeNull();
+
+    const noAdmin = render([LOCAL, failed], "remote", { isAdmin: false });
+    expect(byRole(noAdmin, "button", "Retry removal")).toBeNull();
+  });
+
+  it("does not offer Retry while a removal still runs", () => {
+    const publishing = device("remote", "active", false, "endpoint-remote", { removal: "publishing" });
+    const html = render([LOCAL, publishing], "remote");
+    expect(splitText(html).visible).toContain("Finishing the removal");
+    expect(byRole(html, "button", "Retry removal")).toBeNull();
+  });
+
   it("shows a plain not-found state once the device leaves the account snapshot", () => {
     const html = render([LOCAL], "remote");
     expect(html).toContain("Device not found");

@@ -79,6 +79,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   importSourceFriendHint: "Hesabının şifreli kopyasını tutan arkadaşına sor.",
   importSourceFile: "Yedek dosyam var",
   importSourceFileHint: "Yappers'tan dışa aktardığın dosyayı aç.",
+  importSourceEmpty: "Boş başla",
+  importSourceEmptyHint: "Hesaba şimdi gir; cihazların ve bir arkadaşının kopyası sonra eşitlenir.",
   seedWordLabel: (position: number) => `${position}. kelime`,
   seedPasteHint: "Tüm kelimeleri yapıştır ya da tek tek yaz.",
   seedLengthLabel: "Kelime sayısı",

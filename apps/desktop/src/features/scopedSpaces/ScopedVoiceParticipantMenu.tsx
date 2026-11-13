@@ -122,8 +122,8 @@ export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): Voi
   const openProfile = useCallback(() => {
     if (profile === null || target.accountId.trim().length === 0) return;
     setSession(null);
-    profile(target.accountId, opener.current);
-  }, [profile, target.accountId]);
+    profile(target.accountId, opener.current, target.spaceId ?? undefined);
+  }, [profile, target.accountId, target.spaceId]);
   const profileAvailable = profile !== null && target.accountId.trim().length > 0;
   if (target.isLocal) return NO_MENU;
   return {
@@ -224,6 +224,10 @@ function RelationMenu({
           sent: messages.shortCodes.memberRequestSent,
           failed: messages.shortCodes.memberRequestFailed,
           error: messages.people.error,
+          notice: (kind) => {
+            const copy = messages.people.requestNotice[kind];
+            return { title: copy.title, description: copy.detail };
+          },
         },
       });
     },

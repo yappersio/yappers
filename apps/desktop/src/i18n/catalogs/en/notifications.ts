@@ -125,6 +125,8 @@ export const notificationsMessages = {
     unknownActor: "Unknown person",
     friendRequestTitle: "New friend request",
     friendRequestBody: (name: string): string => `${name} wants to be your friend.`,
+    friendRequestsTitle: "New friend requests",
+    friendRequestsBody: (count: string): string => `${count} people want to be your friends.`,
     friendAcceptedTitle: "Friend request accepted",
     friendAcceptedBody: (name: string): string => `${name} accepted your friend request.`,
     lockedTitle: "Yappers",

@@ -28,7 +28,11 @@ import {
 } from "./PersonProfileModal";
 
 /** Opens `peerAccountId`'s profile out of the control that was pressed; no profile for nobody. */
-type OpenPersonProfile = (peerAccountId: string, anchor?: HTMLElement | null) => void;
+type OpenPersonProfile = (
+  peerAccountId: string,
+  anchor?: HTMLElement | null,
+  spaceId?: string,
+) => void;
 
 const PersonProfileHostContext = createContext<OpenPersonProfile | null>(null);
 
@@ -49,11 +53,11 @@ export function PersonProfileProvider({
   accountId: string;
   children: ReactNode;
 }) {
-  const [target, setTarget] = useState<{ peerId: string; anchor: HTMLElement | null } | null>(
-    null,
-  );
+  const [target, setTarget] = useState<{
+    peerId: string; anchor: HTMLElement | null; spaceId?: string;
+  } | null>(null);
   const open = useCallback<OpenPersonProfile>(
-    (peerAccountId, anchor) => {
+    (peerAccountId, anchor, spaceId) => {
       if (peerAccountId.trim().length === 0) return;
       const load = canonicalStore.getState().loadState;
       if (
@@ -65,11 +69,12 @@ export function PersonProfileProvider({
       }
       // The reader's own name keeps its established profile editor, and phones keep their dialog.
       if (peerAccountId === accountId || isMobileRuntime()) {
-        openPersonProfile(peerAccountId);
+        openPersonProfile(peerAccountId, spaceId);
         return;
       }
       setTarget({
         peerId: peerAccountId,
+        spaceId,
         anchor:
           anchor ??
           (document.activeElement instanceof HTMLElement ? document.activeElement : null),
@@ -86,6 +91,7 @@ export function PersonProfileProvider({
         <PersonProfilePopover
           accountId={accountId}
           peerId={target.peerId}
+          spaceId={target.spaceId}
           anchor={target.anchor}
           onClose={() => setTarget(null)}
         />
@@ -104,11 +110,13 @@ const NO_CONTACTS: readonly ContactSnapshot[] = [];
 function PersonProfilePopover({
   accountId,
   peerId,
+  spaceId,
   anchor,
   onClose,
 }: {
   accountId: string;
   peerId: string;
+  spaceId?: string;
   anchor: HTMLElement | null;
   onClose(): void;
 }) {
@@ -158,6 +166,7 @@ function PersonProfilePopover({
     peerAccountId: peerId,
     name,
     contact,
+    spaceId,
     onClose: close,
   });
   const node = (

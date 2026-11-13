@@ -538,6 +538,12 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     void navigate(buildSpaceChannelRoute(spaceId, shownId), { replace: true, state: productLocationState(accountId) });
   }, [accountId, active, channelId, channelsPhase, navigate, shownId, shownType, spaceId]);
 
+  // F2: a channel marked stale while off screen reads again once it is shown.
+  useEffect(() => {
+    if (!active || shownId === null || messagesEntry?.kind !== "messages" || messagesEntry.stale !== true) return;
+    void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, shownId);
+  }, [active, messagesEntry, shownId, spaceId]);
+
   // -- arrival: once the channel on screen has what it shows -------------------
   const messagesPhase = scopedListPhase(
     messagesEntry,

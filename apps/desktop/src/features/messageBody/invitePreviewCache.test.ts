@@ -86,6 +86,13 @@ describe("the invitation preview cache", () => {
     expect(preview).toHaveBeenCalledTimes(2);
   });
 
+  it("tells the backend when the reader asked for a private link's preview", async () => {
+    const { cache, preview } = setup("needsClick");
+    await cache.load(LINK);
+    await cache.load(LINK, true, true);
+    expect(preview).toHaveBeenLastCalledWith(LINK, true);
+  });
+
   it("does not keep a lookup that failed, and throws it", async () => {
     const { cache, preview } = setup();
     preview.mockRejectedValueOnce({ code: "account_not_ready" });

@@ -126,6 +126,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   attachmentPending: "Bekleniyor…",
   attachmentUnavailable: "Kullanılamıyor",
   attachmentWaitingHolder: "Bu dosyayı tutan biri çevrimiçi olunca inecek",
+  attachmentPaused: (received: string, total: string) => `Duraklatıldı, ${received} / ${total}`,
+  attachmentRetrying: (received: string, total: string) => `Yeniden deneniyor, ${received} / ${total}`,
+  attachmentRetryingShort: "Yeniden deneniyor",
+  attachmentRetry: "Yeniden dene",
   attachmentHeld: "Bekletiliyor",
   attachmentNewcomerHeld: "Yeni üyelerin bu tür dosyaları bir süre gösterilmez",
   attachmentCancelWait: "İndirmeyi iptal et",
@@ -601,6 +605,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinRequestsLoading: "İstekler yükleniyor…",
   joinRequestsErrorTitle: "İstekler yüklenemedi",
   joinRequestsEmpty: "Bekleyen istek yok.",
+  joinRequestsRefused: (count: number, when: string | null): string => {
+    const base = count === 1
+      ? "1 istek liste dolu olduğu için geri çevrildi."
+      : `${count} istek liste dolu olduğu için geri çevrildi.`;
+    return when === null ? base : `${base} Son istek ${when}.`;
+  },
   joinRequestUnnamed: "Biri",
   approveRequest: "Onayla",
   denyRequest: "Reddet",
@@ -664,6 +674,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   channelMissingDescription: "Silindi ya da artık erişimin yok.",
   spaceDepartedTitle: "Artık üye değilsin",
   invitePeople: "Kişi davet et",
+  markAllRead: "Tümünü okundu işaretle",
+  markAllReadFailed: "Space okundu olarak işaretlenemedi.",
   spaceMenu: (name: string) => `${name} menüsü`,
   changeBackdrop: "Arka planı değiştir…",
   backdropTitle: (name: string) => `${name} arka planı`,
