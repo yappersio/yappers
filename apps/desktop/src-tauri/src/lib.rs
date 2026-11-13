@@ -87,6 +87,7 @@ mod single_instance;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
+mod storage_compaction_commands;
 /// Headless access for the bot swarm test harness (`apps/yappers-swarm`); test-only.
 #[cfg(feature = "swarm-hooks")]
 #[doc(hidden)]
@@ -137,10 +138,14 @@ pub extern "C" fn hub_ios_register_native_hooks(
 /// without a trace (a device pairing start did on Windows, 2026-10-15).
 fn install_async_runtime() {
     const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+    let cores = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+    let (workers, blocking) = runtime_thread_limits(cores);
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("yappers-runtime")
         .thread_stack_size(WORKER_STACK_BYTES)
+        .worker_threads(workers)
+        .max_blocking_threads(blocking)
         .build()
     {
         Ok(runtime) => {
@@ -152,6 +157,17 @@ fn install_async_runtime() {
             tracing::warn!(%error, "async runtime with larger stacks unavailable; using Tauri's");
         }
     }
+}
+
+/// The async workers and the blocking threads the runtime may use, for `cores` logical
+/// cores: a chat client waits on I/O, so a few workers serve it on any machine.
+fn runtime_thread_limits(cores: usize) -> (usize, usize) {
+    let most = if cfg!(any(target_os = "android", target_os = "ios")) {
+        4
+    } else {
+        6
+    };
+    (cores.clamp(2, most), 64)
 }
 
 /// Runs `work` to its end on an async-runtime worker (8 MiB stack) and waits for it here: the
@@ -446,6 +462,8 @@ pub fn run() {
             commands::get_dm_history_sync_status,
             commands::get_network_diagnostic,
             app_health_commands::get_app_health,
+            storage_compaction_commands::storage_compaction_status,
+            storage_compaction_commands::request_storage_compaction,
             commands::get_connected_peers,
             commands::create_account,
             commands::resume_account_backup,
@@ -1214,6 +1232,15 @@ mod tests {
         let moved = store.with_file_name("yappers.moved-1790000000");
         std::fs::rename(&store, &moved).unwrap();
         assert!(moved.exists() && !store.exists());
+    }
+
+    /// R-1: a few async workers serve a chat client, never fewer than two, and the blocking
+    /// pool stays at 64 for tasks that wait for the user.
+    #[test]
+    fn runtime_thread_limits_keep_between_two_workers_and_the_platform_cap() {
+        assert_eq!(super::runtime_thread_limits(1), (2, 64));
+        assert_eq!(super::runtime_thread_limits(4), (4, 64));
+        assert_eq!(super::runtime_thread_limits(32), (6, 64));
     }
 
     /// Code review P5 #2: the exit work runs on a runtime worker, not on the calling thread.

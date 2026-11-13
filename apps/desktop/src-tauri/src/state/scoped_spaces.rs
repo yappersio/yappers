@@ -1241,14 +1241,19 @@ impl DesktopState {
     /// ADR 0055 plan slice S7b1a.
     pub async fn scoped_list_spaces(&self) -> Result<ScopedSpaceListResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("list_spaces");
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.read().await;
         trace.locked();
         self.ready_account()?;
         let rooms = self.app.scoped_rooms();
-        let spaces = rooms.list_spaces().map_err(map_scoped_projection_error)?;
-        // ADR 0055 plan slice S37f: a directory this device cannot read
-        // shows no placeholder rather than failing the whole list.
-        let syncing = rooms.syncing_spaces().unwrap_or_default();
+        let (spaces, syncing) = hub_app::run_store_work(|| {
+            (
+                rooms.list_spaces().map_err(map_scoped_projection_error),
+                // ADR 0055 plan slice S37f: a directory this device cannot read
+                // shows no placeholder rather than failing the whole list.
+                rooms.syncing_spaces().unwrap_or_default(),
+            )
+        });
+        let spaces = spaces?;
         let now = now_ms()?;
         let fetching: Vec<RoomId> = syncing.iter().map(|space| space.room_id).collect();
         let facts = self.syncing_spaces.observe(
@@ -1276,7 +1281,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<(), DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -1369,16 +1374,22 @@ impl DesktopState {
     ) -> Result<ScopedSpaceChannelsResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("space_channels");
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.read().await;
         trace.locked();
         self.ready_account()?;
         let scoped = self.app.scoped_rooms();
-        let channels = scoped
-            .channels(room_id)
-            .map_err(map_scoped_projection_error)?;
-        let categories = scoped
-            .categories(room_id)
-            .map_err(map_scoped_projection_error)?;
+        let (channels, categories) = hub_app::run_store_work(|| {
+            (
+                scoped
+                    .channels(room_id)
+                    .map_err(map_scoped_projection_error),
+                scoped
+                    .categories(room_id)
+                    .map_err(map_scoped_projection_error),
+            )
+        });
+        let channels = channels?;
+        let categories = categories?;
         Ok(ScopedSpaceChannelsResponse {
             channels: channels
                 .into_iter()
@@ -1580,7 +1591,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         trace.unlocked();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.read().await;
         trace.locked();
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -1642,7 +1653,7 @@ impl DesktopState {
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
         let device = self
-            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
         let result = hub_app::run_store_work(|| {
             self.app.scoped_rooms().messages_around(
@@ -1745,7 +1756,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         trace.unlocked();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -1873,13 +1884,14 @@ impl DesktopState {
     ) -> Result<Option<String>, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let _operation = self.operations.lock().await;
-        self.ready_account()?;
-        self.app
-            .scoped_rooms()
-            .channel_read_marker(room_id, channel_id)
-            .map(|cursor| cursor.map(|cursor| encode_id(&cursor.encode())))
-            .map_err(map_scoped_read_marker_error)
+        self.read_ready(|| {
+            self.app
+                .scoped_rooms()
+                .channel_read_marker(room_id, channel_id)
+                .map(|cursor| cursor.map(|cursor| encode_id(&cursor.encode())))
+                .map_err(map_scoped_read_marker_error)
+        })
+        .await
     }
 
     /// The local read marker is per-device and unsigned, so this never
@@ -1895,13 +1907,15 @@ impl DesktopState {
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let operation_id = parse_scoped_operation_id(&operation_id)?;
         trace.operation(operation_id.as_bytes());
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
-        self.app
-            .scoped_rooms()
-            .mark_channel_read(room_id, channel_id, operation_id)
-            .map_err(map_scoped_read_marker_error)?;
+        hub_app::run_store_work(|| {
+            self.app
+                .scoped_rooms()
+                .mark_channel_read(room_id, channel_id, operation_id)
+        })
+        .map_err(map_scoped_read_marker_error)?;
         Ok(ScopedMarkChannelReadResponse {
             space_id: encode_id(room_id.as_bytes()),
             channel_id: encode_id(channel_id.as_bytes()),
@@ -1915,13 +1929,14 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedMarkSpaceReadResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
-        self.ready_account()?;
         let reads = self
-            .app
-            .scoped_rooms()
-            .mark_space_read(room_id)
-            .map_err(map_scoped_read_marker_error)?;
+            .write_ready(|| {
+                self.app
+                    .scoped_rooms()
+                    .mark_space_read(room_id)
+                    .map_err(map_scoped_read_marker_error)
+            })
+            .await?;
         Ok(ScopedMarkSpaceReadResponse {
             space_id: encode_id(room_id.as_bytes()),
             channel_ids: reads
@@ -1949,7 +1964,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let target_account_id = parse_scoped_account_id(&target_account_id)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
         }
         // SW-17: before any lock (see `open_network_content`).
@@ -2036,7 +2051,7 @@ impl DesktopState {
             .map(ScopedInviteLink::into_ticket)
             .map_err(map_scoped_invite_link_error)?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.ready_account()?;
         }
         // SW-17: before any lock (see `open_network_content`).

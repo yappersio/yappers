@@ -41,8 +41,9 @@
 //! A lock records the moment the app stopped being unlocked, which the
 //! inactivity timer counts from.
 
+use hub_core::sync::LockExt;
 use std::sync::{
-    Mutex, MutexGuard, PoisonError,
+    Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -82,7 +83,7 @@ impl DesktopAppLock {
     }
 
     fn state(&self) -> MutexGuard<'_, LockState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock_unpoisoned()
     }
 
     fn locked(&self) -> bool {
@@ -272,10 +273,7 @@ impl DesktopState {
         {
             self.record_deadhand_presence(now);
         }
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account = *self.account.lock_unpoisoned();
         let pending_local_restore = match account {
             super::StartupAccount::Ready(identity) => {
                 self.app.account_restore_status().is_ok_and(|status| {

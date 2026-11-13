@@ -541,7 +541,7 @@ impl DesktopState {
                 return false;
             }
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_generation_is_current(generation)
             || self.shutting_down.load(Ordering::Acquire)
             || self.app_locked() == Some(true)
@@ -598,7 +598,7 @@ impl DesktopState {
         binding: RestoreOwnerBinding,
         status: &AccountRestoreStatus,
     ) -> bool {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !binding.matches_status(status) || !self.restore_binding_is_current(binding) {
             return false;
         }
@@ -619,7 +619,7 @@ impl DesktopState {
         binding: RestoreOwnerBinding,
         status: &AccountRestoreStatus,
     ) -> bool {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if status.phase != AccountRestorePhase::Ready
             || !binding.matches_status(status)
             || !self.restore_binding_is_current(binding)
@@ -670,7 +670,7 @@ impl DesktopState {
         binding: RestoreOwnerBinding,
         handoff: AccountRestoreLocalHandoff,
     ) -> bool {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let status = handoff.status();
         if binding.root_reconcile
             || handoff.owner_generation() != binding.owner_generation
@@ -729,7 +729,7 @@ impl DesktopState {
         // Ready may have committed just before a lock invalidated its watch.
         // Its scrubbed material cannot be reopened by the pending driver.
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if let Ok(Some(status)) = self.app.account_restore_status()
                 && status.account_id == account_id
                 && let Some(terminal) = terminal_restore_account(&self.app, &status)
@@ -901,7 +901,7 @@ impl DesktopState {
     pub async fn abandon_account_restore(&self) -> Result<AppSnapshot, DesktopStateError> {
         self.require_app_unlocked()?;
         {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let account = *self
                 .account
                 .lock()
@@ -915,7 +915,7 @@ impl DesktopState {
         // The driver wakes on the generation change; its gate frees once its
         // transport and retry children have joined.
         drop(self.restore_execution.lock().await);
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self
             .account
             .lock()

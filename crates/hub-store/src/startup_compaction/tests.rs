@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -287,12 +287,16 @@ fn a_day_after_a_compaction_the_threshold_alone_decides() {
 }
 
 #[test]
-fn over_two_gb_is_recorded_as_skipped_and_deferred_for_a_week() {
+fn over_the_automatic_cap_is_recorded_as_skipped_and_deferred_for_a_week() {
     let (_directory, mut database) = fixture();
     // Supply the measured size to the policy; no multi-GB allocation is needed.
-    attempt(&mut database, NOW, MAX_BYTES + 1, TEST_MIN_FREE, &|_| {
-        panic!("no compaction")
-    })
+    attempt(
+        &mut database,
+        NOW,
+        AUTO_MAX_BYTES + 1,
+        TEST_MIN_FREE,
+        &|_| panic!("no compaction"),
+    )
     .unwrap();
     assert_eq!(get(&database, OUTCOME), Some(OUTCOME_TOO_LARGE));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
@@ -300,7 +304,7 @@ fn over_two_gb_is_recorded_as_skipped_and_deferred_for_a_week() {
     attempt(
         &mut database,
         NOW + AFTER_FAILURE - 1,
-        MAX_BYTES + 1,
+        AUTO_MAX_BYTES + 1,
         TEST_MIN_FREE,
         &|_| panic!("no compaction"),
     )
@@ -309,7 +313,7 @@ fn over_two_gb_is_recorded_as_skipped_and_deferred_for_a_week() {
     attempt(
         &mut database,
         NOW + AFTER_FAILURE,
-        MAX_BYTES + 1,
+        AUTO_MAX_BYTES + 1,
         TEST_MIN_FREE,
         &|_| panic!("no compaction"),
     )
@@ -359,15 +363,62 @@ fn compaction_write_failure_still_opens_store_with_rows_and_cooldown() {
 /// A file over the cap is skipped by its length alone, whatever its unused share, so the
 /// next start waits a week instead of walking every table again.
 #[test]
-fn over_two_gb_is_skipped_by_length_alone() {
+fn over_the_automatic_cap_is_skipped_by_length_alone() {
     let (_directory, mut database) = fixture();
     // The supplied length leaves less unused than the minimum: the share never qualifies.
-    attempt(&mut database, NOW, MAX_BYTES + 1, MAX_BYTES + 1, &|_| {
-        panic!("no compaction")
-    })
+    attempt(
+        &mut database,
+        NOW,
+        AUTO_MAX_BYTES + 1,
+        AUTO_MAX_BYTES + 1,
+        &|_| panic!("no compaction"),
+    )
     .unwrap();
     assert_eq!(get(&database, OUTCOME), Some(OUTCOME_TOO_LARGE));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
+}
+
+/// The user's request ignores the one-day wait, the unused-space threshold and the automatic
+/// cap; the flag goes in the same commit that records the attempt, before the pass starts.
+#[test]
+fn a_requested_compaction_ignores_the_wait_the_threshold_and_the_cap() {
+    let (_directory, mut database) = fixture();
+    let success = NOW - 1;
+    put(&database, ATTEMPT, success);
+    put(&database, SUCCESS, success);
+    put(&database, REQUESTED, 1);
+    let phases = Cell::new(0);
+    attempt(&mut database, NOW, AUTO_MAX_BYTES + 1, u64::MAX, &|_| {
+        phases.set(phases.get() + 1)
+    })
+    .unwrap();
+    assert_eq!(phases.get(), 2, "the requested pass must run");
+    assert_eq!(get(&database, OUTCOME), Some(OUTCOME_COMPACTED));
+    assert_eq!(get(&database, REQUESTED), None);
+}
+
+/// Once the flag is gone the ordinary wait applies again: no second pass at the same time.
+#[test]
+fn a_request_runs_once() {
+    let (directory, mut database) = fixture();
+    put(&database, REQUESTED, 1);
+    attempt(&mut database, NOW, size(&directory), TEST_MIN_FREE, &|_| {}).unwrap();
+    assert_eq!(get(&database, REQUESTED), None);
+    attempt(&mut database, NOW, size(&directory), TEST_MIN_FREE, &|_| {
+        panic!("a request runs once")
+    })
+    .unwrap();
+}
+
+#[test]
+fn request_and_status_round_trip() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let status = store.compaction_status().unwrap();
+    assert!(!status.requested);
+    assert!(status.file_bytes > 0);
+    store.request_compaction().unwrap();
+    assert!(store.compaction_status().unwrap().requested);
 }
 
 /// A check that finds too little unused space is recorded and waits a week, like a

@@ -246,7 +246,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let account_id = parse_scoped_account_id(&account_id)?;
         let window = parse_purge_window(&window)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let preview: ScopedPurgePreview = self
             .app
@@ -300,7 +300,7 @@ impl DesktopState {
     ) -> Result<ScopedPrunePreviewResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_ids = parse_channel_ids(channel_ids)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let preview: ScopedPrunePreview = self
             .app
@@ -357,7 +357,7 @@ impl DesktopState {
     ) -> Result<ScopedSendPacingResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let pacing = self
             .app
@@ -403,7 +403,7 @@ impl DesktopState {
     ) -> Result<ScopedSpaceModerationResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("space_moderation");
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         self.ready_account()?;
         let moderation = self
@@ -421,7 +421,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedSpaceBansResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         let bans = self
             .app
@@ -445,7 +445,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());

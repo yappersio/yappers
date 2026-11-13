@@ -22,13 +22,14 @@ use super::settings_file::write_settings_file;
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
 use crate::commands::CommandError;
 use hub_core::ids::RoomId;
+use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -146,15 +147,12 @@ impl DesktopMirrorSpaces {
     }
     /// The mirrors turned off with `free` whose files may not all be freed yet.
     fn frees(&self) -> BTreeSet<RoomId> {
-        self.frees
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.frees.lock_unpoisoned().clone()
     }
     /// Adds `room` to the saved frees (`add`) or takes it out; whether the file holds it so.
     /// Nothing changes on disk when the set already is so.
     fn save_free(&self, room: RoomId, add: bool) -> bool {
-        let mut frees = self.frees.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut frees = self.frees.lock_unpoisoned();
         if frees.contains(&room) == add {
             return true;
         }
@@ -168,7 +166,7 @@ impl DesktopMirrorSpaces {
     }
     /// Takes out of the saved frees each one `done` says is done.
     fn settle_frees(&self, mut done: impl FnMut(RoomId) -> bool) {
-        let mut frees = self.frees.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut frees = self.frees.lock_unpoisoned();
         let next: BTreeSet<RoomId> = frees.iter().copied().filter(|room| !done(*room)).collect();
         if next.len() != frees.len() {
             self.write_frees(&mut frees, next);
@@ -188,18 +186,12 @@ impl DesktopMirrorSpaces {
         saved
     }
     pub(super) fn current(&self) -> BTreeSet<RoomId> {
-        self.rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect()
+        self.rooms.lock_unpoisoned().keys().copied().collect()
     }
     /// The storage limit of each mirrored Space that has one.
     fn limits(&self) -> BTreeMap<RoomId, u64> {
         self.rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .iter()
             .filter_map(|(room, preference)| preference.limit_bytes.map(|limit| (*room, limit)))
             .collect()
@@ -214,7 +206,7 @@ impl DesktopMirrorSpaces {
     /// Turns `room`'s mirror on (a Space already on keeps its limit; a new one gets the
     /// default) or off.
     fn save(&self, room: RoomId, enabled: bool) -> Result<bool, DesktopStateError> {
-        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut rooms = self.rooms.lock_unpoisoned();
         let mut next = rooms.clone();
         if enabled {
             next.entry(room).or_default();
@@ -245,7 +237,7 @@ impl DesktopMirrorSpaces {
         room: RoomId,
         limit_bytes: Option<u64>,
     ) -> Result<bool, DesktopStateError> {
-        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut rooms = self.rooms.lock_unpoisoned();
         let Some(preference) = rooms.get_mut(&room) else {
             return Err(scoped_invalid_input());
         };
@@ -357,7 +349,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(scoped_stale_binding());
         }
@@ -385,7 +377,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_current_binding(context, &input.binding)?;
         // A one-member page performs the existing current-member guard; then
         // the member needs the standing to mirror. Disabling stale consent
@@ -425,7 +417,7 @@ impl DesktopState {
     /// local member is current and may mirror the Space. A Space mirrored already keeps its
     /// limit. Whether every one is on and saved.
     pub(super) async fn restore_mirror_spaces(&self, rooms: Vec<RoomId>) -> bool {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let held = self.mirror_spaces.current();
         let scoped = self.app.scoped_rooms();
         let mut restored = true;
@@ -457,7 +449,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_current_binding(context, &input.binding)?;
         let saved = self.mirror_spaces.save_limit(room, input.limit_bytes)?;
         self.app
@@ -515,7 +507,7 @@ impl DesktopState {
         if revoked.is_empty() {
             return Vec::new();
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let Some(identity) = self.app.store().local_identity().ok().flatten() else {
             return Vec::new();
         };

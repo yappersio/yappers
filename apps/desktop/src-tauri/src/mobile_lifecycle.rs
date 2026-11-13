@@ -15,7 +15,15 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     if let RunEvent::WindowEvent { event, .. } = &event {
         if let Some(state) = app.try_state::<DesktopState>() {
             match event {
-                tauri::WindowEvent::Suspended => state.foreground_changed(false),
+                tauri::WindowEvent::Suspended => {
+                    state.foreground_changed(false);
+                    let app = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Some(state) = app.try_state::<DesktopState>() {
+                            state.prepare_for_background();
+                        }
+                    });
+                }
                 tauri::WindowEvent::Resumed => state.foreground_changed(true),
                 _ => {}
             }

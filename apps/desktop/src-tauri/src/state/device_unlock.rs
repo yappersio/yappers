@@ -31,10 +31,25 @@ pub(super) struct DeviceUnlockBinding {
 /// in declaration order), so the write commits under the lock that checked the binding.
 pub(super) struct BoundDevice<'a> {
     device: UnlockedLocalDevice,
-    _operation: tokio::sync::MutexGuard<'a, ()>,
+    _operation: tokio::sync::RwLockWriteGuard<'a, ()>,
 }
 
 impl std::ops::Deref for BoundDevice<'_> {
+    type Target = UnlockedLocalDevice;
+
+    fn deref(&self) -> &UnlockedLocalDevice {
+        &self.device
+    }
+}
+
+/// A read's binding: as [`BoundDevice`], but sharing `operations` with other reads while the
+/// query runs. Dropping it locks the device, then releases the shared lock.
+pub(super) struct BoundReadDevice<'a> {
+    device: UnlockedLocalDevice,
+    _operation: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl std::ops::Deref for BoundReadDevice<'_> {
     type Target = UnlockedLocalDevice;
 
     fn deref(&self) -> &UnlockedLocalDevice {
@@ -53,11 +68,29 @@ impl DesktopState {
         stale: impl FnOnce() -> DesktopStateError,
     ) -> Result<BoundDevice<'_>, DesktopStateError> {
         let (device, binding) = self.unlock_device_outside_operations(not_ready).await?;
-        let operation = self.operations.lock().await;
+        let operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             return Err(stale());
         }
         Ok(BoundDevice {
+            device,
+            _operation: operation,
+        })
+    }
+
+    /// [`Self::bind_device_for_write`] for a query: `operations` is taken on its read side, so
+    /// other reads share it. The binding is revalidated exactly as a write's is.
+    pub(super) async fn bind_device_for_read(
+        &self,
+        not_ready: DesktopStateError,
+        stale: impl FnOnce() -> DesktopStateError,
+    ) -> Result<BoundReadDevice<'_>, DesktopStateError> {
+        let (device, binding) = self.unlock_device_outside_operations(not_ready).await?;
+        let operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            return Err(stale());
+        }
+        Ok(BoundReadDevice {
             device,
             _operation: operation,
         })
@@ -79,7 +112,7 @@ impl DesktopState {
         &self,
         not_ready: DesktopStateError,
     ) -> Result<DeviceUnlockBinding, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.read().await;
         let identity = match self.ready_account() {
             Ok(StartupAccount::Ready(identity)) => identity,
             Ok(_) => unreachable!("ready_account returned a non-ready account"),

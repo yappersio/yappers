@@ -126,7 +126,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         trace.locked();
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();

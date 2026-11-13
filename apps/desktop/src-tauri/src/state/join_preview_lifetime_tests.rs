@@ -29,7 +29,7 @@ async fn preview_waiting_for_network_refuses_stale_generation_before_runtime_use
         hub_app::ScopedPreviewDial::Unasked
     ));
     assert!(std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await);
-    let _operation = state.operations.lock().await;
+    let _operation = state.operations.write().await;
     state.begin_network_generation();
     drop(_operation);
     drop(network);
@@ -54,7 +54,7 @@ async fn preview_publication_rechecks_generation_after_wait_and_allows_fresh_res
     let state = DesktopState::open(Some(directory.path())).unwrap();
     state.create_account().await.unwrap();
     let captured = context(&state).await;
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let mut pending = std::pin::pin!(state.publish_join_preview(captured, preview()));
     assert!(std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await);
     state.begin_network_generation();
@@ -130,7 +130,7 @@ async fn preview_rechecks_a_real_stored_local_device_revoke_after_publication_wa
     state.create_account().await.unwrap();
     let captured = context(&state).await;
     assert!(state.ensure_join_preview_current(captured).is_ok());
-    let operation = state.operations.lock().await;
+    let operation = state.operations.write().await;
     let mut pending = std::pin::pin!(state.publish_join_preview(captured, preview()));
     assert!(std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await);
     let current = state

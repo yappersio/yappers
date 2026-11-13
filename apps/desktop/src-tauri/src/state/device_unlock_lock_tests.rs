@@ -44,6 +44,41 @@ async fn assert_account_queries_progress(state: &DesktopState) {
         .unwrap();
 }
 
+/// Two reads hold the same shared side of `operations` and both finish.
+#[tokio::test]
+async fn reads_share_the_operations_lock() {
+    let (_directory, state) = ready_state().await;
+    let held = state.operations.read().await;
+    timeout(SHORT_WAIT, async {
+        let (first, second) = tokio::join!(state.scoped_list_spaces(), state.scoped_list_spaces());
+        // An error result is fine; a timeout is the failure.
+        let _ = (first, second);
+    })
+    .await
+    .expect("two reads must share the operations lock");
+    drop(held);
+}
+
+/// A read waits for an exclusive holder and finishes once it lets go.
+#[tokio::test]
+async fn a_read_waits_for_a_writer() {
+    let (_directory, state) = ready_state().await;
+    let held = state.operations.write().await;
+    let read = state.scoped_list_spaces();
+    tokio::pin!(read);
+    assert!(
+        timeout(Duration::from_millis(200), &mut read)
+            .await
+            .is_err(),
+        "the read must not pass a held writer"
+    );
+    drop(held);
+    timeout(SHORT_WAIT, read)
+        .await
+        .expect("the read must finish once the writer lets go")
+        .unwrap();
+}
+
 async fn park_at_device_unlock_gate(state: &DesktopState) -> NetworkOperationTestGate {
     let gate = NetworkOperationTestGate::default();
     *state.device_unlock_gates.lock().await = NetworkOperationTestGates {

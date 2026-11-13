@@ -80,7 +80,7 @@ impl DesktopState {
             .capture_device_unlock_binding(DesktopStateError::BackupUnavailable)
             .await
             .map_err(|_| error("account_export_stale"))?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_app_unlocked()
             .map_err(|_| error("account_export_waiting_unlock"))?;
         let StartupAccount::Ready(identity) = self
@@ -114,7 +114,7 @@ impl DesktopState {
         // Revalidate the captured account/session after the dialog and before any
         // root unlock. Platform prompt/password KDF runs with operations released.
         let identity = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.require_app_unlocked()
                 .map_err(|_| error("account_export_waiting_unlock"))?;
             if !self.device_unlock_binding_is_current(&prepared.binding) {
@@ -155,7 +155,7 @@ impl DesktopState {
         let root = self.unlock_backup_root(identity, password).await?;
         let result = async {
             let preferences = {
-                let _operation = self.operations.lock().await;
+                let _operation = self.operations.write().await;
                 self.require_app_unlocked()
                     .map_err(|_| error("account_export_waiting_unlock"))?;
                 if !self.device_unlock_binding_is_current(&prepared.binding)
@@ -358,7 +358,7 @@ impl DesktopState {
                 gates.before_commit.clone()
             })
             .await;
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.require_app_unlocked()
                 .map_err(|_| error("account_export_waiting_unlock"))?;
             if !self.device_unlock_binding_is_current(&prepared.binding) {
@@ -600,7 +600,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), gate.wait_until_entered())
             .await
             .unwrap();
-        let query = tokio::time::timeout(Duration::from_secs(2), state.operations.lock())
+        let query = tokio::time::timeout(Duration::from_secs(2), state.operations.write())
             .await
             .expect("queries must not wait behind preparation/staging");
         assert_eq!(state.app.store().local_identity().unwrap(), Some(identity));
@@ -641,7 +641,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), gate.wait_until_entered())
             .await
             .unwrap();
-        let operation = tokio::time::timeout(Duration::from_secs(2), state.operations.lock())
+        let operation = tokio::time::timeout(Duration::from_secs(2), state.operations.write())
             .await
             .unwrap();
         state.shutting_down.store(true, Ordering::Release);

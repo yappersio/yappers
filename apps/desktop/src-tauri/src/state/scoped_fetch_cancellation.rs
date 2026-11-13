@@ -6,9 +6,10 @@
 //! cancellation, so a cancel ends each of them, and the entry leaves with the
 //! last of them.
 use hub_core::ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId};
+use hub_core::sync::LockExt;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::sync::watch;
 
@@ -63,7 +64,7 @@ pub(super) struct ScopedFetchLease {
 
 impl ScopedFetchCancellations {
     fn entries(&self) -> MutexGuard<'_, BTreeMap<ScopedFetchScope, Arc<Cancellation>>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+        self.entries.lock_unpoisoned()
     }
 
     pub(super) fn register(&self, scope: ScopedFetchScope) -> ScopedFetchLease {

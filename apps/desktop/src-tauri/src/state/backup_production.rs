@@ -10,9 +10,10 @@
 //! (the app password's open root, or the platform key store), only for an account with a
 //! trusted buddy, and only when the account evidence or those settings changed since the last
 //! backup -- or a day passed. A locked root leaves the status "waiting for unlock".
+use hub_core::sync::LockExt;
 use std::{
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -76,7 +77,7 @@ impl DesktopState {
     }
 
     pub(crate) async fn set_backup_friends_enabled(&self, enabled: bool) -> Result<(), Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         write_settings_file(
             &self.app.store().data_dir().join(SETTINGS_FILE),
             &BackupSettingsFile {
@@ -93,7 +94,7 @@ impl DesktopState {
         &self,
         input: AccountExportInput,
     ) -> Result<(), Error> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self
             .ready_account()
             .map_err(|_| error("account_export_stale"))?
@@ -158,8 +159,7 @@ impl DesktopState {
         let due = self
             .backup_production
             .last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .as_ref()
             .is_none_or(|last| {
                 last.evidence_revision != evidence_revision
@@ -187,11 +187,7 @@ impl DesktopState {
         if produced.is_err() {
             return false;
         }
-        *self
-            .backup_production
-            .last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Produced {
+        *self.backup_production.last.lock_unpoisoned() = Some(Produced {
             evidence_revision,
             preferences,
             at: Instant::now(),

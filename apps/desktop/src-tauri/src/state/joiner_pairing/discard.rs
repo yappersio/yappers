@@ -1,3 +1,4 @@
+use hub_core::sync::LockExt;
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_core::ids::PairingSessionId;
@@ -32,16 +33,13 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingNotActive);
         }
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingNotActive);
         }
         let account = self.require_uninitialized_account()?;
         {
-            let mut pairing = self
-                .joiner_pairing
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let mut pairing = self.joiner_pairing.lock_unpoisoned();
             if pairing.session_id() != Some(expected) {
                 return Err(DesktopStateError::PairingNotActive);
             }
@@ -116,10 +114,7 @@ impl DesktopState {
             {
                 return Err(DesktopStateError::PairingNotActive);
             }
-            let mut pairing = self
-                .joiner_pairing
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let mut pairing = self.joiner_pairing.lock_unpoisoned();
             if !matches!(&*pairing, JoinerPairingState::Failed { session_id, .. } if *session_id == expected)
             {
                 return Err(DesktopStateError::PairingNotActive);

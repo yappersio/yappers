@@ -216,7 +216,7 @@ async fn dormant_cancel_cannot_start_during_or_after_shutdown() {
         let revision = state.revision.load(Ordering::Acquire);
         let expected = session_text(session);
         if queued {
-            let operation = state.operations.lock().await;
+            let operation = state.operations.write().await;
             let cancel = state.cancel_joiner_pairing(&expected);
             tokio::pin!(cancel);
             tokio::select! {

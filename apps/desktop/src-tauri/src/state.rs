@@ -1,9 +1,10 @@
+use hub_core::sync::LockExt;
 use std::{
     collections::BTreeSet,
     fmt,
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -210,6 +211,8 @@ mod app_health;
 #[path = "scoped_session_priority.rs"]
 pub(crate) mod scoped_session_priority;
 pub use app_health::AppHealthResponse;
+mod storage_compaction;
+pub use storage_compaction::StorageCompactionResponse;
 mod app_lock;
 mod recovery_words;
 pub use app_lock::AppLockStatusResponse;
@@ -397,10 +400,11 @@ pub struct DesktopState {
     schema_version: u64,
     account: Mutex<StartupAccount>,
     restore_backup_selections: Mutex<restore_backup_selection::RestoreBackupSelections>,
-    /// Serializes account and store commands. Never wait on `network` while holding it: a
-    /// network start or refresh holds `network` across network I/O, so every command would
-    /// queue behind that refresh (code review P5 #3). Read `network` first, then take this.
-    operations: AsyncMutex<()>,
+    /// Serializes account and store commands. Readers share it; writers exclude everyone.
+    /// Never wait on `network` while holding it: a network start or refresh holds `network`
+    /// across network I/O, so every command would queue behind that refresh (code review
+    /// P5 #3). Read `network` first, then take this.
+    operations: tokio::sync::RwLock<()>,
     joiner_pairing: Mutex<JoinerPairingState>,
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
     next_pairing_attempt: AtomicU64,
@@ -1188,7 +1192,7 @@ async fn within_deadline<T>(
 /// later command into `StateUnavailable`. Only locks whose guarded data cannot be half-written use
 /// this; a lock over a durable multi-step write stays fail-closed.
 pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    mutex.lock_unpoisoned()
 }
 
 /// M5/T1: what a ready account's device-vault unlock means for the start.
@@ -1510,13 +1514,8 @@ impl DesktopState {
         let _reservation = self
             .reserve_account_lifecycle(AccountLifecycleKind::Create)
             .await?;
-        let _operation = self.operations.lock().await;
-        require_uninitialized(
-            *self
-                .account
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?,
-        )?;
+        let _operation = self.operations.write().await;
+        require_uninitialized(*self.account.lock_unpoisoned())?;
         #[cfg(windows)]
         let protector = hub_app::InitialVaultProtector::WindowsUser;
         #[cfg(not(windows))]
@@ -1532,10 +1531,7 @@ impl DesktopState {
             .unlock_app_password(password, 0)
             .await
             .expect("fixture password must unlock its vault");
-        *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? = StartupAccount::Ready(identity);
+        *self.account.lock_unpoisoned() = StartupAccount::Ready(identity);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(StartupAccount::Ready(identity), revision)
     }
@@ -1570,7 +1566,7 @@ impl DesktopState {
     pub async fn device_sync_diagnostics(
         &self,
     ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -1594,7 +1590,7 @@ impl DesktopState {
     pub async fn friend_packet_rejection_diagnostics(
         &self,
     ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
@@ -1688,6 +1684,29 @@ impl DesktopState {
         }
         Ok(state)
     }
+
+    /// A read of a ready account's store: shares `operations` with other reads, checks the
+    /// account, and runs `work` off the async worker. `work` must not change anything.
+    pub(crate) async fn read_ready<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, DesktopStateError>,
+    ) -> Result<T, DesktopStateError> {
+        let _operation = self.operations.read().await;
+        self.ready_account()?;
+        hub_app::run_store_work(work)
+    }
+
+    /// A write command's start: excludes every other command, checks the account, and runs
+    /// `work` off the async worker.
+    pub(crate) async fn write_ready<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, DesktopStateError>,
+    ) -> Result<T, DesktopStateError> {
+        let _operation = self.operations.write().await;
+        self.ready_account()?;
+        hub_app::run_store_work(work)
+    }
+
     /// M5/T2: a ready account's device vault must still open with the OS keystore. Run after the
     /// state is managed: the keystore can show a prompt on Linux and macOS, so the check has a
     /// deadline and the start continues when it passes ([`DEVICE_VAULT_CHECK_DEADLINE`]): "not
@@ -1854,7 +1873,7 @@ impl DesktopState {
             schema_version,
             account: Mutex::new(account),
             restore_backup_selections: Mutex::default(),
-            operations: AsyncMutex::new(()),
+            operations: tokio::sync::RwLock::new(()),
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
@@ -1946,10 +1965,7 @@ impl DesktopState {
     }
 
     pub fn snapshot(&self) -> Result<AppSnapshot, DesktopStateError> {
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account = *self.account.lock_unpoisoned();
         // R-DESK-1: the account projection may rebuild the account view.
         hub_app::run_store_work(|| {
             self.build_snapshot(account, self.revision.load(Ordering::Acquire))
@@ -2439,11 +2455,8 @@ impl DesktopState {
         &self,
         kind: AccountLifecycleKind,
     ) -> Result<AccountLifecycleReservation<'_>, DesktopStateError> {
-        let _operation = self.operations.lock().await;
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let _operation = self.operations.write().await;
+        let account = *self.account.lock_unpoisoned();
         match kind {
             AccountLifecycleKind::Create | AccountLifecycleKind::Import => {
                 self.require_joiner_pairing_inactive()?;
@@ -2513,12 +2526,9 @@ impl DesktopState {
         // the vault call was outstanding. Skipping it would lose the created
         // account's in-memory projection for a session that is still
         // current, which rule 2 forbids, so it always runs.
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let account = {
-            let mut account = self
-                .account
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let mut account = self.account.lock_unpoisoned();
             require_uninitialized(*account)?;
             *account = account_from_outcome(&outcome);
             *account
@@ -2551,11 +2561,8 @@ impl DesktopState {
         // stale, scrub whatever was revealed (`result`'s `Zeroizing` payload
         // zeroizes on drop) instead of returning it to a session that can no
         // longer be trusted with it.
-        let _operation = self.operations.lock().await;
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let _operation = self.operations.write().await;
+        let account = *self.account.lock_unpoisoned();
         if self.shutting_down.load(Ordering::Acquire) || require_local_account(account).is_err() {
             drop(result);
             return Err(DesktopStateError::BackupNotPending);
@@ -2602,11 +2609,8 @@ impl DesktopState {
         // than pretending the confirmation didn't happen - it starts no new
         // live resource, so nothing is unsafe about running it after
         // shutdown began.
-        let _operation = self.operations.lock().await;
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let _operation = self.operations.write().await;
+        let account = *self.account.lock_unpoisoned();
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(account, revision)
     }
@@ -2645,12 +2649,9 @@ impl DesktopState {
         // Durable once `import_account_platform_user` returns `Ok`; see the
         // comment in `create_account_with_password` above - the same
         // reasoning applies unchanged.
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let account = {
-            let mut account = self
-                .account
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let mut account = self.account.lock_unpoisoned();
             require_uninitialized(*account)?;
             *account = account_from_restore_outcome(&outcome);
             *account
@@ -2796,10 +2797,7 @@ impl DesktopState {
 
     fn begin_network_generation(&self) -> u64 {
         let generation = {
-            let mut condition = self
-                .network_condition
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut condition = self.network_condition.lock_unpoisoned();
             let current = self.network_generation_value.load(Ordering::Acquire);
             let generation = current
                 .checked_add(1)
@@ -2882,7 +2880,7 @@ impl DesktopState {
         &self,
         shutdown_error: DesktopStateError,
     ) -> Result<NetworkOperationContext, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(shutdown_error);
         }
@@ -3043,7 +3041,7 @@ impl DesktopState {
             .await
             .map_err(map_device_unlock_error)?;
         let (result, mutation_revision) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
@@ -3081,7 +3079,7 @@ impl DesktopState {
             .await
             .map_err(map_device_unlock_error)?;
         let (result, mutation_revision) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
@@ -3120,7 +3118,7 @@ impl DesktopState {
             .await
             .map_err(map_device_unlock_error)?;
         let (result, mutation_revision) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
@@ -3159,7 +3157,7 @@ impl DesktopState {
             .await
             .map_err(map_device_unlock_error)?;
         let (result, mutation_revision) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
@@ -3199,7 +3197,7 @@ impl DesktopState {
             .await
             .map_err(map_device_unlock_error)?;
         let (result, mutation_revision) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.network_operation_is_current(context) {
                 device.lock();
                 return Err(DesktopStateError::FriendNetworkUnavailable);
@@ -3309,7 +3307,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(self.pairing_context_unavailable("commit"));
         }
@@ -3347,10 +3345,7 @@ impl DesktopState {
                 _ => DesktopStateError::PairingApproval,
             }
         })?;
-        *self
-            .friend_invite
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? = None;
+        *self.friend_invite.lock_unpoisoned() = None;
         if let Ok(approved_at_ms) = now_ms() {
             self.device_book.note_added(
                 &encode_id(report.bootstrap.device_id.as_bytes()),
@@ -3394,7 +3389,7 @@ impl DesktopState {
             gates.before_commit.clone()
         })
         .await;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -3431,7 +3426,7 @@ impl DesktopState {
             return None;
         }
         if serialize {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.invalidation_is_current(invalidated_account_id) {
                 return None;
             }
@@ -3517,7 +3512,7 @@ impl DesktopState {
                 // notice was added. They cannot prove a Ready-device notice, but
                 // must still retain their existing refresh/recovery behavior.
                 {
-                    let _operation = self.operations.lock().await;
+                    let _operation = self.operations.write().await;
                     if !self.network_refresh_binding_is_current(binding) {
                         return None;
                     }

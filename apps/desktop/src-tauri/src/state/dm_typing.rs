@@ -43,7 +43,7 @@ impl DesktopState {
             (sender, network.running_identity().map(|i| i.account_id()))
         };
         let (account, session, generation) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             self.require_app_unlocked()?;
             let account = self
                 .event_account_id()
@@ -63,7 +63,7 @@ impl DesktopState {
             .send(peer, active)
             .await
             .map_err(|_| DesktopStateError::FriendNetworkUnavailable)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.require_app_unlocked()?;
         if self.event_account_id() != Some(account)
             || self.event_session_id() != session
@@ -100,7 +100,7 @@ pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
                     .await
                     .running_identity()
                     .map(|i| i.account_id());
-                let _operation = state.operations.lock().await;
+                let _operation = state.operations.write().await;
                 let account = state.event_account_id();
                 let session = state.event_session_id();
                 let generation = state.network_generation_value.load(Ordering::Acquire);
@@ -155,7 +155,7 @@ pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
                 }
                 Change::Notice(notice) => {
                     let state = app.state::<DesktopState>();
-                    let _operation = state.operations.lock().await;
+                    let _operation = state.operations.write().await;
                     let Some((account, session, generation, epoch)) = binding else {
                         continue;
                     };

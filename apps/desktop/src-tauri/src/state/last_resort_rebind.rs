@@ -172,7 +172,7 @@ impl DesktopState {
     /// runs again, `None` when nothing restarted.
     async fn rebind_network_off(&self, dead: DeadRelays) -> Option<u64> {
         let generation = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if self
                 .shutting_down
                 .load(std::sync::atomic::Ordering::Acquire)

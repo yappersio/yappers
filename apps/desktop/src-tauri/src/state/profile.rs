@@ -1,4 +1,5 @@
 use hub_app::{ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate};
+use hub_core::sync::LockExt;
 use hub_core::{
     bounded::BoundedString,
     domain::{ProfileBannerKey, ProfileSmallAvatar},
@@ -62,7 +63,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             tracing::warn!(reason = "stale_device_binding", "profile update refused");
@@ -81,10 +82,7 @@ impl DesktopState {
             .revision
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
             + 1;
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account = *self.account.lock_unpoisoned();
         self.build_snapshot(account, revision)
     }
 
@@ -266,7 +264,7 @@ mod tests {
                         .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
                         .await
                         .expect("diagnostic device unlock");
-                    let _operation = state.operations.lock().await;
+                    let _operation = state.operations.write().await;
                     let binding_current = state.device_binding_is_current(&binding, &device);
                     let update = ProfileUpdate {
                         avatar: avatar_update(Some(set(photo))).unwrap(),

@@ -220,7 +220,7 @@ impl DesktopState {
     ) -> Result<ScopedChannelPermissionsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -267,7 +267,7 @@ impl DesktopState {
     ) -> Result<ScopedCategoryPermissionsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let category_id = parse_scoped_category_id(&category_id)?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
             .scoped_rooms()

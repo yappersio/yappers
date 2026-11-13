@@ -35,9 +35,10 @@
 //! `relay-status-changed` event (`relay_commands.rs`) follows every change.
 //! `test_relay` probes one URL from a throwaway endpoint.
 
+use hub_core::sync::LockExt;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, atomic::Ordering},
+    sync::{Mutex, atomic::Ordering},
     time::Duration,
 };
 
@@ -160,19 +161,13 @@ impl DesktopRelaySettings {
     /// Has every later probe answer, but of the relays in `silent`.
     #[cfg(test)]
     pub(super) fn stub_probes(&self, silent: &[&str]) {
-        *self
-            .stubbed_silent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) =
+        *self.stubbed_silent.lock_unpoisoned() =
             Some(silent.iter().map(|url| (*url).to_owned()).collect());
     }
 
     #[cfg(test)]
     fn stubbed_probe(&self, url: &str) -> Option<RelayTestResponse> {
-        let silent = self
-            .stubbed_silent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let silent = self.stubbed_silent.lock_unpoisoned();
         silent.as_ref().map(|silent| {
             if silent.iter().any(|entry| entry == url) {
                 RelayTestResponse::failed("unreachable")
@@ -183,17 +178,14 @@ impl DesktopRelaySettings {
     }
 
     pub(super) fn choice(&self) -> RelayChoice {
-        self.choice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.choice.lock_unpoisoned().clone()
     }
 
     /// Persists `choice` and makes it current.
     fn save(&self, choice: RelayChoice) -> Result<(), DesktopStateError> {
         write_settings_file(&self.path, &RelaySetting::of(&choice))
             .map_err(|_| DesktopStateError::RelaySettingsUnavailable)?;
-        *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
+        *self.choice.lock_unpoisoned() = choice;
         Ok(())
     }
 
@@ -258,7 +250,7 @@ impl DesktopState {
             }
         }
         let generation = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::RelaySettingsUnavailable);
             }

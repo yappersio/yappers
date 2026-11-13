@@ -799,7 +799,7 @@ impl DesktopState {
             }
         };
         let prepared = started.elapsed();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -920,7 +920,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let result = async {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             if !self.device_binding_is_current(&binding, &device) {
                 return Err(DesktopStateError::StateUnavailable);
             }
@@ -1296,7 +1296,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device)
             || expected_context
                 .as_ref()
@@ -1352,7 +1352,7 @@ impl DesktopState {
         }
         .await;
         let account = device.identity().account_id();
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let current = self.device_binding_is_current(&binding, &device)
             && expected_context
                 .as_ref()
@@ -1439,7 +1439,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let result = hub_app::run_store_work(|| {
             if !self.device_binding_is_current(&binding, &device)
                 || !self.device_unlock_binding_is_current(expected_binding)
@@ -1503,7 +1503,7 @@ impl DesktopState {
     ) -> Result<(), DesktopStateError> {
         let scoped = self.app.scoped_rooms();
         let (view, reference) = {
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let view = scoped
                 .scoped_message_view(device, room, channel, create)
                 .map_err(map_scoped_projection_error)?
@@ -1693,7 +1693,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -1738,7 +1738,7 @@ impl DesktopState {
                 captured = inspected.prefix;
                 (captured.as_slice(), file_bytes, archive_risky)
             };
-            let _operation = self.operations.lock().await;
+            let _operation = self.operations.write().await;
             let (current, _) = resolve()?;
             if !self.device_binding_is_current(&binding, &device) || current != reference {
                 return Err(scoped_stale_binding());
@@ -1803,7 +1803,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -1846,7 +1846,7 @@ impl DesktopState {
             )
             .await
             .map_err(map_scoped_room_error);
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let current = self.device_binding_is_current(&binding, &device);
         device.lock();
         let bytes = result?;
@@ -2829,7 +2829,7 @@ mod tests {
                 _ = gate.wait_until_entered() => {}
             }
             {
-                let _operation = state.operations.lock().await;
+                let _operation = state.operations.write().await;
                 if change_account {
                     *state.account.lock().unwrap() = other.ready_account().unwrap();
                 } else {

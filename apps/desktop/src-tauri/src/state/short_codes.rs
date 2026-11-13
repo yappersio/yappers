@@ -23,9 +23,10 @@
 //! registry's round trips (R-DESK-2): it takes the short-code client under
 //! that lock and publishes or resolves after releasing it.
 
+use hub_core::sync::LockExt;
 use std::{
     future::Future,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -187,10 +188,7 @@ async fn previewed_or_resolved<T: Clone>(
     now: Instant,
     resolve: impl Future<Output = Result<(AccountId, T), DesktopStateError>>,
 ) -> Result<T, DesktopStateError> {
-    let previewed = previews
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .reuse(code, expected, now);
+    let previewed = previews.lock_unpoisoned().reuse(code, expected, now);
     if let Some(resolved) = previewed {
         return Ok(resolved);
     }
@@ -276,7 +274,7 @@ impl DesktopState {
     pub async fn current_friend_short_code(
         &self,
     ) -> Result<CurrentFriendShortCodeResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         let super::StartupAccount::Ready(identity) = self.ready_account()? else {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         };
@@ -293,7 +291,7 @@ impl DesktopState {
 
     /// Refuses unless an account is ready.
     async fn require_ready_account(&self) -> Result<(), DesktopStateError> {
-        let _operation = self.operations.lock().await;
+        let _operation = self.operations.write().await;
         self.ready_account().map(|_| ())
     }
 
@@ -536,10 +534,12 @@ impl DesktopState {
                 request_work_bits,
             } => {
                 let account = friend_invite_account(&invite)?;
-                self.friend_code_previews
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remember(&code, account, (invite, request_work_bits), Instant::now());
+                self.friend_code_previews.lock_unpoisoned().remember(
+                    &code,
+                    account,
+                    (invite, request_work_bits),
+                    Instant::now(),
+                );
                 ResolvedShortCodeResponse::Friend {
                     account_id: encode_id(account.as_bytes()),
                     display_name,
