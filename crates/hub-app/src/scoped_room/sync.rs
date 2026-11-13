@@ -4460,12 +4460,13 @@ fn heads_digest_frame(
 /// ADR 0055 plan slice M11e: `topic`'s heads digest in `room_id`
 /// ([`derive_room_scoped_heads_digest`]) over the heads this device's store
 /// indexes for the topic's scopes -- the Space's governance scope, or a
-/// channel's authority scope and every writer lane this device knows in it
-/// -- without reading a single operation. A topic this device does not know
-/// digests as one without heads. The same for every peer that may read the
-/// topic, since a peer reads a topic whole (see
-/// [`visible_scopes_for_peer`]), and a scope without heads adds nothing, so
-/// both sides of a session agree once they hold the same heads.
+/// channel's authority scope and every writer lane this device knows in it.
+/// S3: a forked writer lane contributes a digest of its fork floor instead of
+/// its stored forks, so peers holding different forks of it compare equal.
+/// A topic this device does not know digests as one without heads. The same
+/// for every peer that may read the topic, since a peer reads a topic whole
+/// (see [`visible_scopes_for_peer`]), and a scope without heads adds nothing,
+/// so both sides of a session agree once they hold the same heads.
 /// `pub(super)` for the room's digest cache ([`gossip`]'s "Heads digests"),
 /// which calls it on a miss.
 pub(super) fn topic_heads_digest(
@@ -4480,6 +4481,11 @@ pub(super) fn topic_heads_digest(
         let heads = store
             .room_scoped_heads(scope_id, generation_id)
             .map_err(ScopedRoomError::from)?;
+        let heads = if scope.kind == RoomScopeKind::WRITER_LANE && heads.len() > 1 {
+            index::lane_sync_heads(store, room_id, scope_id)?.map_or(heads, |lane| lane.digest)
+        } else {
+            heads
+        };
         scope_heads.push((scope_id, heads));
     }
     let pairs = scope_heads
@@ -4593,6 +4599,10 @@ pub(super) fn frontier_frames(
     let mut heads = store
         .room_scoped_heads(scope_id, generation_id)
         .map_err(ScopedRoomError::from)?;
+    if scope.kind == RoomScopeKind::WRITER_LANE && heads.len() > 1 {
+        heads = index::lane_sync_heads(store, scope.room_id, scope_id)?
+            .map_or(heads, |lane| lane.listed);
+    }
     let parents = |operation_id| -> Result<Vec<RoomOperationId>, ScopedSyncError> {
         Ok(store
             .room_scoped_durable_operation(scope_id, operation_id)

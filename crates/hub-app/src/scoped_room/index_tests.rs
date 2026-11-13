@@ -1568,6 +1568,203 @@ fn a_floor_lowering_fork_is_admitted_at_the_lane_head_bound() {
     );
 }
 
+/// S3: an unforked lane leaves sync on the store's own heads.
+#[test]
+fn an_unforked_lane_scope_has_no_sync_heads_of_its_own() {
+    let owner = TestAccount::create("s3-sync-unforked-owner");
+    let member = TestAccount::create("s3-sync-unforked-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = hub_core::room_scope::derive_room_scope_id(&scope).unwrap();
+    assert!(
+        index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// S3: a forked chain lists the two ids at its floor and digests one synthetic
+/// id that is none of them.
+#[test]
+fn a_forked_chain_lists_its_fork_proof_and_digests_its_floor() {
+    use hub_core::room_scope::derive_room_scope_id;
+    let owner = TestAccount::create("s3-sync-forked-owner");
+    let member = TestAccount::create("s3-sync-forked-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2_u64..=6 {
+        let mut nonce = [0x41; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork = forged_opened_by(
+        &member,
+        member.device(),
+        room_id,
+        channel_id,
+        incarnation,
+        5,
+        Some(chain[3]),
+        [0x42; 32],
+        Vec::new(),
+    );
+    let fork_id = fork.unsigned.operation_id;
+    let stored_at_floor = chain[4];
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, operations, Vec::new())
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![fork], Vec::new())
+        .unwrap();
+    let heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+        .unwrap()
+        .expect("the chain is forked");
+    let mut proof = vec![stored_at_floor, fork_id];
+    proof.sort_unstable();
+    assert_eq!(heads.listed, proof);
+    assert_eq!(heads.digest.len(), 1);
+    assert!(!heads.digest.contains(&stored_at_floor));
+    assert!(!heads.digest.contains(&fork_id));
+}
+
+/// S3: two peers holding different forks above the same floor digest alike.
+#[test]
+fn the_digest_of_a_forked_chain_ignores_which_forks_are_held() {
+    use hub_core::room_scope::derive_room_scope_id;
+    let owner = TestAccount::create("s3-sync-order-owner");
+    let member = TestAccount::create("s3-sync-order-member");
+    let observer = TestAccount::create("s3-sync-order-observer");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&observer]);
+    import_governance(&owner, &observer, room_id, channel_id);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    import_lanes_of(&member, &observer, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2_u64..=10 {
+        let mut nonce = [0x51; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork = |seq: u64, byte: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+            Vec::new(),
+        )
+    };
+    let low = fork(3, 0x52);
+    let high_a = fork(9, 0x53);
+    let high_b = fork(8, 0x54);
+    for account in [&owner, &observer] {
+        account
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations.clone(), Vec::new())
+            .unwrap();
+        account
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![low.clone()], Vec::new())
+            .unwrap();
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high_a], Vec::new())
+        .unwrap();
+    observer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![high_b], Vec::new())
+        .unwrap();
+    let owner_heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+        .unwrap()
+        .expect("the chain is forked");
+    let observer_heads = index::lane_sync_heads(observer.app.store(), room_id, scope_id)
+        .unwrap()
+        .expect("the chain is forked");
+    assert_eq!(owner_heads.digest, observer_heads.digest);
+}
+
 #[test]
 fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
     use hub_core::{

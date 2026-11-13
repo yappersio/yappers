@@ -7646,6 +7646,65 @@ pub(super) fn lane_anchor_at(
     )))
 }
 
+/// What sync compares and lists for `lane_scope` when one of its chains is
+/// forked (S3): `None` while none is, so the store's heads serve.
+pub(super) struct LaneSyncHeads {
+    /// What the topic's heads digest hashes for the scope.
+    pub(super) digest: Vec<RoomOperationId>,
+    /// What a heads frame lists for the scope.
+    pub(super) listed: Vec<RoomOperationId>,
+}
+
+/// S3: a forked lane chain contributes its floor, never the forks above it,
+/// so peers holding different forks compare equal. A chain without a fork
+/// contributes its tip. `None` while no chain of the scope is forked.
+pub(super) fn lane_sync_heads(
+    store: &Store,
+    room_id: RoomId,
+    lane_scope: RoomScopeId,
+) -> Result<Option<LaneSyncHeads>, ScopedRoomError> {
+    let _ = room_id;
+    let (start, end) = (
+        lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
+        lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+    );
+    let chains =
+        store.room_scoped_index_range(Table::Chains, &start, &end, MAX_LANE_FORK_HEADS + 8)?;
+    let mut forked = false;
+    let mut digest = Vec::new();
+    let mut listed = Vec::new();
+    for (key, value) in chains {
+        let (chain, state) = ChainState::decode(&key, &value)?;
+        if let Some(floor) = state.fork_floor {
+            forked = true;
+            let (start, end) = chain.positions(floor, floor);
+            for (key, _) in store.room_scoped_index_range(Table::ChainPositions, &start, &end, 2)? {
+                listed.push(position_of(&key)?.1);
+            }
+            let mut material = Vec::with_capacity(32 + 32 + 4 + 8);
+            material.extend_from_slice(lane_scope.as_bytes());
+            material.extend_from_slice(chain.lane.device_id.as_bytes());
+            material.extend_from_slice(&chain.lane.device_generation.to_be_bytes());
+            material.extend_from_slice(&floor.to_be_bytes());
+            digest.push(RoomOperationId::from_bytes(blake3::derive_key(
+                "hub.sync.forked-chain.v1",
+                &material,
+            )));
+        } else if let Some((_, tip)) = state.tip {
+            digest.push(tip);
+            listed.push(tip);
+        }
+    }
+    if !forked {
+        return Ok(None);
+    }
+    digest.sort_unstable();
+    digest.dedup();
+    listed.sort_unstable();
+    listed.dedup();
+    Ok(Some(LaneSyncHeads { digest, listed }))
+}
+
 /// The bounded writer-chain context shared by full and ranged-history readers.
 pub(super) fn revision_anchor(
     app: &HubApp,
