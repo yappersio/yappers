@@ -66,8 +66,9 @@ pub(crate) fn can_add_at(
     }))
 }
 
-/// MC-2: gives back one held identity's place in its peer's share. Own-history identities
-/// are never charged to it, so a missing or short share is left at zero rather than refused.
+/// MC-2: gives back the place a held identity flagged `peer_share` took in its peer's share.
+/// A row re-encoded at another length since its charge may leave the bytes short, so the
+/// counters stop at zero rather than refusing the cleanup.
 pub(crate) fn release_peer_share(
     tx: &WriteTransaction,
     account: hub_core::ids::AccountId,

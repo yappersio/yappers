@@ -349,3 +349,46 @@ fn a_confirmed_rejected_ack_frees_its_row() {
         "the device-wide pool is empty again"
     );
 }
+
+/// MC-2: an own-history identity naming the same peer was charged to the device pool alone, so
+/// its expiry gives nothing back to that peer's share.
+#[test]
+fn an_own_history_identity_does_not_release_its_peers_share() {
+    let (_directory, store) = fixture();
+    let database = store.database();
+    let received = |id: u32| {
+        let mut row = held(7);
+        let mut logical = [7_u8; 16];
+        logical[..4].copy_from_slice(&id.to_be_bytes());
+        row.logical_id = DeliveryId::from_bytes(logical);
+        row.not_after = u64::MAX / 2;
+        row
+    };
+    let share = storage::RECEIVE.rows / 8;
+    let write = crate::durable_write(&database).unwrap();
+    for id in 0..share {
+        persist_received_held(&write, &received(id)).unwrap();
+    }
+    let mut own = held(8);
+    own.kind = InnerKind::OWN_HISTORY;
+    assert!(persist_held(&write, &own).unwrap());
+    write.commit().unwrap();
+    let mut cursor = Some(ReceiveCleanupCursor::default());
+    while let Some(next) = cursor {
+        cursor = store
+            .mailbox()
+            .cleanup_receive(own.account, 500_000, next)
+            .unwrap()
+            .next;
+    }
+    let write = crate::durable_write(&database).unwrap();
+    assert!(
+        matches!(
+            persist_received_held(&write, &received(share)),
+            Err(super::super::MailboxError::Capacity(
+                super::super::MailboxPool::PeerShare
+            ))
+        ),
+        "the peer's share is still full"
+    );
+}
