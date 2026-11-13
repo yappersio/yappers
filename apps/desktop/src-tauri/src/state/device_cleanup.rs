@@ -284,6 +284,67 @@ fn window_start(window_ms: u64) -> Result<u64, DesktopStateError> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// L5: an account with a sibling device the list shows as revoked, so a cleanup intent for it
+    /// passes the removal check and can actually resume. Answers its id and generation.
+    async fn revoked_device_fixture(directory: &Path) -> (String, u32) {
+        use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
+        use hub_viewbase::{ManifestCatalog, validate_complete_governance};
+
+        let state = DesktopState::open(Some(directory)).unwrap();
+        state.create_account().await.unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let account_id = identity.account_id();
+        let current = state
+            .app
+            .store()
+            .governance()
+            .load_page(account_id, None, 512)
+            .unwrap();
+        let root = state.app.unlock_local_root_windows().unwrap();
+        let sibling = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        let authorized = root
+            .root()
+            .authorize_device(
+                &sibling,
+                IrohEndpointId::from_bytes([0xad; 32]),
+                GovernanceRefs::new(current.frontier.clone()).unwrap(),
+                1,
+            )
+            .unwrap();
+        let revoked = root
+            .root()
+            .revoke_device(
+                sibling.device_id(),
+                sibling.generation(),
+                0,
+                None,
+                GovernanceRefs::new(vec![authorized.unsigned.governance_op_id]).unwrap(),
+                2,
+            )
+            .unwrap();
+        root.lock();
+        let mut operations = current.operations;
+        operations.push(authorized);
+        operations.push(revoked);
+        let complete = validate_complete_governance(account_id, &operations).unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        state
+            .app
+            .store()
+            .merge_governance_with_manifest(
+                &operations,
+                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+            )
+            .unwrap();
+        (
+            encode_id(sibling.device_id().as_bytes()),
+            sibling.generation(),
+        )
+    }
 
     /// T6: a durable intent whose device the list no longer shows as removed is dropped by the
     /// resume loop, so it can never run again.
@@ -351,5 +412,49 @@ mod tests {
             .unwrap();
         state.resume_device_cleanups().await;
         assert!(state.cleanup_intents().is_empty());
+    }
+
+    /// L5: a cleanup a quit interrupted is still on disk at the next start over the same window,
+    /// and the resume finishes it for the revoked device and removes the intent.
+    #[tokio::test]
+    async fn an_interrupted_cleanup_resumes_over_the_same_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let (device_id, device_generation) = revoked_device_fixture(directory.path()).await;
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let intent = CleanupIntent {
+            device_id,
+            device_generation,
+            since_ms: 1_790_000_000_000,
+        };
+        state
+            .require_removed_device(&intent.device_id, intent.device_generation)
+            .expect("the fixture device is revoked");
+        // The quit came after the intent was written and before the cleanup finished.
+        state
+            .write_cleanup_intents(std::slice::from_ref(&intent))
+            .unwrap();
+        drop(state);
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        assert_eq!(state.cleanup_intents(), vec![intent]);
+        state.resume_device_cleanups().await;
+        assert!(state.cleanup_intents().is_empty());
+        assert!(!directory.path().join(INTENT_FILE).exists());
+    }
+
+    /// L5: a finished cleanup leaves no intent behind, for a revoked device too.
+    #[tokio::test]
+    async fn a_finished_cleanup_leaves_no_intent() {
+        let directory = tempfile::tempdir().unwrap();
+        let (device_id, device_generation) = revoked_device_fixture(directory.path()).await;
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            state
+                .delete_device_messages(device_id, device_generation, CLEANUP_WINDOWS_MS[0])
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(state.cleanup_intents().is_empty());
+        assert!(!directory.path().join(INTENT_FILE).exists());
     }
 }
