@@ -20,20 +20,19 @@
 //! stockpiled past the next hour; the work binds it to the room, the link
 //! and the requester's account. Work for the seed of this hour or the last
 //! is checked; a stale seed is answered with a fresh one. Before it runs
-//! Argon2 the device spends a cheap rate check, per Space so a flood at one
-//! Space never refuses joins at another: in each Space a requester account
-//! gets [`VERIFICATIONS_PER_REQUESTER`] verifications a minute and all of
-//! them together [`VERIFICATIONS_PER_WINDOW`]; past either the session
-//! closes `BUSY`. A proof that fails verification spends its requester's
-//! whole minute in that Space, and counts against
-//! [`FAILED_VERIFICATIONS_PER_WINDOW`], the failures all Spaces together may
-//! cost a minute: once that is spent, a Space whose requesters failed this
-//! minute verifies nothing more until the next, while a Space with no failed
-//! proof keeps verifying. Garbage therefore bounds this device's work and
-//! starves at most the Space it is sent to; a valid proof costs its sender
-//! the work, so valid ones are bounded by that. The level a requester was
-//! asked a moment before is still accepted after its own retry raised it by
-//! one.
+//! Argon2 the device spends a cheap rate check: each requester account gets
+//! [`VERIFICATIONS_PER_REQUESTER`] verifications a minute in each Space, and
+//! the whole device may start [`VERIFICATIONS_PER_WINDOW`] a minute across
+//! every Space; past either the session closes `BUSY`. A proof that fails
+//! verification refuses that requester and the endpoint it came from for the
+//! rest of the minute, never the Space: an honest joiner of the same Space
+//! still verifies, and because a failed requester or source is refused, the
+//! device's remaining starts stay for requesters with no recent failure. A
+//! proof that fails only because the work level rose since it was asked keeps
+//! one retry at the calm level: it is answered with the fresh level, not
+//! counted as garbage, and the same proof gets no second such retry. The
+//! level a requester was asked a moment before is still accepted after its
+//! own retry raised it by one.
 //!
 //! ## Surge mode
 //!
@@ -46,7 +45,8 @@
 //!
 //! Everything is in memory and bounded: per Space at most [`ASKS_KEPT`] ask
 //! times, [`JOINS_KEPT`] join times and a verification book of one minute, at
-//! most [`ROOMS_KEPT`] Spaces.
+//! most [`ROOMS_KEPT`] Spaces, and a device-wide verification book of one
+//! minute.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -57,7 +57,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, RoomId, RoomOperationId},
+    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     room_join_link::{RoomJoinLinkWork, RoomJoinLinkWorkAsk, RoomJoinLinkWorkSeed},
 };
 use hub_crypto::{
@@ -79,11 +79,9 @@ pub const SURGE_LONG_JOINS: usize = 50;
 pub const SURGE_MS: u64 = 60 * 60 * 1_000;
 /// Verifications one requester account gets per minute in one Space.
 pub const VERIFICATIONS_PER_REQUESTER: u8 = 4;
-/// Verifications all requesters together get per minute in one Space.
+/// Verifications all Spaces together may start per minute: the device-wide
+/// Argon2 ceiling.
 pub const VERIFICATIONS_PER_WINDOW: usize = 120;
-/// Failed verifications all Spaces together may cost per minute before a
-/// Space with failures verifies nothing more that minute.
-pub const FAILED_VERIFICATIONS_PER_WINDOW: usize = 60;
 const SHORT_WINDOW_MS: u64 = 10 * 60 * 1_000;
 const LONG_WINDOW_MS: u64 = 60 * 60 * 1_000;
 const SEED_PERIOD_MS: u64 = 60 * 60 * 1_000;
@@ -106,10 +104,26 @@ pub(crate) struct JoinGuard {
 #[derive(Default)]
 struct GuardState {
     rooms: BTreeMap<RoomId, RoomGuard>,
-    /// Failed verifications this minute, all Spaces together.
-    failures: Window,
+    /// Verifications started this minute, all Spaces together.
+    verifications: Window,
+    /// Requesters whose proof failed this minute; their next request is
+    /// refused until it ends.
+    failed_requesters: BTreeMap<AccountId, u64>,
+    /// Endpoints whose proof failed this minute, likewise.
+    failed_sources: BTreeMap<IrohEndpointId, u64>,
+    /// The proofs that used their one level-rise retry, and when it ends.
+    level_retries: BTreeMap<LevelRetryKey, u64>,
     verified: BTreeMap<(RoomId, RoomOperationId, AccountId, RoomJoinLinkWorkSeed), VerifiedWork>,
 }
+
+/// One proof that used its one retry after the work level rose.
+type LevelRetryKey = (
+    RoomId,
+    RoomOperationId,
+    AccountId,
+    RoomJoinLinkWorkSeed,
+    [u8; 16],
+);
 
 #[derive(Default)]
 struct RoomGuard {
@@ -147,7 +161,6 @@ impl Window {
 #[derive(Default)]
 struct Verifications {
     window: Window,
-    failed: usize,
     by_requester: BTreeMap<AccountId, u8>,
 }
 
@@ -166,11 +179,14 @@ pub(super) enum WorkCheck {
     Ask(RoomJoinLinkWorkAsk),
     /// Over the verification rate: close the session `BUSY`.
     Busy,
-    /// Run one evaluation: the work holds when it makes `bits`.
+    /// Run one evaluation: the work holds when it makes `bits`. R4: when
+    /// `retry_bits` is set, a failure may also be checked there -- the calm
+    /// level it was asked before the level rose -- for its one retry.
     Verify {
         challenge: WorkChallenge,
         work: RoomJoinLinkWork,
         bits: u8,
+        retry_bits: Option<u8>,
     },
 }
 
@@ -211,6 +227,7 @@ impl JoinGuard {
         room_id: RoomId,
         link_operation_id: RoomOperationId,
         requester: AccountId,
+        source: IrohEndpointId,
         work: Option<RoomJoinLinkWork>,
         now_ms: u64,
     ) -> Result<WorkCheck, JoinGuardEntropyError> {
@@ -227,6 +244,7 @@ impl JoinGuard {
         state
             .verified
             .retain(|_, entry| now_ms < entry.expires_at_ms);
+        state.prune_refusals(now_ms);
         let Some(work) = accepted_seed else {
             let room = state.room(room_id, now_ms);
             push_bounded(&mut room.asks, now_ms, ASKS_KEPT);
@@ -245,19 +263,26 @@ impl JoinGuard {
         {
             return Ok(WorkCheck::Verified);
         }
-        state.failures.roll(now_ms);
-        let failures_spent = state.failures.count >= FAILED_VERIFICATIONS_PER_WINDOW;
+        if state.refuses(requester, source) {
+            return Ok(WorkCheck::Busy);
+        }
+        state.verifications.roll(now_ms);
+        if state.verifications.count >= VERIFICATIONS_PER_WINDOW {
+            return Ok(WorkCheck::Busy);
+        }
         if !state
             .room(room_id, now_ms)
             .verifications
-            .take(requester, failures_spent, now_ms)
+            .take(requester, now_ms)
         {
             return Ok(WorkCheck::Busy);
         }
+        state.verifications.count += 1;
         Ok(WorkCheck::Verify {
             challenge: join_link_work_challenge(&work.seed, room_id, link_operation_id, requester),
             work,
             bits,
+            retry_bits: (bits > CALM_JOIN_WORK_BITS).then_some(CALM_JOIN_WORK_BITS),
         })
     }
 
@@ -297,16 +322,56 @@ impl JoinGuard {
     }
 
     /// Called after Argon2 verification of `requester`'s proof in `room_id`
-    /// failed: the requester's minute there is spent, and the failure counts
-    /// against the Space and against [`FAILED_VERIFICATIONS_PER_WINDOW`].
-    pub(super) fn note_failed(&self, room_id: RoomId, requester: AccountId, now_ms: u64) {
+    /// failed: that requester and the endpoint it came from are refused for
+    /// the rest of the minute, never the Space.
+    pub(super) fn note_failed(&self, requester: AccountId, source: IrohEndpointId, now_ms: u64) {
         let mut state = self.lock();
-        state.failures.roll(now_ms);
-        state.failures.count = state.failures.count.saturating_add(1);
-        state
-            .room(room_id, now_ms)
-            .verifications
-            .fail(requester, now_ms);
+        state.prune_refusals(now_ms);
+        let until = now_ms.saturating_add(VERIFICATION_WINDOW_MS);
+        state.failed_requesters.insert(requester, until);
+        state.failed_sources.insert(source, until);
+    }
+
+    /// R4: reserves the one level-rise retry for `work`, false when this
+    /// proof used it already or the device's minute is spent. A reservation
+    /// counts as one verification started.
+    pub(super) fn reserve_level_retry(
+        &self,
+        room_id: RoomId,
+        link_operation_id: RoomOperationId,
+        requester: AccountId,
+        work: &RoomJoinLinkWork,
+        now_ms: u64,
+    ) -> bool {
+        let mut state = self.lock();
+        state.prune_refusals(now_ms);
+        let key = (
+            room_id,
+            link_operation_id,
+            requester,
+            work.seed,
+            work.work.nonce,
+        );
+        if state.level_retries.contains_key(&key) {
+            return false;
+        }
+        state.verifications.roll(now_ms);
+        if state.verifications.count >= VERIFICATIONS_PER_WINDOW {
+            return false;
+        }
+        let until = now_ms.saturating_add(VERIFICATION_WINDOW_MS);
+        while state.level_retries.len() >= VERIFICATIONS_PER_WINDOW
+            && let Some(oldest) = state
+                .level_retries
+                .iter()
+                .min_by_key(|(_, until)| **until)
+                .map(|(key, _)| *key)
+        {
+            state.level_retries.remove(&oldest);
+        }
+        state.level_retries.insert(key, until);
+        state.verifications.count += 1;
+        true
     }
 
     /// Notes one join admitted through a link of this device in `room_id`;
@@ -333,15 +398,11 @@ impl JoinGuard {
             .is_some_and(|room| room.surge_until_ms > now_ms)
     }
 
-    /// Test-only: the verifications spent in the current minute, all Spaces
-    /// together.
+    /// Test-only: the verifications started in the current minute, all
+    /// Spaces together.
     #[cfg(test)]
     pub(super) fn verifications(&self) -> usize {
-        self.lock()
-            .rooms
-            .values()
-            .map(|room| room.verifications.window.count)
-            .sum()
+        self.lock().verifications.count
     }
 
     pub(super) fn status(&self, room_id: RoomId, now_ms: u64) -> ScopedJoinGuardStatus {
@@ -392,6 +453,18 @@ impl JoinGuard {
 }
 
 impl GuardState {
+    /// Forgets failure refusals and level retries whose minute ended.
+    fn prune_refusals(&mut self, now_ms: u64) {
+        self.failed_requesters.retain(|_, until| now_ms < *until);
+        self.failed_sources.retain(|_, until| now_ms < *until);
+        self.level_retries.retain(|_, until| now_ms < *until);
+    }
+
+    /// Whether this requester or source failed a proof this minute.
+    fn refuses(&self, requester: AccountId, source: IrohEndpointId) -> bool {
+        self.failed_requesters.contains_key(&requester) || self.failed_sources.contains_key(&source)
+    }
+
     fn room(&mut self, room_id: RoomId, now_ms: u64) -> &mut RoomGuard {
         if !self.rooms.contains_key(&room_id) && self.rooms.len() >= ROOMS_KEPT {
             let oldest = self
@@ -432,35 +505,21 @@ impl Verifications {
     /// Starts a new window at `now_ms` once the last one ended.
     fn roll(&mut self, now_ms: u64) {
         if self.window.roll(now_ms) {
-            self.failed = 0;
             self.by_requester.clear();
         }
     }
 
-    /// Spends one verification of `requester`, false past either rate, or
-    /// when `failures_spent` and this Space had a failed proof this window.
-    /// A requester enters the book only with a verification, so it holds at
-    /// most [`VERIFICATIONS_PER_WINDOW`] requesters.
-    fn take(&mut self, requester: AccountId, failures_spent: bool, now_ms: u64) -> bool {
+    /// Spends one verification of `requester`, false past its rate in this
+    /// Space. A requester enters the book only with a verification, so it
+    /// holds at most [`VERIFICATIONS_PER_WINDOW`] requesters.
+    fn take(&mut self, requester: AccountId, now_ms: u64) -> bool {
         self.roll(now_ms);
-        if self.window.count >= VERIFICATIONS_PER_WINDOW || (failures_spent && self.failed > 0) {
-            return false;
-        }
         let spent = self.by_requester.entry(requester).or_default();
         if *spent >= VERIFICATIONS_PER_REQUESTER {
             return false;
         }
         *spent += 1;
-        self.window.count += 1;
         true
-    }
-
-    /// `requester`'s proof failed: its window here is spent.
-    fn fail(&mut self, requester: AccountId, now_ms: u64) {
-        self.roll(now_ms);
-        self.failed = self.failed.saturating_add(1);
-        self.by_requester
-            .insert(requester, VERIFICATIONS_PER_REQUESTER);
     }
 }
 
@@ -552,9 +611,13 @@ mod tests {
         AccountId::from_bytes([byte; 32])
     }
 
+    fn source(byte: u8) -> IrohEndpointId {
+        IrohEndpointId::from_bytes([byte; 32])
+    }
+
     fn ask(guard: &JoinGuard, byte: u8, now_ms: u64) -> RoomJoinLinkWorkAsk {
         match guard
-            .check(room(), link(), requester(byte), None, now_ms)
+            .check(room(), link(), requester(byte), source(byte), None, now_ms)
             .unwrap()
         {
             WorkCheck::Ask(ask) => ask,
@@ -596,7 +659,7 @@ mod tests {
         };
         let verify = |now_ms| {
             guard
-                .check(room(), link(), requester(3), Some(work), now_ms)
+                .check(room(), link(), requester(3), source(3), Some(work), now_ms)
                 .unwrap()
         };
         assert!(matches!(
@@ -614,6 +677,7 @@ mod tests {
                 RoomId::from_bytes([9; 32]),
                 link(),
                 requester(3),
+                source(3),
                 None,
                 start,
             )
@@ -634,8 +698,9 @@ mod tests {
             challenge,
             work,
             bits,
+            ..
         } = guard
-            .check(room(), link(), requester(3), Some(solved), now)
+            .check(room(), link(), requester(3), source(3), Some(solved), now)
             .unwrap()
         else {
             panic!("first proof must be checked");
@@ -647,7 +712,14 @@ mod tests {
         for _ in 0..12 {
             assert_eq!(
                 guard
-                    .check(room(), link(), requester(3), Some(solved), now + 1)
+                    .check(
+                        room(),
+                        link(),
+                        requester(3),
+                        source(3),
+                        Some(solved),
+                        now + 1
+                    )
                     .unwrap(),
                 WorkCheck::Verified
             );
@@ -657,7 +729,14 @@ mod tests {
         changed.work.nonce[0] ^= 1;
         assert!(matches!(
             guard
-                .check(room(), link(), requester(3), Some(changed), now + 2)
+                .check(
+                    room(),
+                    link(),
+                    requester(3),
+                    source(3),
+                    Some(changed),
+                    now + 2
+                )
                 .unwrap(),
             WorkCheck::Verify { .. }
         ));
@@ -667,6 +746,7 @@ mod tests {
                     room(),
                     RoomOperationId::from_bytes([9; 32]),
                     requester(3),
+                    source(3),
                     Some(solved),
                     now + 2
                 )
@@ -675,7 +755,14 @@ mod tests {
         ));
         assert!(matches!(
             guard
-                .check(room(), link(), requester(4), Some(solved), now + 2)
+                .check(
+                    room(),
+                    link(),
+                    requester(4),
+                    source(4),
+                    Some(solved),
+                    now + 2
+                )
                 .unwrap(),
             WorkCheck::Verify { .. }
         ));
@@ -683,7 +770,7 @@ mod tests {
             ask(&guard, 3, now + 3);
         }
         assert!(
-            matches!(guard.check(room(), link(), requester(3), Some(solved), now + 4).unwrap(), WorkCheck::Verify { bits: needed, .. } if needed > bits)
+            matches!(guard.check(room(), link(), requester(3), source(3), Some(solved), now + 4).unwrap(), WorkCheck::Verify { bits: needed, .. } if needed > bits)
         );
         assert!(matches!(
             guard
@@ -691,6 +778,7 @@ mod tests {
                     room(),
                     link(),
                     requester(3),
+                    source(3),
                     Some(solved),
                     now + VERIFICATION_WINDOW_MS
                 )
@@ -727,6 +815,7 @@ mod tests {
                 room(),
                 link(),
                 requester(3),
+                source(3),
                 None,
                 now + VERIFICATION_WINDOW_MS,
             )
@@ -743,7 +832,8 @@ mod tests {
             seed,
             work: RequestWork { nonce: [7; 16] },
         });
-        let check = |byte, now_ms| guard.check(room(), link(), requester(byte), work, now_ms);
+        let check =
+            |byte, now_ms| guard.check(room(), link(), requester(byte), source(byte), work, now_ms);
         for _ in 0..VERIFICATIONS_PER_REQUESTER {
             assert!(matches!(check(3, start).unwrap(), WorkCheck::Verify { .. }));
         }
@@ -764,20 +854,19 @@ mod tests {
         assert_eq!(spent, VERIFICATIONS_PER_WINDOW);
     }
 
-    /// M12: garbage proofs flood one Space from many accounts. Each failing
-    /// account loses its minute there; once the failures all Spaces may cost
-    /// are spent, the flooded Space verifies nothing more, while another
-    /// Space, with no failed proof, still verifies its joiner. The next
-    /// minute the flooded Space verifies again.
+    /// R3: garbage proofs refuse the requester and the source they came
+    /// from, never the Space. A clean joiner of the flooded Space still
+    /// verifies, another Space still verifies, and the failed requester is
+    /// back the next minute.
     #[test]
-    fn garbage_proofs_starve_only_the_space_they_are_sent_to() {
+    fn garbage_proofs_refuse_only_their_requester_and_source() {
         let guard = JoinGuard::default();
         let start = 10 * SEED_PERIOD_MS;
         let flooded = room();
         let clean = RoomId::from_bytes([4; 32]);
         let work = |room_id| {
             let seed = match guard
-                .check(room_id, link(), requester(1), None, start)
+                .check(room_id, link(), requester(1), source(1), None, start)
                 .unwrap()
             {
                 WorkCheck::Ask(ask) => ask.seed,
@@ -792,40 +881,131 @@ mod tests {
         let clean_work = work(clean);
         let check = |room_id, byte, work| {
             guard
-                .check(room_id, link(), requester(byte), work, start)
+                .check(room_id, link(), requester(byte), source(byte), work, start)
                 .unwrap()
         };
-        let mut attackers = 0_u8;
-        loop {
-            attackers += 1;
-            match check(flooded, attackers, flooded_work) {
-                WorkCheck::Verify { .. } => guard.note_failed(flooded, requester(attackers), start),
-                WorkCheck::Busy => break,
-                other => panic!("unexpected {other:?}"),
-            }
-            // A failing account gets no second try this minute.
+        // Sixty failing accounts spend their own minutes, leaving the rest
+        // of the device's minute for requesters with no failure.
+        for attackers in 1..=60_u8 {
+            assert!(matches!(
+                check(flooded, attackers, flooded_work),
+                WorkCheck::Verify { .. }
+            ));
+            guard.note_failed(requester(attackers), source(attackers), start);
             assert_eq!(check(flooded, attackers, flooded_work), WorkCheck::Busy);
-            assert!(usize::from(attackers) <= FAILED_VERIFICATIONS_PER_WINDOW + 1);
         }
-        assert_eq!(usize::from(attackers) - 1, FAILED_VERIFICATIONS_PER_WINDOW);
-        // An honest joiner of the flooded Space waits for the next minute.
-        assert_eq!(check(flooded, 250, flooded_work), WorkCheck::Busy);
-        // The clean Space still verifies.
+        // An honest joiner of the flooded Space still verifies, and so does
+        // another Space.
+        assert!(matches!(
+            check(flooded, 250, flooded_work),
+            WorkCheck::Verify { .. }
+        ));
         assert!(matches!(
             check(clean, 251, clean_work),
             WorkCheck::Verify { .. }
         ));
+        // The next minute the failed requester verifies again.
         assert!(matches!(
             guard
                 .check(
                     flooded,
                     link(),
-                    requester(250),
+                    requester(1),
+                    source(1),
                     flooded_work,
                     start + MINUTE_MS
                 )
                 .unwrap(),
             WorkCheck::Verify { .. }
+        ));
+    }
+
+    /// R3: the Argon2 ceiling is the device's, across every Space.
+    #[test]
+    fn verifications_stop_at_the_device_wide_ceiling() {
+        let guard = JoinGuard::default();
+        let start = 10 * SEED_PERIOD_MS;
+        let mut spent = 0;
+        for room_index in 0..3_u8 {
+            let room_id = RoomId::from_bytes([room_index + 1; 32]);
+            let work = match guard
+                .check(room_id, link(), requester(1), source(1), None, start)
+                .unwrap()
+            {
+                WorkCheck::Ask(ask) => Some(RoomJoinLinkWork {
+                    seed: ask.seed,
+                    work: RequestWork { nonce: [7; 16] },
+                }),
+                other => panic!("expected an ask, got {other:?}"),
+            };
+            for byte in 10..=80 {
+                if matches!(
+                    guard
+                        .check(room_id, link(), requester(byte), source(byte), work, start)
+                        .unwrap(),
+                    WorkCheck::Verify { .. }
+                ) {
+                    spent += 1;
+                }
+            }
+        }
+        assert_eq!(spent, VERIFICATIONS_PER_WINDOW);
+    }
+
+    /// R4: a proof that only fails because the level rose keeps one retry
+    /// and is not counted as garbage.
+    #[tokio::test]
+    async fn a_level_rise_failure_keeps_one_retry_and_is_not_garbage() {
+        let guard = JoinGuard::default();
+        let start = 10 * SEED_PERIOD_MS;
+        let asked = RoomJoinLinkWorkAsk {
+            bits: CALM_JOIN_WORK_BITS,
+            ..ask(&guard, 3, start)
+        };
+        let work = solve_join_work(room(), link(), requester(3), asked)
+            .await
+            .unwrap();
+        for _ in 0..WORK_TRIGGER_ASKS + 4 {
+            ask(&guard, 4, start + 1);
+        }
+        let WorkCheck::Verify {
+            bits, retry_bits, ..
+        } = guard
+            .check(
+                room(),
+                link(),
+                requester(3),
+                source(3),
+                Some(work),
+                start + 2,
+            )
+            .unwrap()
+        else {
+            panic!("the proof must be verified");
+        };
+        assert!(bits > CALM_JOIN_WORK_BITS);
+        assert_eq!(retry_bits, Some(CALM_JOIN_WORK_BITS));
+        assert!(
+            hub_crypto::verify_work(
+                JoinGuard::params(),
+                &join_link_work_challenge(&work.seed, room(), link(), requester(3)),
+                &work.work,
+                CALM_JOIN_WORK_BITS,
+            )
+            .unwrap(),
+            "the proof made the level it was asked"
+        );
+        assert!(guard.reserve_level_retry(room(), link(), requester(3), &work, start + 2));
+        assert!(
+            !guard.reserve_level_retry(room(), link(), requester(3), &work, start + 2),
+            "one retry only"
+        );
+        // No failure was noted: the requester may ask again at once.
+        assert!(matches!(
+            guard
+                .check(room(), link(), requester(3), source(3), None, start + 3)
+                .unwrap(),
+            WorkCheck::Ask(_)
         ));
     }
 
@@ -841,7 +1021,14 @@ mod tests {
             .await
             .unwrap();
         let verifies = |byte| match guard
-            .check(room(), link(), requester(byte), Some(work), start)
+            .check(
+                room(),
+                link(),
+                requester(byte),
+                source(byte),
+                Some(work),
+                start,
+            )
             .unwrap()
         {
             WorkCheck::Verify {
