@@ -16,7 +16,7 @@ use super::DeviceAuthorizedPayload;
 use crate::{
     codec::{
         CanonicalShapeError, CanonicalWireError, OpaqueExtensions, canonical_body, child_error,
-        decode_canonical_body, encode_canonical_body_preserving_unknown,
+        decode_canonical_body, encode_canonical_body, encode_canonical_body_preserving_unknown,
     },
     domains::IdentifierDomain,
     governance::{

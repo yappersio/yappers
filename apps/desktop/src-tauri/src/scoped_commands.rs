@@ -16,8 +16,8 @@ use crate::state::{
     ScopedMessagesAroundResponse, ScopedOperationResponse, ScopedOperationsResponse,
     ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse,
     ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse,
-    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse, ScopedSyncingSpaceLeaveResponse,
-    ScopedTargetedInvitesResponse,
+    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse,
+    ScopedSyncingSpaceLeaveResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 

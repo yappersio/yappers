@@ -1422,9 +1422,7 @@ impl HolderSwarm {
     ) {
         let paths = connection.paths();
         let selected = paths.iter().find(|path| path.is_selected());
-        let rtt = selected
-            .as_ref()
-            .and_then(|path| connection.rtt(path.id()));
+        let rtt = selected.as_ref().and_then(|path| connection.rtt(path.id()));
         let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
         stats.ranges = stats.ranges.saturating_add(1);
         stats.range_time = stats.range_time.saturating_add(took);

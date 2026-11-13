@@ -166,7 +166,14 @@ pub(crate) fn removed_after(
     seen: &[&TestEvent],
     marker: u8,
 ) -> TestEvent {
-    removal_with(author, peer, acceptance, request_id(acceptance), seen, marker)
+    removal_with(
+        author,
+        peer,
+        acceptance,
+        request_id(acceptance),
+        seen,
+        marker,
+    )
 }
 
 /// A removal selecting `target` as the acceptance of `request`, whatever `target` is.
