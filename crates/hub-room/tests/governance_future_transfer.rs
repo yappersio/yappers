@@ -21,7 +21,7 @@ use hub_core::{
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelType, RoomOwnershipTransferredAction,
+        RoomChannelCreatedKind, RoomChannelType, RoomOwnershipOfferedAction,
         RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction, SpaceKind,
         default_room_target_invite_expiry, derive_room_scoped_room_id,
@@ -307,10 +307,11 @@ impl Space {
             Some(self.invite),
             parents,
             at,
-            RoomScopedControlAction::ownership_transferred(&RoomOwnershipTransferredAction {
+            RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
                 version: WireVersion::new(),
                 new_owner_account_id: MEMBER,
                 new_owner_membership_operation_id: membership,
+                account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
                 ext: Default::default(),
             })
             .unwrap(),

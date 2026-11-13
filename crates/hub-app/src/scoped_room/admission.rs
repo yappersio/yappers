@@ -659,7 +659,7 @@ fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::RoleUnassigned(_)
             | DecodedRoomScopedControlAction::AdminAppointed(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
-            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::OwnershipOffered(_)
     )
 }
 
@@ -2986,7 +2986,7 @@ impl ScopedRoomUseCases {
                 // whatever a grant says, so a transfer changes who reads each
                 // one, and it holds back what the old owner did in each until
                 // a record there states it, as a denial does.
-                Ok(DecodedRoomScopedControlAction::OwnershipTransferred(_)) => {
+                Ok(DecodedRoomScopedControlAction::OwnershipOffered(_)) => {
                     roles_changed = true;
                     every_channel = true;
                 }

@@ -20,7 +20,7 @@ use hub_core::{
         validate_admin_removal_context, validate_category_created_context,
         validate_channel_access_revocation_context, validate_channel_created_context,
         validate_channel_key_epoch_context, validate_device_past_fixed_context,
-        validate_message_unpin_context, validate_ownership_transfer_context,
+        validate_message_unpin_context, validate_ownership_offer_context,
         validate_revocation_cutoff_context, validate_role_reference_context,
         validate_role_unassignment_context, validate_scoped_denial_context,
         validate_space_created_context, validate_target_invite_acceptance_context,
@@ -1504,7 +1504,7 @@ impl<'a> Ctx<'a> {
             .copied()
             .filter(|transfer| {
                 let record = self.record(*transfer);
-                matches!(record.action, Action::OwnershipTransferred(_))
+                matches!(record.action, Action::OwnershipOffered(_))
                     && record.header.authority.as_slice().first() == Some(&ownership_id)
             })
             .collect()
@@ -2289,9 +2289,7 @@ impl<'a> Ctx<'a> {
         } else {
             let named = self.lookup(first).ok_or_else(|| missing(first))?;
             match &self.record(named).action {
-                Action::OwnershipTransferred(transfer)
-                    if transfer.new_owner_account_id == author =>
-                {
+                Action::OwnershipOffered(transfer) if transfer.new_owner_account_id == author => {
                     let membership = transfer.new_owner_membership_operation_id;
                     let incarnation = self.lookup(membership).ok_or_else(|| missing(membership))?;
                     if !self.founds_incarnation(incarnation, author) {
@@ -2428,7 +2426,7 @@ impl<'a> Ctx<'a> {
         let judged = self.record(node);
         let creation =
             judged.channel() == Some(channel) && matches!(judged.action, Action::ChannelCreated(_));
-        if creation && matches!(self.record(loss).action, Action::OwnershipTransferred(_)) {
+        if creation && matches!(self.record(loss).action, Action::OwnershipOffered(_)) {
             return Kept::Keeps;
         }
         let loss_id = self.record(loss).id();
@@ -3355,7 +3353,12 @@ impl<'a> Ctx<'a> {
             Action::AdminRemoved(removal) => {
                 self.admin_removed(node, removal.appointment_operation_id)
             }
-            Action::OwnershipTransferred(_) => self.ownership_transferred(node),
+            Action::OwnershipOffered(_) => self.ownership_offered(node),
+            // ADR 0063 slice 2: the acceptance and close have their wire and
+            // no rules yet.
+            Action::OwnershipAccepted(_) | Action::OwnershipOfferClosed(_) => {
+                Ok(reject(Reason::UnknownToThisBuild))
+            }
             Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => self.require(
                 node,
                 RoomPermissions::MODERATE_MESSAGES,
@@ -3740,7 +3743,7 @@ impl<'a> Ctx<'a> {
         self.subject(OWNER).iter().any(|transfer| {
             matches!(
                 &self.record(*transfer).action,
-                Action::OwnershipTransferred(handover)
+                Action::OwnershipOffered(handover)
                     if handover.new_owner_account_id == account
                         && handover.new_owner_membership_operation_id == node_id
             ) && self.claims_ownership(*transfer)
@@ -4937,7 +4940,7 @@ impl<'a> Ctx<'a> {
     /// slice S38).
     pub(super) fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
         let record = self.record(loss);
-        if let Action::OwnershipTransferred(_) = &record.action {
+        if let Action::OwnershipOffered(_) = &record.action {
             return record.author() == account;
         }
         if self.owner() == Some(account) {
@@ -5043,7 +5046,7 @@ impl<'a> Ctx<'a> {
         // stating its own chains.
         let own_loss = match &revocation_record.action {
             Action::Denial(denial) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
-            Action::OwnershipTransferred(_) => true,
+            Action::OwnershipOffered(_) => true,
             _ => false,
         };
         if own_loss && record.author() == subject {
@@ -5246,10 +5249,10 @@ impl<'a> Ctx<'a> {
     fn transfer_alone(&self, node: NodeId) -> Judged<NodeId> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
-        let Action::OwnershipTransferred(action) = &record.action else {
+        let Action::OwnershipOffered(action) = &record.action else {
             return Err(reject(Reason::InvalidOwnershipTransferContext));
         };
-        if validate_ownership_transfer_context(&record.operation).is_err() {
+        if validate_ownership_offer_context(&record.operation).is_err() {
             return Err(reject(Reason::InvalidOwnershipTransferContext));
         }
         let first = *record
@@ -5302,7 +5305,7 @@ impl<'a> Ctx<'a> {
     /// device picks the same owner. A future-dated fork of the old owner's
     /// chain takes no part until it is due, so it never voids the transfer
     /// with effect and hands the Space back to its old owner meanwhile.
-    fn ownership_transferred(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+    fn ownership_offered(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let ownership = self.transfer_alone(node)?;
         let standing: Vec<NodeId> = self

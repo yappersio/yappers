@@ -68,7 +68,7 @@ use hub_core::{
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomObservedUnbanAction, RoomOwnershipTransferredAction, RoomRevocationCutoffAction,
+        RoomObservedUnbanAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
         RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
         RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
         RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
@@ -843,13 +843,14 @@ impl HistoryBuilder<'_> {
         } else {
             self.governor()
         };
-        let action = RoomOwnershipTransferredAction {
+        let action = RoomOwnershipOfferedAction {
             version: WireVersion::new(),
             new_owner_account_id: target,
             new_owner_membership_operation_id: membership,
+            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
+        let control = RoomScopedControlAction::ownership_offered(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(membership);
         let (transfer_id, _) = self.sign(author, draft);

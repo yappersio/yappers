@@ -1792,7 +1792,7 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::RoleDeleted(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::OwnershipOffered(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
             | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
             | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_))
@@ -4492,7 +4492,7 @@ impl<'a> IndexBatch<'a> {
                 }
                 Ok(
                     DecodedRoomScopedControlAction::RoleUpdated(_)
-                    | DecodedRoomScopedControlAction::OwnershipTransferred(_),
+                    | DecodedRoomScopedControlAction::OwnershipOffered(_),
                 ) => None,
                 _ => continue,
             };

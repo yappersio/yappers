@@ -95,6 +95,23 @@ impl RootSigningKey {
         })
     }
 
+    /// ADR 0063: this account's signature of a Space title record -- an
+    /// ownership offer or acceptance it authors -- at its place on its
+    /// device chain. Refused for a record another account authors.
+    pub fn sign_space_title_record(
+        &self,
+        signed: &hub_core::room_scoped_control::SpaceTitleRecordSigned,
+    ) -> Result<hub_core::wire::Ed25519Signature, CryptoError> {
+        if signed.author_account_id != self.account_id() {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_canonical(
+            &self.signing_key,
+            hub_core::domains::SignatureDomain::SpaceTitleRecord,
+            signed,
+        )
+    }
+
     /// P-ACCOUNT-BACKUP: this account's standing trust statement about one friend.
     pub fn sign_backup_trust(
         &self,

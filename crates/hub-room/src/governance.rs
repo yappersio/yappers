@@ -74,7 +74,7 @@
 //!
 //! The Space's ownership is a chain of records (plan slice S38): its
 //! genesis makes the founder owner, and each effective
-//! `OWNERSHIP_TRANSFERRED` naming the record before as its author's
+//! `OWNERSHIP_OFFERED` naming the record before as its author's
 //! authority hands it on. The transfers of one record write the `OWNER`
 //! subject (`SPACE_FIELD(owner)`), and of those taking part -- due, every
 //! parent admitted, signed by a device no loss cut, as for an acceptance or

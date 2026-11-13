@@ -430,9 +430,9 @@ impl ScopedRoomUseCases {
                 }
                 "admin_removed"
             }
-            Action::OwnershipTransferred(value) => {
+            Action::OwnershipOffered(value) => {
                 entry.target_account_id = Some(value.new_owner_account_id);
-                "ownership_transferred"
+                "ownership_offered"
             }
             Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => "word_filter_changed",
             // P-MODERATION-SCALE: a purge names its subject; a prune and

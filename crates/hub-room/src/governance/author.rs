@@ -223,7 +223,7 @@ fn draft_writes(
             )],
             _ => return Err(GovernanceDraftError::UnknownReference),
         },
-        Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
+        Action::OwnershipOffered(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
         Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
         Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
         Action::MessageApproved(approval) => vec![SubjectKey::Approval {
@@ -252,8 +252,11 @@ fn draft_writes(
             field: ChannelField::SlowMode,
         }],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
-        // A build never authors what it does not know.
-        Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),
+        // A build never authors what it does not know. ADR 0063 slice 2: the
+        // acceptance and close have their wire and no rules yet.
+        Action::OwnershipAccepted(_) | Action::OwnershipOfferClosed(_) | Action::Unknown(_) => {
+            return Err(GovernanceDraftError::Underivable);
+        }
     };
     Ok(writes)
 }

@@ -148,6 +148,9 @@ pub enum SignatureDomain {
     RoomMemberProfileCard,
     /// #51: a Space reaction's latest-state record.
     RoomScopedReactionState,
+    /// ADR 0063: an account root's signature of a Space title record, an
+    /// ownership offer or acceptance.
+    SpaceTitleRecord,
     Packet,
     Receipt,
     PairingControl,
@@ -214,6 +217,7 @@ impl SignatureDomain {
             Self::ProfileCard => b"hub.profile-card.v1",
             Self::RoomMemberProfileCard => b"hub.room-member-profile-card.v1",
             Self::RoomScopedReactionState => b"hub.room-scoped-reaction-state.v1",
+            Self::SpaceTitleRecord => b"hub.space-title-record.v1",
             Self::Packet => b"hub.packet.v1",
             Self::Receipt => b"hub.receipt.v1",
             Self::PairingControl => b"hub.pairing-control.v1",
@@ -291,6 +295,7 @@ impl SignatureDomain {
             Self::ProfileCard => MessageType::DeviceOperation,
             Self::RoomMemberProfileCard => MessageType::DeviceOperation,
             Self::RoomScopedReactionState => MessageType::RoomScoped,
+            Self::SpaceTitleRecord => MessageType::Room,
             Self::Packet => MessageType::Packet,
             Self::Receipt => MessageType::Receipt,
             Self::PairingControl => MessageType::Pairing,

@@ -60,7 +60,7 @@
 //! # Ownership transfer
 //!
 //! [`ScopedRoomUseCases::transfer_ownership`] hands the Space to another
-//! current member (ADR 0055 plan slice S38): one `OWNERSHIP_TRANSFERRED`
+//! current member (ADR 0055 plan slice S38): one `OWNERSHIP_OFFERED`
 //! naming the new owner's current membership incarnation, whose header names
 //! the author's own ownership record first (`super::governance::sign`
 //! drafts it). The new owner reads every channel's whole retained history,
@@ -117,10 +117,9 @@ use hub_core::{
     room_channel::RoomChannelName,
     room_permissions::RoomPermissions,
     room_scoped_control::{
-        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomIconId,
-        RoomOwnershipTransferredAction, RoomRoleAssignedAction, RoomRoleColor,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedControlAction,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomIconId, RoomOwnershipOfferedAction,
+        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedControlAction,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
@@ -790,7 +789,7 @@ impl ScopedRoomUseCases {
         self.author_role_removals(device, author, &controls, rotate, now_ms)
     }
 
-    /// Hands the Space to `new_owner_account_id` (`OWNERSHIP_TRANSFERRED`,
+    /// Hands the Space to `new_owner_account_id` (`OWNERSHIP_OFFERED`,
     /// ADR 0055 plan slice S38), naming its current membership incarnation,
     /// in one loss batch with the retained keys of every channel this device
     /// reads sealed to the new owner and the old owner's record in every
@@ -823,13 +822,14 @@ impl ScopedRoomUseCases {
             ));
         }
         let membership = current_membership(&state, room_id, new_owner_account_id)?;
-        let action = RoomOwnershipTransferredAction {
+        let action = RoomOwnershipOfferedAction {
             version: WireVersion::new(),
             new_owner_account_id,
             new_owner_membership_operation_id: membership,
+            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_transferred(&action)?.statement_free();
+        let control = RoomScopedControlAction::ownership_offered(&action)?.statement_free();
 
         // The keys first, while the author still reads every channel as the
         // owner; the transfer then signs after them.

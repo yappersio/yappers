@@ -86,7 +86,7 @@ pub(super) fn ownership_of(graph: &Graph, node: NodeId) -> Option<(AccountId, Ro
     let record = &graph.nodes[node];
     match &record.action {
         Action::SpaceCreated(created) => Some((created.genesis.creator_account_id, record.id())),
-        Action::OwnershipTransferred(transfer) => Some((
+        Action::OwnershipOffered(transfer) => Some((
             transfer.new_owner_account_id,
             transfer.new_owner_membership_operation_id,
         )),
@@ -149,7 +149,7 @@ fn taken_keys(graph: &Graph, taker: NodeId) -> Vec<SourceKey> {
         Action::AdminRemoved(removal) => vec![SourceKey::Names(removal.appointment_operation_id)],
         Action::RoleDeleted(deletion) => vec![SourceKey::RoleOf(deletion.role_id)],
         Action::RoleUpdated(update) => vec![SourceKey::RoleOf(update.role_id)],
-        Action::OwnershipTransferred(_) => vec![SourceKey::Author(graph.nodes[taker].author())],
+        Action::OwnershipOffered(_) => vec![SourceKey::Author(graph.nodes[taker].author())],
         Action::RevocationCutoff(cutoff) => vec![SourceKey::Author(cutoff.subject_account_id)],
         _ => Vec::new(),
     }
@@ -294,7 +294,7 @@ impl Cuts {
         }
         let proves = matches!(
             graph.nodes[node].action,
-            Action::SpaceCreated(_) | Action::OwnershipTransferred(_) | Action::AdminAppointed(_)
+            Action::SpaceCreated(_) | Action::OwnershipOffered(_) | Action::AdminAppointed(_)
         );
         if proves {
             let naming = graph
@@ -652,10 +652,10 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
         Action::ChannelAccessRevoked(revocation) => {
             through_record && authority.contains(&revocation.grant_operation_id)
         }
-        Action::OwnershipTransferred(_) => {
+        Action::OwnershipOffered(_) => {
             let transfer = &graph.nodes[taker];
             let from = transfer.header.authority.as_slice().first();
-            let sibling = matches!(record.action, Action::OwnershipTransferred(_));
+            let sibling = matches!(record.action, Action::OwnershipOffered(_));
             transfer.author() == body.author_account_id
                 && from.is_some()
                 && authority.first() == from

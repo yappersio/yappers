@@ -259,20 +259,75 @@ pub fn validate_device_past_fixed_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 plan slice S38): an ownership transfer never names
-/// its own author as the new owner. Does not verify the device signature,
-/// that the author owns the Space at the transfer, or that the named
-/// incarnation is the new owner's current membership.
-pub fn validate_ownership_transfer_context(
+/// Binding only (ADR 0063): an ownership offer never names its own author as
+/// the heir. Does not verify either signature, that the author owns the
+/// Space at the offer, or that the named incarnation is the heir's.
+pub fn validate_ownership_offer_context(
     operation: &SignedRoomScopedOperation,
-) -> Result<(), RoomOwnershipTransferContextError> {
-    let DecodedRoomScopedControlAction::OwnershipTransferred(action) =
+) -> Result<(), RoomOwnershipContextError> {
+    let DecodedRoomScopedControlAction::OwnershipOffered(action) =
         decode_room_scoped_control_action(operation)?
     else {
-        return Err(RoomOwnershipTransferContextError::WrongAction);
+        return Err(RoomOwnershipContextError::WrongAction);
     };
     if operation.unsigned.id_body.author_account_id == action.new_owner_account_id {
-        return Err(RoomOwnershipTransferContextError::BindingMismatch);
+        return Err(RoomOwnershipContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only (ADR 0063): `acceptance` takes exactly `offer`, an ownership
+/// offer of the same room, and its author is the heir the offer names. Does
+/// not verify either signature or that the offer stands.
+pub fn validate_ownership_acceptance_context(
+    offer: &SignedRoomScopedOperation,
+    acceptance: &SignedRoomScopedOperation,
+) -> Result<(), RoomOwnershipContextError> {
+    let DecodedRoomScopedControlAction::OwnershipAccepted(accepted) =
+        decode_room_scoped_control_action(acceptance)?
+    else {
+        return Err(RoomOwnershipContextError::WrongAction);
+    };
+    let DecodedRoomScopedControlAction::OwnershipOffered(offered) =
+        decode_room_scoped_control_action(offer)?
+    else {
+        return Err(RoomOwnershipContextError::WrongAction);
+    };
+    let body = &acceptance.unsigned.id_body;
+    if accepted.offer_operation_id != offer.unsigned.operation_id
+        || body.scope.room_id != offer.unsigned.id_body.scope.room_id
+        || body.author_account_id != offered.new_owner_account_id
+    {
+        return Err(RoomOwnershipContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only (ADR 0063): `close` closes exactly `offer`, an ownership
+/// offer of the same room, and its author is the offering account or the
+/// heir. Needs no standing, as a leave needs none.
+pub fn validate_ownership_offer_closed_context(
+    offer: &SignedRoomScopedOperation,
+    close: &SignedRoomScopedOperation,
+) -> Result<(), RoomOwnershipContextError> {
+    let DecodedRoomScopedControlAction::OwnershipOfferClosed(closed) =
+        decode_room_scoped_control_action(close)?
+    else {
+        return Err(RoomOwnershipContextError::WrongAction);
+    };
+    let DecodedRoomScopedControlAction::OwnershipOffered(offered) =
+        decode_room_scoped_control_action(offer)?
+    else {
+        return Err(RoomOwnershipContextError::WrongAction);
+    };
+    let body = &close.unsigned.id_body;
+    let author = body.author_account_id;
+    if closed.offer_operation_id != offer.unsigned.operation_id
+        || body.scope.room_id != offer.unsigned.id_body.scope.room_id
+        || (author != offer.unsigned.id_body.author_account_id
+            && author != offered.new_owner_account_id)
+    {
+        return Err(RoomOwnershipContextError::BindingMismatch);
     }
     Ok(())
 }
@@ -280,9 +335,9 @@ pub fn validate_ownership_transfer_context(
 /// Binding only (ADR 0055 owner decisions 28, 32 and 33): `record` is a
 /// channel's cutoff record of exactly `revocation`, in the same room -- a
 /// Space-scope denial, whose own subject the record must name; a Space-scope
-/// role unassignment, role update, role deletion or Admin removal; since plan slice S38 a
-/// Space-scope ownership transfer, whose author -- the old owner -- the record
-/// must name; or, in the record's own channel scope, a channel access
+/// role unassignment, role update, role deletion or Admin removal; an
+/// ownership acceptance (ADR 0063), whose subject -- the old owner, the
+/// offer's author -- only a reducer knows; or, in the record's own channel scope, a channel access
 /// revocation (plan slice S34c) -- whose subjects (the grant's subject, the
 /// role's holders, every member) only a reducer knows. Does not verify either
 /// signature, the record author's permission, that an update reduces its
@@ -314,15 +369,19 @@ pub fn validate_revocation_cutoff_context(
         | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
         // ADR 0061: a category's reduction is a Space loss, recorded on
         // demand in each channel that follows the category.
-        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_) => (true, in_space),
+        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
+        // ADR 0063: an acceptance takes the old owner's title.
+        | DecodedRoomScopedControlAction::OwnershipAccepted(_) => (true, in_space),
         DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => {
             (true, in_record_channel)
         }
-        DecodedRoomScopedControlAction::OwnershipTransferred(_) => (
+        DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
+        // ADR 0063 slice 2: the offer still takes until slice 3 moves the
+        // loss to the acceptance.
+        DecodedRoomScopedControlAction::OwnershipOffered(_) => (
             revocation_body.author_account_id == cutoff.subject_account_id,
             in_space,
         ),
-        DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
         _ => return Err(RoomScopedDenialContextError::WrongAction),
     };
     if !scope_bound

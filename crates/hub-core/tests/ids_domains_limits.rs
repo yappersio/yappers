@@ -297,6 +297,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomScoped,
         ),
         (
+            SignatureDomain::SpaceTitleRecord,
+            b"hub.space-title-record.v1".as_slice(),
+            MessageType::Room,
+        ),
+        (
             SignatureDomain::Packet,
             b"hub.packet.v1".as_slice(),
             MessageType::Packet,
@@ -724,7 +729,10 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFF_BYTES, 112);
     assert_eq!(limits::ROOM_SCOPED_DENIAL_ACTION_BYTES, 7_236);
     assert_eq!(limits::ROOM_REVOCATION_CUTOFF_ACTION_BYTES, 7_234);
-    assert_eq!(limits::ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, 65);
+    assert_eq!(limits::ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, 129);
+    assert_eq!(limits::ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES, 97);
+    assert_eq!(limits::ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES, 33);
+    assert_eq!(limits::SPACE_TITLE_RECORD_SIGNED_BYTES, 213);
     assert_eq!(limits::ROOM_WORD_FILTER_SET_ACTION_BYTES, 7);
     assert_eq!(limits::ROOM_WORD_FILTER_ENTRY_ENCODED_BYTES, 67);
     assert_eq!(limits::ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, 6_703);
@@ -799,6 +807,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::ProfileCard,
         SignatureDomain::RoomMemberProfileCard,
         SignatureDomain::RoomScopedReactionState,
+        SignatureDomain::SpaceTitleRecord,
         SignatureDomain::Packet,
         SignatureDomain::Receipt,
         SignatureDomain::PairingControl,

@@ -107,7 +107,7 @@ macro_rules! open_field {
 /// plan slice S46j): `SPACE_UPDATED` writes `Name`, `SPACE_AVATAR_SET`
 /// writes `Avatar`, `SPACE_JOIN_POLICY_SET` writes `JoinPolicy`, and
 /// `SPACE_HISTORY_POLICY_SET` writes `HistoryPolicy`. Since plan slice S38
-/// `OWNERSHIP_TRANSFERRED` writes `Owner`, the Space's owner after its
+/// `OWNERSHIP_OFFERED` writes `Owner`, the Space's owner after its
 /// genesis, which a role assignment may read. Since test round 1, T34
 /// `WORD_FILTER_SET` writes `WordFilter`, the word filter's settings, and
 /// since P-SPACE-CHECKPOINTS a Space-scope `GOVERNANCE_CHECKPOINT` writes

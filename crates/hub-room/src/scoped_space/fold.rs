@@ -388,7 +388,7 @@
 //! # Ownership
 //!
 //! The owner hands the Space to another member with an
-//! `OWNERSHIP_TRANSFERRED` naming the new owner and the membership
+//! `OWNERSHIP_OFFERED` naming the new owner and the membership
 //! incarnation that makes it one (ADR 0055 plan slice S38). The Space's
 //! ownership is a chain: its genesis makes the founder owner, and each
 //! transfer with effect hands over the link before it. Every rule that says
@@ -469,7 +469,7 @@ use hub_core::{
         RoomCategoryCreatedAction, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
         RoomChannelPlacementSetAction, RoomIconId, RoomMemberPurgedAction, RoomMessagePinnedAction,
-        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomOwnershipTransferredAction,
+        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomOwnershipOfferedAction,
         RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
         RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
         RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
@@ -478,7 +478,7 @@ use hub_core::{
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
         validate_device_past_fixed_context, validate_message_unpin_context,
-        validate_ownership_transfer_context, validate_revocation_cutoff_context,
+        validate_ownership_offer_context, validate_revocation_cutoff_context,
         validate_role_reference_context, validate_role_unassignment_context,
         validate_scoped_denial_context, validate_space_created_context,
         validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
@@ -3590,7 +3590,7 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::MessageUnpinned(action) => {
             authorize_message_unpinned(state, operation, &action)
         }
-        DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
+        DecodedRoomScopedControlAction::OwnershipOffered(action) => {
             authorize_ownership_transferred(state, operation, &action)
         }
         DecodedRoomScopedControlAction::WordFilterSet(_)
@@ -3690,6 +3690,12 @@ fn authorize_governance(
         // model keeps it.
         DecodedRoomScopedControlAction::Unknown(_) => {
             ScopedAuthorization::NoEffect(ScopedRejectReason::UnknownToThisBuild)
+        }
+        // ADR 0063 slice 2: the acceptance and close have their wire and no
+        // rules yet.
+        DecodedRoomScopedControlAction::OwnershipAccepted(_)
+        | DecodedRoomScopedControlAction::OwnershipOfferClosed(_) => {
+            ScopedAuthorization::Reject(ScopedRejectReason::UnknownToThisBuild)
         }
     }
 }
@@ -5025,9 +5031,9 @@ fn not_owner(unowned: Unowned, reason: ScopedRejectReason) -> ScopedAuthorizatio
 fn authorize_ownership_transferred(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
-    action: &RoomOwnershipTransferredAction,
+    action: &RoomOwnershipOfferedAction,
 ) -> ScopedAuthorization {
-    if validate_ownership_transfer_context(operation).is_err() {
+    if validate_ownership_offer_context(operation).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidOwnershipTransferContext);
     }
     if let Err(unowned) = state.owned_link(operation) {
@@ -8668,7 +8674,7 @@ fn apply_admitted_governance(
         }
         // The link its authorization found its author to own is the one it
         // hands over.
-        DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
+        DecodedRoomScopedControlAction::OwnershipOffered(action) => {
             if let Ok(from) = state.owned_link(operation) {
                 let transfer = ScopedOwnershipTransfer {
                     from,
@@ -8755,6 +8761,8 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
+        | DecodedRoomScopedControlAction::OwnershipAccepted(_)
+        | DecodedRoomScopedControlAction::OwnershipOfferClosed(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }
 }

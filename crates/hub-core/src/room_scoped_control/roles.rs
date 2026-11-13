@@ -1,4 +1,5 @@
 use super::*;
+use crate::{room_scoped_operation::RoomScopedOperationIdBody, wire::Ed25519Signature};
 
 /// A role name is a display name bounded like a channel's: nonempty, free of
 /// surrounding whitespace and control characters. Naming a role "Admin"
@@ -262,22 +263,24 @@ impl RoomAdminRemovedAction {
     }
 }
 
-/// Hands the Space's ownership to another member (ADR 0055 plan slice S38):
-/// the account that becomes its owner and the membership incarnation that
-/// makes it a member -- its `TARGET_INVITE_ACCEPTED`, or the Space genesis
-/// when the founder takes the Space back. Only the current owner transfers,
-/// never to itself, and it stays a member. The enclosing operation's id
-/// names the new owner's ownership, which the new owner's records name as
-/// their authority and a later transfer by it names in turn.
+/// Offers the Space's ownership to another member (ADR 0063): the heir and
+/// the membership incarnation that makes it a member -- its
+/// `TARGET_INVITE_ACCEPTED`, or the Space genesis when the founder is
+/// offered the Space back. Only the current owner offers, never to itself,
+/// and it keeps every right until the heir's `OWNERSHIP_ACCEPTED` of this
+/// offer, which is the new owner's ownership. `account_signature` is the
+/// offering account's root signature over [`SpaceTitleRecordSigned`]: a
+/// device alone cannot sign it, and no device removal takes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomOwnershipTransferredAction {
+pub struct RoomOwnershipOfferedAction {
     pub version: WireVersion,
     pub new_owner_account_id: AccountId,
     pub new_owner_membership_operation_id: RoomOperationId,
+    pub account_signature: Ed25519Signature,
     pub ext: OpaqueExtensions,
 }
 
-impl RoomOwnershipTransferredAction {
+impl RoomOwnershipOfferedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         if self.new_owner_account_id.as_bytes() == &[0; 32]
             || self.new_owner_membership_operation_id.as_bytes() == &[0; 32]
@@ -285,5 +288,118 @@ impl RoomOwnershipTransferredAction {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
         Ok(())
+    }
+}
+
+/// The heir's acceptance of an ownership offer (ADR 0063): the Space's new
+/// ownership record, which the new owner's records name as their authority,
+/// and the old owner's loss. `account_signature` is the heir account's root
+/// signature over [`SpaceTitleRecordSigned`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomOwnershipAcceptedAction {
+    pub version: WireVersion,
+    pub offer_operation_id: RoomOperationId,
+    pub account_signature: Ed25519Signature,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomOwnershipAcceptedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.offer_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Closes an open ownership offer (ADR 0063): the offering account
+/// withdraws it, or the heir declines it; a contender of a disputed
+/// handover steps back with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomOwnershipOfferClosedAction {
+    pub version: WireVersion,
+    pub offer_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomOwnershipOfferClosedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.offer_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// What a title record's account signature covers (ADR 0063, the
+/// `hub.space-title-record.v1` domain): the record's room, kind, author
+/// account and its place on its device chain -- so the signature vouches for
+/// that chain below it -- and what it hands on or takes: for an offer the
+/// heir and its incarnation, for an acceptance the offer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceTitleRecordSigned {
+    pub version: WireVersion,
+    pub room_id: RoomId,
+    pub control_kind: u16,
+    pub author_account_id: AccountId,
+    pub author_device_id: DeviceId,
+    pub author_device_generation: u32,
+    pub author_seq: u64,
+    pub previous_operation_id: Option<RoomOperationId>,
+    pub subject_account_id: Option<AccountId>,
+    pub subject_operation_id: RoomOperationId,
+}
+
+impl SpaceTitleRecordSigned {
+    /// The signed body of `action`, a title record at `body`'s place: `None`
+    /// for any other action.
+    #[must_use]
+    pub fn of_action(
+        body: &RoomScopedOperationIdBody,
+        action: &DecodedRoomScopedControlAction,
+    ) -> Option<Self> {
+        let (kind, subject_account_id, subject_operation_id) = match action {
+            DecodedRoomScopedControlAction::OwnershipOffered(offer) => (
+                RoomScopedControlKind::OWNERSHIP_OFFERED,
+                Some(offer.new_owner_account_id),
+                offer.new_owner_membership_operation_id,
+            ),
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => (
+                RoomScopedControlKind::OWNERSHIP_ACCEPTED,
+                None,
+                acceptance.offer_operation_id,
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            version: WireVersion::new(),
+            room_id: body.scope.room_id,
+            control_kind: kind.code(),
+            author_account_id: body.author_account_id,
+            author_device_id: body.author_device_id,
+            author_device_generation: body.author_device_generation,
+            author_seq: body.author_seq,
+            previous_operation_id: body.previous_operation_id,
+            subject_account_id,
+            subject_operation_id,
+        })
+    }
+
+    /// The signed body and signature of `operation`, a title record: `None`
+    /// for any other operation.
+    #[must_use]
+    pub fn of_operation(operation: &SignedRoomScopedOperation) -> Option<(Self, Ed25519Signature)> {
+        let action = decode_room_scoped_control_action(operation).ok()?;
+        let signature = match &action {
+            DecodedRoomScopedControlAction::OwnershipOffered(offer) => offer.account_signature,
+            DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+                acceptance.account_signature
+            }
+            _ => return None,
+        };
+        Some((
+            Self::of_action(&operation.unsigned.id_body, &action)?,
+            signature,
+        ))
     }
 }

@@ -43,7 +43,7 @@ use hub_core::{
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
         RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId,
-        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipTransferredAction,
+        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipOfferedAction,
         RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
         RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
         RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
@@ -309,7 +309,7 @@ fn loss_subjects(
     match action {
         Action::Denial(denial) => BTreeSet::from([denial.subject_account_id]),
         Action::RevocationCutoff(cutoff) => BTreeSet::from([cutoff.subject_account_id]),
-        Action::OwnershipTransferred(transfer) => BTreeSet::from([
+        Action::OwnershipOffered(transfer) => BTreeSet::from([
             operation.unsigned.id_body.author_account_id,
             transfer.new_owner_account_id,
         ]),
@@ -410,7 +410,7 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
         if unnamed {
             differences.insert(operation_id, Difference::Unnamed);
         }
-        if matches!(action, Action::OwnershipTransferred(_)) {
+        if matches!(action, Action::OwnershipOffered(_)) {
             froms.insert(operation_id, authority[0]);
         }
         let incarnations = |account: AccountId| {
@@ -628,7 +628,7 @@ fn authority_of(
     let own_record = match action {
         Action::RevocationCutoff(record) => {
             let own_chains = match records.action(record.revocation_id) {
-                Some(Action::OwnershipTransferred(_)) => true,
+                Some(Action::OwnershipOffered(_)) => true,
                 Some(Action::Denial(denial)) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
                 _ => false,
             };
@@ -845,7 +845,7 @@ fn ownership_in_view(
         let next = records.list.iter().find_map(|(operation, action)| {
             let transfer_id = operation.unsigned.operation_id;
             match action {
-                Action::OwnershipTransferred(transfer)
+                Action::OwnershipOffered(transfer)
                     if froms.get(&transfer_id) == Some(&link)
                         && visible(transfer_id)
                         && state.is_effective(transfer_id) =>
@@ -983,7 +983,7 @@ fn mark_differences(
             // Plan slice S38: the transfers of one ownership, which canonical
             // order settles in the fold and the conflict order in the
             // subject model.
-            Action::OwnershipTransferred(_) => froms
+            Action::OwnershipOffered(_) => froms
                 .get(&operation_id)
                 .map(|from| [&[4_u8][..], &from.as_bytes()[..]].concat()),
             _ => None,
@@ -994,7 +994,7 @@ fn mark_differences(
         if let Action::RevocationCutoff(record) = action {
             let own_chains = matches!(
                 records.action(record.revocation_id),
-                Some(Action::OwnershipTransferred(_))
+                Some(Action::OwnershipOffered(_))
             ) || matches!(
                 records.action(record.revocation_id),
                 Some(Action::Denial(denial)) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
@@ -2927,13 +2927,14 @@ impl<'a> Story<'a> {
         parents: Vec<RoomOperationId>,
     ) -> RoomOperationId {
         self.tick();
-        let action = RoomOwnershipTransferredAction {
+        let action = RoomOwnershipOfferedAction {
             version: WireVersion::new(),
             new_owner_account_id: subject,
             new_owner_membership_operation_id: membership,
+            account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
+        let control = RoomScopedControlAction::ownership_offered(&action).unwrap();
         self.space_record(author, &control, parents)
     }
 

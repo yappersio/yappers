@@ -32,7 +32,7 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelUpdatedAction,
-        RoomOwnershipTransferredAction, RoomRoleDefinedAction, RoomScopedControlAction,
+        RoomOwnershipOfferedAction, RoomRoleDefinedAction, RoomScopedControlAction,
         RoomSpaceUpdatedAction,
     },
     room_scoped_governance::{
@@ -649,14 +649,14 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
     let membership = space_state(&owner, room_id)
         .membership(target.account_id())
         .expect("the target's membership");
-    let transfer =
-        RoomScopedControlAction::ownership_transferred(&RoomOwnershipTransferredAction {
-            version: WireVersion::new(),
-            new_owner_account_id: target.account_id(),
-            new_owner_membership_operation_id: membership,
-            ext: Default::default(),
-        })
-        .expect("encode the transfer");
+    let transfer = RoomScopedControlAction::ownership_offered(&RoomOwnershipOfferedAction {
+        version: WireVersion::new(),
+        new_owner_account_id: target.account_id(),
+        new_owner_membership_operation_id: membership,
+        account_signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    })
+    .expect("encode the transfer");
     let honest = sign_space(&owner, room_id, &[transfer], 1_100)
         .pop()
         .expect("one transfer");

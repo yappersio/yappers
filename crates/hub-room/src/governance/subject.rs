@@ -27,7 +27,7 @@
 //! | `ROLE_ASSIGNED` | `ASSIGN(inc, role)` | `ROLE(role)`, `ADMIN(inc)`, `SPACE_FIELD(owner)` |
 //! | `ROLE_UNASSIGNED` | `ASSIGN(inc, role)` | `ADMIN(inc)` |
 //! | `ADMIN_APPOINTED` / `_REMOVED` | `ADMIN(incarnation)` | -- |
-//! | `OWNERSHIP_TRANSFERRED` | `SPACE_FIELD(owner)` | -- |
+//! | `OWNERSHIP_OFFERED` | `SPACE_FIELD(owner)` | -- |
 //! | `WORD_FILTER_SET` | `SPACE_FIELD(word filter)` | -- |
 //! | `WORD_FILTER_ENTRIES_SET` | `WORD_FILTER_PAGE(page)` | -- |
 //! | `MESSAGE_APPROVED` | `APPROVAL(c, revision)` | -- |
@@ -224,7 +224,7 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
             | DecodedRoomScopedControlAction::RevocationCutoff(_)
-            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::OwnershipOffered(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
             | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
             | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
@@ -259,9 +259,11 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::AdminRemoved(removal) => vec![removal.appointment_operation_id],
         Action::ChannelAccessRevoked(revocation) => vec![revocation.grant_operation_id],
         Action::MessageUnpinned(unpin) => vec![unpin.pin_operation_id],
-        Action::OwnershipTransferred(transfer) => {
+        Action::OwnershipOffered(transfer) => {
             vec![transfer.new_owner_membership_operation_id]
         }
+        Action::OwnershipAccepted(acceptance) => vec![acceptance.offer_operation_id],
+        Action::OwnershipOfferClosed(close) => vec![close.offer_operation_id],
         Action::ChannelPermissionOverrideSet(action) => match action.target {
             RoomPermissionOverrideTarget::Role { role_id } => vec![role_id],
             _ => Vec::new(),
@@ -479,7 +481,7 @@ pub(crate) fn implied_subject_keys<'a>(
             }
             _ => return None,
         },
-        Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
+        Action::OwnershipOffered(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
         Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
         Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
         Action::MessageApproved(approval) => vec![SubjectKey::Approval {
@@ -508,7 +510,11 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::JoinLinkRevoked(revocation) => {
             vec![SubjectKey::JoinLink(revocation.link_operation_id)]
         }
-        Action::Unknown(_) => return None,
+        // ADR 0063 slice 2: the acceptance and close have their wire and no
+        // rules yet.
+        Action::OwnershipAccepted(_) | Action::OwnershipOfferClosed(_) | Action::Unknown(_) => {
+            return None;
+        }
     };
     Some(writes)
 }
@@ -777,7 +783,7 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::MessageApproved(_)
         | Action::RoleDefined(_)
         | Action::RoleUpdated(_)
-        | Action::OwnershipTransferred(_)
+        | Action::OwnershipOffered(_)
         | Action::SpaceEveryonePermissionsSet(_)
         | Action::ChannelPermissionOverrideSet(_)
         | Action::CategoryPermissionOverrideSet(_)
