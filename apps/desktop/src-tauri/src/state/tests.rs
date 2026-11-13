@@ -4891,3 +4891,49 @@ fn a_managed_state_offers_a_fresh_start_only_for_vault_failures() {
         Some(Failure::StoreIo)
     ));
 }
+
+/// D4: one app run's content-store corruption waits; a different app run's failure moves it.
+#[test]
+fn content_store_corruption_waits_until_another_run_or_an_hour() {
+    let root = tempfile::tempdir().unwrap();
+    let start = 1_800_000_000_000;
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start),
+        ContentStoreCorruption::Wait
+    );
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start + 1),
+        ContentStoreCorruption::Wait,
+        "the same run's retries never move the store"
+    );
+    assert_eq!(
+        record_content_store_corruption(root.path(), 2, start + 2),
+        ContentStoreCorruption::MoveAside,
+        "a second app run's failure moves it"
+    );
+}
+
+/// D4: a content store that stays corrupt for an hour moves even within one app run.
+#[test]
+fn content_store_corruption_moves_after_an_hour_in_one_run() {
+    let root = tempfile::tempdir().unwrap();
+    let start = 1_800_000_000_000;
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start),
+        ContentStoreCorruption::Wait
+    );
+    assert_eq!(
+        record_content_store_corruption(root.path(), 1, start + CONTENT_STORE_CORRUPTION_AGE_MS),
+        ContentStoreCorruption::MoveAside
+    );
+}
+
+/// D4: a store that opens clears the durable corruption record.
+#[test]
+fn a_good_content_store_clears_the_corruption_record() {
+    let root = tempfile::tempdir().unwrap();
+    record_content_store_corruption(root.path(), 1, 1_000);
+    assert!(read_content_store_retry(root.path()).is_some());
+    clear_content_store_retry(root.path());
+    assert!(read_content_store_retry(root.path()).is_none());
+}

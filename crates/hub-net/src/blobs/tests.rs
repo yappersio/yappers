@@ -854,3 +854,17 @@ async fn download_intent_is_durable_and_protects_live_resumes() {
     assert!(store.download_lease(hash).await.unwrap().is_none());
     store.shutdown().await.unwrap();
 }
+
+/// S10: an unsupported pin journal version is data a newer app wrote, not damage that warrants
+/// moving the whole content store aside; real damage still classifies.
+#[test]
+fn corruption_classification_ignores_an_unknown_journal_version() {
+    assert!(
+        !BlobStoreError::upstream("open the pin journal", "unsupported pin journal version")
+            .is_corruption()
+    );
+    assert!(
+        BlobStoreError::upstream("open the pin journal", "pin journal is corrupt: bad page")
+            .is_corruption()
+    );
+}

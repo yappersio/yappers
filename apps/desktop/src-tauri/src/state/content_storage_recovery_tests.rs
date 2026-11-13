@@ -95,10 +95,11 @@ async fn content_storage_that_opens_later_joins_the_running_network() {
     assert!(!revisions.is_empty());
 }
 
-/// D4: three corruption-class failures to open the content store move its folder aside and open
-/// an empty one; reconciliation then drops pins with no blob behind them.
+/// D4: one app run's corruption-class failures keep the store; a failure in a second app run
+/// moves its folder aside and opens an empty one, and reconciliation then drops pins with no
+/// blob behind them.
 #[tokio::test]
-async fn a_corrupt_content_store_moves_aside_after_three_failures() {
+async fn a_corrupt_content_store_moves_aside_on_a_later_run_and_starts_empty() {
     let directory = tempfile::tempdir().unwrap();
     {
         let state = DesktopState::open_with_network(
@@ -117,16 +118,20 @@ async fn a_corrupt_content_store_moves_aside_after_three_failures() {
         Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
-    for attempt in 1..=3 {
-        let result = state.initialize_content_storage().await;
-        if attempt < 3 {
-            assert!(result.is_err(), "attempt {attempt} must fail");
-            assert!(state.content_blobs.lock().await.is_none());
-        } else {
-            result.expect("the third failure moves the folder aside and opens an empty one");
-            assert!(state.content_blobs.lock().await.is_some());
-        }
+    // Two failures in this app run never move the folder: the same damage on every retry is not
+    // yet a reason to throw the content away.
+    for _ in 0..2 {
+        assert!(state.initialize_content_storage().await.is_err());
+        assert!(state.content_blobs.lock().await.is_none());
     }
+    let mut retry = super::read_content_store_retry(directory.path()).expect("the retry record");
+    retry.runs.insert(7); // a second app run
+    super::write_content_store_retry(directory.path(), &retry).unwrap();
+    state
+        .initialize_content_storage()
+        .await
+        .expect("a second app run's failure moves the folder aside and opens an empty one");
+    assert!(state.content_blobs.lock().await.is_some());
     assert!(
         std::fs::read_dir(directory.path())
             .unwrap()
@@ -136,6 +141,10 @@ async fn a_corrupt_content_store_moves_aside_after_three_failures() {
                 .to_string_lossy()
                 .starts_with("content-blobs.moved-")),
         "the damaged content store was moved aside"
+    );
+    assert!(
+        super::read_content_store_retry(directory.path()).is_none(),
+        "the fresh store clears the corruption record"
     );
 }
 

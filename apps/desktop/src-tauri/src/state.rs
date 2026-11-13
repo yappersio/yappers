@@ -1,9 +1,10 @@
 use std::{
+    collections::BTreeSet,
     fmt,
     path::Path,
     sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -39,9 +40,94 @@ const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
-/// D4: consecutive corruption-class failures to open the content store before its folder is
-/// moved aside and an empty one opens.
-const CONTENT_STORE_CORRUPTION_LIMIT: u32 = 3;
+/// D4: how long a content store's first corruption-class failure is remembered before its folder
+/// is moved aside even within one app run.
+const CONTENT_STORE_CORRUPTION_AGE_MS: u64 = 60 * 60 * 1_000;
+/// D4: the durable record of corruption-class content-store failures, beside the data files. A
+/// Start fresh moves it away with them, and a store that opens clears it.
+const CONTENT_STORE_RETRY_FILE: &str = "content-store-retry";
+/// D4: the corruption-class failures of the content store that one app run has seen, and when the
+/// first arrived.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ContentStoreRetry {
+    first_failure_ms: u64,
+    runs: BTreeSet<u64>,
+}
+
+/// D4: what a corruption-class content-store failure means now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentStoreCorruption {
+    /// One app run has seen it and the first failure is recent: keep the folder and try again.
+    Wait,
+    /// A different app run saw it too, or it has stayed broken an hour: move the folder aside.
+    MoveAside,
+}
+
+/// D4: this process run's identity, shared by every state a Retry opens in it. A different number
+/// means a different app run.
+fn content_store_run_id() -> u64 {
+    static RUN: OnceLock<u64> = OnceLock::new();
+    *RUN.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos() as u64);
+        nanos ^ (u64::from(std::process::id()) << 32)
+    })
+}
+
+fn read_content_store_retry(data_dir: &Path) -> Option<ContentStoreRetry> {
+    let text = std::fs::read_to_string(data_dir.join(CONTENT_STORE_RETRY_FILE)).ok()?;
+    let mut lines = text.lines();
+    let first_failure_ms = lines.next()?.trim().parse().ok()?;
+    let runs = lines.filter_map(|line| line.trim().parse().ok()).collect();
+    Some(ContentStoreRetry {
+        first_failure_ms,
+        runs,
+    })
+}
+
+fn write_content_store_retry(data_dir: &Path, retry: &ContentStoreRetry) -> std::io::Result<()> {
+    let mut text = format!("{}\n", retry.first_failure_ms);
+    for run in &retry.runs {
+        text.push_str(&run.to_string());
+        text.push('\n');
+    }
+    std::fs::write(data_dir.join(CONTENT_STORE_RETRY_FILE), text)
+}
+
+/// D4: records one corruption-class failure of the content store and says whether the folder may
+/// be moved aside. A failure that cannot be recorded never moves the folder: the durable record is
+/// the evidence, and an unwritable data folder is not proof of damage.
+fn record_content_store_corruption(
+    data_dir: &Path,
+    run_id: u64,
+    now_ms: u64,
+) -> ContentStoreCorruption {
+    let mut retry = read_content_store_retry(data_dir).unwrap_or(ContentStoreRetry {
+        first_failure_ms: now_ms,
+        runs: BTreeSet::new(),
+    });
+    retry.runs.insert(run_id);
+    let move_aside = retry.runs.len() >= 2
+        || now_ms.saturating_sub(retry.first_failure_ms) >= CONTENT_STORE_CORRUPTION_AGE_MS;
+    if let Err(error) = write_content_store_retry(data_dir, &retry) {
+        tracing::warn!(%error, "the content store retry record could not be saved");
+        return ContentStoreCorruption::Wait;
+    }
+    if move_aside {
+        ContentStoreCorruption::MoveAside
+    } else {
+        ContentStoreCorruption::Wait
+    }
+}
+
+fn clear_content_store_retry(data_dir: &Path) {
+    match std::fs::remove_file(data_dir.join(CONTENT_STORE_RETRY_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(%error, "the content store retry record could not be cleared"),
+    }
+}
 /// SW-22: the first wait before opening content storage again after it did
 /// not open.
 const CONTENT_STORAGE_FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -329,9 +415,6 @@ pub struct DesktopState {
     restore_progress: tokio::sync::watch::Sender<Option<u64>>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     content_reconciliation: AsyncMutex<Option<hub_app::ContentPinReconciliationRuntime>>,
-    /// D4: consecutive corruption-class failures to open the content store. The third moves the
-    /// damaged folder aside and opens an empty one.
-    content_load_failures: AtomicU32,
     /// SW-17: set once the content runtime the network starts with is installed; it is never
     /// taken out again ([`Self::open_network_content`]).
     network_content_installed: std::sync::atomic::AtomicBool,
@@ -1784,7 +1867,6 @@ impl DesktopState {
             restore_progress: tokio::sync::watch::channel(None).0,
             content_blobs: AsyncMutex::new(None),
             content_reconciliation: AsyncMutex::new(None),
-            content_load_failures: AtomicU32::new(0),
             network_content_installed: std::sync::atomic::AtomicBool::new(false),
             attachment_fetch_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_ATTACHMENT_FETCHES),
             lifecycle_serialization: AsyncMutex::new(()),
@@ -1893,19 +1975,25 @@ impl DesktopState {
             return Ok(report);
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
+        let data_dir = self.app.store().data_dir().to_path_buf();
         let blobs = match FilesystemBlobStore::load(&root).await {
             Ok(blobs) => {
-                self.content_load_failures.store(0, Ordering::Release);
+                clear_content_store_retry(&data_dir);
                 blobs
             }
             Err(error) if error.is_corruption() => {
-                let failures = self.content_load_failures.fetch_add(1, Ordering::AcqRel) + 1;
-                if failures < CONTENT_STORE_CORRUPTION_LIMIT {
+                let decision = record_content_store_corruption(
+                    &data_dir,
+                    content_store_run_id(),
+                    reconciliation_now_ms,
+                );
+                if decision == ContentStoreCorruption::Wait {
                     return Err(ContentPinReconciliationError::from(error).into());
                 }
-                // D4: the same damage has failed every open since the start; move the folder
-                // aside and open an empty store. Reconciliation drops pins with no blob behind.
-                self.content_load_failures.store(0, Ordering::Release);
+                // D4: a different app run found the same damage, or it has stayed for an hour;
+                // move the folder aside and open an empty store. Reconciliation drops pins with
+                // no blob behind.
+                clear_content_store_retry(&data_dir);
                 let moved = crate::startup_recovery::move_path_aside(
                     &root,
                     hub_core::time::unix_now_ms_saturating() / 1_000,
