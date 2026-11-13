@@ -341,7 +341,8 @@ fn load_peer_hub_cards(
         let Some(card) = selected else {
             continue;
         };
-        // Keep the existing catalog bounds; saturation is a documented post-v1 limit.
+        // The wire allows 4,096 cards; this build sends at most
+        // `CATALOG_HUB_CARDS_PER_EXCHANGE` (512) so a full pass does not grow.
         let Some(bytes) = canonical_bytes
             .checked_add(encode_canonical_body(&card)?.len())
             .filter(|bytes| *bytes <= hub_core::device_catalog::MAX_CATALOG_HUB_CARD_BYTES)
@@ -350,7 +351,7 @@ fn load_peer_hub_cards(
         };
         canonical_bytes = bytes;
         cards.push(card);
-        if cards.len() == hub_core::device_catalog::MAX_CATALOG_HUB_CARDS {
+        if cards.len() == hub_core::device_catalog::CATALOG_HUB_CARDS_PER_EXCHANGE {
             break;
         }
     }

@@ -549,6 +549,7 @@ fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
         target_governance_op_ids: manifest.id_body.governance_heads.clone(),
         ..summary(105, 106)
     };
+    let repeated = summary.clone();
 
     assert!(
         load_peer_hub_cards(
@@ -574,6 +575,13 @@ fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
     assert_eq!(
         load_peer_hub_cards(&app, &[summary], &Default::default(), &accepted).unwrap(),
         vec![card]
+    );
+    let many = vec![repeated; 600];
+    assert_eq!(
+        load_peer_hub_cards(&app, &many, &accepted, &Default::default())
+            .unwrap()
+            .len(),
+        hub_core::device_catalog::CATALOG_HUB_CARDS_PER_EXCHANGE
     );
 }
 
@@ -936,7 +944,7 @@ fn pending_card_precedes_a_full_accepted_catalog_prefix() {
         .collect();
     let pending = BTreeSet::from([summaries[512].peer_account]);
     let selected: Vec<_> = pending_first(&summaries, &pending)
-        .take(hub_core::device_catalog::MAX_CATALOG_HUB_CARDS)
+        .take(hub_core::device_catalog::CATALOG_HUB_CARDS_PER_EXCHANGE)
         .map(|s| s.peer_account)
         .collect();
     assert_eq!(selected.len(), 512);

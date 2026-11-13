@@ -47,8 +47,11 @@ pub const MAX_CATALOG_PAGES: usize =
 pub const MAX_CATALOG_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_PAGE_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
-/// Accepted contacts' HubCards a catalog carries at most; see [`MAX_CATALOG_MANIFESTS`].
-pub const MAX_CATALOG_HUB_CARDS: usize = 512;
+/// Accepted contacts' HubCards a catalog may carry on the wire at most; see
+/// [`MAX_CATALOG_MANIFESTS`].
+pub const MAX_CATALOG_HUB_CARDS: usize = crate::limits::MAX_RELATIONSHIP_PEERS;
+/// The hub cards this build puts in one catalog exchange.
+pub const CATALOG_HUB_CARDS_PER_EXCHANGE: usize = 512;
 pub const MAX_CATALOG_PAGE_HUB_CARDS: usize = 256;
 pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;

@@ -500,7 +500,14 @@ fn identifiers_cursor_and_order_fail_closed() {
 
 #[test]
 fn hub_card_refs_and_pages_are_bounded_canonical_and_exclusive() {
-    assert_eq!(MAX_CATALOG_HUB_CARDS, 512);
+    assert_eq!(
+        MAX_CATALOG_HUB_CARDS,
+        hub_core::limits::MAX_RELATIONSHIP_PEERS
+    );
+    assert_eq!(
+        hub_core::device_catalog::CATALOG_HUB_CARDS_PER_EXCHANGE,
+        512
+    );
     assert_eq!(MAX_CATALOG_PAGE_HUB_CARDS, 256);
     assert_eq!(MAX_CATALOG_HUB_CARD_BYTES, 8 * 1024 * 1024);
 
