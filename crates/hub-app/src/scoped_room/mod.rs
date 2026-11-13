@@ -5234,23 +5234,6 @@ impl ScopedRoomUseCases {
             )?;
             governance_rows = Some(authored.rows);
         }
-        // S9: a pin, unpin or approval changes what a page a reader already holds shows, which
-        // an append-only after-read can never return.
-        for operation in &authored_governance {
-            if matches!(
-                hub_core::room_scoped_control::decode_room_scoped_control_action(operation),
-                Ok(hub_core::room_scoped_control::DecodedRoomScopedControlAction::MessagePinned(_)
-                    | hub_core::room_scoped_control::DecodedRoomScopedControlAction::MessageUnpinned(
-                        _
-                    )
-                    | hub_core::room_scoped_control::DecodedRoomScopedControlAction::MessageApproved(
-                        _
-                    ))
-            ) && let Some(channel_id) = operation.unsigned.id_body.scope.channel_id
-            {
-                index_batch.note_channel_changed(channel_id)?;
-            }
-        }
         for operation in &content {
             match index_batch.judge(operation)? {
                 index::ContentJudgment::Store(row) => {

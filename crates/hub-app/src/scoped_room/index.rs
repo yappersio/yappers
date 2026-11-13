@@ -4514,6 +4514,20 @@ impl<'a> IndexBatch<'a> {
             }
         }
         self.release_named_seals(operations)?;
+        // S9: a pin, unpin or approval changes what a page a reader already holds shows, which
+        // an append-only after-read can never return. Both this device's own operations and a
+        // peer's admitted ones pass through here.
+        for operation in operations {
+            if matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::MessagePinned(_)
+                    | DecodedRoomScopedControlAction::MessageUnpinned(_)
+                    | DecodedRoomScopedControlAction::MessageApproved(_))
+            ) && let Some(channel_id) = operation.unsigned.id_body.scope.channel_id
+            {
+                self.note_channel_changed(channel_id)?;
+            }
+        }
         // Retained states can count again without a new reaction arriving.
         for operation in operations {
             let reactor = match decode_room_scoped_control_action(operation) {
