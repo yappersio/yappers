@@ -38,7 +38,7 @@ use super::{
     },
     member_count_accounts::MemberAccounts,
     member_count_cache::MemberCountCache,
-    subject::{GranteeId, OWNER, SubjectId, clock_for, conflict_class, holds},
+    subject::{self, GranteeId, OWNER, SubjectId, conflict_class},
 };
 use crate::{AccessLevel, ScopedRejectReason};
 
@@ -597,39 +597,44 @@ impl<'a> Ctx<'a> {
                 Action::SpaceCreated(_) | Action::TargetInviteAccepted(_)
             ) {
             Some(Incarnation {
-                created_at_ms: record.body().created_at_ms,
+                depth: record.depth,
                 operation_id: record.id(),
             })
         } else {
             None
         };
-        let ending = if verdict.is_effective() {
-            if let Action::Denial(action) = &record.action {
-                match action.grant_operation_id {
-                    Some(id) => Some(id),
-                    None => record
-                        .frontier
-                        .as_ref()
-                        .map(|frontier| self.live_at_frontier(frontier, action.subject_account_id))
-                        .transpose()?
-                        .flatten()
-                        .map(|incarnation| incarnation.operation_id),
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        // What an effective denial ends of its subject in the count: the
+        // incarnation a kick or leave names, and the one live at its frontier,
+        // as `Ctx::ends` reads it (deep audit 2026-11-12, H1; adversarial
+        // review G7). An incarnation concurrent with the denial is left to
+        // the next one: a branch summary cannot tell it, so the count keeps
+        // it, never fewer members than are live.
+        let mut endings: Vec<RoomOperationId> = Vec::new();
+        if verdict.is_effective()
+            && let Action::Denial(action) = &record.action
+        {
+            endings.extend(action.grant_operation_id);
+            let live = record
+                .frontier
+                .as_ref()
+                .map(|frontier| self.live_at_frontier(frontier, action.subject_account_id))
+                .transpose()?
+                .flatten()
+                .map(|incarnation| incarnation.operation_id);
+            endings.extend(live.filter(|live| !endings.contains(live)));
+        }
         let (past, mut complete) = self.past_fingerprint(node);
         let mut hasher = blake3::Hasher::new_derive_key("hub.local-space-member-branch.v1");
         hasher.update(&past);
-        hasher.update(&[u8::from(founder.is_some()), u8::from(ending.is_some())]);
+        hasher.update(&[
+            u8::from(founder.is_some()),
+            u8::try_from(endings.len()).unwrap_or(u8::MAX),
+        ]);
         if let Some(founder) = founder {
-            hasher.update(&founder.created_at_ms.to_be_bytes());
+            hasher.update(&founder.depth.to_be_bytes());
             hasher.update(founder.operation_id.as_bytes());
         }
-        if let Some(ending) = ending {
+        for ending in &endings {
             hasher.update(ending.as_bytes());
         }
         if let Action::GovernanceCheckpoint(_) = record.action {
@@ -651,9 +656,10 @@ impl<'a> Ctx<'a> {
                 _ => None,
             };
             match account {
-                Some(account) if founder.is_some() || ending.is_some() => {
-                    accounts.advanced(account, founder, ending)
-                }
+                Some(account) if founder.is_some() || !endings.is_empty() => endings.iter().fold(
+                    accounts.advanced(account, founder, None),
+                    |accounts, ending| accounts.advanced(account, None, Some(*ending)),
+                ),
                 _ => accounts,
             }
         });
@@ -661,7 +667,11 @@ impl<'a> Ctx<'a> {
         // restore that flag without restoring an exact ordinary-parent account map.
         hasher.update(&[u8::from(accounts.is_some())]);
         Ok(MemberSummary {
-            branch: branch.advanced(founder, ending),
+            branch: endings
+                .iter()
+                .fold(branch.advanced(founder, None), |branch, ending| {
+                    branch.advanced(None, Some(*ending))
+                }),
             accounts,
             fingerprint: *hasher.finalize().as_bytes(),
             complete,
@@ -860,7 +870,7 @@ impl<'a> Ctx<'a> {
                 };
                 if relevant && self.verdict(*current).is_effective() {
                     latest = latest.max(Some(Incarnation {
-                        created_at_ms: self.record(*current).body().created_at_ms,
+                        depth: self.record(*current).depth,
                         operation_id: self.record(*current).id(),
                     }));
                 }
@@ -882,16 +892,15 @@ impl<'a> Ctx<'a> {
                     {
                         continue;
                     }
-                    let ends = match action.grant_operation_id {
-                        Some(id) => id == latest.operation_id,
-                        None => {
-                            // A baseline founder may name a record this graph no longer
-                            // holds; peer input must not reach a panic here.
-                            let Some(incarnation) = self.graph.get(latest.operation_id) else {
-                                return Err(dependency());
-                            };
-                            self.frontier_contains(*current, incarnation)
-                        }
+                    // The named incarnation, or one its frontier holds, as the
+                    // branch summaries read it (H1, G7).
+                    let ends = action.grant_operation_id == Some(latest.operation_id) || {
+                        // A baseline founder may name a record this graph no longer
+                        // holds; peer input must not reach a panic here.
+                        let Some(incarnation) = self.graph.get(latest.operation_id) else {
+                            return Err(dependency());
+                        };
+                        self.frontier_contains(*current, incarnation)
                     };
                     if ends {
                         live = false;
@@ -968,25 +977,9 @@ impl<'a> Ctx<'a> {
             .is_some_and(|frontier| self.graph.contains(frontier, node))
     }
 
-    /// Whether `node` had seen `other` (ADR 0055 design section 3.1.3): its
-    /// clock for `subject` holds `other`'s dot, and `other`'s does not hold
-    /// its own -- two records each holding the other's dot, as two forks of
-    /// one chain at one position do, are concurrent. A truncated clock that
-    /// omits a chain falls back to the causal past.
+    /// Whether `node` had seen `other` (see [`subject::dominates`]).
     pub(super) fn dominates(&self, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
-        node != other
-            && self.holds_dot(node, subject, other)
-            && !self.holds_dot(other, subject, node)
-    }
-
-    /// Whether `node`'s clock for `subject` holds `other`'s dot.
-    fn holds_dot(&self, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
-        let Some(clock) = clock_for(self.graph, node, subject) else {
-            return false;
-        };
-        let other_record = self.record(other);
-        let chain = self.graph.chains[other_record.chain].chain_ref;
-        holds(clock, chain, other_record.seq()).unwrap_or_else(|| self.graph.in_past(node, other))
+        subject::dominates(self.graph, node, subject, other)
     }
 
     /// Whether the loss `loss` takes what `node` relies on at `node`'s own
@@ -999,15 +992,13 @@ impl<'a> Ctx<'a> {
     /// Whether the loss `loss` takes what `node` relies on, judged at `at`:
     /// `node` itself (see [`Ctx::takes`]), or an acceptance of the invite
     /// `node` is (plan slice S39), where only a loss in the acceptance's
-    /// causal past, or one concurrent with it and signed no later, counts --
-    /// a lagging device's loss signed after the acceptance never voids it.
+    /// causal past counts (ADR 0055 decision 92 as amended 2026-11-12;
+    /// adversarial review G2, deep audit M3). No signed time is read: a loss
+    /// concurrent with the acceptance never voids it, however either is
+    /// dated, so a lagging or backdated loss stops at the first hop and a
+    /// backdated acceptance gains nothing over an honest concurrent one.
     fn takes_at(&self, node: NodeId, at: NodeId, loss: NodeId) -> bool {
-        if !self.takes(at, loss) {
-            return false;
-        }
-        at == node
-            || self.record(loss).body().created_at_ms <= self.record(at).body().created_at_ms
-            || self.graph.in_past(at, loss)
+        self.takes(at, loss) && (at == node || self.graph.reaches(at, loss))
     }
 
     // ---- The Space ----------------------------------------------------
@@ -1712,16 +1703,22 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether the valid denial `denial` ends `incarnation`: a kick or leave
-    /// naming it or concurrent with it (see [`Ctx::concurrent_join`]), or a
-    /// ban whose causal past holds it while no denial there ended it (today's
-    /// `ban_ended_incarnations`).
-    fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
+    /// naming it, any denial concurrent with it (see
+    /// [`Ctx::concurrent_join`]), or any denial whose causal past holds it
+    /// while no denial there ended it (today's `held_incarnations`). A kick
+    /// or leave so ends every live incarnation of its subject it had seen,
+    /// not only the one it names, as a ban does (deep audit 2026-11-12, H1):
+    /// no second incarnation outlives it. A ban ends a concurrent join as a
+    /// kick does, so an unban, which restores no membership, never revives
+    /// it (ADR 0055 owner decision 28; deep audit 2026-11-12, L3).
+    pub(super) fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
         let Action::Denial(action) = &self.record(denial).action else {
             return false;
         };
-        if let Some(membership) = action.grant_operation_id {
-            return membership == self.record(incarnation).id()
-                || self.concurrent_join(denial, action.subject_account_id, incarnation);
+        if action.grant_operation_id == Some(self.record(incarnation).id())
+            || self.concurrent_join(denial, action.subject_account_id, incarnation)
+        {
+            return true;
         }
         if !self.frontier_contains(denial, incarnation) {
             return false;
@@ -1738,10 +1735,11 @@ impl<'a> Ctx<'a> {
 
     /// Whether `denial` of `account` and `incarnation` of it had seen neither
     /// the other: the denial's frontier does not hold the incarnation, nor
-    /// the incarnation's clock the denial. A kick or leave takes such an
-    /// incarnation from then on, as a ban does (security hunt 2026-11-12,
-    /// #2): a concurrent rejoin never outlives it, and the join itself keeps
-    /// its effect (see [`Ctx::join_standing`]).
+    /// the incarnation's clock the denial. Any denial ends such an
+    /// incarnation from then on (security hunt 2026-11-12, #2; deep audit
+    /// 2026-11-12, L3): a concurrent rejoin never outlives a kick, nor a
+    /// concurrent join an unbanned ban, and the join itself keeps its effect
+    /// (see [`Ctx::join_standing`]).
     fn concurrent_join(&self, denial: NodeId, account: AccountId, incarnation: NodeId) -> bool {
         !self.frontier_contains(denial, incarnation)
             && !self.dominates(incarnation, SubjectId::Member(account), denial)
@@ -1774,10 +1772,11 @@ impl<'a> Ctx<'a> {
     }
 
     /// Every valid denial taking `incarnation` of `account`, as judgments
-    /// read it: a kick or leave naming it or concurrent with it (see
-    /// [`Ctx::concurrent_join`]), and a ban the incarnation was not founded
-    /// after (today's `membership_at`: a join after a ban stands only as a
-    /// later incarnation, which that ban then does not take).
+    /// read it: a kick or leave naming it, holding it in its frontier or
+    /// concurrent with it (see [`Ctx::concurrent_join`]), and a ban the
+    /// incarnation was not founded after (today's `membership_at`: a join
+    /// after a ban stands only as a later incarnation, which that ban then
+    /// does not take).
     ///
     /// This depends on no denial's verdict but each taker's own. Taking a
     /// ban only while no kick ended the incarnation, or only while no unban
@@ -1793,6 +1792,7 @@ impl<'a> Ctx<'a> {
                 Action::Denial(action) => match action.grant_operation_id {
                     Some(membership) => {
                         membership == incarnation_id
+                            || self.frontier_contains(*denial, incarnation)
                             || self.concurrent_join(*denial, account, incarnation)
                     }
                     None => !self.dominates(incarnation, member, *denial),
@@ -2816,7 +2816,8 @@ impl<'a> Ctx<'a> {
         // the future-dated slack: a backdated record cannot name what came
         // after its claimed time.
         // The author's own previous operation is exempt (H4): a clock that
-        // stepped back never wedges its own chain.
+        // stepped back never wedges its own chain. A pruned parent's stub
+        // keeps its time, so a device that pruned it judges alike.
         let floor = record.body().created_at_ms.saturating_add(FUTURE_DATED_MS);
         if record
             .body()
@@ -2825,8 +2826,11 @@ impl<'a> Ctx<'a> {
             .iter()
             .copied()
             .any(|parent| {
-                self.lookup(parent)
-                    .is_some_and(|parent| self.record(parent).body().created_at_ms > floor)
+                let signed_at = match self.lookup(parent) {
+                    Some(parent) => Some(self.record(parent).body().created_at_ms),
+                    None => self.graph.stubs.get(&parent).map(|stub| stub.created_at_ms),
+                };
+                signed_at.is_some_and(|signed_at| signed_at > floor)
             })
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
@@ -3098,10 +3102,10 @@ impl<'a> Ctx<'a> {
                 self.link_revoked(node, revocation.link_operation_id)
             }
             Action::TargetInviteAccepted(acceptance) => {
-                self.invite_race(node, acceptance.invite_operation_id)
+                self.invite_response(node, acceptance.invite_operation_id)
             }
             Action::TargetInviteCancelled(cancellation) => {
-                self.invite_race(node, cancellation.invite_operation_id)
+                self.invite_response(node, cancellation.invite_operation_id)
             }
             Action::ChannelAccessGranted(grant) => self.access_granted(node, grant.grantee),
             Action::ChannelAccessRevoked(revocation) => {
@@ -3465,9 +3469,9 @@ impl<'a> Ctx<'a> {
     /// author is the invite's target, the invite has effect, the join
     /// request binds to it, the join stands against its account's denials,
     /// and (plan slice S39) the invite's issuer still holds `invite` through
-    /// what the invite names, judged at the acceptance: a loss that took it,
-    /// in the acceptance's causal past or concurrent with it and signed no
-    /// later (see [`Ctx::takes_at`]), leaves the acceptance without effect.
+    /// what the invite names, judged at the acceptance: a loss that took it
+    /// in the acceptance's causal past (see [`Ctx::takes_at`]) leaves the
+    /// acceptance without effect.
     fn acceptance_alone(&self, node: NodeId, invite: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -3483,6 +3487,12 @@ impl<'a> Ctx<'a> {
         );
         match self.verdict(invite) {
             GovernanceVerdict::Effective => {}
+            // An invite a loss of its issuer took is judged at the acceptance
+            // below, where that loss counts only in the acceptance's causal
+            // past: a lagging loss voids the invite and no join past it (ADR
+            // 0055 decision 92 as amended 2026-11-12, adversarial review G2).
+            GovernanceVerdict::NoEffect(Reason::AfterDenialCutoff | Reason::PermissionRevoked)
+                if context.is_ok() => {}
             GovernanceVerdict::NoEffect(_) if context.is_ok() => {
                 return Ok(no_effect(Reason::IneffectiveReference));
             }
@@ -3495,6 +3505,9 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
         self.join_standing(node, action.target_account_id, invite)?;
+        if self.live_incarnation_in_past(node, action.target_account_id) {
+            return Ok(no_effect(Reason::TargetAlreadyMember));
+        }
         let approval = self.require_group_approver(invite, node)?;
         if !approval.is_effective() {
             return Ok(approval);
@@ -3551,33 +3564,32 @@ impl<'a> Ctx<'a> {
             return Ok(no_effect(Reason::JoinLinkExpired));
         }
         let subject = SubjectId::JoinLink(link_id);
+        // Once the uses reach the limit only a revocation can change the
+        // reason, so no further invite is asked whether this one had seen it
+        // (deep audit 2026-11-12, H2).
+        let max_uses = created.max_uses.map(usize::from);
         let mut uses = 0_usize;
         for other in self.subject(subject).iter().copied() {
-            if other == node || !self.dominates(node, subject, other) {
-                continue;
-            }
-            let counted = match &self.record(other).action {
-                Action::JoinLinkRevoked(_) | Action::TargetInviteCreated(_) => {
-                    match self.verdict(other) {
-                        GovernanceVerdict::Effective => true,
-                        verdict if verdict.is_admitted() => false,
-                        _ => return Err(dependency()),
-                    }
-                }
-                _ => false,
+            let revocation = match &self.record(other).action {
+                Action::JoinLinkRevoked(_) => true,
+                Action::TargetInviteCreated(_) => false,
+                _ => continue,
             };
-            if !counted {
+            let used_up = max_uses.is_some_and(|max_uses| uses >= max_uses);
+            if other == node || (used_up && !revocation) || !self.dominates(node, subject, other) {
                 continue;
             }
-            if matches!(self.record(other).action, Action::JoinLinkRevoked(_)) {
+            match self.verdict(other) {
+                GovernanceVerdict::Effective => {}
+                verdict if verdict.is_admitted() => continue,
+                _ => return Err(dependency()),
+            }
+            if revocation {
                 return Ok(no_effect(Reason::JoinLinkRevoked));
             }
             uses += 1;
         }
-        if created
-            .max_uses
-            .is_some_and(|max_uses| uses >= usize::from(max_uses))
-        {
+        if max_uses.is_some_and(|max_uses| uses >= max_uses) {
             return Ok(no_effect(Reason::JoinLinkUsedUp));
         }
         if !self.standing_at(link, node)?.holds(RoomPermissions::INVITE) {
@@ -3666,12 +3678,63 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// Whether `node`, an acceptance by `account`, had seen an effective
+    /// incarnation of `account` that no denial it had seen took (ADR 0054
+    /// `TargetAlreadyMember`, deep audit 2026-11-12, H1): a member joins
+    /// again only once it is no member, so one account holds one live
+    /// incarnation, or more only while their acceptances are concurrent.
+    ///
+    /// A denial counts by what it is, not by its effect: one the acceptance
+    /// had seen, admitted with effect or without, takes an incarnation it
+    /// names or that was not founded after it, as [`Ctx::takers`] reads it.
+    /// Reading the denials' effect instead would let a kick cutting a leave
+    /// decide a rejoin after that leave, and through it a transfer under the
+    /// rejoin that decides the kick: a cycle whose verdicts flip with the
+    /// order records arrive in. A denial without effect that the acceptance
+    /// counts leaves at worst a second live incarnation, which the next kick
+    /// or leave ends with the first (see [`Ctx::ends`]).
+    fn live_incarnation_in_past(&self, node: NodeId, account: AccountId) -> bool {
+        let subject = SubjectId::Member(account);
+        let denials: Vec<(NodeId, Option<RoomOperationId>)> = self
+            .subject(subject)
+            .iter()
+            .copied()
+            .filter_map(|denial| match &self.record(denial).action {
+                Action::Denial(action) if action.subject_account_id == account => {
+                    Some((denial, action.grant_operation_id))
+                }
+                _ => None,
+            })
+            .filter(|(denial, _)| {
+                self.dominates(node, subject, *denial) && self.verdict(*denial).is_admitted()
+            })
+            .collect();
+        // Every record descends from the genesis, the founder's first
+        // incarnation, which writes no member subject.
+        let genesis = self.genesis();
+        self.incarnations(account).into_iter().any(|incarnation| {
+            let incarnation_id = self.record(incarnation).id();
+            incarnation != node
+                && (Some(incarnation) == genesis || self.dominates(node, subject, incarnation))
+                && !denials.iter().any(|(denial, named)| {
+                    *named == Some(incarnation_id) || !self.dominates(incarnation, subject, *denial)
+                })
+        })
+    }
+
     /// Whether a transfer to `account` under `node`, its acceptance, keeps
     /// `denial` from judging `node` (plan slice S38): a transfer claiming
     /// the ownership that had not seen the denial. Such a denial meets the
     /// transfer's new owner instead (see [`Ctx::owner_facing`]), so it never
     /// voids the incarnation the handover rests on -- the two judged apart
-    /// would let either keep the other alive. It reads no verdict.
+    /// would let either keep the other alive.
+    ///
+    /// Only a transfer of the latest link of the ownership chain it had seen
+    /// counts (adversarial review 2026-11-12, G5): the ownership record it
+    /// hands over has effect, and no transfer of that record it had seen
+    /// does. So an ex-owner's transfer of an ownership a transfer it had seen
+    /// already took shields nothing. It reads no verdict of a transfer to
+    /// this join, nor of one racing it, so no cycle forms through it.
     fn handover_shields(&self, node: NodeId, account: AccountId, denial: NodeId) -> bool {
         let node_id = self.record(node).id();
         self.subject(OWNER).iter().any(|transfer| {
@@ -3682,7 +3745,28 @@ impl<'a> Ctx<'a> {
                         && handover.new_owner_membership_operation_id == node_id
             ) && self.claims_ownership(*transfer)
                 && !self.frontier_contains(*transfer, denial)
+                && self.hands_over_latest_seen(*transfer)
         })
+    }
+
+    /// Whether the ownership record `transfer` hands over has effect and no
+    /// other transfer of it that `transfer` had seen does (see
+    /// [`Ctx::handover_shields`]).
+    fn hands_over_latest_seen(&self, transfer: NodeId) -> bool {
+        let Some(ownership) = self
+            .record(transfer)
+            .header
+            .authority
+            .as_slice()
+            .first()
+            .and_then(|first| self.lookup(*first))
+        else {
+            return false;
+        };
+        self.verdict(ownership).is_effective()
+            && !self.transfers_from(ownership).into_iter().any(|other| {
+                self.dominates(transfer, OWNER, other) && self.verdict(other).is_effective()
+            })
     }
 
     /// A record's place in the conflict order (ADR 0055 design section 3.1.4):
@@ -3741,6 +3825,42 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// An acceptance or cancellation of the invite `invite_id`: refused when
+    /// it had seen one of that invite by its own account (deep audit
+    /// 2026-11-12, H2) -- an author answers an invite once, so a repeat is
+    /// never stored and costs its sender's rejection budget instead of
+    /// joining the race -- else judged by [`Ctx::invite_race`]. The one
+    /// exception is an acceptance after its own that found the Space full:
+    /// a retry, which stands once its own past holds room for it.
+    fn invite_response(
+        &self,
+        node: NodeId,
+        invite_id: RoomOperationId,
+    ) -> Judged<GovernanceVerdict> {
+        let author = self.record(node).author();
+        let subject = SubjectId::Invite(invite_id);
+        let repeated = self.subject(subject).iter().copied().find_map(|other| {
+            let reason = match self.record(other).action {
+                Action::TargetInviteAccepted(_) => ScopedRejectReason::TargetInviteAlreadyAccepted,
+                Action::TargetInviteCancelled(_) => {
+                    ScopedRejectReason::TargetInviteAlreadyCancelled
+                }
+                _ => return None,
+            };
+            let verdict = self.verdict(other);
+            (other != node
+                && self.record(other).author() == author
+                && self.dominates(node, subject, other)
+                && verdict.is_admitted()
+                && *verdict != no_effect(ScopedRejectReason::SpaceFull))
+            .then_some(reason)
+        });
+        match repeated {
+            Some(reason) => Ok(reject(reason)),
+            None => self.invite_race(node, invite_id),
+        }
+    }
+
     /// How one acceptance or cancellation of an invite stands against the
     /// others (the `INVITE` subject, erratum E8), as a pure function of the
     /// set of them: it never reads another's verdict, only whether each
@@ -3761,11 +3881,27 @@ impl<'a> Ctx<'a> {
         let subject = SubjectId::Invite(invite_id);
         let acceptance =
             |member: NodeId| matches!(self.record(member).action, Action::TargetInviteAccepted(_));
+        let author = self.record(node).author();
         let mut members: Vec<NodeId> = self
             .subject(subject)
             .iter()
             .copied()
             .filter(|member| {
+                // The author's own other answers, each one this had seen or
+                // that had seen this, take no part: one this had seen found
+                // the Space full and stands for nothing (else this was refused
+                // as a repeat, see [`Ctx::invite_response`]), and one that had
+                // seen this cannot beat it. Asked of the clocks first, so
+                // retries never cost a walk of the causal past (deep audit
+                // 2026-11-12, H2).
+                if *member != node
+                    && self.record(*member).author() == author
+                    && ((self.dominates(node, subject, *member)
+                        && self.verdict(*member).is_admitted())
+                        || self.dominates(*member, subject, node))
+                {
+                    return false;
+                }
                 // A descendant has seen this standing node and cannot beat it. If this
                 // node does not stand alone, the early return decides it before the race.
                 // Excluding descendants also prevents their cap read from reading this
@@ -3803,10 +3939,13 @@ impl<'a> Ctx<'a> {
         if !stands.contains(&node) {
             return Err(dependency());
         }
-        let seen: BTreeMap<NodeId, Vec<NodeId>> = members
+        // Only the records standing on their own take part from here on, so
+        // which had seen which is asked of those alone (deep audit
+        // 2026-11-12, H2).
+        let seen: BTreeMap<NodeId, Vec<NodeId>> = stands
             .iter()
             .map(|member| {
-                let seen = members
+                let seen = stands
                     .iter()
                     .copied()
                     .filter(|other| self.dominates(*member, subject, *other))
@@ -3816,13 +3955,10 @@ impl<'a> Ctx<'a> {
             .collect();
         // Causal order: a record had seen more of the others than any record
         // it had seen.
-        let mut order = members.clone();
+        let mut order: Vec<NodeId> = stands.iter().copied().collect();
         order.sort_by_key(|member| (seen[member].len(), self.record(*member).id()));
         let (mut accepted, mut cancelled) = (BTreeSet::new(), BTreeSet::new());
         for member in order {
-            if !stands.contains(&member) {
-                continue;
-            }
             let earlier = &seen[&member];
             if acceptance(member) {
                 if !earlier.iter().any(|other| cancelled.contains(other)) {
@@ -4457,6 +4593,9 @@ impl<'a> Ctx<'a> {
         if previous.is_some_and(|previous| !self.verdict(previous).is_effective()) {
             return Ok(reject(Reason::CheckpointNotDue));
         }
+        if self.checkpoint_not_latest(node, checkpoint.previous, previous) {
+            return Ok(reject(Reason::CheckpointNotLatest));
+        }
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
         }
@@ -4496,6 +4635,40 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// Whether the checkpoint `node` names a `previous` older than the newest
+    /// effective checkpoint of its scope it had seen -- `None` while it had
+    /// seen one -- or had seen another checkpoint of its author naming the
+    /// same previous (security review 2026-11-12, verified-6 H3). A
+    /// checkpoint is due against the coverage of its `previous`, so one
+    /// naming an old or no previous was always due and made every device
+    /// recompute a whole digest; now each previous has one effective
+    /// successor per author, besides concurrent ones. This reads the
+    /// verdicts of checkpoints in its own past only.
+    fn checkpoint_not_latest(
+        &self,
+        node: NodeId,
+        previous_id: Option<RoomOperationId>,
+        previous: Option<NodeId>,
+    ) -> bool {
+        let subject = SubjectId::of(&subject::checkpoint_subject(self.record(node).channel()));
+        let author = self.record(node).author();
+        self.subject(subject).iter().copied().any(|other| {
+            let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
+                return false;
+            };
+            if other == node || Some(other) == previous || !self.dominates(node, subject, other) {
+                return false;
+            }
+            let verdict = self.verdict(other);
+            let repeated = self.record(other).author() == author
+                && earlier.previous == previous_id
+                && verdict.is_admitted();
+            let newer = verdict.is_effective()
+                && previous.is_none_or(|previous| self.dominates(other, subject, previous));
+            repeated || newer
+        })
+    }
+
     /// An approval of a held message (test round 1, T34): `moderate_messages`
     /// and access to its channel, which must exist. What it names is content
     /// governance never reads; a second approval of one revision changes
@@ -4532,7 +4705,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || standing.owner {
             return Ok(verdict);
         }
-        if self.subject_is_admin(node, subject) {
+        if self.subject_is_admin(node, subject) || self.admin_racing(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
@@ -4590,6 +4763,27 @@ impl<'a> Ctx<'a> {
     fn subject_is_admin(&self, node: NodeId, account: AccountId) -> bool {
         self.incarnations(account).into_iter().any(|incarnation| {
             self.role_subject_is_admin(node, account, self.record(incarnation).id())
+        })
+    }
+
+    /// Whether an effective Admin appointment of `account` races `node`, a
+    /// denial or purge: neither had seen the other (adversarial review
+    /// 2026-11-12, G1). Such an Admin is one to the record, as an owner it
+    /// faces is (see [`Ctx::owner_facing`]): a moderator lagging its frontier
+    /// on purpose cannot deny or purge an Admin by not seeing the
+    /// appointment.
+    fn admin_racing(&self, node: NodeId, account: AccountId) -> bool {
+        self.incarnations(account).into_iter().any(|incarnation| {
+            let subject = SubjectId::Admin(self.record(incarnation).id());
+            self.effective_of(subject).any(|appointment| {
+                matches!(
+                    &self.record(appointment).action,
+                    Action::AdminAppointed(action) if action.subject_account_id == account
+                ) && !self.dominates(node, subject, appointment)
+                    && !self.frontier_contains(node, appointment)
+                    && !self.graph.in_past(node, appointment)
+                    && !self.graph.in_past(appointment, node)
+            })
         })
     }
 
@@ -4675,7 +4869,7 @@ impl<'a> Ctx<'a> {
         if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
-        if self.subject_is_admin(node, subject) {
+        if self.subject_is_admin(node, subject) || self.admin_racing(node, subject) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
@@ -5077,6 +5271,9 @@ impl<'a> Ctx<'a> {
             .takers(account, incarnation)
             .into_iter()
             .any(|denial| self.frontier_contains(node, denial));
+        // A leave that ends the incarnation -- naming it, holding it in its
+        // frontier or concurrent with it, as `Ctx::ends` reads it
+        // (adversarial review 2026-11-12, G7).
         let left = self
             .subject(SubjectId::Member(account))
             .iter()
@@ -5084,12 +5281,11 @@ impl<'a> Ctx<'a> {
                 let record = self.record(*leave);
                 matches!(
                     &record.action,
-                    Action::Denial(denial)
-                        if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-                            && denial.grant_operation_id == Some(membership)
+                    Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
                 ) && record.author() == account
                     && !self.frontier_contains(*leave, node)
                     && self.verdict(*leave).is_effective()
+                    && self.ends(*leave, incarnation)
             });
         if removed || left {
             return Err(no_effect(Reason::OwnershipTargetNotMember));
@@ -5141,27 +5337,28 @@ impl<'a> Ctx<'a> {
 
     /// `account`'s current membership incarnation (today's
     /// `ScopedSpaceState::membership`): the one the owner owns the Space
-    /// under, else its latest effective one, by time then id, unless a
-    /// denial ended it or a ban holds the account.
+    /// under, else the latest of its effective ones no denial ended, by time
+    /// then id, while no ban holds the account. Two live ones exist only
+    /// when neither acceptance had seen the other (see
+    /// [`Ctx::acceptance_alone`]), and the next kick or leave ends both.
     pub(super) fn current_membership(&self, account: AccountId) -> Option<NodeId> {
         if self.owner() == Some(account) {
             return self.owner_incarnation();
         }
-        let latest = self
-            .incarnations(account)
-            .into_iter()
-            .max_by_key(|incarnation| {
-                let record = self.record(*incarnation);
-                (record.body().created_at_ms, record.id())
-            })?;
         let banned = self
             .denials_of(account)
             .into_iter()
             .any(|denial| self.is_ban(denial) && !self.lifted(account, denial));
-        if banned || !self.ended_by(account, latest).is_empty() {
+        if banned {
             return None;
         }
-        Some(latest)
+        self.incarnations(account)
+            .into_iter()
+            .filter(|incarnation| self.ended_by(account, *incarnation).is_empty())
+            .max_by_key(|incarnation| {
+                let record = self.record(*incarnation);
+                (record.body().created_at_ms, record.id())
+            })
     }
 
     /// Whether `grant` stands now: effective and no valid removal ended it.
