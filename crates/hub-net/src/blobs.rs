@@ -1621,7 +1621,7 @@ pub enum BlobStoreError {
     GcContentInUse,
     #[error("content GC controller is poisoned")]
     GcPoisoned,
-    #[error("content GC completion became indeterminate; content operations remain blocked")]
+    #[error("content GC did not end; collections stop until the next start")]
     GcIndeterminate,
     #[error("content GC target remains protected or present")]
     GcTargetStillPresent,

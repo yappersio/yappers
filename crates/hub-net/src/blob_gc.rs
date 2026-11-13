@@ -15,7 +15,13 @@ use tokio::sync::{Notify, OwnedRwLockWriteGuard, oneshot};
 /// its runtime and this delay only sets how soon an armed collection starts and its end is seen:
 /// about two delays while it holds the store's exclusive lock.
 const GC_RESTART_DELAY: Duration = Duration::from_millis(50);
-const GC_COMPLETION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How long an armed collection waits for the GC loop to take it. The loop parks in the
+/// protect callback while idle and takes an armed collection within about one
+/// [`GC_RESTART_DELAY`]; one that does not is gone: iroh-blobs ends its GC loop for good on
+/// the first error of a run (`store::gc::run_gc` breaks), and nothing restarts it.
+const GC_PICKUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a run the loop took may hold the store's exclusive lock.
+const GC_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub(crate) struct BlobGcController {
@@ -29,6 +35,7 @@ enum BlobGcState {
     Idle,
     Armed {
         protected: HashSet<Hash>,
+        started: oneshot::Sender<()>,
         completion: oneshot::Sender<()>,
         exclusive: OwnedRwLockWriteGuard<()>,
     },
@@ -39,9 +46,10 @@ enum BlobGcState {
     Completed {
         exclusive: OwnedRwLockWriteGuard<()>,
     },
-    Poisoned {
-        _exclusive: Option<OwnedRwLockWriteGuard<()>>,
-    },
+    /// A collection did not end (D3): the loop is gone or stuck. The store's exclusive lock is
+    /// released at once -- every send, download, open and serve waits on it -- and every later
+    /// collection fails fast until the store is loaded again. A late call of the callback parks.
+    Poisoned,
 }
 
 impl BlobGcController {
@@ -83,6 +91,7 @@ impl BlobGcController {
         protected: HashSet<Hash>,
         exclusive: OwnedRwLockWriteGuard<()>,
     ) -> Result<OwnedRwLockWriteGuard<()>, BlobGcControllerError> {
+        let (started, taken) = oneshot::channel();
         let (completion, completed) = oneshot::channel();
         {
             let mut state = self
@@ -96,17 +105,23 @@ impl BlobGcController {
                 | BlobGcState::Completed { .. } => {
                     return Err(BlobGcControllerError::Busy);
                 }
-                BlobGcState::Poisoned { .. } => return Err(BlobGcControllerError::Poisoned),
+                BlobGcState::Poisoned => return Err(BlobGcControllerError::Poisoned),
             }
             *state = BlobGcState::Armed {
                 protected,
+                started,
                 completion,
                 exclusive,
             };
         }
         self.armed.notify_one();
 
-        let _ = tokio::time::timeout(GC_COMPLETION_TIMEOUT, completed).await;
+        if matches!(
+            tokio::time::timeout(GC_PICKUP_TIMEOUT, taken).await,
+            Ok(Ok(()))
+        ) {
+            let _ = tokio::time::timeout(GC_COMPLETION_TIMEOUT, completed).await;
+        }
         self.take_completed_or_poison()
     }
 
@@ -115,22 +130,19 @@ impl BlobGcController {
             .state
             .lock()
             .map_err(|_| BlobGcControllerError::Poisoned)?;
-        match std::mem::replace(&mut *state, BlobGcState::Idle) {
-            BlobGcState::Completed { exclusive } => Ok(exclusive),
-            BlobGcState::Armed { exclusive, .. } | BlobGcState::Running { exclusive, .. } => {
-                *state = BlobGcState::Poisoned {
-                    _exclusive: Some(exclusive),
-                };
+        match std::mem::replace(&mut *state, BlobGcState::Poisoned) {
+            BlobGcState::Completed { exclusive } => {
+                *state = BlobGcState::Idle;
+                Ok(exclusive)
+            }
+            // Dropped here: the lock is never parked with the poisoned state.
+            BlobGcState::Armed { .. } | BlobGcState::Running { .. } | BlobGcState::Idle => {
+                tracing::warn!(
+                    "blob store: a collection did not end; collections stop until the next start"
+                );
                 Err(BlobGcControllerError::Indeterminate)
             }
-            BlobGcState::Poisoned { _exclusive } => {
-                *state = BlobGcState::Poisoned { _exclusive };
-                Err(BlobGcControllerError::Poisoned)
-            }
-            BlobGcState::Idle => {
-                *state = BlobGcState::Poisoned { _exclusive: None };
-                Err(BlobGcControllerError::Indeterminate)
-            }
+            BlobGcState::Poisoned => Err(BlobGcControllerError::Poisoned),
         }
     }
 
@@ -155,10 +167,12 @@ fn protect_step(state: &Mutex<BlobGcState>, live: &mut HashSet<Hash>) -> Option<
     match std::mem::replace(&mut *state, BlobGcState::Idle) {
         BlobGcState::Armed {
             protected,
+            started,
             completion,
             exclusive,
         } => {
             live.extend(protected);
+            started.send(()).ok();
             *state = BlobGcState::Running {
                 completion,
                 exclusive,
@@ -178,8 +192,8 @@ fn protect_step(state: &Mutex<BlobGcState>, live: &mut HashSet<Hash>) -> Option<
             None
         }
         BlobGcState::Idle => None,
-        BlobGcState::Poisoned { _exclusive } => {
-            *state = BlobGcState::Poisoned { _exclusive };
+        BlobGcState::Poisoned => {
+            *state = BlobGcState::Poisoned;
             None
         }
     }
@@ -236,5 +250,56 @@ mod tests {
         let exclusive = collecting.await.unwrap().unwrap();
         drop(exclusive);
         assert!(!controller.is_active());
+    }
+
+    /// D3: iroh-blobs ends its GC loop on the first error of a run, so an armed collection may
+    /// never be taken, or a taken run never end. Either way the collection gives the store's
+    /// exclusive lock back at once -- sends, downloads, opens and serves go on -- and every
+    /// later collection fails fast instead of waiting.
+    #[tokio::test(start_paused = true)]
+    async fn a_collection_the_gc_loop_never_ends_releases_the_lock() {
+        use super::BlobGcControllerError;
+
+        // Never taken: the loop is gone.
+        let controller = BlobGcController::new();
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        let exclusive = Arc::clone(&lock).write_owned().await;
+        assert_eq!(
+            controller.collect(HashSet::new(), exclusive).await.err(),
+            Some(BlobGcControllerError::Indeterminate)
+        );
+        assert!(lock.try_read().is_ok(), "the exclusive lock is not parked");
+        let exclusive = Arc::clone(&lock).write_owned().await;
+        assert_eq!(
+            controller.collect(HashSet::new(), exclusive).await.err(),
+            Some(BlobGcControllerError::Poisoned)
+        );
+        assert!(lock.try_read().is_ok());
+
+        // Taken, and the run never ends: its error ended the loop.
+        let controller = BlobGcController::new();
+        let callback = controller.config().add_protected.unwrap();
+        let exclusive = Arc::clone(&lock).write_owned().await;
+        let collecting = tokio::spawn({
+            let controller = controller.clone();
+            async move { controller.collect(HashSet::new(), exclusive).await.err() }
+        });
+        let mut live = HashSet::new();
+        assert!(matches!(
+            callback(&mut live).await,
+            ProtectOutcome::Continue
+        ));
+        assert_eq!(
+            collecting.await.unwrap(),
+            Some(BlobGcControllerError::Indeterminate)
+        );
+        assert!(lock.try_read().is_ok(), "the exclusive lock is not parked");
+        let mut live = HashSet::new();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), callback(&mut live))
+                .await
+                .is_err(),
+            "a late call of the callback parks"
+        );
     }
 }
