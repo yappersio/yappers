@@ -2822,16 +2822,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let json = serde_json::to_value(thumbnail).unwrap();
-        assert_eq!(json["mimeType"], "image/png");
-        assert!(json["width"].as_u64().unwrap() <= 256 && json["height"].as_u64().unwrap() <= 256);
-        assert!(
-            data_encoding::BASE64
-                .decode(json["bytesBase64"].as_str().unwrap().as_bytes())
-                .unwrap()
-                .len()
-                <= 320 * 1024
-        );
+        assert!(thumbnail.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(thumbnail.width <= 256 && thumbnail.height <= 256);
+        assert!(thumbnail.png_bytes.len() <= 320 * 1024);
         let foreign = StoredAttachmentThumbnailTarget::SpaceChannel {
             space_id: space_id.clone(),
             channel_id: channel_id.clone(),

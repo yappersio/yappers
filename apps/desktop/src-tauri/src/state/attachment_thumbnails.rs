@@ -3,9 +3,8 @@
 
 use std::{fs::File, io::Read};
 
-use data_encoding::BASE64;
-use hub_app::{ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, attachment_thumbnail};
-use serde::{Deserialize, Serialize};
+use hub_app::{ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, AttachmentThumbnail, attachment_thumbnail};
+use serde::Deserialize;
 use tokio::sync::Semaphore;
 
 use super::{
@@ -101,17 +100,8 @@ impl AttachmentThumbnailTarget {
     }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttachmentThumbnailResponse {
-    bytes_base64: String,
-    mime_type: &'static str,
-    width: u32,
-    height: u32,
-}
-
-fn selected_thumbnail(file: &SelectedAttachment) -> Option<AttachmentThumbnailResponse> {
-    thumbnail_response(&selected_preview_bytes(file)?)
+fn selected_thumbnail(file: &SelectedAttachment) -> Option<AttachmentThumbnail> {
+    attachment_thumbnail(&selected_preview_bytes(file)?)
 }
 
 pub(super) fn selected_preview_bytes(file: &SelectedAttachment) -> Option<Vec<u8>> {
@@ -134,21 +124,11 @@ pub(super) fn selected_preview_bytes(file: &SelectedAttachment) -> Option<Vec<u8
     Some(bytes)
 }
 
-fn thumbnail_response(bytes: &[u8]) -> Option<AttachmentThumbnailResponse> {
-    let thumbnail = attachment_thumbnail(bytes)?;
-    Some(AttachmentThumbnailResponse {
-        bytes_base64: BASE64.encode(&thumbnail.png_bytes),
-        mime_type: "image/png",
-        width: thumbnail.width,
-        height: thumbnail.height,
-    })
-}
-
 impl DesktopState {
     pub(crate) async fn attachment_stored_thumbnail(
         &self,
         target: StoredAttachmentThumbnailTarget,
-    ) -> Result<Option<AttachmentThumbnailResponse>, DesktopStateError> {
+    ) -> Result<Option<AttachmentThumbnail>, DesktopStateError> {
         let _content_operation = self
             .app
             .begin_content_operation()
@@ -171,9 +151,8 @@ impl DesktopState {
             super::clean_images::attachment_key(account_id, "thumbnail", &target.cache_parts());
         let thumbnail = if let Some(cached) = super::clean_images::cached(&key) {
             drop(permit);
-            cached.ok().map(|image| AttachmentThumbnailResponse {
-                bytes_base64: BASE64.encode(&image.bytes),
-                mime_type: "image/png",
+            cached.ok().map(|image| AttachmentThumbnail {
+                png_bytes: image.bytes.clone(),
                 width: image.width,
                 height: image.height,
             })
@@ -201,12 +180,7 @@ impl DesktopState {
                 ),
                 None => super::clean_images::remember_failure(key),
             }
-            thumbnail.map(|image| AttachmentThumbnailResponse {
-                bytes_base64: BASE64.encode(&image.png_bytes),
-                mime_type: "image/png",
-                width: image.width,
-                height: image.height,
-            })
+            thumbnail
         };
         if self.event_account_id() != Some(account_id) {
             return Err(DesktopStateError::StateUnavailable);
@@ -265,7 +239,7 @@ impl DesktopState {
         selection_token: String,
         generation: u32,
         attachment_index: u32,
-    ) -> Result<Option<AttachmentThumbnailResponse>, DesktopStateError> {
+    ) -> Result<Option<AttachmentThumbnail>, DesktopStateError> {
         let target = target.resolve()?;
         let _content_operation = self
             .app
@@ -358,7 +332,7 @@ mod tests {
                 .unwrap();
             let thumbnail = selected_thumbnail(&file).unwrap();
             assert!(thumbnail.width <= 256 && thumbnail.height <= 256);
-            assert_eq!(thumbnail.mime_type, "image/png");
+            assert!(thumbnail.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
             for (token, owner, session, requested, generation, index) in [
                 ("invalid", account, 9, bound_target, 0, 0),
                 (selection.token.as_str(), account, 9, bound_target, 1, 0),
