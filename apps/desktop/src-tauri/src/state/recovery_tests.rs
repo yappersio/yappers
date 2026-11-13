@@ -248,7 +248,11 @@ async fn full_and_recovery_owners_cannot_coexist() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn persisted_missing_governance_recovers_same_process_then_starts_full_once() {
+/// AP-4: a staged marker whose peer governance is missing cannot complete without the network,
+/// which recovery never starts; it ends with a hold, the account activates and the full network
+/// starts once. (Before AP-4 this test merged the governance by hand mid-recovery, which nothing
+/// in the app does while only the recovery runtime runs.)
+async fn persisted_missing_governance_ends_with_a_hold_then_starts_full_once() {
     let account_directory = tempfile::tempdir().unwrap();
     let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
     initial.create_account().await.unwrap();
@@ -277,38 +281,23 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
 
     let monitor_state = Arc::clone(&state);
     let monitor = tokio::spawn(async move { monitor_state.start_network().await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if state.network.lock().await.owner_kind() == Some("recovery") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("recovery-only runtime must start");
-    assert!(!state.network.lock().await.is_running());
-    state
-        .app
-        .store()
-        .peer_governance()
-        .merge_verified_closure(
-            staged.local_account,
-            staged.sender_account,
-            &staged.sender_governance,
-        )
-        .unwrap();
-    state
-        .network
-        .lock()
-        .await
-        .wake_recovery(staged.local_account)
-        .unwrap();
 
+    // Nothing brings the peer's governance while only the recovery runtime runs: the marker
+    // ends with a hold instead of keeping the account recovering for good.
     tokio::time::timeout(Duration::from_secs(20), monitor)
         .await
-        .expect("recovery monitor must finish after governance arrives")
+        .expect("recovery monitor must finish without the network")
         .unwrap();
+    assert!(
+        state
+            .app
+            .store()
+            .relationships()
+            .page_publications(staged.local_account, None, 128)
+            .unwrap()
+            .records
+            .is_empty()
+    );
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     assert!(matches!(
         *state.account.lock().unwrap(),

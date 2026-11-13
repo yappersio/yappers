@@ -224,6 +224,42 @@ impl TestPair {
             .unwrap();
     }
 
+    /// Leaves a governance refresh of the sender begun and never finished, as a crash does.
+    fn begin_sender_refresh(&self, store: &Store) {
+        let request = self
+            .local
+            .device
+            .sign_peer_governance_request(
+                hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    local_account: self.local.account_id(),
+                    peer_account: self.sender.account_id(),
+                    target_manifest_id: self.sender.manifest.manifest_id,
+                    target_governance_op_ids: hub_core::bounded::BoundedVec::new(
+                        self.sender
+                            .manifest
+                            .id_body
+                            .governance_heads
+                            .as_slice()
+                            .to_vec(),
+                    )
+                    .unwrap(),
+                    requester_device_id: self.local.device.device_id(),
+                    requester_device_generation: self.local.device.generation(),
+                    requester_manifest_id: self.local.manifest.manifest_id,
+                    initiator_endpoint_id: IrohEndpointId::from_bytes([213; 32]),
+                    responder_endpoint_id: IrohEndpointId::from_bytes([214; 32]),
+                    request_nonce: hub_core::wire::PeerGovernanceRequestNonce::from_bytes(
+                        [215; 32],
+                    ),
+                    limit: 512,
+                },
+            )
+            .unwrap();
+        store.peer_governance_refresh().begin(request).unwrap();
+    }
+
     fn stage_then_lose_governance(&self, store: &Store, marker: u8) -> StagedCase {
         self.import_sender_governance(store);
         let staged = self.stage(store, marker);
@@ -1404,6 +1440,65 @@ fn retryable_missing_governance_leaves_marker_untouched() {
             .len(),
         1
     );
+}
+
+/// AP-4: without a network, a staged marker whose peer governance is gone cannot wait for a
+/// refresh: it ends with a hold, so the account leaves recovery; with a network the same
+/// marker keeps waiting (`retryable_missing_governance_leaves_marker_untouched`).
+#[test]
+fn offline_recovery_ends_a_marker_waiting_on_peer_governance_with_a_hold() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 62);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 83);
+
+    let disposition = RelationshipPublicationRecovery::new(&app)
+        .reconcile_one_disposition_offline(pair.local.account_id(), staged.packet_id);
+    assert!(matches!(
+        disposition,
+        RelationshipPublicationRecoveryDisposition::Terminal(
+            RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
+        )
+    ));
+    assert!(
+        app.store()
+            .relationships()
+            .page_publications(pair.local.account_id(), None, 128)
+            .unwrap()
+            .records
+            .is_empty(),
+        "no marker keeps the account recovering"
+    );
+}
+
+/// AP-4: without a network, an interrupted governance refresh of the peer is aborted, which
+/// reopens the governance it held, and the staged marker completes without a hold.
+#[test]
+fn offline_recovery_aborts_an_interrupted_peer_refresh_and_completes() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 64);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 85);
+    pair.begin_sender_refresh(app.store());
+    let waiting = RelationshipPublicationRecovery::new(&app)
+        .reconcile_one(pair.local.account_id(), staged.packet_id)
+        .unwrap_err();
+    assert!(matches!(
+        waiting,
+        RelationshipPublicationError::PeerGovernanceUnavailable
+    ));
+
+    let disposition = RelationshipPublicationRecovery::new(&app)
+        .reconcile_one_disposition_offline(pair.local.account_id(), staged.packet_id);
+    assert!(matches!(
+        disposition,
+        RelationshipPublicationRecoveryDisposition::Completed(
+            RelationshipPublicationRecoveryOutcome::StagedCompleted
+        )
+    ));
 }
 
 #[test]

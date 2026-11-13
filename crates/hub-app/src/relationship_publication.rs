@@ -233,6 +233,80 @@ impl<'app> RelationshipPublicationRecovery<'app> {
         }
     }
 
+    /// [`Self::reconcile_one_disposition`] where no network runs: the desktop's recovery
+    /// before the account activates (AP-4). A marker waiting on its peer's governance waits
+    /// for a refresh only the network brings, so it would keep the account recovering for
+    /// good. An interrupted refresh of that peer is local and is aborted, which reopens the
+    /// governance it held, and the marker is tried again; when the governance is still
+    /// unavailable, the marker ends with a hold, as one that can never complete does.
+    pub(crate) fn reconcile_one_disposition_offline(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> RelationshipPublicationRecoveryDisposition {
+        let waits_on_peer = |disposition: &RelationshipPublicationRecoveryDisposition| {
+            matches!(
+                disposition,
+                RelationshipPublicationRecoveryDisposition::Retryable(
+                    RelationshipPublicationError::PeerGovernanceUnavailable
+                )
+            )
+        };
+        let disposition = self.reconcile_one_disposition(local_account, packet_id);
+        if !waits_on_peer(&disposition) {
+            return disposition;
+        }
+        let disposition = match self.abort_peer_refresh(local_account, packet_id) {
+            Ok(true) => self.reconcile_one_disposition(local_account, packet_id),
+            Ok(false) => disposition,
+            Err(error) => return RelationshipPublicationRecoveryDisposition::Fatal(error),
+        };
+        if !waits_on_peer(&disposition) {
+            return disposition;
+        }
+        match self.end_with_hold(local_account, packet_id) {
+            Ok(Some(outcome @ RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled)) => {
+                tracing::warn!(
+                    ?packet_id,
+                    "relationship publication: the peer's governance cannot come without the network; the marker ended with a hold"
+                );
+                RelationshipPublicationRecoveryDisposition::Terminal(outcome)
+            }
+            Ok(Some(outcome)) => RelationshipPublicationRecoveryDisposition::Completed(outcome),
+            Ok(None) => RelationshipPublicationRecoveryDisposition::Completed(
+                RelationshipPublicationRecoveryOutcome::AlreadyReconciled,
+            ),
+            Err(error) => RelationshipPublicationRecoveryDisposition::Fatal(error),
+        }
+    }
+
+    /// Aborts an interrupted governance refresh of `packet_id`'s staged peer; whether one was.
+    fn abort_peer_refresh(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<bool, RelationshipPublicationError> {
+        let Some(staged) = self
+            .app
+            .store()
+            .relationships()
+            .load_staged_publication(local_account, packet_id)?
+        else {
+            return Ok(false);
+        };
+        let peer = staged.staging.relationship_descriptor.peer_account;
+        let refreshes = self.app.store().peer_governance_refresh();
+        let Some(marker) = refreshes
+            .marker(local_account, peer)
+            .map_err(|_| RelationshipPublicationError::PeerGovernanceUnavailable)?
+        else {
+            return Ok(false);
+        };
+        refreshes
+            .abort(local_account, peer, marker.request.request_id)
+            .map_err(|_| RelationshipPublicationError::PeerGovernanceUnavailable)
+    }
+
     /// Ends `packet_id`'s marker, staged or published, with a hold; `None` when it is gone.
     fn end_with_hold(
         &self,
