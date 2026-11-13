@@ -110,6 +110,9 @@ const MAX_PENDING_IMPORT_OBJECT_BYTES: usize = 16 * 1024 * MAX_PENDING_IMPORT_OP
 /// admitted exactly like any other operation.
 #[derive(Clone, Debug)]
 pub(super) struct PendingScopedOperation {
+    /// L2: when it first went pending, kept across the admissions that
+    /// judge it again ([`super::admission::SCOPED_PENDING_REFERENCE_WAIT`]).
+    pub(super) since: tokio::time::Instant,
     pub(super) operation: SignedRoomScopedOperation,
     /// ADR 0055 plan slice S46d (design section 4.1, "one signature check
     /// per operation"): the proof its signature verified, once it did, so a

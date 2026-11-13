@@ -294,6 +294,12 @@ pub(super) const SCOPED_STALE_AUTHORITY_ATTEMPTS: u32 = 8;
 pub(super) const SCOPED_STALE_AUTHORITY_WAIT: std::time::Duration =
     std::time::Duration::from_secs(300);
 
+/// L2: how long an operation whose signature verified may wait in the
+/// pending buffer on references no peer brings before an authority round
+/// drops it, with what rests on it. Not a verdict: a peer may offer it again.
+pub(super) const SCOPED_PENDING_REFERENCE_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(1_800);
+
 /// One rejected operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedAdmissionRejection {
@@ -1017,6 +1023,7 @@ impl ScopedRoomUseCases {
         let runtime = &self.app.scoped_room_runtime;
         let mut waited_on = BTreeSet::new();
         let mut expired = Vec::new();
+        let mut dangling = Vec::new();
         let unverified = runtime.update_pending(room_id, |entries| {
             let unverified = entries.iter().any(|entry| entry.token.is_none());
             if !counts {
@@ -1029,10 +1036,23 @@ impl ScopedRoomUseCases {
                 );
                 return unverified;
             }
-            if entries.iter().all(|entry| entry.stale.is_none()) {
+            let dangling_due = |entry: &registry::PendingScopedOperation| {
+                entry.stale.is_none()
+                    && now.saturating_duration_since(entry.since) >= SCOPED_PENDING_REFERENCE_WAIT
+            };
+            if entries
+                .iter()
+                .all(|entry| entry.stale.is_none() && !dangling_due(entry))
+            {
                 return unverified;
             }
             entries.retain_mut(|entry| {
+                // L2: an operation whose references no peer brought in that
+                // time leaves the buffer; a peer may offer it again.
+                if dangling_due(entry) {
+                    dangling.push(entry.operation.unsigned.operation_id);
+                    return false;
+                }
                 let Some(wait) = entry.stale.as_mut() else {
                     return true;
                 };
@@ -1056,7 +1076,8 @@ impl ScopedRoomUseCases {
             });
             // What rests on a dropped operation in its own scope goes with it:
             // it could be admitted only once that one is offered again.
-            let mut gone: BTreeSet<RoomOperationId> = expired.iter().copied().collect();
+            let mut gone: BTreeSet<RoomOperationId> =
+                expired.iter().chain(&dangling).copied().collect();
             loop {
                 let before = entries.len();
                 entries.retain(|entry| {
@@ -1347,6 +1368,11 @@ impl ScopedRoomUseCases {
             .filter_map(|entry| Some((entry.operation.unsigned.operation_id, entry.stale?)))
             .collect();
         let mut stale_waits: BTreeMap<RoomOperationId, registry::PendingWait> = BTreeMap::new();
+        // L2: when each buffered operation first went pending.
+        let buffered_since: BTreeMap<RoomOperationId, tokio::time::Instant> = existing_pending
+            .iter()
+            .map(|entry| (entry.operation.unsigned.operation_id, entry.since))
+            .collect();
         let mut carried_objects: BTreeMap<
             ChannelObjectCommitmentDigest,
             RoomScopedAdmissionObject,
@@ -2463,7 +2489,9 @@ impl ScopedRoomUseCases {
             let stale = stale_waits.get(&operation_id).copied();
             let origin = origins.get(&operation_id).copied();
             let waits_on = waits.get(&operation_id).cloned().unwrap_or_default();
+            let since = buffered_since.get(&operation_id).copied().unwrap_or(now);
             pending_entries.push(registry::PendingScopedOperation {
+                since,
                 operation,
                 token,
                 objects: pending_objects,

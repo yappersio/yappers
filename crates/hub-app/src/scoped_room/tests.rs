@@ -2652,6 +2652,66 @@ fn a_member_author_is_never_starved_by_invented_ones() {
     assert_eq!(asked.len(), invented.len(), "the invented ones take turns");
 }
 
+/// L2: a verified operation whose reference no peer ever brings leaves the
+/// pending buffer once it waited past its bound, rather than holding a slot
+/// and the room's pulls for good; offered again with its base, it admits.
+#[tokio::test(start_paused = true)]
+async fn a_verified_operation_with_a_dangling_reference_expires() {
+    let owner = TestAccount::create("l2-dangling-owner");
+    let importer = TestAccount::create("l2-dangling-importer");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room_id, "Renamed", 2_000)
+        .unwrap();
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let operations = space_ops(&owner.app, room_id);
+    let (genesis, rename): (Vec<_>, Vec<_>) = operations.into_iter().partition(|operation| {
+        matches!(
+            decode_room_scoped_control_action(operation),
+            Ok(DecodedRoomScopedControlAction::SpaceCreated(_))
+        )
+    });
+    let rooms = importer.app.scoped_rooms();
+    let report = rooms
+        .admit_batch(room_id, rename.clone(), Vec::new())
+        .unwrap();
+    assert_eq!(report.pending.len(), 1, "{report:?}");
+    rooms.stale_authority_round(room_id).unwrap();
+    assert_eq!(
+        sync::pending_room(&importer.app, room_id),
+        registry::MAX_PENDING_IMPORT_OPERATIONS - 1
+    );
+
+    tokio::time::advance(admission::SCOPED_PENDING_REFERENCE_WAIT).await;
+    rooms.stale_authority_round(room_id).unwrap();
+    assert_eq!(
+        sync::pending_room(&importer.app, room_id),
+        registry::MAX_PENDING_IMPORT_OPERATIONS,
+        "the dangling operation left the buffer"
+    );
+
+    let mut both = genesis;
+    both.extend(rename.clone());
+    let report = rooms.admit_batch(room_id, both, Vec::new()).unwrap();
+    assert!(
+        report.admitted.contains(&rename[0].unsigned.operation_id),
+        "{report:?}"
+    );
+}
+
 #[test]
 fn missing_previous_is_pending_then_admitted() {
     let owner = TestAccount::create("s10-owner-4");
