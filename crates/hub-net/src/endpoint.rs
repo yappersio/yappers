@@ -39,7 +39,7 @@ const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 const TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES: u32 = 1_250_000;
 const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
-const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
+pub(crate) const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 
 /// How often a public endpoint publishes its address record again while it
 /// is unchanged, in place of iroh's five minutes: the operator's pkarr relay

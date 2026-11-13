@@ -1158,6 +1158,34 @@ async fn a_throttled_upload_paces_video_and_never_voice() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_frame_is_skipped_while_the_queue_is_stale() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+
+    fixture.network.set_queued_datagram_bytes(
+        fixture.alice_endpoint,
+        fixture.bob_endpoint,
+        6 * 200,
+    );
+    assert_eq!(
+        alice.send_media(&media(1)).unwrap(),
+        MediaSend::SkippedStale
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), bob.recv_media())
+            .await
+            .is_err(),
+        "a skipped frame reaches the peer"
+    );
+
+    fixture
+        .network
+        .set_queued_datagram_bytes(fixture.alice_endpoint, fixture.bob_endpoint, 0);
+    assert_eq!(alice.send_media(&media(2)).unwrap(), MediaSend::Sent);
+    assert_eq!(bob.recv_media().await.unwrap().sequence, 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn lost_video_streams_fail_their_reads_and_the_rest_arrive() {
     let fixture = Fixture::new();
     fixture

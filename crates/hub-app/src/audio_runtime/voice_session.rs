@@ -334,6 +334,15 @@ impl SessionLink {
         }
     }
 
+    /// The frames this link skipped as stale since its last report; a DIRECT
+    /// call adds its own in `accept_peer_report`.
+    fn take_send_pressure(&mut self) -> u16 {
+        match self {
+            Self::Direct(_) => 0,
+            Self::Space(space) => space.take_send_pressure(),
+        }
+    }
+
     fn send_report(&mut self, report: ReceiverReport) -> Result<(), LiveAudioTransportError> {
         match self {
             Self::Direct(direct) => direct.send_report(report),
@@ -914,16 +923,19 @@ impl SessionCore {
             },
             // A listener's reports are about the speakers this device
             // forwards it, for its ladder, never about this device's encoder.
-            LinkEventKind::Feedback(feedback) => match self.forwarding.as_mut() {
-                Some(state) if state.is_listener(link) => {
-                    state.listener_report(link, &feedback, clock_ms);
-                    Ok(())
+            LinkEventKind::Feedback(mut feedback) => {
+                feedback.send_pressure_drops = entry.take_send_pressure();
+                match self.forwarding.as_mut() {
+                    Some(state) if state.is_listener(link) => {
+                        state.listener_report(link, &feedback, clock_ms);
+                        Ok(())
+                    }
+                    _ => self
+                        .engine
+                        .apply_receiver_report(link, feedback)
+                        .map_err(Into::into),
                 }
-                _ => self
-                    .engine
-                    .apply_receiver_report(link, feedback)
-                    .map_err(Into::into),
-            },
+            }
             LinkEventKind::MediaKeyGrant(grant) => entry.accept_key_grant(&grant, now_ms),
             LinkEventKind::Failed(error) => Err(error),
         };

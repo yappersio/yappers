@@ -77,16 +77,17 @@ pub use admission::{
     STRANGER_VOICE_LINK_DEADLINE,
 };
 pub use link::{
-    VOICE_LINK_HANDSHAKE_TIMEOUT, VoiceLink, VoiceLinkAuthority, VoiceLinkControl, VoiceLinkError,
-    VoiceLinkParticipant, accept_voice_link, dial_voice_link,
+    MediaSend, VOICE_LINK_HANDSHAKE_TIMEOUT, VoiceLink, VoiceLinkAuthority, VoiceLinkControl,
+    VoiceLinkError, VoiceLinkParticipant, accept_voice_link, dial_voice_link,
 };
 pub use memory::{
     MEMORY_VOICE_LINK_DATAGRAM_BYTES, MemoryVoiceLinkDialer, MemoryVoiceLinkListener,
     MemoryVoiceNetwork,
 };
 pub use transport::{
-    IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer, VoiceLinkDatagramError, VoiceLinkDialer,
-    VoiceLinkStats, VoiceLinkTransport,
+    IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer, MAX_QUEUED_VOICE_DATAGRAMS,
+    VOICE_DATAGRAM_BUFFER_BYTES, VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats,
+    VoiceLinkTransport, voice_queue_is_stale,
 };
 pub use video::{
     CONTROL_STREAM_PRIORITY, SOUND_STREAM_PRIORITY, VIDEO_FRAME_READ_TIMEOUT,

@@ -43,7 +43,7 @@ use hub_core::{
     wire::{AudioCodecProfile, X25519PublicKey},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
-use hub_net::voice_link::{VoiceLink, VoiceLinkControl, VoiceLinkError};
+use hub_net::voice_link::{MediaSend, VoiceLink, VoiceLinkControl, VoiceLinkError};
 use tokio::{sync::mpsc, time::Instant};
 
 use super::{
@@ -126,6 +126,8 @@ pub(super) struct SpaceLink {
     started: Instant,
     report_sequence: u64,
     sent_frames: u64,
+    send_pressure_drops: u16,
+    send_pressure_total: u64,
 }
 
 impl SpaceLink {
@@ -206,6 +208,8 @@ impl SpaceLink {
             started: Instant::now(),
             report_sequence: 1,
             sent_frames: 0,
+            send_pressure_drops: 0,
+            send_pressure_total: 0,
         })
     }
 
@@ -242,8 +246,7 @@ impl SpaceLink {
     ) -> Result<(), LiveAudioTransportError> {
         let plaintext = encode_media_datagram(frame)?;
         let envelope = self.cipher.seal_frame(&plaintext, now_ms)?;
-        self.link.send_media(&envelope)?;
-        self.sent_frames = self.sent_frames.saturating_add(1);
+        self.sent_or_skipped(self.link.send_media(&envelope)?);
         Ok(())
     }
 
@@ -260,9 +263,35 @@ impl SpaceLink {
             AudioCodecProfile::VOICE_BUNDLE_OPUS_20MS,
             now_ms,
         )?;
-        self.link.send_media(&envelope)?;
-        self.sent_frames = self.sent_frames.saturating_add(1);
+        self.sent_or_skipped(self.link.send_media(&envelope)?);
         Ok(())
+    }
+
+    /// Counts one frame the link sent, or one it skipped as stale as send
+    /// pressure: a skipped frame would have arrived too late to play.
+    fn sent_or_skipped(&mut self, sent: MediaSend) {
+        match sent {
+            MediaSend::Sent => self.sent_frames = self.sent_frames.saturating_add(1),
+            MediaSend::SkippedStale => {
+                self.send_pressure_drops = self
+                    .send_pressure_drops
+                    .saturating_add(1)
+                    .min(hub_audio::RECEIVER_REPORT_MAX_FRAMES);
+                self.send_pressure_total = self.send_pressure_total.saturating_add(1);
+            }
+        }
+    }
+
+    /// The send pressure since the last report, zeroing it.
+    pub(super) fn take_send_pressure(&mut self) -> u16 {
+        let drops = self.send_pressure_drops;
+        self.send_pressure_drops = 0;
+        drops
+    }
+
+    #[cfg(test)]
+    pub(super) const fn sent_frames(&self) -> u64 {
+        self.sent_frames
     }
 
     /// Opens one datagram from the peer. `None` for a duplicate, a frame
@@ -382,7 +411,7 @@ impl SpaceLink {
             late_frames: receive.late_frames,
             max_jitter_ms: receive.max_jitter_ms,
             max_queue_frames: receive.max_queue_frames,
-            send_pressure_drops: 0,
+            send_pressure_drops: self.send_pressure_total,
             final_rtt_ms: 0,
         };
         self.close();
@@ -410,8 +439,9 @@ fn transport_epoch(session_id: AudioSessionId) -> u32 {
 }
 
 /// The peer's report on our frames as sender feedback. The report's own
-/// order and bounds were checked when the link read it; send pressure and
-/// round-trip time are not observed on a voice link.
+/// order and bounds were checked when the link read it; round-trip time is
+/// not observed on a voice link, and the voice session adds the send pressure
+/// of the frames this link skipped.
 fn feedback(report: VoiceLinkReceiverReport, transport_epoch: u32) -> ReceiverReport {
     ReceiverReport {
         transport_epoch,
