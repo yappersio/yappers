@@ -3165,6 +3165,9 @@ async fn a_slow_but_live_peer_is_not_asked_again_early() {
     slow.want_lanes(store, &[&fixture.gap(9)], |_| true, |_| false)
         .expect("want the range");
     assert_eq!(wants_written(&mut slow_frames).len(), 1);
+    // M5: the other peer shows the chain too, so the range may go to it.
+    fast.want_lanes(store, &[&fixture.gap(9)], |_| true, |_| false)
+        .expect("the other peer shows the range");
 
     // Past the slow peer's first timeout: the range goes to the other peer,
     // and the slow peer's timeout doubles.
