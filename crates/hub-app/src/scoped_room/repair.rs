@@ -310,6 +310,20 @@ fn shows_others(
     })
 }
 
+/// L7: a random index below `count` (at least one), or `0` when the
+/// operating system gives no entropy: which of equally fit sessions a repair
+/// goes to is then the first, as before.
+fn random_below(count: usize) -> usize {
+    let mut bytes = [0_u8; 8];
+    if count <= 1
+        || hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut bytes).is_err()
+    {
+        return 0;
+    }
+    usize::try_from(u64::from_le_bytes(bytes) % u64::try_from(count).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 /// What one repair repairs: a writer-lane chain by its key, or one operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum RepairKey {
@@ -2043,9 +2057,10 @@ impl RepairState {
     /// `None`): its first candidate that has not failed it; none while such a
     /// candidate lives but has no room and the repair never failed; else the
     /// least loaded session whose peer reads its topic that has not failed
-    /// it; else the one that failed it longest ago. A candidate that showed
-    /// the chain only up to this device's tip or below (m7) is none of the
-    /// first two: it holds nothing the range wants.
+    /// it, drawn at random among the equally loaded (L7), so no peer can
+    /// count on being the one asked; else the one that failed it longest
+    /// ago. A candidate that showed the chain only up to this device's tip or
+    /// below (m7) is none of the first two: it holds nothing the range wants.
     fn choose(&self, repair: &Repair, operations: Option<u64>) -> Option<SessionKey> {
         let failed = |key: &SessionKey| repair.failed.contains(key);
         let tip = match repair.target {
@@ -2085,16 +2100,21 @@ impl RepairState {
                     .iter()
                     .any(|candidate| candidate.session == *key)
         };
-        let fresh = self
+        let fresh: Vec<(SessionKey, (u64, usize))> = self
             .sessions
             .iter()
             .filter(|&(key, session)| {
                 !failed(key) && !behind(key) && reads(key, session) && session.fits(operations)
             })
-            .min_by_key(|(_, session)| (session.operations, session.ids))
-            .map(|(key, _)| *key);
-        if fresh.is_some() {
-            return fresh;
+            .map(|(key, session)| (*key, (session.operations, session.ids)))
+            .collect();
+        if let Some(least) = fresh.iter().map(|(_, load)| *load).min() {
+            let ties: Vec<SessionKey> = fresh
+                .iter()
+                .filter(|(_, load)| *load == least)
+                .map(|(key, _)| *key)
+                .collect();
+            return ties.get(random_below(ties.len())).copied();
         }
         repair.failed.iter().copied().find(|key| {
             self.sessions
@@ -3627,6 +3647,29 @@ mod not_held_tests {
             repairs.room(room_id).lock().repairs.is_empty(),
             "and closed at once"
         );
+    }
+
+    /// L7: a repair nobody advertised goes to one of the equally loaded
+    /// sessions at random, never always the same one, so a peer that is
+    /// first in the room's order cannot take every such request.
+    #[tokio::test]
+    async fn a_repair_with_no_candidate_goes_to_a_random_equal_session() {
+        let queues: Vec<_> = (0..4).map(|_| WriterQueue::new_for_test()).collect();
+        let mut state = RepairState::default();
+        for (index, (queue, _)) in queues.iter().enumerate() {
+            session(&mut state, u8::try_from(index).unwrap() + 1, queue);
+        }
+        let now = Instant::now();
+        let operation = RoomOperationId::from_bytes([9; 32]);
+        let topic = Some(RoomScopeId::from_bytes([5; 32]));
+        state.want_operation(now, operation, topic, false, &[], now + REPAIR_TIMEOUT_MAX);
+        let repair = state
+            .repairs
+            .get(&RepairKey::Operation(operation))
+            .expect("open");
+        let chosen: BTreeSet<SessionKey> =
+            (0..64).filter_map(|_| state.choose(repair, None)).collect();
+        assert!(chosen.len() > 1, "always the same session: {chosen:?}");
     }
 
     /// M1: a floor answer counts only from the session the range's flight is
