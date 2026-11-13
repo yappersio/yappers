@@ -558,6 +558,21 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
         .database_copy()
         .map_err(|_| "salvage_database_unreadable")?;
     let keys = SalvageKeys::read(&source).map_err(|_| "salvage_keys_unreadable")?;
+    if let Some(local) = state
+        .app
+        .store()
+        .local_identity()
+        .map_err(|_| "salvage_store_unreadable")?
+        && keys
+            .account_id()
+            .is_some_and(|old| old != local.account_id())
+    {
+        journal.state = SalvageState::Failed;
+        journal.error = Some("This data belongs to a different account".to_owned());
+        journal.updated_at_ms = now_ms();
+        let _ = save_journal(&directory, &journal);
+        return Err("salvage_wrong_account");
+    }
     let password_text = password;
     let selected = journal.selected.clone();
     let mut account_outcome: Option<SalvageCategoryDone> = None;
