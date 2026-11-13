@@ -2066,6 +2066,7 @@ pub(super) fn sign_link_request(
         requested_at_ms: now_ms,
         display_name,
         note,
+        ext: Default::default(),
     };
     let authorization = own_device_authorization(authority.governance_envelopes(), device).ok_or(
         ScopedJoinError::Protocol("this device's authorization is not in its account's governance"),

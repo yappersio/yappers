@@ -159,7 +159,7 @@ fn paired(signed: &mut SignedRoomJoinLinkRequest, parents: usize) {
     let account = signed.statement.requester_account_id;
     let mut authorization = authorization(account, parents);
     authorization.unsigned.id_body.action_schema_version = 2;
-    signed.ext.device_activation = Some(activation(account, &authorization, parents));
+    signed.device_activation = Some(activation(account, &authorization, parents));
     signed.device_authorization = authorization;
 }
 
@@ -178,10 +178,11 @@ fn signed(account: u8, note: Option<&str>) -> SignedRoomJoinLinkRequest {
             requested_at_ms: 1_000,
             display_name: Some(BoundedString::new("Ada".to_owned()).unwrap()),
             note: note.map(|note| BoundedString::new(note.to_owned()).unwrap()),
+            ext: Default::default(),
         },
         device_signature: Ed25519Signature::from_bytes([14; 64]),
         device_authorization: authorization(account, 1),
-        ext: Default::default(),
+        device_activation: None,
     }
 }
 
@@ -226,6 +227,25 @@ fn join_link_kinds_are_ignorable_known_codes() {
         [JOIN_LINK_CREATED_KIND_CODE, JOIN_LINK_REVOKED_KIND_CODE],
         [42, 44]
     );
+}
+
+#[test]
+fn the_statement_region_is_signed() {
+    let first = signed(1, None).statement;
+    let mut second = first.clone();
+    // One unknown even field, as a newer build might add to the statement.
+    second.ext = postcard::from_bytes(&[5, 0xe0, 0xd4, 0x03, 1, 0x5a]).unwrap();
+    assert_ne!(
+        encode_canonical_body(&first).unwrap(),
+        encode_canonical_body(&second).unwrap()
+    );
+}
+
+#[test]
+fn a_request_has_no_region_of_its_own() {
+    let mut bytes = encode_canonical_body(&signed(1, None)).unwrap();
+    bytes.extend_from_slice(&[2, 0x78, 0]);
+    assert!(decode_canonical_body::<SignedRoomJoinLinkRequest>(&bytes).is_err());
 }
 
 #[test]
@@ -560,7 +580,7 @@ fn a_join_request_relay_round_trips_and_refuses_bad_lists() {
     let mut widest_paired = signed(2, Some(&longest_note));
     paired(&mut widest_paired, GOVERNANCE_HEADS_PARENTS);
     assert!(
-        postcard::to_allocvec(widest_paired.ext.device_activation.as_ref().unwrap())
+        postcard::to_allocvec(widest_paired.device_activation.as_ref().unwrap())
             .unwrap()
             .len()
             <= ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES
@@ -599,11 +619,11 @@ fn a_paired_devices_request_carries_its_own_activation() {
 
     // Pending without its activation.
     let mut pending = request.clone();
-    pending.ext.device_activation = None;
+    pending.device_activation = None;
     assert!(encode_canonical_body(&pending).is_err());
     // An activation beside a directly owned device's authorization.
     let mut owned = signed(2, None);
-    owned.ext.device_activation = request.ext.device_activation.clone();
+    owned.device_activation = request.device_activation.clone();
     owned
         .device_authorization
         .unsigned
@@ -614,7 +634,7 @@ fn a_paired_devices_request_carries_its_own_activation() {
     let mut other_authorization = authorization(AccountId::from_bytes([2; 32]), 1);
     other_authorization.unsigned.governance_op_id = GovernanceOpId::from_bytes([13; 32]);
     let mut elsewhere = request.clone();
-    elsewhere.ext.device_activation = Some(activation(
+    elsewhere.device_activation = Some(activation(
         request.statement.requester_account_id,
         &other_authorization,
         1,
@@ -624,7 +644,7 @@ fn a_paired_devices_request_carries_its_own_activation() {
     other_device.statement.device_id = DeviceId::from_bytes([8; 32]);
     assert!(encode_canonical_body(&other_device).is_err());
     let mut rooted = request.clone();
-    rooted.ext.device_activation.as_mut().unwrap().signer =
+    rooted.device_activation.as_mut().unwrap().signer =
         hub_core::governance::GovernanceSigner::Root;
     assert!(encode_canonical_body(&rooted).is_err());
 }

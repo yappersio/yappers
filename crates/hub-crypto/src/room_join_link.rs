@@ -17,7 +17,6 @@ use hub_core::{
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     room_join_link::{
         RoomJoinLinkPossession, RoomJoinLinkRequestStatement, SignedRoomJoinLinkRequest,
-        SignedRoomJoinLinkRequestExt,
     },
     wire::{Ed25519PublicKey, Ed25519Signature, GovernanceActionKind},
 };
@@ -149,10 +148,7 @@ pub fn sign_join_link_request(
         device_signature: device.sign_join_link_request_statement(&statement)?,
         statement,
         device_authorization,
-        ext: SignedRoomJoinLinkRequestExt {
-            device_activation,
-            ..SignedRoomJoinLinkRequestExt::default()
-        },
+        device_activation,
     };
     request
         .validate_shape()
@@ -193,7 +189,6 @@ pub fn verify_join_link_request(
         2 => {
             // The shape bound the activation to this authorization and device.
             let activation = request
-                .ext
                 .device_activation
                 .as_ref()
                 .ok_or(CryptoError::InvalidProtocolBody)?;
@@ -388,6 +383,7 @@ mod tests {
             requested_at_ms: 1_000,
             display_name: None,
             note: None,
+            ext: Default::default(),
         }
     }
 
@@ -521,7 +517,7 @@ mod tests {
 
         // Stripped of its activation, the same request is a pending device's.
         let mut stripped = request.clone();
-        stripped.ext.device_activation = None;
+        stripped.device_activation = None;
         assert!(verify_join_link_request(&stripped).is_err());
 
         // Another device's key cannot activate this one.
@@ -536,22 +532,22 @@ mod tests {
             Err(CryptoError::SigningIdentityMismatch)
         ));
         let mut forged = request.clone();
-        forged.ext.device_activation = Some(activation(&other, account, &pending));
+        forged.device_activation = Some(activation(&other, account, &pending));
         assert!(verify_join_link_request(&forged).is_err());
 
         // An activation of another authorization does not bind this one.
         let mut elsewhere = request.clone();
-        elsewhere.ext.device_activation =
+        elsewhere.device_activation =
             Some(activation(&signer, account, &authorization(&root, &signer)));
         assert!(verify_join_link_request(&elsewhere).is_err());
 
         // A tampered activation signature never verifies.
         let mut tampered = request;
-        let mut activation = tampered.ext.device_activation.take().unwrap();
+        let mut activation = tampered.device_activation.take().unwrap();
         let mut signature = *activation.signature.as_bytes();
         signature[0] ^= 1;
         activation.signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
-        tampered.ext.device_activation = Some(activation);
+        tampered.device_activation = Some(activation);
         assert!(verify_join_link_request(&tampered).is_err());
 
         // A directly owned device (schema 1) carries no activation.

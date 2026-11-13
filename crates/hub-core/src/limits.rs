@@ -681,8 +681,9 @@ pub const ROOM_SCOPED_JOIN_LINK_NOTE_BYTES: usize = 1_024;
 /// The extension region cap of a session frame: [`FRAME_EXTENSION_BYTES`] beside its largest
 /// known fields, a join-link request's note -- field (1), value length (2), the note's own
 /// length prefix (2) and `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` -- and its signed request (TH-36)
-/// -- field (1), value length (2) and `ROOM_JOIN_LINK_REQUEST_BYTES` -- so a full request
-/// still leaves a newer build the frame cap = 1,024 + 1,029 + 5,405 = 7,458.
+/// -- field (1), value length (2) and `ROOM_JOIN_LINK_REQUEST_BYTES`, which already names its
+/// option tag and device activation -- so a full request still leaves a newer build the frame
+/// cap = 1,024 + 1,029 + 13,846 = 15,899.
 pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES
     + 1
     + 2
@@ -1656,7 +1657,8 @@ pub const ROOM_JOIN_LINK_POSSESSION_BYTES: usize =
     1 + 32 + 32 + 32 + crate::limits::SMALL_EXTENSION_BYTES;
 /// TH-36: a join-link request's signed statement at its largest: version (1), room, account
 /// and device (32 each), the device generation (5), the link (32), the time (10), an optional
-/// display name (1 + 1 + 64) and an optional note (1 + 2 + 1,024) = 1,237.
+/// display name (1 + 1 + 64), an optional note (1 + 2 + 1,024) and its extension region (256)
+/// = 1,493.
 pub const ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES: usize = 1
     + 32
     + 32
@@ -1669,7 +1671,8 @@ pub const ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES: usize = 1
     + ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES
     + 1
     + 2
-    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
+    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES
+    + SMALL_EXTENSION_BYTES;
 /// TH-36: the requester device's root-signed authorization a join-link request carries, at
 /// its largest: an authorization envelope of about 1.3 KiB around a governance action payload
 /// of at most 8 KiB.
@@ -1678,16 +1681,13 @@ pub const ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES: usize = 10_240;
 /// pairing authorization, at its largest. A real one, with a full list of 32 parents, is about
 /// 1.3 KiB.
 pub const ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES: usize = 2_048;
-/// TH-36: a signed join-link request's extension region at its largest: its length (2) and the
-/// activation's entry -- field (1), value length (2) and the activation.
-pub const ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES: usize =
-    2 + 1 + 2 + ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES;
 /// TH-36: a signed join-link request at its largest: its statement, the device's signature
-/// (64), the device's authorization and the extension region with the device's activation.
+/// (64), the device's authorization and the option tag and device activation.
 pub const ROOM_JOIN_LINK_REQUEST_BYTES: usize = ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES
     + 64
     + ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES
-    + ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
+    + 1
+    + ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;
 // does not extend QR or initial unauthenticated pairing acceptance.

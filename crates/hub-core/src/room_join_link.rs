@@ -39,17 +39,16 @@ use crate::codec::canonical_body;
 use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions,
-        decode_canonical_body, extensions, private,
+        decode_canonical_body, private,
     },
     governance::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceSigner,
     },
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     limits::{
-        MAX_EXTENSION_ENTRIES, ROOM_JOIN_LINK_CREATED_ACTION_BYTES,
-        ROOM_JOIN_LINK_POSSESSION_BYTES, ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES,
-        ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES, ROOM_JOIN_LINK_REQUEST_BYTES,
-        ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES, ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES,
+        ROOM_JOIN_LINK_CREATED_ACTION_BYTES, ROOM_JOIN_LINK_POSSESSION_BYTES,
+        ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES, ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES,
+        ROOM_JOIN_LINK_REQUEST_BYTES, ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES,
         ROOM_JOIN_LINK_REVOKED_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     request_work::{RequestWork, is_published_work_bits},
@@ -178,6 +177,8 @@ pub struct RoomJoinLinkRequestStatement {
     pub requested_at_ms: u64,
     pub display_name: Option<RoomScopedJoinLinkDisplayName>,
     pub note: Option<RoomScopedJoinLinkNote>,
+    /// Signed with the statement (P-FORWARD-COMPAT): none known yet.
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomJoinLinkRequestStatement {
@@ -210,16 +211,6 @@ impl RoomJoinLinkRequestStatement {
     }
 }
 
-extensions! {
-    /// TH-36: a signed join-link request's extension region.
-    pub struct SignedRoomJoinLinkRequestExt {
-        /// The device's own `DEVICE_ACTIVATED` of `device_authorization`: a pairing
-        /// authorization (schema 2) leaves its device pending, never a member of its account,
-        /// until the device activates itself. Ignorable by a build that does not know it.
-        2 => device_activation: GovernanceEnvelope,
-    }
-}
-
 /// TH-36: a join-link request as its requester's device signed it, with the root-signed
 /// `AUTHORIZE` of that device, which binds the device's key to the requester's account (the
 /// account id is the root key), and for a paired device its own `DEVICE_ACTIVATED` of that
@@ -229,7 +220,8 @@ pub struct SignedRoomJoinLinkRequest {
     pub statement: RoomJoinLinkRequestStatement,
     pub device_signature: Ed25519Signature,
     pub device_authorization: GovernanceEnvelope,
-    pub ext: SignedRoomJoinLinkRequestExt,
+    /// A paired device's own `DEVICE_ACTIVATED` of that authorization; none for a first device.
+    pub device_activation: Option<GovernanceEnvelope>,
 }
 
 impl SignedRoomJoinLinkRequest {
@@ -264,16 +256,8 @@ impl SignedRoomJoinLinkRequest {
                 "join link request does not carry its device's authorization",
             ));
         }
-        if self.ext.unknown_critical().is_some()
-            || self.ext.entries() > MAX_EXTENSION_ENTRIES
-            || self.ext.encoded_len() > ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES
-        {
-            return Err(CanonicalShapeError::new(
-                "join link request extension region is malformed",
-            ));
-        }
         let pairing = authorization.action_schema_version == 2;
-        let activated = match &self.ext.device_activation {
+        let activated = match &self.device_activation {
             None => !pairing,
             Some(activation) => pairing && self.binds_activation(activation),
         };
@@ -307,6 +291,11 @@ impl SignedRoomJoinLinkRequest {
 
 impl private::Sealed for RoomJoinLinkRequestStatement {}
 impl CanonicalBody for RoomJoinLinkRequestStatement {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-join-link-request-statement-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -319,15 +308,19 @@ impl CanonicalBody for SignedRoomJoinLinkRequest {
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
         crate::codec::validate_nested_body(&value.device_authorization)?;
+        crate::codec::validate_nested_region(
+            &value.statement.ext,
+            crate::limits::SMALL_EXTENSION_BYTES,
+            "room-join-link-request-statement-v1",
+        )?;
+        if let Some(activation) = &value.device_activation {
+            crate::codec::validate_nested_body(activation)?;
+        }
         Ok(())
     }
 
     const BODY_NAME: &'static str = "room-join-link-request-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_REQUEST_BYTES;
-    const MAX_EXTENSION_BYTES: usize = ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
-    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-        Some(&self.ext)
-    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         SignedRoomJoinLinkRequest::validate_shape(self)
     }
