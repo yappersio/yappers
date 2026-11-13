@@ -682,6 +682,7 @@ fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
             [3_u8, 4]
                 .map(|marker| CatalogProfileRevision {
                     account_id: AccountId::from_bytes([marker; 32]),
+                    manifest_generation: 1,
                     profile_revision: u64::from(marker),
                 })
                 .to_vec(),
