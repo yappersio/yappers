@@ -106,6 +106,7 @@ pub(crate) async fn wipe_and_restart<T>(
     if let Err(error) = state.deadhand_wipe().await {
         restore_wipe_window(was_visible, state.deadhand_wiping(), || {
             if let Some(window) = &window {
+                crate::window_lifecycle::mark_main_window_shown(app);
                 let _ = window.show();
             }
         });

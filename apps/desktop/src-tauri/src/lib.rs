@@ -976,6 +976,7 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// startup error screen's Retry opened it (`startup_recovery.rs`).
 fn start_services(app: &AppHandle) {
     heap_trim::start();
+    window_lifecycle::spawn_dormancy_watch(app.clone());
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]

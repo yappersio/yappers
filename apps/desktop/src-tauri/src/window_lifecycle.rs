@@ -87,6 +87,22 @@ struct RevealLatch {
     revealed: AtomicBool,
 }
 
+/// B3/P3: whether the main window was hidden to the tray. Only then may the
+/// webview go dormant; a live call leaves it awake while the window stays
+/// hidden.
+#[derive(Default)]
+struct TrayHidden(AtomicBool);
+
+impl TrayHidden {
+    fn set(&self, hidden: bool) {
+        self.0.store(hidden, Ordering::Release);
+    }
+
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 impl RevealLatch {
     /// Sets the latch; true for the first caller only.
     fn claim(&self) -> bool {
@@ -154,6 +170,7 @@ pub fn set_tray_locale(app: AppHandle, locale: TrayLocale) -> Result<TrayLabels,
 pub fn install(app: &mut App) -> tauri::Result<()> {
     app.manage(QuitCoordinator::default());
     app.manage(RevealLatch::default());
+    app.manage(TrayHidden::default());
     let open = MenuItem::with_id(app, OPEN_MENU_ID, "Open Yappers", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_MENU_ID, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -200,6 +217,8 @@ fn spawn_reveal_watchdog(app: AppHandle) {
             return;
         }
         if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+            app.state::<TrayHidden>().set(false);
+            set_webview_dormant(&app, false);
             let _ = window.show();
             let _ = window.eval("window.dispatchEvent(new Event('yappers-main-visible'))");
         }
@@ -219,6 +238,8 @@ pub fn reveal_main_window(app: AppHandle, red: u8, green: u8, blue: u8) {
         return;
     }
     if app.state::<RevealLatch>().claim() {
+        app.state::<TrayHidden>().set(false);
+        set_webview_dormant(&app, false);
         let _ = window.show();
         let _ = window.eval("window.dispatchEvent(new Event('yappers-main-visible'))");
     }
@@ -295,10 +316,11 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 state.foreground_changed(false);
             }
             app.state::<RevealLatch>().mark();
+            app.state::<TrayHidden>().set(true);
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let _ = window.hide();
             }
-            go_dormant(app);
+            refresh_dormancy(app);
         }
         RunEvent::ExitRequested { api, .. } => {
             let phase = app.state::<QuitCoordinator>().phase();
@@ -326,23 +348,64 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     }
 }
 
-/// B3: a window hidden to the tray with no call and no screen share live costs as little as it
-/// can: the webview is told it is not visible (it throttles rendering and timers) and to keep
-/// its memory low, and the host drops its rebuildable caches (B10). `show_main_window` undoes it.
-fn go_dormant(app: &AppHandle) {
+/// B3/P3/P4: re-evaluates the tray-hidden window: a live voice channel, call (ringing included)
+/// or share keeps the webview awake; once it ends while the window is still hidden, the webview
+/// goes dormant and the host drops its rebuildable caches (B10).
+pub(crate) fn refresh_dormancy(app: &AppHandle) {
+    if !app.state::<TrayHidden>().get() {
+        return;
+    }
     let Some(state) = app.try_state::<DesktopState>() else {
         return;
     };
-    if state.call_or_share_live() {
-        return;
+    let sleep = should_sleep_in_tray(true, state.call_or_share_live());
+    set_webview_dormant(app, sleep);
+    if sleep {
+        state.release_idle_caches();
     }
-    set_webview_dormant(app, true);
-    state.release_idle_caches();
+}
+
+/// P3/P4: only a window hidden in the tray and with nothing live may sleep; while a call rings or
+/// a voice channel or share runs it stays awake, and it sleeps again once that ends.
+const fn should_sleep_in_tray(hidden: bool, live: bool) -> bool {
+    hidden && !live
+}
+
+/// P3: follows the DM call, voice and screen-share changes while the window sits in the tray, so
+/// a call that starts ringing or goes live wakes the webview and one that ends lets it sleep.
+pub(crate) fn spawn_dormancy_watch(app: AppHandle) {
+    let (mut call, mut voice, mut share, mut groups) = {
+        let state = app.state::<DesktopState>();
+        (
+            state.subscribe_dm_call(),
+            state.subscribe_voice_changes(),
+            state.subscribe_screen_share(),
+            state.subscribe_group_calls(),
+        )
+    };
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = call.changed() => if changed.is_err() { return; },
+                changed = voice.changed() => if changed.is_err() { return; },
+                changed = share.changed() => if changed.is_err() { return; },
+                changed = groups.changed() => if changed.is_err() { return; },
+            }
+            refresh_dormancy(&app);
+        }
+    });
+}
+
+/// Marks the main window shown after any path that shows it: the tray state is cleared and the
+/// webview wakes.
+pub(crate) fn mark_main_window_shown(app: &AppHandle) {
+    app.state::<TrayHidden>().set(false);
+    set_webview_dormant(app, false);
 }
 
 /// Sets the main webview's visibility and memory target (B3). A no-op where the platform's
 /// webview offers neither.
-fn set_webview_dormant(app: &AppHandle, dormant: bool) {
+pub(crate) fn set_webview_dormant(app: &AppHandle, dormant: bool) {
     #[cfg(target_os = "windows")]
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -391,6 +454,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         return;
     }
     app.state::<RevealLatch>().mark();
+    app.state::<TrayHidden>().set(false);
     set_webview_dormant(app, false);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
@@ -462,6 +526,15 @@ mod tests {
         assert!(!hidden_to_tray.claim());
     }
 
+    /// P3/P4: a tray-hidden window sleeps only while nothing live holds it awake.
+    #[test]
+    fn dormancy_follows_the_tray_and_the_live_call_or_share() {
+        assert!(should_sleep_in_tray(true, false));
+        assert!(!should_sleep_in_tray(true, true));
+        assert!(!should_sleep_in_tray(false, false));
+        assert!(!should_sleep_in_tray(false, true));
+    }
+
     #[test]
     fn platform_startup_uses_one_shared_nonblocking_open_task() {
         let source = include_str!("lib.rs").replace("\r\n", "\n");
@@ -498,7 +571,7 @@ mod tests {
         assert!(worker.contains("tauri::async_runtime::spawn(async move"));
         assert!(
             worker.find("startup.open().await").unwrap()
-                < worker.find("start_services(&app)").unwrap()
+                < worker.find("startup.start_services_once(&app)").unwrap()
         );
         assert!(worker.contains(".backup_exclusion_failed()"));
         assert!(worker.contains("StartupStoreNotice::ios_backup_exclusion_failed"));
