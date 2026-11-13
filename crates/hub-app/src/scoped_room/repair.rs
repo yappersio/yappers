@@ -1569,17 +1569,29 @@ impl RepairState {
         self.dispatch(now);
     }
 
-    /// `operation_ids` arrived, admitted or not: the operation repairs of
-    /// them close, and a range of a chain this device stores nothing of,
-    /// whose request named one, asks for the next position down. PB-A: or,
-    /// with none lower known missing, for the same position once more of the
-    /// same session, whose peer then answers from the chain's start; asked
-    /// yet again at once, it would bring the same again with no time
-    /// passing -- what it brings waits on something no position names, an
-    /// author's authority say -- so that request waits for its deadline.
-    fn arrived(&mut self, now: Instant, _session: SessionKey, operation_ids: &[RoomOperationId]) {
+    /// `held`, operations that arrived over `session`, are held here now,
+    /// stored or pending, of which `stored` are the ones this arrival
+    /// stored or left pending itself: the operation repairs of `held` close,
+    /// and a range of a chain this device stores nothing of, whose request
+    /// on `session` named one of `stored`, asks for the next position down.
+    /// PB-A: or, with none lower known missing, for the same position once
+    /// more of the same session, whose peer then answers from the chain's
+    /// start; asked yet again at once, it would bring the same again with no
+    /// time passing -- what it brings waits on something no position names,
+    /// an author's authority say -- so that request waits for its deadline.
+    /// M4: only an arrival over the session asked, that changed what this
+    /// device holds, lands a range's page and resets its attempts: another
+    /// session's copy, or the asked session's repeat of what is held
+    /// already, moves nothing.
+    fn arrived(
+        &mut self,
+        now: Instant,
+        session: SessionKey,
+        held: &[RoomOperationId],
+        stored: &[RoomOperationId],
+    ) {
         let mut changed = false;
-        for operation_id in operation_ids {
+        for operation_id in held {
             let Some(key) = self.named.get(operation_id).copied() else {
                 continue;
             };
@@ -1592,10 +1604,10 @@ impl RepairState {
                         .repairs
                         .get(&key)
                         .and_then(|repair| repair.flight.as_ref())
-                        .is_some_and(|flight| flight.session == _session)
+                        .is_some_and(|flight| flight.session == session)
                     {
                         self.lab_note_answer(
-                            _session,
+                            session,
                             wanted,
                             crate::lab_support::LabRepairAnswer::IdsReturned,
                             1,
@@ -1615,6 +1627,8 @@ impl RepairState {
                     };
                     if !matches!(repair.target, RepairTarget::Lane { tip: None, .. })
                         || !flight.named.contains(operation_id)
+                        || flight.session != session
+                        || !stored.contains(operation_id)
                     {
                         continue;
                     }
@@ -2989,15 +3003,15 @@ impl RepairSession {
         state.lab_received(Instant::now(), self.key, operations);
     }
 
-    /// `operation_ids` arrived over this session, admitted or not
-    /// ([`RepairState::arrived`]).
-    pub(super) fn arrived(&self, operation_ids: &[RoomOperationId]) {
-        if operation_ids.is_empty() {
+    /// `held` arrived over this session and are held here, `stored` of them
+    /// stored or left pending by this arrival ([`RepairState::arrived`]).
+    pub(super) fn arrived(&self, held: &[RoomOperationId], stored: &[RoomOperationId]) {
+        if held.is_empty() {
             return;
         }
         let session = self.key;
         self.room
-            .change(|state, now| state.arrived(now, session, operation_ids));
+            .change(|state, now| state.arrived(now, session, held, stored));
     }
 
     /// Asks to pull `topic`'s operations on this session (see the module
@@ -3207,7 +3221,7 @@ mod not_held_tests {
                 },
             );
             state.dispatch(now);
-            state.arrived(now, arrived, &[operation]);
+            state.arrived(now, arrived, &[operation], &[operation]);
             let records = crate::lab_support::drain_counters_for(&BTreeSet::from([device]));
             let answers = records
                 .iter()
@@ -3263,7 +3277,7 @@ mod not_held_tests {
                 .count(),
             1
         );
-        state.arrived(now, session, &[operation]);
+        state.arrived(now, session, &[operation], &[operation]);
         assert!(crate::lab_support::drain_counters_for(&BTreeSet::from([device])).is_empty());
     }
 
@@ -3339,6 +3353,61 @@ mod not_held_tests {
             !state.repairs.contains_key(&key),
             "given up past its attempts"
         );
+    }
+
+    /// M4: a range of a chain this device stores nothing of lands its page,
+    /// and forgets its failed attempts, only when the asked session brings
+    /// what it named and that changes what this device holds. Another
+    /// session pushing the named position, or the asked session repeating a
+    /// position held already, resets nothing, so the range is given up past
+    /// its attempts as if they were not there.
+    #[tokio::test]
+    async fn only_the_asked_session_s_new_arrival_lands_a_range() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let asked = session(&mut state, 1, &first_queue);
+        let other = session(&mut state, 2, &second_queue);
+        let chain = LaneChain {
+            lane_scope: RoomScopeId::from_bytes([3; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        };
+        let key = RepairKey::Lane(chain.key());
+        let lowest = (5, RoomOperationId::from_bytes([5; 32]));
+        let mut now = Instant::now();
+        let topic = Some(RoomScopeId::from_bytes([5; 32]));
+        state.want_lane(
+            now,
+            chain,
+            topic,
+            None,
+            lowest,
+            lowest,
+            &[asked, other],
+            now,
+        );
+        state.dispatch(now);
+        assert_eq!(flying(&state, key), Some(asked));
+        // One failed attempt.
+        now += REPAIR_TIMEOUT_MAX;
+        state.expire(now);
+        let attempts = state.repairs.get(&key).expect("open").attempts;
+        assert_eq!(attempts, 1);
+        let on = flying(&state, key).expect("asked again");
+
+        // Another session brings the named position: no landing.
+        let bystander = if on == asked { other } else { asked };
+        state.arrived(now, bystander, &[lowest.1], &[lowest.1]);
+        assert_eq!(flying(&state, key), Some(on), "its flight stays");
+        assert_eq!(state.repairs.get(&key).expect("open").attempts, attempts);
+        // The asked session repeats a position already held: no landing.
+        state.arrived(now, on, &[lowest.1], &[]);
+        assert_eq!(flying(&state, key), Some(on));
+        assert_eq!(state.repairs.get(&key).expect("open").attempts, attempts);
+        // The asked session's new arrival lands it.
+        state.arrived(now, on, &[lowest.1], &[lowest.1]);
+        assert_eq!(state.repairs.get(&key).expect("open").attempts, 0);
     }
 
     /// M1: a floor answer counts only from the session the range's flight is

@@ -7555,7 +7555,8 @@ async fn handle_ops_push(
     let mut ops = gossip.unknown_operations(app.store(), ops)?;
     ops.extend(refills);
     if supplied && ops.is_empty() {
-        repair.arrived(&received);
+        // All held already: nothing this arrival changed.
+        repair.arrived(&received, &[]);
         return Ok(());
     }
     if answers_nudge {
@@ -7599,7 +7600,8 @@ async fn handle_ops_push(
         }
     }
     want_missing(app, gossip, repair, &outcome)?;
-    repair.arrived(&received);
+    let (held, stored) = arrival_changes(&received, &outcome.report);
+    repair.arrived(&held, &stored);
     // ADR 0055 plan slice S27a: this session's own peer is exactly who
     // delivered the operations that just landed on `unknown_author_authorities`
     // -- see the module doc's "Account authority relay" for why that makes
@@ -7650,6 +7652,38 @@ fn held_without_objects(
         }
     }
     Ok(refills)
+}
+
+/// M4: of `received`, the operations one arrival brought, those this device
+/// holds once `report`'s admission ran -- all but what it rejected -- and
+/// those that admission itself newly stored or left pending: only these
+/// changed what this device holds ([`RepairSession::arrived`]).
+fn arrival_changes(
+    received: &[RoomOperationId],
+    report: &admission::ScopedAdmissionReport,
+) -> (Vec<RoomOperationId>, Vec<RoomOperationId>) {
+    let rejected: BTreeSet<RoomOperationId> = report
+        .rejected
+        .iter()
+        .map(|rejection| rejection.operation_id)
+        .collect();
+    let changed: BTreeSet<RoomOperationId> = report
+        .newly_admitted
+        .iter()
+        .map(|admitted| admitted.operation_id)
+        .chain(report.pending.iter().map(|pending| pending.operation_id))
+        .collect();
+    let held = received
+        .iter()
+        .copied()
+        .filter(|id| !rejected.contains(id))
+        .collect();
+    let stored = received
+        .iter()
+        .copied()
+        .filter(|id| changed.contains(id))
+        .collect();
+    (held, stored)
 }
 
 /// ADR 0055 plan slice M11c: serves one `GossipPush` (see the module doc's
@@ -7729,7 +7763,8 @@ async fn handle_gossip_push(
             outcome.unknown_author_authorities,
             authority_relay,
         )?;
-        repair.arrived(&in_flight);
+        let (held, stored) = arrival_changes(&in_flight, &outcome.report);
+        repair.arrived(&held, &stored);
     }
     gossip.report_duplicates(topic, triage).await;
     Ok(())
