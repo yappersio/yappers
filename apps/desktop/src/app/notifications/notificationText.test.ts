@@ -8,6 +8,7 @@ import {
   directNotice,
   friendAcceptedNotice,
   friendRequestNotice,
+  friendRequestsNotice,
   noticeExcerpt,
   type ChannelNoticeInput,
 } from "./notificationText";
@@ -242,5 +243,15 @@ describe("friend notices", () => {
       body: "Alice accepted your friend request.",
     });
     expect(friendRequestNotice(tr, "Alice").title).toBe("Yeni arkada\u{15f}l\u{131}k iste\u{11f}i");
+  });
+
+  it("tell a burst as one count", () => {
+    expect(friendRequestsNotice(en, "3")).toEqual({
+      title: "New friend requests",
+      body: "3 people want to be your friends.",
+    });
+    expect(friendRequestsNotice(tr, "3").body).toBe(
+      "3 ki\u{15f}i seninle arkada\u{15f} olmak istiyor.",
+    );
   });
 });
