@@ -452,14 +452,6 @@ impl Store {
             .map(|row| (row.floor, row.lower)))
     }
 
-    /// Whether this device holds some chain of the lane `lane_scope` from a
-    /// floor: what the lane's operations reference that is missing may lie
-    /// below one.
-    pub fn room_scoped_lane_floored(&self, lane_scope: RoomScopeId) -> StoreResult<bool> {
-        let read = self.database().begin_read()?;
-        lane_floored(&read, lane_scope)
-    }
-
     /// Sets the chain's floor, with no lower segment (see the module doc);
     /// `None` holds it from its start again.
     pub fn set_room_scoped_lane_floor(
@@ -507,12 +499,6 @@ mod tests {
         store
             .set_room_scoped_lane_floor(scope, device, generation, Some(floor))
             .unwrap();
-        assert!(store.room_scoped_lane_floored(scope).unwrap());
-        assert!(
-            !store
-                .room_scoped_lane_floored(RoomScopeId::from_bytes([9; 32]))
-                .unwrap()
-        );
         assert_eq!(
             store
                 .room_scoped_lane_floor(scope, device, generation)

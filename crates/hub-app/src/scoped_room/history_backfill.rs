@@ -267,6 +267,10 @@ struct Room {
     /// Topics handed to ordinary full-history pulls once no session could
     /// serve them pages, until the window changes.
     fell_back: BTreeSet<RoomScopeId>,
+    /// M8: each session that serves one channel no ranged history -- its
+    /// pages stalled, never landed or were never answered -- with that
+    /// channel; the session goes on serving the Space's other channels.
+    unavailable: BTreeSet<(u64, RoomChannelId)>,
     blocked: BTreeSet<u64>,
     /// A parked page's source fence, and when it is tried again regardless.
     waiting_source: Option<((u64, u64), Instant)>,
@@ -306,6 +310,7 @@ impl Room {
             serial: 0,
             fallback: BTreeSet::new(),
             fell_back: BTreeSet::new(),
+            unavailable: BTreeSet::new(),
             blocked: BTreeSet::new(),
             waiting_source: None,
             index_wait: BTreeMap::new(),
@@ -329,8 +334,10 @@ impl Room {
         if let Some(id) = self
             .sessions
             .iter()
-            .find(|(_, (peer, capability))| {
-                *capability != Capability::Unavailable && !sources.tried.contains(peer)
+            .find(|(id, (peer, capability))| {
+                *capability != Capability::Unavailable
+                    && !self.unavailable.contains(&(**id, channel))
+                    && !sources.tried.contains(peer)
             })
             .map(|(id, _)| *id)
         {
@@ -350,6 +357,37 @@ impl Room {
             .div_ceil(u128::from(RATE));
         let debt = now + Duration::from_nanos(nanos.min(u128::from(u64::MAX)) as u64);
         self.live_until.map_or(debt, |live| live.max(debt))
+    }
+    /// M8: whether session `id` may serve `channel` pages.
+    fn serves_channel(&self, id: u64, channel: RoomChannelId) -> bool {
+        self.sessions
+            .get(&id)
+            .is_some_and(|(_, capability)| *capability != Capability::Unavailable)
+            && !self.unavailable.contains(&(id, channel))
+    }
+    /// M8: whether no session may serve `channel` pages.
+    fn channel_unavailable(&self, channel: RoomChannelId) -> bool {
+        !self.sessions.is_empty()
+            && self
+                .sessions
+                .keys()
+                .all(|id| !self.serves_channel(*id, channel))
+    }
+    /// M8: see [`Book::unsupported_channel`].
+    fn give_up_channel(&mut self, id: u64, channel: RoomChannelId, topic: RoomScopeId) {
+        self.unavailable.insert((id, channel));
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.session == id && selected.channel == channel)
+        {
+            self.selected = None;
+            self.held = None;
+            self.waiting_source = None;
+        }
+        if self.channel_unavailable(channel) {
+            self.fallback.insert(topic);
+        }
     }
     fn all_unavailable(&self) -> bool {
         !self.sessions.is_empty()
@@ -488,6 +526,7 @@ impl Book {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room) {
             room.sessions.remove(&id);
+            room.unavailable.retain(|(session, _)| *session != id);
             room.blocked.remove(&id);
             room.index_wait.remove(&id);
             // A round left by its session goes on with any.
@@ -669,6 +708,7 @@ impl Book {
             room.topics.clear();
             room.fallback.clear();
             room.fell_back.clear();
+            room.unavailable.clear();
             room.waiting_source = None;
             room.blocked.clear();
             room.index_wait.clear();
@@ -737,8 +777,13 @@ impl Book {
             // A mirror's walk going on, or a first look whether one is due.
             return room.walk_due;
         }
-        // Every channel selected waits for another session's round.
-        if !room.topics.values().any(|topic| topic.serves(id)) {
+        // Every channel selected waits for another session's round, or this
+        // session serves it no pages.
+        if !room
+            .topics
+            .values()
+            .any(|topic| topic.serves(id) && !room.unavailable.contains(&(id, topic.channel)))
+        {
             return None;
         }
         Some(room.due(now))
@@ -775,17 +820,10 @@ impl Book {
             if selected.session != id || room.held.is_some() || selected.retry_due > now {
                 return Ok(false);
             }
-            // M7: a peer that never answers keeps no request.
+            // M7: a peer that never answers keeps no request of the channel.
             if selected.attempts >= MAX_UNANSWERED {
-                if let Some((_, capability)) = room.sessions.get_mut(&id) {
-                    *capability = Capability::Unavailable;
-                }
-                room.selected = None;
-                room.held = None;
-                room.waiting_source = None;
-                if room.all_unavailable() {
-                    room.fallback.extend(room.topics.keys().copied());
-                }
+                let (channel, topic) = (selected.channel, selected.topic);
+                room.give_up_channel(id, channel, topic);
                 drop(rooms);
                 self.wake(room_id).notify_waiters();
                 return Ok(false);
@@ -854,7 +892,7 @@ impl Book {
         let Some((topic, job)) = room
             .topics
             .iter()
-            .filter(|(_, job)| job.serves(id))
+            .filter(|(_, job)| job.serves(id) && !room.unavailable.contains(&(id, job.channel)))
             .min_by_key(|(_, job)| (job.priority, job.serial))
         else {
             return Ok(false);
@@ -1296,7 +1334,7 @@ impl Book {
         }
         drop(rooms);
         if give_up {
-            self.unsupported(room_id, request.session);
+            self.unsupported_channel(room_id, request.session, request.channel, request.topic);
         }
         #[cfg(feature = "swarm-hooks")]
         self.trace_state(
@@ -1428,6 +1466,23 @@ impl Book {
             room.blocked.remove(&id);
         }
     }
+    /// M8: session `id` serves `channel` (`topic`) no ranged history: its
+    /// request goes to another session, or once none is left to the
+    /// full-history fallback; the session goes on with other channels.
+    pub(super) fn unsupported_channel(
+        &self,
+        room_id: RoomId,
+        id: u64,
+        channel: RoomChannelId,
+        topic: RoomScopeId,
+    ) {
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(room) = rooms.get_mut(&room_id) {
+            room.give_up_channel(id, channel, topic);
+        }
+        drop(rooms);
+        self.wake(room_id).notify_waiters();
+    }
     pub(super) fn unsupported(&self, room_id: RoomId, id: u64) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room_id) {
@@ -1455,12 +1510,18 @@ impl Book {
         let Some(room) = rooms.get_mut(&room_id) else {
             return Vec::new();
         };
-        if !room.all_unavailable() {
-            return Vec::new();
-        }
-        let topics = std::mem::take(&mut room.fallback)
-            .into_iter()
-            .collect::<Vec<_>>();
+        // M8: a topic falls back once no session serves its channel.
+        let channels: BTreeMap<RoomScopeId, Option<RoomChannelId>> = room
+            .fallback
+            .iter()
+            .map(|topic| (*topic, room.topics.get(topic).map(|job| job.channel)))
+            .collect();
+        let (topics, kept): (Vec<_>, Vec<_>) = channels.into_iter().partition(|(_, channel)| {
+            room.all_unavailable()
+                || channel.is_some_and(|channel| room.channel_unavailable(channel))
+        });
+        room.fallback = kept.into_iter().map(|(topic, _)| topic).collect();
+        let topics: Vec<RoomScopeId> = topics.into_iter().map(|(topic, _)| topic).collect();
         for topic in &topics {
             room.topics.remove(topic);
             room.fell_back.insert(*topic);

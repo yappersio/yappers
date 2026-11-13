@@ -2712,6 +2712,94 @@ async fn a_verified_operation_with_a_dangling_reference_expires() {
     );
 }
 
+/// H2 (governance scopes): sibling governance records, each a new head of the
+/// Space scope, are refused one by one past the scope's head bound -- the
+/// largest ids first, whatever the order -- and never fail the admission.
+#[test]
+fn governance_heads_past_the_bound_are_refused_alone() {
+    const BOUND: usize = 2;
+    let owner = TestAccount::create("h2-gov-owner");
+    let importer = TestAccount::create("h2-gov-importer");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room_id, "Renamed", 2_000)
+        .unwrap();
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let (genesis, rename): (Vec<_>, Vec<_>) =
+        space_ops(&owner.app, room_id)
+            .into_iter()
+            .partition(|operation| {
+                matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::SpaceCreated(_))
+                )
+            });
+    let rooms = importer.app.scoped_rooms();
+    rooms.admit_batch(room_id, genesis, Vec::new()).unwrap();
+    importer
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_governance_heads(BOUND);
+    // The rename signed again at later times: siblings on the genesis.
+    let siblings: Vec<SignedRoomScopedOperation> = (0..5u64)
+        .map(|later| {
+            let mut id_body = rename[0].unsigned.id_body.clone();
+            id_body.created_at_ms += later;
+            owner
+                .device()
+                .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                    version: WireVersion::new(),
+                    operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+                    id_body,
+                })
+                .unwrap()
+        })
+        .collect();
+    let mut ids: Vec<RoomOperationId> = siblings
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    ids.sort_unstable();
+    let report = rooms
+        .admit_batch(room_id, siblings, Vec::new())
+        .expect("sibling heads never fail the admission");
+    let refused: BTreeSet<RoomOperationId> = report
+        .rejected
+        .iter()
+        .filter(|rejection| {
+            rejection.reason == admission::ScopedAdmissionRejectReason::HostileChainCapacity
+        })
+        .map(|rejection| rejection.operation_id)
+        .collect();
+    assert_eq!(
+        refused,
+        ids[BOUND..].iter().copied().collect::<BTreeSet<_>>(),
+        "the largest ids are refused: {report:?}"
+    );
+    let space =
+        hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room_id)).unwrap();
+    let heads = importer
+        .app
+        .store()
+        .room_scoped_heads(space, authoring::genesis_generation_id(space).unwrap())
+        .unwrap();
+    assert!(heads.len() <= BOUND, "{heads:?}");
+}
+
 #[test]
 fn missing_previous_is_pending_then_admitted() {
     let owner = TestAccount::create("s10-owner-4");

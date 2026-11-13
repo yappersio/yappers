@@ -147,7 +147,7 @@ use super::{
     index::{self, ContentJudgment},
     objects, registry,
 };
-use crate::{MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
+use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 #[cfg(test)]
 mod pending_tests;
@@ -787,6 +787,84 @@ fn trim_pending(
     report
         .pending
         .retain(|pending| !dropped.contains(&pending.operation_id));
+}
+
+/// H2 (governance scopes): of the governance `candidates`, those to judge,
+/// and the ids of those refused because the scope's heads -- the stored
+/// ones, with every candidate added and what the candidates name retired, as
+/// the store computes them -- would pass its bound (1,024). Each refusal
+/// takes the largest id among the candidates left as heads, one at a time,
+/// so what is kept is the smallest ids, whatever the arrival order; a
+/// candidate another candidate rests on is never a head, so no refusal
+/// strands one. The scope's stored heads are read once per call.
+fn bound_governance_heads(
+    app: &HubApp,
+    candidates: Vec<SignedRoomScopedOperation>,
+) -> Result<(Vec<SignedRoomScopedOperation>, Vec<RoomOperationId>), ScopedRoomError> {
+    let bound = super::index::governance_head_bound(app);
+    let mut by_scope: BTreeMap<RoomScopeId, Vec<usize>> = BTreeMap::new();
+    for (position, operation) in candidates.iter().enumerate() {
+        by_scope
+            .entry(derive_room_scope_id(&operation.unsigned.id_body.scope)?)
+            .or_default()
+            .push(position);
+    }
+    let mut refused: BTreeSet<usize> = BTreeSet::new();
+    for (scope_id, positions) in by_scope {
+        let stored: BTreeSet<RoomOperationId> = app
+            .store()
+            .room_scoped_heads(scope_id, super::authoring::genesis_generation_id(scope_id)?)?
+            .into_iter()
+            .collect();
+        if stored.len() + positions.len() <= bound {
+            continue;
+        }
+        loop {
+            let kept: Vec<usize> = positions
+                .iter()
+                .copied()
+                .filter(|position| !refused.contains(position))
+                .collect();
+            let mut heads = stored.clone();
+            heads.extend(
+                kept.iter()
+                    .map(|position| candidates[*position].unsigned.operation_id),
+            );
+            for position in &kept {
+                let body = &candidates[*position].unsigned.id_body;
+                for dependency in body
+                    .causal_parents
+                    .as_slice()
+                    .iter()
+                    .chain(body.previous_operation_id.iter())
+                {
+                    heads.remove(dependency);
+                }
+            }
+            if heads.len() <= bound {
+                break;
+            }
+            let Some(largest) = kept
+                .iter()
+                .copied()
+                .filter(|position| heads.contains(&candidates[*position].unsigned.operation_id))
+                .max_by_key(|position| candidates[*position].unsigned.operation_id)
+            else {
+                break;
+            };
+            refused.insert(largest);
+        }
+    }
+    let mut kept = Vec::with_capacity(candidates.len());
+    let mut over = Vec::new();
+    for (position, operation) in candidates.into_iter().enumerate() {
+        if refused.contains(&position) {
+            over.push(operation.unsigned.operation_id);
+        } else {
+            kept.push(operation);
+        }
+    }
+    Ok((kept, over))
 }
 
 /// SR-A1: the writer-lane operations of `pending_operations` that `report`
@@ -1673,6 +1751,17 @@ impl ScopedRoomUseCases {
         let mut changed_epochs = BTreeSet::new();
         let mut governance_admitted = false;
         let mut governance_charges = None;
+        // H2 (governance scopes): what would take a scope past the store's
+        // head bound is refused alone, before the evaluator sees it.
+        let (governance_candidates, over_heads) =
+            bound_governance_heads(&self.app, governance_candidates)?;
+        for operation_id in over_heads {
+            report.rejected.push(ScopedAdmissionRejection {
+                operation_id,
+                reason: ScopedAdmissionRejectReason::HostileChainCapacity,
+            });
+            dropped.insert(operation_id);
+        }
         if !governance_candidates.is_empty() {
             let admitted = governance::admit(&self.app, room_id, governance_candidates, &origins)?;
             for (operation, outcome) in admitted.outcomes {

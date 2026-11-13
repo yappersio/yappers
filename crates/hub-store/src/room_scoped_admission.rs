@@ -1009,6 +1009,8 @@ fn room_scoped_closure_delta(
 > {
     let mut delta: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
     let mut stack: Vec<RoomOperationId> = new_heads.to_vec();
+    // M3: dependencies a walk may meet missing by design.
+    let mut optional: BTreeSet<RoomOperationId> = BTreeSet::new();
 
     let read = store.database().begin_read()?;
     let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
@@ -1022,7 +1024,9 @@ fn room_scoped_closure_delta(
         }
         let key = operation_key(scope_id, operation_id);
         let Some(raw) = table.get(key.as_slice())? else {
-            if room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)? {
+            if optional.contains(&operation_id)
+                || room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)?
+            {
                 continue;
             }
             return Err(
@@ -1035,6 +1039,7 @@ fn room_scoped_closure_delta(
         store
             .room_scoped_closure_rows_decoded
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        optional.extend(room_scoped_durable::optional_dependencies(&operation));
         stack.extend(room_scoped_durable::direct_dependencies(&operation));
         delta.insert(operation_id, operation);
     }

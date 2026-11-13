@@ -505,6 +505,12 @@ pub(super) enum ContentKind {
 }
 
 impl ContentKind {
+    /// L1: whether its effect stands whatever forks its author's lane holds:
+    /// a tombstone and a key seal, which are monotonic.
+    const fn survives_forks(self) -> bool {
+        matches!(self, Self::Tombstone | Self::KeysSealed)
+    }
+
     const fn code(self) -> u8 {
         match self {
             Self::Opened => 0,
@@ -1952,6 +1958,17 @@ fn store_bound(app: &HubApp) -> u64 {
     STORE_BOUND
 }
 
+/// H2: the most heads a governance scope may hold, the store's own bound
+/// (`hub_store`'s per-scope head bound); a test lowers it.
+pub(super) fn governance_head_bound(app: &HubApp) -> usize {
+    #[cfg(test)]
+    if let Some(bound) = app.scoped_room_runtime.index_knobs().governance_heads() {
+        return bound;
+    }
+    let _ = app;
+    hub_core::limits::DOCUMENT_SYNC_HEADS
+}
+
 /// The lane fork head bound a test lowers (see [`IndexTestKnobs`]).
 fn lane_fork_heads(app: &HubApp) -> usize {
     #[cfg(test)]
@@ -2797,7 +2814,12 @@ impl<'a> IndexBatch<'a> {
         // removal of its anchor must not rename the same signed fork, so a
         // fork's verdict stands before the missing anchor its removal leaves,
         // which, unlike it, withholds the operation's object for good.
+        // L1: a deletion or a key seal keeps its effect when its author's
+        // lane is later found forked: both only ever take away or hand out
+        // what the author could already, so a fork never un-deletes a message
+        // or un-seals a key.
         if chain_state.fork_floor.is_some()
+            && !kind.survives_forks()
             && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
         {
             return Ok(ContentStanding::NoEffect(reason));
@@ -2887,9 +2909,11 @@ impl<'a> IndexBatch<'a> {
     ///
     /// P-RANGED-HISTORY part 1: what lies below a floor this device holds
     /// a chain of the lane from counts as stored -- its own chain's previous
-    /// position when that lies below the chain's floor, and, the lane being
-    /// floored, a causal parent of another chain, whose position no
-    /// operation names. Below its own chain's floor an operation is taken
+    /// position when that lies below the chain's floor. M3: a causal parent
+    /// other than the previous operation never blocks, on any device, held
+    /// whole or from a floor: causal parents order content, they are not
+    /// authority, so the verdict never depends on what a device holds.
+    /// Below its own chain's floor an operation is taken
     /// only as the one the floor's operation names as previous, which
     /// extends the floor down when stored, or as part of the chain's lower
     /// segment ([`Self::rests_below_floor`]); any other waits for the
@@ -2926,7 +2950,6 @@ impl<'a> IndexBatch<'a> {
                 floor.previous,
             )])));
         }
-        let mut floored: Option<bool> = None;
         let mut candidates = body.causal_parents.as_slice().to_vec();
         candidates.extend(body.previous_operation_id);
         candidates.sort_unstable();
@@ -2940,23 +2963,9 @@ impl<'a> IndexBatch<'a> {
                         ScopedRejectReason::CrossScopeDependency,
                     )));
                 }
-                let below_floor = if body.previous_operation_id == Some(parent_id) {
-                    floor.is_some_and(|floor| body.author_seq <= floor.seq)
-                } else {
-                    match floored {
-                        Some(floored) => floored,
-                        None => {
-                            let seeded = self.history_floors.iter().any(|(key, floor)| {
-                                floor.is_some() && key[..32] == *lane_scope.as_bytes()
-                            });
-                            let lane_floored =
-                                seeded || store.room_scoped_lane_floored(lane_scope)?;
-                            floored = Some(lane_floored);
-                            lane_floored
-                        }
-                    }
-                };
-                if !below_floor {
+                let waits = body.previous_operation_id == Some(parent_id)
+                    && floor.is_none_or(|floor| body.author_seq > floor.seq);
+                if waits {
                     missing.push((body.scope, parent_id));
                 }
                 continue;
@@ -3252,7 +3261,7 @@ impl<'a> IndexBatch<'a> {
         if fork && let Some(heads) = self.lane_heads.get_mut(&chain.lane_scope) {
             *heads += 1;
         }
-        if first_oversized_fork {
+        if first_oversized_fork && !parsed.kind.survives_forks() {
             // Preserve the first opposing signature, but never temporarily
             // show it as effective while bounded fallout quarantines history.
             standing = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
@@ -10014,6 +10023,7 @@ pub(super) struct IndexTestKnobs {
     drain_transactions: std::sync::atomic::AtomicUsize,
     store_bound: std::sync::atomic::AtomicUsize,
     lane_fork_heads: std::sync::atomic::AtomicUsize,
+    governance_heads: std::sync::atomic::AtomicUsize,
     /// The most rows one drain transaction wrote, and how many drain
     /// transactions wrote any, since the last [`Self::take_drains`].
     drain_rows: std::sync::atomic::AtomicUsize,
@@ -10127,6 +10137,16 @@ impl IndexTestKnobs {
 
     fn lane_fork_heads(&self) -> Option<usize> {
         Self::read(&self.lane_fork_heads)
+    }
+
+    fn governance_heads(&self) -> Option<usize> {
+        Self::read(&self.governance_heads)
+    }
+
+    /// H2: lowers [`governance_head_bound`].
+    pub(super) fn lower_governance_heads(&self, bound: usize) {
+        self.governance_heads
+            .store(bound, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// H2: lowers [`MAX_LANE_FORK_HEADS`].

@@ -1173,6 +1173,189 @@ fn forged_opened_by(
         .expect("sign the forged operation")
 }
 
+/// L4: an account's lanes of a channel are read alone, never among every
+/// member's: the owner's read names the owner's lane only.
+#[test]
+fn an_accounts_channel_lanes_are_read_alone() {
+    let owner = TestAccount::create("l4-owner");
+    let member = TestAccount::create("l4-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1110)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let store = owner.app.store();
+    let all = index::channel_lanes(store, room_id, channel_id).unwrap();
+    assert!(all.len() >= 2, "{all:?}");
+    let own = index::account_channel_lanes(store, room_id, channel_id, owner.account_id()).unwrap();
+    let expected: BTreeSet<RoomOperationId> = all
+        .iter()
+        .filter(|(account, _)| *account == owner.account_id())
+        .map(|(_, membership)| *membership)
+        .collect();
+    assert_eq!(own, expected);
+    assert_eq!(own.len(), 1);
+}
+
+/// M2: a chain forked at two positions, a long way apart, ends with the same
+/// fork floor -- the lower fork -- and so the same verdicts on every device,
+/// whichever fork arrived first: a fork that lowers the floor is never
+/// refused for the retained-row budget.
+#[test]
+fn the_fork_floor_is_the_same_in_both_arrival_orders() {
+    const LENGTH: u64 = 262;
+    let owner = TestAccount::create("m2-owner");
+    let member = TestAccount::create("m2-member");
+    let observer = TestAccount::create("m2-observer");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&observer]);
+    import_governance(&owner, &observer, room_id, channel_id);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    import_lanes_of(&member, &observer, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let first = authoring::fetch_scope_operations(member.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let mut chain = vec![first];
+    let mut operations = Vec::new();
+    for seq in 2..=LENGTH {
+        let mut nonce = [0x61; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork_at = |seq: u64, byte: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+            Vec::new(),
+        )
+    };
+    let (high, low) = (fork_at(LENGTH - 2, 0x62), fork_at(5, 0x63));
+    let probe = chain[20];
+    let mut standings = Vec::new();
+    for (device, order) in [(&owner, [&high, &low]), (&observer, [&low, &high])] {
+        let report = device
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, operations.clone(), Vec::new())
+            .unwrap();
+        assert!(report.rejected.is_empty(), "{report:?}");
+        for fork in order {
+            device
+                .app
+                .scoped_rooms()
+                .admit_batch(room_id, vec![fork.clone()], Vec::new())
+                .expect("a fork never fails the admission");
+        }
+        assert!(
+            authoring::find_scope_operation(device.app.store(), scope, low.unsigned.operation_id)
+                .unwrap()
+                .is_some(),
+            "the fork lowering the floor is kept"
+        );
+        standings.push(standing(device, probe));
+    }
+    assert_eq!(
+        standings[0], standings[1],
+        "the same verdict above the floor"
+    );
+}
+
+/// M3: a causal parent other than an operation's previous one never blocks
+/// it, on any device: a device holding the lane whole and one holding it from
+/// a floor admit the same operation naming a parent that does not exist.
+#[test]
+fn full_and_floored_devices_admit_alike_past_a_missing_cross_chain_parent() {
+    use hub_core::room_scope::derive_room_scope_id;
+    let owner = TestAccount::create("m3-owner");
+    let member = TestAccount::create("m3-member");
+    let floored = TestAccount::create("m3-floored");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&floored]);
+    import_governance(&owner, &floored, room_id, channel_id);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    import_lanes_of(&member, &floored, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    // The second device holds another chain of the lane from a floor.
+    floored
+        .app
+        .store()
+        .set_room_scoped_lane_floor(
+            scope_id,
+            DeviceId::from_bytes([0x55; 32]),
+            1,
+            Some(hub_store::RoomScopedLaneFloor {
+                seq: 5,
+                operation_id: RoomOperationId::from_bytes([0x56; 32]),
+                previous: RoomOperationId::from_bytes([0x57; 32]),
+            }),
+        )
+        .unwrap();
+    let operation = forged_opened_by(
+        &member,
+        member.device(),
+        room_id,
+        channel_id,
+        incarnation,
+        1,
+        None,
+        [0x58; 32],
+        vec![RoomOperationId::from_bytes([0x59; 32])],
+    );
+    let operation_id = operation.unsigned.operation_id;
+    for device in [&owner, &floored] {
+        let report = device
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![operation.clone()], Vec::new())
+            .unwrap();
+        assert!(report.admitted.contains(&operation_id), "{report:?}");
+    }
+}
+
 /// H2: forks of an account's lane, each adding a head to the lane scope every
 /// device chain of the account shares, are refused one by one past the lane's
 /// head bound -- alone or in one batch, from any of its devices -- and never

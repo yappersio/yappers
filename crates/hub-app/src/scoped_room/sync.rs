@@ -10385,9 +10385,9 @@ fn drive_ranged_history_store(
             Err(error) => return Err(error),
         };
         // A peer that keeps serving a run below a floor this device cannot
-        // link serves this Space no ranged history; the session goes on.
+        // link serves this channel no ranged history; the session goes on.
         if admissible.stalled {
-            book.unsupported(room, id);
+            book.unsupported_channel(room, id, request.channel, request.topic);
             return Ok(());
         }
         let objects = held

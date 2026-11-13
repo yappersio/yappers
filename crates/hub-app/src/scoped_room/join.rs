@@ -971,6 +971,7 @@ async fn run_issuer_join(
                 peer_account_id,
                 peer_endpoint,
                 request_frame,
+                // L8 (kept by decision): no proof first here, as the `join_catch_up_tests` require.
                 Some(&[]),
                 false,
             )
@@ -1478,6 +1479,7 @@ async fn run_link_issuer_join(
                 peer_account_id,
                 peer_endpoint,
                 first_frame,
+                // L8 (kept by decision): no proof first here, as the `join_catch_up_tests` require.
                 Some(&[]),
                 false,
             )
