@@ -392,11 +392,11 @@ async fn attempt(
         if active.identity != identity {
             return Err(hub_store::StoreError::IdentityInitConflict);
         }
-        let ready = app
-            .store()
-            .complete_account_restore(status.attempt_generation)?;
+        // RS-7: the search file is written before Ready commits, so a crash between them
+        // never leaves a Ready restore without its backup search.
         app.open_restore_backup_search(unix_now_ms_saturating());
-        Ok(ready)
+        app.store()
+            .complete_account_restore(status.attempt_generation)
     })?;
     Ok(())
 }
