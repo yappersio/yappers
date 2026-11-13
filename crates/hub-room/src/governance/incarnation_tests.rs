@@ -610,61 +610,6 @@ fn a_backdated_acceptance_gains_nothing_over_a_concurrent_one() {
     }
 }
 
-/// Deep audit 2026-11-12, M3, the member count: MEMBER joins with its
-/// acceptance dated far ahead, the owner kicks it, and MEMBER rejoins through
-/// a new invite, honestly dated -- so before its first join by signed time.
-/// The count orders incarnations by depth, a causal fact, so the rejoin is
-/// MEMBER's latest and counts: with a cap of two (the owner and MEMBER),
-/// FOURTH's join past the rejoin is refused as full. Ordered by signed time,
-/// the ended first join would have been the latest, MEMBER would not have
-/// counted, and FOURTH would have joined over the cap.
-#[test]
-fn a_backdated_rejoin_after_a_kick_cannot_exceed_the_cap() {
-    let cast = cast_with_fourth();
-    let mut story = Story::new(&cast, 9807, member_bits());
-    let genesis = story.genesis;
-    story.builder.step = 100;
-    let invite_member = story.invite(0, MEMBER, vec![genesis]);
-    story.builder.step = 400_000;
-    let first = story.accept(2, invite_member, vec![invite_member]);
-    story.builder.step = 200;
-    let kick = story.deny(
-        0,
-        RoomScopedDenialKind::GRANT_REVOKED,
-        MEMBER,
-        Some(first),
-        vec![first],
-    );
-    let invite_again = story.invite(0, MEMBER, vec![kick]);
-    let rejoin = story.accept(3, invite_again, vec![invite_again]);
-    let invite_fourth = story.invite(0, FOURTH, vec![rejoin]);
-    let fourth = story.accept(5, invite_fourth, vec![invite_fourth]);
-    let signed_at = |id: RoomOperationId| {
-        story
-            .history()
-            .iter()
-            .find(|operation| operation.unsigned.operation_id == id)
-            .unwrap()
-            .unsigned
-            .id_body
-            .created_at_ms
-    };
-    assert!(
-        signed_at(rejoin) < signed_at(first),
-        "the rejoin is dated before the first join"
-    );
-    let evaluator = evaluate_with_member_cap(&story.inputs(), 2);
-    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, rejoin), GovernanceVerdict::Effective);
-    assert_eq!(evaluator.membership(MEMBER), Some(rejoin));
-    assert_eq!(
-        verdict(&evaluator, fourth),
-        no_effect(ScopedRejectReason::SpaceFull)
-    );
-    assert_eq!(evaluator.membership(FOURTH), None);
-}
-
 /// ADR 0055 decision 28, unchanged by H1: a leave that reached governance
 /// still needs a new invite. MEMBER leaves; its acceptance of an invite from
 /// before the leave, having seen the leave, has no effect

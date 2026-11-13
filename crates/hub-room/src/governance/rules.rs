@@ -4019,11 +4019,6 @@ impl<'a> Ctx<'a> {
         {
             return Ok(no_effect(Reason::InviteIssuerLostRight));
         }
-        if let Some(members) = self.live_members_in_past(node)?
-            && members as usize >= self.member_cap()
-        {
-            return Ok(no_effect(Reason::SpaceFull));
-        }
         Ok(GovernanceVerdict::Effective)
     }
 
@@ -4340,8 +4335,7 @@ impl<'a> Ctx<'a> {
             (other != node
                 && self.record(other).author() == author
                 && self.dominates(node, subject, other)
-                && verdict.is_admitted()
-                && *verdict != no_effect(ScopedRejectReason::SpaceFull))
+                && verdict.is_admitted())
             .then_some(reason)
         });
         match repeated {

@@ -107,36 +107,6 @@ fn group_only_founder_matching_text_and_voice_slots_are_effective() {
 }
 
 #[test]
-fn group_concurrent_at_49_converges_and_next_join_after_overshoot_is_refused() {
-    let cast = group_cast();
-    let mut story = Story::new_group(&cast, 805);
-    let mut last = story.genesis;
-    for (index, cast_member) in cast.iter().enumerate().take(49).skip(1) {
-        let invite = story.invite(0, cast_member.account, vec![last]);
-        last = story.accept(index, invite, vec![invite]);
-    }
-    let invite_a = story.invite(0, cast[49].account, vec![last]);
-    let invite_b = story.invite(0, cast[50].account, vec![last]);
-    let a = story.accept(49, invite_a, vec![invite_a]);
-    let b = story.accept(50, invite_b, vec![invite_b]);
-    let next_invite = story.invite(0, cast[51].account, vec![a, b]);
-    let next = story.accept(51, next_invite, vec![next_invite]);
-    let result = assert_group_parity(
-        &story,
-        &[
-            (a, Class::Effective),
-            (b, Class::Effective),
-            (next, Class::NoEffect),
-        ],
-    );
-    assert_eq!(result.state().member_count(), 51);
-    assert_eq!(
-        verdict(&result, next),
-        no_effect(ScopedRejectReason::SpaceFull)
-    );
-}
-
-#[test]
 fn group_edit_info_allows_independent_description_but_no_policy_management() {
     use hub_core::room_scoped_control::{
         RoomDescription, RoomScopedJoinPolicy, RoomSpaceJoinPolicySetAction, RoomSpaceUpdatedAction,
@@ -386,24 +356,6 @@ fn group_custom_role_lifecycle_stays_without_effect() {
 }
 
 #[test]
-fn group_sequential_51st_admission_has_no_effect_in_both_engines() {
-    let cast = group_cast();
-    let mut story = Story::new_group(&cast, 803);
-    let mut last = story.genesis;
-    for (index, cast_member) in cast.iter().enumerate().take(51).skip(1) {
-        let invite = story.invite(0, cast_member.account, vec![last]);
-        last = story.accept(index, invite, vec![invite]);
-    }
-    let evaluated = evaluate(&story.inputs());
-    assert_eq!(
-        verdict(&evaluated, last),
-        no_effect(ScopedRejectReason::SpaceFull)
-    );
-    assert_eq!(evaluated.state().member_count(), 50);
-    assert_eq!(fold_class(&fold(&story), last), Class::NoEffect);
-}
-
-#[test]
 fn group_extra_channel_and_custom_role_have_no_effect_in_both_engines() {
     let cast = cast();
     let mut story = Story::new_group(&cast, 801);
@@ -545,68 +497,7 @@ fn group_open_policy_has_no_effect_and_supported_member_switches_do_not_manage()
 }
 
 #[test]
-fn group_final_link_and_admin_approval_invites_share_the_50_member_cap() {
-    use hub_core::room_scoped_control::{
-        RoomJoinLinkCreatedAction, RoomScopedJoinPolicy, RoomSpaceJoinPolicySetAction,
-    };
-    use hub_core::wire::Ed25519PublicKey;
-    for link_path in [true, false] {
-        let cast = group_cast();
-        let mut story = Story::new_group(&cast, 820);
-        let mut last = story.genesis;
-        let mut first_member = None;
-        for (index, cast_member) in cast.iter().enumerate().take(50).skip(1) {
-            let invite = story.invite(0, cast_member.account, vec![last]);
-            last = story.accept(index, invite, vec![invite]);
-            if index == 1 {
-                first_member = Some(last);
-            }
-        }
-        let invite = if link_path {
-            let link = RoomScopedControlAction::join_link_created(&RoomJoinLinkCreatedAction {
-                version: WireVersion::new(),
-                link_key: Ed25519PublicKey::from_bytes([42; 32]),
-                expires_at_ms: None,
-                max_uses: None,
-                requires_approval: false,
-                ext: Default::default(),
-            })
-            .unwrap();
-            let link_id = story.space_record(0, &link, vec![last]);
-            story.tick();
-            let mut action = RoomTargetInviteAction {
-                version: WireVersion::new(),
-                target_account_id: cast[50].account,
-                invite_nonce: story.builder.nonce(),
-                expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
-                ext: Default::default(),
-            };
-            action.ext.link = Some(link_id);
-            let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
-            story.space_record(0, &control, vec![link_id])
-        } else {
-            let admin = story.appoint(0, cast[1].account, first_member.unwrap(), vec![last]);
-            let policy =
-                RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
-                    version: WireVersion::new(),
-                    policy: RoomScopedJoinPolicy::APPROVAL,
-                    ext: Default::default(),
-                })
-                .unwrap();
-            let approved = story.space_record(0, &policy, vec![admin]);
-            story.invite(1, cast[50].account, vec![approved])
-        };
-        let join = story.accept(50, invite, vec![invite]);
-        let result = assert_group_parity(&story, &[(join, Class::NoEffect)]);
-        assert_eq!(
-            verdict(&result, join),
-            no_effect(ScopedRejectReason::SpaceFull)
-        );
-    }
-}
-
-#[test]
-fn group_checkpoint_reconstruction_keeps_identity_slots_description_and_cap() {
+fn group_checkpoint_reconstruction_keeps_identity_slots_and_description() {
     use hub_core::room_scoped_control::{RoomDescription, RoomSpaceUpdatedAction, SpaceKind};
     let cast = group_cast();
     let mut story = Story::new_group(&cast, 821);
@@ -631,15 +522,9 @@ fn group_checkpoint_reconstruction_keeps_identity_slots_description_and_cap() {
     let full = evaluate(&inputs);
     let digest = full.checkpoint_digest_at(story.space(), &[last]).unwrap();
     let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
-    let invite = story.invite(0, cast[50].account, vec![checkpoint]);
-    let refused = story.accept(50, invite, vec![invite]);
     let inputs = story.inputs();
     let complete = evaluate(&inputs);
     assert_eq!(verdict(&complete, checkpoint), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&complete, refused),
-        no_effect(ScopedRejectReason::SpaceFull)
-    );
     let mut restored = GovernanceEvaluator::new(story.room(), NOW_MS).with_member_cap(10_000);
     restored.seed(
         BTreeMap::new(),
@@ -655,10 +540,6 @@ fn group_checkpoint_reconstruction_keeps_identity_slots_description_and_cap() {
     assert_eq!(state.channel_type(voice), Some(RoomChannelType::VOICE));
     assert_eq!(state.description(), Some("Friends"));
     assert_eq!(restored.checkpoint_digest(checkpoint), Some(&digest));
-    assert_eq!(
-        verdict(&restored, refused),
-        no_effect(ScopedRejectReason::SpaceFull)
-    );
     assert_eq!(restored.state().first_difference(&complete.state()), None);
 }
 

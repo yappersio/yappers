@@ -1506,10 +1506,13 @@ pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 /// incarnations one account's Space directory lists; its reduction refuses
 /// more rather than truncating.
 pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
-/// Product cap on live Space members. Its governance verdict is enforced separately from
-/// wire bounds; checkpoint metadata may record counts above it for concurrent joins.
+/// The most live members of a Space. Checked only by the device that adds a
+/// member (the invite, link or request issuer); never a governance verdict,
+/// so concurrent issuers may overshoot by a few.
 pub const MAX_SPACE_MEMBERS: usize = 5_000;
-/// Causal group admission cap; concurrent boundary admissions may overshoot.
+/// The most live members of a group. Checked only by the device that adds a
+/// member (the invite, link or request issuer); never a governance verdict,
+/// so concurrent issuers may overshoot by a few.
 pub const MAX_GROUP_MEMBERS: usize = 50;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).
