@@ -223,10 +223,7 @@ impl DesktopState {
                     &self.app,
                     account,
                     now_ms()?,
-                    self.friend_invite
-                        .lock()
-                        .map_err(|_| DesktopStateError::StateUnavailable)?
-                        .clone(),
+                    lock_unpoisoned(&self.friend_invite).clone(),
                     self.joiner_pairing_snapshot()?,
                     &self.device_book,
                 )?

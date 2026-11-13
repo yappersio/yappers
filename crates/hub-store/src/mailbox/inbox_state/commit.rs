@@ -325,7 +325,9 @@ fn persist_held_charged(
         }
         return Ok(false);
     }
-    let bytes = encode_canonical_body(row)?;
+    let mut row = row.clone();
+    row.ext.peer_share = peer_share.then_some(true);
+    let bytes = encode_canonical_body(&row)?;
     let mut scopes = vec![(storage::RECEIVE, storage::RECEIVE.key.to_vec())];
     if peer_share {
         scopes.push(storage::peer_share(row.account, row.peer));

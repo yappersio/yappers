@@ -27,8 +27,12 @@ use std::{
 };
 
 use hub_core::{
+    audience_key::{
+        AudienceChannelBinding, AudienceRootContext, AudienceRootEpochIdBody,
+        audience_policy_stamp, derive_audience_root_epoch_id, space_audience_id,
+    },
     bounded::BoundedVec,
-    channel_key_epoch::derive_channel_key_epoch_id,
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
@@ -39,19 +43,21 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction, RoomAdminRemovedAction,
-        RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
-        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId,
-        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction,
-        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
+        ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
+        ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
+        RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
+        RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
+        RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
         RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
         RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
         RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
         RoomScopedGenesisIdBody, RoomSpaceArchivedAction, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
@@ -6387,6 +6393,126 @@ fn space_line_announcement_needs_manage_channels() {
             .channel_key_epoch(state.space_line())
             .map(|epoch| epoch.epoch_id),
         Some(owned_epoch)
+    );
+}
+
+/// P-KEY-BUNDLE: a root carrier that commits to its bundle still stands, and
+/// a channel announcement bound to it does too.
+#[test]
+fn a_root_carrier_committing_to_a_bundle_has_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 83, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let room = story.room();
+    let line = derive_space_key_line_id(room);
+    let audience = space_audience_id(room).unwrap();
+    let author = &cast[0];
+
+    story.tick();
+    let epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: line,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: story.builder.nonce(),
+    };
+    let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
+    let root_epoch = AudienceRootEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        audience_id: audience,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: carrier_id.into_bytes(),
+    };
+    let anchor = space_anchor(vec![story.genesis]);
+    let root = AudienceRootContext {
+        root_id: derive_audience_root_epoch_id(&root_epoch).unwrap(),
+        epoch: root_epoch,
+        key_commitment: [7; 32],
+        history_commitment: [8; 32],
+        anchor: anchor.clone(),
+        previous_root_id: None,
+        history_link: None,
+    };
+    let carrier = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [9; 32],
+        ext: ChannelKeyEpochExtensions {
+            key_bundle: Some(ChannelKeyBundleCommitment {
+                hash: [7; 32],
+                bytes: 1,
+                chunks: 1,
+            }),
+            audience: Some(AudienceChannelBinding {
+                root_id: root.root_id,
+                policy_stamp: [0; 32],
+                audience_id: audience,
+                channel: line,
+                epoch: carrier_id,
+                operation: None,
+            }),
+            audience_root: Some(root.clone()),
+            ..Default::default()
+        },
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&carrier)
+        .unwrap()
+        .anchored(anchor);
+    let carrier = story.space_record(0, &control, vec![story.genesis]);
+
+    story.tick();
+    let channel_epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: channel,
+        epoch: 1,
+        issuer_account_id: author.account,
+        issuer_device_id: author.key.device_id(),
+        issuer_device_generation: author.key.generation(),
+        nonce: story.builder.nonce(),
+    };
+    let announcement = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: channel_epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [10; 32],
+        ext: ChannelKeyEpochExtensions {
+            audience: Some(AudienceChannelBinding {
+                root_id: root.root_id,
+                policy_stamp: audience_policy_stamp(room, channel, [grant]),
+                audience_id: audience,
+                channel: line,
+                epoch: carrier_id,
+                operation: Some(carrier),
+            }),
+            ..Default::default()
+        },
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&announcement).unwrap();
+    let announcement = story.channel_record(0, channel, &control, vec![creation, grant]);
+
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, grant), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, carrier), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, announcement),
+        GovernanceVerdict::Effective
     );
 }
 

@@ -1947,3 +1947,225 @@ async fn closing_the_voice_link_channel_closes_waiting_handshakes() {
         .await
         .expect("a waiting handshake outlived its router's channel");
 }
+
+/// V1: the call status notice `account` shows now.
+fn call_notice(account: &TestAccount) -> Option<voice_links::ScopedVoiceCallNotice> {
+    account.app.scoped_rooms().voice_call_status().notice
+}
+
+/// Two members in a call, linked over a fresh memory voice network.
+async fn linked_pair(
+    name: &str,
+    seeds: (u8, u8),
+) -> (
+    TestAccount,
+    TestAccount,
+    RoomId,
+    RoomChannelId,
+    LiveAudioMediaHandle,
+    LiveAudioMediaHandle,
+    [sync::ScopedSyncHandle; 2],
+) {
+    let voice_network = MemoryVoiceNetwork::new();
+    linked_pair_on(name, seeds, &voice_network).await
+}
+
+/// Two members in a call, linked over `voice_network`.
+async fn linked_pair_on(
+    name: &str,
+    seeds: (u8, u8),
+    voice_network: &MemoryVoiceNetwork,
+) -> (
+    TestAccount,
+    TestAccount,
+    RoomId,
+    RoomChannelId,
+    LiveAudioMediaHandle,
+    LiveAudioMediaHandle,
+    [sync::ScopedSyncHandle; 2],
+) {
+    let a = TestAccount::create(&format!("{name}-a")).await;
+    let b = TestAccount::create(&format!("{name}-b")).await;
+    let (room_id, _) = space_with_members(&b, &[&a], 1_000);
+    let voice = open_voice_channel(&b, room_id, "lounge", 1_500);
+    let network = MemoryNetwork::new();
+    let (a_session, b_with_a) = session_with_owner(&network, &a, &b, room_id, seeds).await;
+    wait_known(&[&a], &[&a_session, &b_with_a], room_id, voice).await;
+    attach_transport(voice_network, &a);
+    attach_transport(voice_network, &b);
+    let a_media = join_with_media(&a, room_id, voice);
+    let b_media = join_with_media(&b, room_id, voice);
+    let sessions = [a_session, b_with_a];
+    assert!(
+        eventually(LINK_BOUND, &[&sessions[0], &sessions[1]], || fully_linked(
+            &[&a, &b]
+        ))
+        .await,
+        "the pair never linked"
+    );
+    (a, b, room_id, voice, a_media, b_media, sessions)
+}
+
+/// V1: the other participant stays in the call but no link to it comes back:
+/// the call shows its links down, and past the deadline this device leaves
+/// it, its media stopped, showing the connection lost.
+#[tokio::test(start_paused = true)]
+async fn a_linkless_call_ends_at_its_deadline_and_stops_its_media() {
+    let (a, b, _, _, a_media, _b_media, sessions) = linked_pair("v1-ends", (40, 41)).await;
+    let handles = [&sessions[0], &sessions[1]];
+    // B's media stops; its participation stays, so A expects it.
+    voice_links::detach_media(&b.app);
+    assert!(
+        eventually(LIVE_BOUND, &handles, || call_notice(&a)
+            == Some(voice_links::ScopedVoiceCallNotice::LinksDown))
+        .await,
+        "A never showed its links down"
+    );
+    assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    assert!(
+        eventually(Duration::from_secs(100), &handles, || a_media.is_stopped()).await,
+        "A's media never stopped"
+    );
+    assert_eq!(a.app.scoped_rooms().local_voice_channel(), None, "A left");
+    assert_eq!(
+        call_notice(&a),
+        Some(voice_links::ScopedVoiceCallNotice::ConnectionLost)
+    );
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
+/// V1/G4: a call whose links are down past the deadline ends when this
+/// device's own network has no reachability evidence, even though the
+/// network transport still holds local addresses.
+#[tokio::test(start_paused = true)]
+async fn a_linkless_call_ends_when_this_device_has_no_network() {
+    let voice_network = MemoryVoiceNetwork::new();
+    let (a, b, _, _, a_media, _b_media, sessions) =
+        linked_pair_on("v1-network", (50, 51), &voice_network).await;
+    let handles = [&sessions[0], &sessions[1]];
+    voice_links::detach_media(&b.app);
+    voice_network.set_network_up(false);
+    assert!(
+        eventually(LIVE_BOUND, &handles, || call_notice(&a)
+            == Some(voice_links::ScopedVoiceCallNotice::LinksDown))
+        .await,
+        "A never showed its links down"
+    );
+    assert!(
+        eventually(Duration::from_secs(100), &handles, || a_media.is_stopped()).await,
+        "A's media never stopped"
+    );
+    assert_eq!(a.app.scoped_rooms().local_voice_channel(), None, "A left");
+    assert_eq!(
+        call_notice(&a),
+        Some(voice_links::ScopedVoiceCallNotice::ConnectionLost)
+    );
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
+/// V1: links back within the deadline resume the call as before.
+#[tokio::test(start_paused = true)]
+async fn a_short_outage_resumes_the_call() {
+    let (a, b, _, _, a_media, _b_media, sessions) = linked_pair("v1-short", (42, 43)).await;
+    let handles = [&sessions[0], &sessions[1]];
+    voice_links::detach_media(&b.app);
+    assert!(
+        eventually(LIVE_BOUND, &handles, || call_notice(&a)
+            == Some(voice_links::ScopedVoiceCallNotice::LinksDown))
+        .await
+    );
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let (_b_again, media) = live_audio_media_channel();
+    b.app
+        .scoped_rooms()
+        .attach_voice_media(media)
+        .expect("B attaches media again");
+    assert!(
+        eventually(LINK_BOUND, &handles, || fully_linked(&[&a, &b])).await,
+        "the pair never linked again"
+    );
+    assert_eq!(call_notice(&a), None, "the links are back");
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(!a_media.is_stopped(), "the call goes on");
+    assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
+/// V1/F4: the only other participant vanishes and its voice state expires
+/// while this device's network is fine: nobody is expected, so the call is
+/// solo and never ends.
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_only_other_participant_vanishes_never_ends() {
+    let (a, b, _, _, a_media, _b_media, sessions) = linked_pair("v1-vanish", (46, 47)).await;
+    b.app.scoped_rooms().leave_voice().expect("B leaves");
+    tokio::time::sleep(Duration::from_millis(
+        voice_presence::VOICE_STATE_EXPIRY_MS + 1,
+    ))
+    .await;
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert!(!a_media.is_stopped(), "the solo call ended");
+    assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    assert_ne!(
+        call_notice(&a),
+        Some(voice_links::ScopedVoiceCallNotice::ConnectionLost)
+    );
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
+/// V1/F5: a call this device was refused keeps its refusal notice; it is not
+/// linkless and does not leave through the linkless path.
+#[tokio::test(start_paused = true)]
+async fn a_refused_call_keeps_its_refusal_notice() {
+    let (a, b, _, _, a_media, _b_media, sessions) = linked_pair("v1-refused", (48, 49)).await;
+    a.app.scoped_voice_links.show_call_notice_for_test(Some(
+        voice_links::ScopedVoiceCallNotice::Full(voice_links::ScopedVoiceCallFull::NeedsUpdate),
+    ));
+    voice_links::detach_media(&b.app);
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(
+        call_notice(&a),
+        Some(voice_links::ScopedVoiceCallNotice::Full(
+            voice_links::ScopedVoiceCallFull::NeedsUpdate
+        )),
+        "the refusal notice was replaced"
+    );
+    assert!(
+        !a_media.is_stopped(),
+        "the refused call left through linkless"
+    );
+    assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
+/// V1: a device alone in its channel has no link to lose; its call never
+/// ends.
+#[tokio::test(start_paused = true)]
+async fn a_solo_call_never_ends() {
+    let a = TestAccount::create("v1-solo-a").await;
+    let b = TestAccount::create("v1-solo-b").await;
+    let (room_id, _) = space_with_members(&b, &[&a], 1_000);
+    let voice = open_voice_channel(&b, room_id, "lounge", 1_500);
+    let network = MemoryNetwork::new();
+    let (a_session, b_with_a) = session_with_owner(&network, &a, &b, room_id, (44, 45)).await;
+    wait_known(&[&a], &[&a_session, &b_with_a], room_id, voice).await;
+    let voice_network = MemoryVoiceNetwork::new();
+    attach_transport(&voice_network, &a);
+    let media = join_with_media(&a, room_id, voice);
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(!media.is_stopped(), "the solo call goes on");
+    assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    assert_eq!(call_notice(&a), None);
+    for session in [a_session, b_with_a] {
+        let _ = session.stop().await;
+    }
+}

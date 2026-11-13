@@ -53,8 +53,9 @@ fn corrupt_vault_files_fail_typed_and_the_store_still_opens() {
         std::fs::write(&vault_file, &original).expect("restore original");
     }
 
-    // A newer app's bundle (a higher format version, of any length) is not damage: only an
-    // update reads it.
+    // A bundle whose format-version field is past this build's level is a newer app's or a
+    // damaged field: it reads as unreadable, not as damage, and Start fresh is offered behind a
+    // second confirmation (D9a).
     for extra in [0, 32 * 1024] {
         let mut newer = original.clone();
         newer[8..10].copy_from_slice(&2_u16.to_be_bytes());
@@ -62,7 +63,10 @@ fn corrupt_vault_files_fail_typed_and_the_store_still_opens() {
         std::fs::write(&vault_file, &newer).expect("write newer");
         let reopened = Store::open(Some(temp.path())).expect("database remains openable");
         let error = reopened.vault().load(key).unwrap_err();
-        assert!(matches!(error, StoreError::NeedsNewerApp(_)), "{error:?}");
+        assert!(
+            matches!(error, StoreError::VersionUnreadable(_)),
+            "{error:?}"
+        );
         assert_eq!(std::fs::read(&vault_file).expect("read newer"), newer);
         drop(reopened);
     }

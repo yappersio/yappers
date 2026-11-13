@@ -68,6 +68,23 @@ pub(crate) fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// M9: after a deadhand wipe's disable, drops the cold notices and the `hub-fcm` prefs, so
+/// nothing of the wiped account's push setup survives the restart.
+pub(crate) async fn forget_native() {
+    let Some(native) = NATIVE.get().cloned() else {
+        return;
+    };
+    let forget = tauri::async_runtime::spawn_blocking(move || {
+        native.run_mobile_plugin::<Answer>("forget", serde_json::json!({}))
+    });
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(5), forget).await,
+        Ok(Ok(Ok(_)))
+    ) {
+        tracing::warn!("push: the wipe could not clear the native push state");
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeEnabled(
     _env: JNIEnv<'_>,
@@ -132,8 +149,11 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
     // The service callback owns this worker thread. Keep it alive until the bounded fetch ends;
     // a MESSAGE wake also waits for its Space catch-up, capped well under this budget.
     // Normal authenticated message/call observers own OS notifications and F1 receipts.
-    tauri::async_runtime::block_on(state.handle_push_wake(class, Duration::from_secs(20)));
-    1
+    // M8: a wake that found the keys sealed or ran out of time answers false, so the cold
+    // notice stands in for the notification this process could not show.
+    tauri::async_runtime::block_on(state.handle_push_wake(class, Duration::from_secs(20)))
+        .handled()
+        .into()
 }
 
 /// A user accepted a locally receipted cold ring and opened the app normally. This never unlocks it.

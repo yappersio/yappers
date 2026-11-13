@@ -223,9 +223,7 @@ const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
 const MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES;
 
 /// One channel object to admit: an immutable commitment plus the exact
-/// ciphertext bytes it commits to. Mirrors
-/// `hub_room::RoomScopedWriterIndexSnapshot`'s own shape (a hub-core
-/// canonical body paired with the plain bytes it binds).
+/// ciphertext bytes it commits to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionObject {
     pub commitment: ChannelObjectCommitment,
@@ -247,6 +245,9 @@ pub struct RoomScopedAdmissionBatch {
     pub objects: BoundedVec<RoomScopedAdmissionObject, MAX_ROOM_SCOPED_ADMISSION_OBJECTS>,
     /// Content index rows written in the same transaction (ADR 0055 plan slice S46d).
     pub index: RoomScopedIndexDelta,
+    /// S6: this batch carries a purge or prune, so the room's durable deletion work is recorded
+    /// in the same write as its operations.
+    pub deletion_work: bool,
 }
 
 /// Per-item admission result: whether this exact item was newly written by
@@ -467,10 +468,10 @@ pub(crate) fn set_room_revision(
 /// most about this many of them rather than a whole flush interval's worth.
 pub const ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS: u64 = 256;
 
-/// What a store calls once [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] relayed
-/// commits wait for the disk (ADR 0055 plan slice PB-B): it must only wake
-/// the flusher, never block or write, since it runs right after an
-/// admission's commit.
+/// What a store calls when a commit that did not wait for the disk finds it
+/// clean, and once [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] relayed commits
+/// wait for the disk (ADR 0055 plan slice PB-B; B15): it must only wake the
+/// flusher, never block or write, since it runs right after a commit.
 pub type RelayedFlushWaker = Arc<dyn Fn() + Send + Sync>;
 
 /// Which of a store's relayed commits are not on disk yet (ADR 0055 plan
@@ -548,26 +549,40 @@ impl RelayedDurability {
     }
 
     /// One local commit that did not wait for the disk landed: the store
-    /// holds local rows off the disk since then, if it did not already.
+    /// holds local rows off the disk since then, if it did not already. B15:
+    /// the flusher is woken when it was clean.
     fn note_local(&self) {
-        let mut state = self.state();
-        state.local_committed += 1;
-        state.local_dirty_since.get_or_insert_with(Instant::now);
+        let wake = {
+            let mut state = self.state();
+            state.local_committed += 1;
+            let clean = state.local_dirty_since.is_none() && state.dirty_since.is_none();
+            state.local_dirty_since.get_or_insert_with(Instant::now);
+            clean
+        };
+        if wake {
+            self.wake();
+        }
     }
 
     /// One relayed commit landed: the store is dirty since then, if it was
-    /// not already, and the flusher is woken when this commit makes
-    /// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] waiting.
+    /// not already, and the flusher is woken when it was clean (B15) and
+    /// when this commit makes [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`]
+    /// waiting.
     fn note_relayed(&self) {
         let wake = {
             let mut state = self.state();
             state.committed += 1;
+            let clean = state.dirty_since.is_none() && state.local_dirty_since.is_none();
             state.dirty_since.get_or_insert_with(Instant::now);
-            state.committed - state.durable == ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS
+            clean || state.committed - state.durable == ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS
         };
-        if !wake {
-            return;
+        if wake {
+            self.wake();
         }
+    }
+
+    /// Calls the flusher's waker, if one is registered.
+    fn wake(&self) {
         let waker = self
             .waker
             .lock()
@@ -1054,6 +1069,8 @@ fn room_scoped_closure_delta(
 > {
     let mut delta: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
     let mut stack: Vec<RoomOperationId> = new_heads.to_vec();
+    // M3: dependencies a walk may meet missing by design.
+    let mut optional: BTreeSet<RoomOperationId> = BTreeSet::new();
 
     let read = store.database().begin_read()?;
     let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
@@ -1067,7 +1084,9 @@ fn room_scoped_closure_delta(
         }
         let key = operation_key(scope_id, operation_id);
         let Some(raw) = table.get(key.as_slice())? else {
-            if room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)? {
+            if optional.contains(&operation_id)
+                || room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)?
+            {
                 continue;
             }
             return Err(
@@ -1080,6 +1099,7 @@ fn room_scoped_closure_delta(
         store
             .room_scoped_closure_rows_decoded
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        optional.extend(room_scoped_durable::optional_dependencies(&operation));
         stack.extend(room_scoped_durable::direct_dependencies(&operation));
         delta.insert(operation_id, operation);
     }
@@ -1169,6 +1189,33 @@ impl Store {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// [`Self::commit_room_scoped_admission`] for a join acceptance this device admits as the
+    /// join's issuer (M17): the same write records that it owes `joiner` the join's key seals,
+    /// so a crash before they commit leaves the debt for the next start to pay
+    /// ([`Self::room_scoped_owed_join_seals`]).
+    pub fn commit_room_scoped_join_acceptance(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        work_limit: u64,
+        joiner: AccountId,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        let prepared = prepare_admission_batch(batch)?;
+        let mut write = self.database().begin_write()?;
+        configure_durable_write(&mut write)?;
+        let outcome = commit_batch_in_transaction(&write, &prepared, AdmissionFault::None)?;
+        crate::room_scoped_owed_join_seals::owe_in_write(&write, batch.room_id, joiner)?;
+        commit_durable_write(self, write)?;
+        if outcome
+            .operations
+            .contains(&RoomScopedAdmissionItem::Inserted)
+            || !batch.index.is_empty()
+        {
+            self.note_mirror_source_change(Some(batch.room_id));
+        }
+        Ok(outcome)
     }
 
     /// Local attachment-origin admission and its exact own custody commit in
@@ -2121,6 +2168,14 @@ fn commit_batch_in_transaction(
 
     apply_index_delta_with_chain_rows(write, &batch.index, &mut chain_rows)?;
 
+    if batch.deletion_work && any_operation_committed {
+        // S6: the room's deletion work joins the admission's own write, so a commit that does not
+        // land never leaves the room marked, and a marked room never lacks the operations that
+        // made it so.
+        let mut deletion_rooms = write.open_table(schema::ROOM_SCOPED_DELETION_ROOMS)?;
+        deletion_rooms.insert(batch.room_id.as_bytes().as_slice(), [].as_slice())?;
+    }
+
     let current_revision = room_revision(&chain_rows, batch.room_id)?;
     let revision = if changed {
         let next = current_revision.checked_add(1).ok_or_else(corrupt)?;
@@ -2465,6 +2520,7 @@ mod tests {
             operations: BoundedVec::new(tokens).unwrap(),
             objects: BoundedVec::new(Vec::new()).unwrap(),
             index: RoomScopedIndexDelta::default(),
+            deletion_work: false,
         }
     }
 
@@ -2643,9 +2699,9 @@ mod tests {
 
     /// ADR 0055 plan slice PB-B: a flush of a dirty store is one empty,
     /// immediately durable commit that clears it; a clean store writes
-    /// nothing; the waker is called once, when the
-    /// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`]th relayed commit waits; and
-    /// only the registered waker itself clears it.
+    /// nothing; the waker is called when a relayed commit finds the store
+    /// clean (B15) and when the [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`]th
+    /// one waits; and only the registered waker itself clears it.
     #[test]
     fn a_flush_clears_a_dirty_store_and_the_waker_calls_at_the_bound() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2689,7 +2745,8 @@ mod tests {
             store
                 .commit_room_scoped_relayed_admission(&again, 64)
                 .unwrap();
-            let expected = usize::from(commit >= ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS);
+            // The first commit of a clean store, then the bound.
+            let expected = 2 + usize::from(commit >= ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS);
             assert_eq!(wakes.load(Ordering::Relaxed), expected, "after {commit}");
         }
         assert!(store.flush_relayed_admissions().unwrap());
@@ -2702,7 +2759,7 @@ mod tests {
                 .commit_room_scoped_relayed_admission(&again, 64)
                 .unwrap();
         }
-        assert_eq!(wakes.load(Ordering::Relaxed), 2, "another waker kept it");
+        assert_eq!(wakes.load(Ordering::Relaxed), 5, "another waker kept it");
         assert!(store.flush_relayed_admissions().unwrap());
         store.clear_relayed_flush_waker(&waker);
         for _ in 0..ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS {
@@ -2710,7 +2767,7 @@ mod tests {
                 .commit_room_scoped_relayed_admission(&again, 64)
                 .unwrap();
         }
-        assert_eq!(wakes.load(Ordering::Relaxed), 2, "its own cleared it");
+        assert_eq!(wakes.load(Ordering::Relaxed), 5, "its own cleared it");
         assert!(store.flush_relayed_admissions().unwrap());
         drop(store);
         let reopened = Store::open(Some(dir.path())).unwrap();

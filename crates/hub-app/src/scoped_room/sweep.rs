@@ -4,9 +4,12 @@
 //! wherever that batch's author could not.
 //!
 //! A grant of channel access, a role assignment, an Admin appointment and a
-//! loss each carry, in their own batch, the keys, records and rotations of
-//! every channel their author reads ([`ScopedRoomUseCases::grant_channel_access`],
-//! `super::roles`, `super::denial`). A channel its author does not read, or
+//! loss each carry, in their own batch, the keys and records of every channel
+//! their author reads ([`ScopedRoomUseCases::grant_channel_access`],
+//! `super::roles`, `super::denial`). A loss also rotates the channels it
+//! leaves exposed when its line epoch is old enough; otherwise the send path
+//! and this sweep rotate them, the sweep also for the loss's own author
+//! ([`sweep_trigger`]). A channel its author does not read, or
 //! whose keys its author cannot open, is left behind: a new reader there
 //! holds no key, the subject of a loss keeps its content there waiting for a
 //! record, and a reader that lost access still holds the current key. So a
@@ -502,8 +505,10 @@ fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> O
 /// with the greatest `created_at_ms` among the operations that ask it -- the
 /// floor of every operation the sweep authors, which follows them -- and the
 /// smallest of their ids, the trigger its ranks hash (see the module doc's
-/// "Who acts"), or `None` when it asks nothing (see the module doc). Only an operation that
-/// arrived from elsewhere asks: a Space-scope denial, role assignment,
+/// "Who acts"), or `None` when it asks nothing (see the module doc). A batch
+/// this device authored asks only for the losses it carries, whose rotations
+/// the sweep owes; a batch that arrived from elsewhere also asks for its
+/// grants: a Space-scope denial, role assignment,
 /// unassignment, update or deletion, Admin appointment or removal, device
 /// loss (ADR 0055 plan slice S37g) or ownership transfer (plan slice S38)
 /// asks for every channel, a channel access grant or revoke for its own
@@ -519,9 +524,7 @@ pub(super) fn sweep_trigger(
     let mut trigger: Option<RoomOperationId> = None;
     for live in &admission.operations {
         let body = &live.operation.unsigned.id_body;
-        if live.path == ScopedAdmissionPath::Broadcast
-            || body.operation_kind != RoomOperationKind::GOVERNANCE
-        {
+        if body.operation_kind != RoomOperationKind::GOVERNANCE {
             continue;
         }
         let Ok(action) = decode_room_scoped_control_action(&live.operation) else {
@@ -550,6 +553,11 @@ pub(super) fn sweep_trigger(
             }
             _ => continue,
         };
+        // A batch authored here carried its own keys and records; only its
+        // losses still owe a rotation, which the ranked sweep makes.
+        if live.path == ScopedAdmissionPath::Broadcast && !loss {
+            continue;
+        }
         swept = Some(match swept {
             Some(earlier) => earlier.union(channels),
             None => channels,

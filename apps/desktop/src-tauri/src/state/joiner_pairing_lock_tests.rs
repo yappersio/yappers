@@ -583,3 +583,24 @@ async fn pairing_recovery_start_releases_operations_and_restores_recovery_state_
     .await
     .expect("recovery-start-stale test must not hang");
 }
+
+/// S11: the pairing lock stays fail-closed. A panic while it is held leaves it poisoned, and
+/// every reader reports the state as unavailable instead of trusting what the panic interrupted.
+#[tokio::test]
+async fn a_poisoned_joiner_pairing_lock_stays_fail_closed() {
+    let fixture = JoinerStartFixture::open().await;
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = fixture.state.joiner_pairing.lock().unwrap();
+        panic!("poison the joiner pairing lock");
+    }));
+    assert!(poisoned.is_err());
+    assert!(matches!(
+        fixture.state.joiner_pairing_snapshot(),
+        Err(DesktopStateError::StateUnavailable)
+    ));
+    assert!(!fixture.state.pairing_attempt_stopped());
+    assert!(matches!(
+        fixture.state.require_joiner_pairing_inactive(),
+        Err(DesktopStateError::StateUnavailable)
+    ));
+}

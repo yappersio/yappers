@@ -24,7 +24,7 @@ use super::{
         SelectedAttachment, map_attachment_selection_error, random_nonzero_secret,
     },
     attachment_thumbnails::{AttachmentThumbnailTarget, THUMBNAIL_WORKERS},
-    now_ms,
+    lock_unpoisoned, now_ms,
 };
 
 /// Larger photos are not read: no camera writes one this big.
@@ -184,10 +184,7 @@ impl DesktopState {
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         let now = now_ms()?;
         let paths = {
-            let selections = self
-                .attachment_selections
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let selections = lock_unpoisoned(&self.attachment_selections);
             (0..file_count)
                 .map(|index| {
                     selections

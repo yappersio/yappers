@@ -31,11 +31,13 @@
 //! channel, so its batch is the revocation alone (P-SPACE-AUTHZ slice AZ1,
 //! `hub_room::GovernanceState::unrecorded_losses_among`). A batch past
 //! `super::denial::MAX_LOSS_BATCH_OPERATIONS` is refused before anything is
-//! committed ([`ScopedRoomError::LossBatchTooLarge`]). On a device whose
-//! account holds `manage_channels` the same batch rotates every channel it
-//! reads that the loss leaves exposed (`super::epoch_rotation`): one a role
-//! grant gave the subject, and, for an Admin removal, every private channel
-//! the former Admin no longer reads.
+//! committed ([`ScopedRoomError::LossBatchTooLarge`]). A loss batch by a
+//! `manage_channels` holder rotates, in the same batch, every channel it
+//! leaves exposed only when the line's current epoch is older than ten
+//! minutes (`super::denial`); a later loss inside that window, and one by
+//! anyone else, waits for the send path or the sweep: one a role grant gave
+//! the subject, and, for an Admin removal, every private channel the former
+//! Admin no longer reads.
 //!
 //! An assignment or an appointment gives its subject channels too (ADR 0055
 //! plan slice S34d, owner decision 32), so its batch carries the keys: an
@@ -673,7 +675,6 @@ impl ScopedRoomUseCases {
         standing_role(&state, room_id, role_id)?;
         current_membership(&state, room_id, subject_account_id)?;
         require_grantable(&state, author_account_id, RoomPermissions::NONE)?;
-        let rotate = manages_channels(&state, author_account_id);
         require_role_subject(&state, author_account_id, subject_account_id)?;
         let assignments = state.role_assignments(subject_account_id, role_id);
         if assignments.is_empty() {
@@ -691,6 +692,7 @@ impl ScopedRoomUseCases {
             };
             controls.push(RoomScopedControlAction::role_unassigned(&action)?.statement_free());
         }
+        let rotate = manages_channels(&state, author_account_id);
         self.author_role_removals(device, author, &controls, rotate, now_ms)
     }
 
@@ -1158,8 +1160,7 @@ impl ScopedRoomUseCases {
 
     /// [`Self::author_role_operation`] for a role deletion or an update
     /// dropping a bit of the mask: committed as a loss batch with its channel
-    /// records and, for a `manage_channels` holder, the rotations it leaves
-    /// due ([`Self::author_loss_batch`], see the module doc). Returns its
+    /// records ([`Self::author_loss_batch`], see the module doc). Returns its
     /// operation id.
     fn author_role_revocation(
         &self,
@@ -1202,9 +1203,8 @@ impl ScopedRoomUseCases {
     /// Space-scope operation after the one before it, each refused unless the
     /// room's governance, already holding those before it, finds it effective,
     /// and commits them as one loss
-    /// batch with their channel records and, with `rotate`, the rotations
-    /// they leave due ([`Self::author_loss_batch`]). Returns their operation
-    /// ids in order.
+    /// batch with their channel records ([`Self::author_loss_batch`]). Returns
+    /// their operation ids in order.
     fn author_role_removals(
         &self,
         device: &DeviceKeyBundle,
@@ -1274,7 +1274,7 @@ fn gains_private_channel(
 
 /// Whether `account_id` holds `manage_channels` in `state`: a loss it
 /// authors then rotates, in its own batch, every channel it reads that the
-/// loss leaves exposed (see the module doc).
+/// loss leaves exposed and whose line epoch is old enough (see the module doc).
 fn manages_channels(state: &GovernanceState, account_id: AccountId) -> bool {
     state
         .permission_of(account_id)

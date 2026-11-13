@@ -31,6 +31,22 @@
 //! never closed, or retried, for lacking a direct one. A device of this
 //! device's own account is never dialed.
 //!
+//! ## Connection lost
+//!
+//! V1/F4: a call that cannot be heard does not stay open. While other
+//! participants are expected -- live in the voice book with standing -- and
+//! no link to any of them is up, or, once that happened, this device's own
+//! endpoint has no network path (a connected home relay or a direct
+//! address), the call shows [`ScopedVoiceCallNotice::LinksDown`]. A link
+//! coming up within [`LINKLESS_DEADLINE`] resumes it as before; past it the
+//! device leaves the call through [`ScopedRoomUseCases::leave_voice`], which
+//! stops the media and with it the microphone, and the call shows
+//! [`ScopedVoiceCallNotice::ConnectionLost`]. When the expected peers' voice
+//! states expire ([`VOICE_STATE_EXPIRY_MS`]) nobody is expected, so the call
+//! is solo and never ends this way; nor does a device alone in its channel.
+//! A call this device was refused is not linkless and keeps its refusal
+//! notice.
+//!
 //! ## Inbound
 //!
 //! The account's protocol server registers the voice link ALPN on the shared
@@ -208,6 +224,9 @@ const STRUGGLING_SHOWN: Duration = Duration::from_secs(10);
 /// How long a large call's link a screen share opened outlives the share or
 /// watch that wanted it; the backstop recheck closes it.
 const SHARE_LINGER: Duration = Duration::from_secs(30);
+/// V1: how long a call may have no link up while others are expected
+/// before this device leaves it (see the module doc's "Connection lost").
+const LINKLESS_DEADLINE: Duration = Duration::from_secs(90);
 
 /// A participant device: its account and device ids, the order pairing
 /// compares.
@@ -250,6 +269,12 @@ pub enum ScopedVoiceCallNotice {
     Struggling,
     /// The forwarder its audio came from went away; another is being found.
     Reconnecting,
+    /// V1: no link to any other participant is up; the call resumes if one
+    /// comes back within [`LINKLESS_DEADLINE`].
+    LinksDown,
+    /// V1: this device left the call: no link came back within
+    /// [`LINKLESS_DEADLINE`].
+    ConnectionLost,
 }
 
 /// How this device's voice call stands (P-VOICE-FORWARDERS).
@@ -365,6 +390,18 @@ impl ScopedVoiceLinks {
             .unwrap_or_default()
     }
 
+    /// Test-only: shows `notice` as the call's status.
+    #[cfg(test)]
+    pub(super) fn show_call_notice_for_test(&self, notice: Option<ScopedVoiceCallNotice>) {
+        publish_changed(
+            &self.call,
+            ScopedVoiceCallStatus {
+                notice,
+                ..ScopedVoiceCallStatus::default()
+            },
+        );
+    }
+
     /// Tells the followers of the links and the speakers that no media is
     /// attached any more.
     fn publish_detached(&self) {
@@ -381,9 +418,12 @@ impl ScopedVoiceLinks {
         // Why the call was left stays shown.
         self.call.send_if_modified(|call| {
             let left = ScopedVoiceCallStatus {
-                notice: call
-                    .notice
-                    .filter(|notice| matches!(notice, ScopedVoiceCallNotice::Full(_))),
+                notice: call.notice.filter(|notice| {
+                    matches!(
+                        notice,
+                        ScopedVoiceCallNotice::Full(_) | ScopedVoiceCallNotice::ConnectionLost
+                    )
+                }),
                 ..ScopedVoiceCallStatus::default()
             };
             let changed = *call != left;
@@ -498,6 +538,7 @@ impl ScopedRoomUseCases {
             forward_inbox,
             call: LargeCall::new(capacity, forward_events),
             share_links: BTreeMap::new(),
+            linkless_since: None,
         };
         tokio::spawn(manager.run(
             session,
@@ -1115,6 +1156,8 @@ enum Step {
     ForwardEvent(ForwardEvent),
     /// A large call's timer fell due.
     ForwardDue,
+    /// V1: no link came back within [`LINKLESS_DEADLINE`].
+    Linkless,
 }
 
 /// What the voice session and the links tell the manager about a large
@@ -1148,6 +1191,8 @@ struct LinkManager {
     /// In a large call, the participants a screen share links this device
     /// to beyond the forwarders, and until when (see the module doc).
     share_links: BTreeMap<PeerKey, Instant>,
+    /// V1: since when no link is up while others are expected.
+    linkless_since: Option<Instant>,
 }
 
 impl LinkManager {
@@ -1182,6 +1227,7 @@ impl LinkManager {
         while flow == Flow::Continue {
             self.publish();
             let speaking_changes = self.publish_speakers();
+            let linkless_deadline = self.note_linkless();
             if self.local.room_id != live_room {
                 // Joined a channel of another Space: follow its admissions.
                 live_room = self.local.room_id;
@@ -1224,6 +1270,7 @@ impl LinkManager {
                 inbound = forwarding.inbox.recv() => inbound.map_or(Step::Stop, Step::Forward),
                 event = forwarding.events.recv() => event.map_or(Step::Stop, Step::ForwardEvent),
                 () = until(forward_due) => Step::ForwardDue,
+                () = until(linkless_deadline) => Step::Linkless,
             };
             let call_step = !matches!(step, Step::Stop | Step::Speaking | Step::DialDue);
             flow = match step {
@@ -1287,6 +1334,7 @@ impl LinkManager {
                 // A switch overlap may have ended; the step below reads every
                 // other large call timer.
                 Step::ForwardDue => self.refresh().await,
+                Step::Linkless => self.leave_linkless(),
             };
             if flow == Flow::Continue && call_step {
                 flow = self.forward_step().await;
@@ -2292,6 +2340,94 @@ impl LinkManager {
         self.call.reconnecting = false;
     }
 
+    /// V1/F4: whether no link is up while others are expected (see the
+    /// module doc's "Connection lost"), noting since when, and showing it in
+    /// the call's status when that changed; the deadline past which the call
+    /// is left, if so. A refusal notice is kept: a refused call is not
+    /// linkless.
+    fn note_linkless(&mut self) -> Option<Instant> {
+        let app = self.app.upgrade()?;
+        let refused = app
+            .scoped_voice_links
+            .call
+            .borrow()
+            .notice
+            .is_some_and(|notice| matches!(notice, ScopedVoiceCallNotice::Full(_)));
+        if refused {
+            return None;
+        }
+        let linked = self
+            .peers
+            .values()
+            .any(|peer| matches!(peer.state, PeerState::Linked(_)));
+        let expected = !self.channel.is_empty();
+        let network_up = app
+            .scoped_voice_links
+            .dialer()
+            .is_none_or(|dialer| dialer.network_up());
+        // Once linkless, this device's own endpoint losing its path keeps the
+        // call linkless even when the peers' voice states have expired.
+        let cut_off = self.linkless_since.is_some() && !network_up;
+        let linkless = !linked && (expected || cut_off);
+        let was = self.linkless_since.is_some();
+        if linkless != was {
+            self.linkless_since = linkless.then(Instant::now);
+            let attached = app
+                .scoped_voice_links
+                .state()
+                .media
+                .as_ref()
+                .is_some_and(|media| media.id == self.media);
+            if attached {
+                app.scoped_voice_links.call.send_if_modified(|call| {
+                    let notice = if linkless {
+                        Some(ScopedVoiceCallNotice::LinksDown)
+                    } else {
+                        call.notice
+                            .filter(|notice| *notice != ScopedVoiceCallNotice::LinksDown)
+                    };
+                    let changed = call.notice != notice;
+                    call.notice = notice;
+                    changed
+                });
+            }
+        }
+        self.linkless_since.map(|since| since + LINKLESS_DEADLINE)
+    }
+
+    /// V1: no link came back within [`LINKLESS_DEADLINE`]: this device
+    /// leaves the call, which stops its media, and shows why.
+    fn leave_linkless(&self) -> Flow {
+        let Some(app) = self.app.upgrade() else {
+            return Flow::Stop;
+        };
+        if app
+            .scoped_voice_links
+            .call
+            .borrow()
+            .notice
+            .is_some_and(|notice| matches!(notice, ScopedVoiceCallNotice::Full(_)))
+        {
+            return Flow::Stop;
+        }
+        tracing::info!(
+            room = ?self.local.room_id,
+            channel = ?self.local.channel_id,
+            "scoped voice links: no link for {LINKLESS_DEADLINE:?}; leaving the call"
+        );
+        publish_changed(
+            &app.scoped_voice_links.call,
+            ScopedVoiceCallStatus {
+                notice: Some(ScopedVoiceCallNotice::ConnectionLost),
+                ..ScopedVoiceCallStatus::default()
+            },
+        );
+        if let Err(error) = app.scoped_rooms().leave_voice() {
+            tracing::debug!(?error, "scoped voice links: leaving a linkless call failed");
+        }
+        Flow::Stop
+    }
+
     /// Leaves the call, which could not take this device, and says why.
     fn leave_full(&self, reason: ScopedVoiceCallFull) -> Flow {
         let Some(app) = self.app.upgrade() else {
@@ -2432,6 +2568,15 @@ impl LinkManager {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        let current = *app.scoped_voice_links.call.borrow();
+        let notice = if matches!(current.notice, Some(ScopedVoiceCallNotice::Full(_))) {
+            // F5: a refused call keeps its refusal notice.
+            current.notice
+        } else if self.linkless_since.is_some() {
+            Some(ScopedVoiceCallNotice::LinksDown)
+        } else {
+            self.call.notice(now)
+        };
         let status = ScopedVoiceCallStatus {
             forwarded: mode == CallMode::Forwarders,
             relaying_for: if self.call.forwards() {
@@ -2439,7 +2584,7 @@ impl LinkManager {
             } else {
                 0
             },
-            notice: self.call.notice(now),
+            notice,
         };
         let state = app.scoped_voice_links.state();
         if state

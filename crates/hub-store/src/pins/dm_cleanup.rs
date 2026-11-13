@@ -442,6 +442,19 @@ impl ContentPinRepository<'_> {
         &self,
         account: AccountId,
     ) -> Result<bool, ContentPinStoreError> {
+        // B1: once the index is ready and the account has no repair marker, nothing is left to
+        // do: answered from a read transaction, without a durable write.
+        {
+            let read = self.store.database().begin_read()?;
+            let table = read.open_table(schema::DM_FILE_REFERENCES)?;
+            if table.get(READY)?.is_some()
+                && table
+                    .get(key(REPAIR, &[account.as_bytes()]).as_slice())?
+                    .is_none()
+            {
+                return Ok(false);
+            }
+        }
         let write = crate::durable_write(&self.store.database())?;
         let ready = write
             .open_table(schema::DM_FILE_REFERENCES)?

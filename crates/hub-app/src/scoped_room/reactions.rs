@@ -227,6 +227,8 @@ impl ScopedRoomUseCases {
                 record: record.clone(),
             },
         )?;
+        // P2: a reaction below an after-cursor changes what that reader already shows.
+        batch.note_channel_changed(channel_id)?;
         let delta = batch.into_delta()?;
         self.app.store().commit_room_scoped_index(&delta)?;
         drop(guard);

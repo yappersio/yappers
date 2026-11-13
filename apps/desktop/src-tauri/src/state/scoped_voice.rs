@@ -213,6 +213,29 @@ impl VoiceMediaFailure {
     }
 }
 
+impl DesktopState {
+    /// B3/P3: a voice channel, a DM or group call (ringing or live), or a screen share (sharing or
+    /// watching) is live on this device, so the window may not go dormant in the tray.
+    pub(crate) fn call_or_share_live(&self) -> bool {
+        let share = self.app.screen_share().state();
+        let ringing = self
+            .app
+            .dm_calls()
+            .current()
+            .is_some_and(|view| view.phase == hub_app::DmCallPhase::Ringing)
+            || self.app.scoped_rooms().group_call_ringing();
+        self.voice.media_hub.live_media().is_some()
+            || ringing
+            || share.live.is_some()
+            || share.watching.is_some()
+    }
+
+    /// B3/B10: the host's rebuildable caches go while the window sits dormant in the tray.
+    pub(crate) fn release_idle_caches(&self) {
+        self.app.release_idle_caches();
+    }
+}
+
 impl DesktopVoice {
     #[cfg(target_os = "android")]
     pub(super) fn idle_reset(&self) -> u64 {
@@ -539,7 +562,8 @@ pub struct ScopedVoiceStateResponse {
 /// runs on forwarders, this device relays it to `relaying_for` people, and
 /// what the person should know, as a code: `full`, `full_capacity`,
 /// `needs_update` after the call refused this device, `struggling` or
-/// `reconnecting`.
+/// `reconnecting`; V1: `links_down` while no link to any other participant is
+/// up, and `connection_lost` after the call was left because none came back.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedVoiceCallDto {
@@ -566,6 +590,8 @@ impl ScopedVoiceCallDto {
                 }
                 Some(ScopedVoiceCallNotice::Struggling) => Some("struggling"),
                 Some(ScopedVoiceCallNotice::Reconnecting) => Some("reconnecting"),
+                Some(ScopedVoiceCallNotice::LinksDown) => Some("links_down"),
+                Some(ScopedVoiceCallNotice::ConnectionLost) => Some("connection_lost"),
             },
         }
     }
@@ -1216,6 +1242,11 @@ impl DesktopState {
     #[must_use]
     pub(crate) fn subscribe_voice_call(&self) -> watch::Receiver<ScopedVoiceCallStatus> {
         self.app.scoped_rooms().subscribe_voice_call_status()
+    }
+
+    /// P3: follows every group call's ringing/live change for the tray window's dormancy.
+    pub(crate) fn subscribe_group_calls(&self) -> watch::Receiver<u64> {
+        self.app.scoped_rooms().subscribe_group_calls()
     }
 
     /// "Try another route" (P-VOICE-FORWARDERS): in a call on forwarders,

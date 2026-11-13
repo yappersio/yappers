@@ -39,10 +39,37 @@ pub enum StateInvalidationScope {
     Space {
         room_id: RoomId,
     },
+    /// B4: `account_id` joined, left, was removed, banned, unbanned or purged in the Space; the
+    /// member list patches that one member instead of reloading the Space.
+    SpaceMember {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// B4: the Space's roles, their permissions or who holds them changed.
+    SpaceRoles {
+        room_id: RoomId,
+    },
+    /// B4: the Space's channels or categories changed: created, updated, deleted, placed, or
+    /// who may read or write them.
+    SpaceChannels {
+        room_id: RoomId,
+    },
+    /// B4: the Space's moderation settings changed: the word filter, slow mode, the new-member
+    /// wait, or a held message's approval.
+    SpaceModeration {
+        room_id: RoomId,
+    },
     SpaceReports {
         room_id: RoomId,
     },
     SpaceChannel {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
+    /// B5: beside the channel's `SpaceChannel` in the same invalidation: what changed there
+    /// includes a new mention of the local account, so a notification watcher reads only those
+    /// channels.
+    SpaceChannelMention {
         room_id: RoomId,
         channel_id: RoomChannelId,
     },

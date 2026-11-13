@@ -88,6 +88,7 @@ fn main() {
         cc::Build::new()
             .file(manifest_dir.join("src/ios_audio_bridge.m"))
             .file(manifest_dir.join("src/ios_backup_exclusion.m"))
+            .file(manifest_dir.join("src/ios_privacy_cover.m"))
             .flag("-fobjc-arc")
             .compile("ios_audio_bridge");
         println!("cargo:rustc-link-lib=framework=AVFAudio");

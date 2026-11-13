@@ -15,6 +15,25 @@ use crate::state::{DesktopState, NetworkRefreshBinding, encode_id};
 
 pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
 pub(crate) const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
+/// B5: the batch window while the main window is not in the foreground: nobody watches a frame,
+/// so a burst of changes reaches the webview as one event instead of many.
+pub(crate) const BACKGROUND_INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(150);
+/// Whether the main window is focused, as its focus events say.
+static FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Follows the main window's focus (`window_lifecycle`).
+pub(crate) fn set_foreground(foreground: bool) {
+    FOREGROUND.store(foreground, Ordering::Relaxed);
+}
+
+/// The batch window for the next batch.
+fn batch_window() -> Duration {
+    if FOREGROUND.load(Ordering::Relaxed) {
+        INVALIDATION_BATCH_WINDOW
+    } else {
+        BACKGROUND_INVALIDATION_BATCH_WINDOW
+    }
+}
 pub(crate) const MAX_INVALIDATION_BATCH_EVENTS: usize = 64;
 const MAX_TAURI_INVALIDATION_SCOPES: usize = 64;
 /// The most member rows one `spaceMemberProfiles` scope names; a batch that changed more of one
@@ -55,6 +74,10 @@ pub(crate) enum InvalidationScope {
     SpaceChannel {
         space_id: String,
         channel_id: String,
+        /// B5: what changed in the channel includes a new mention of the local account; sent
+        /// only when true, so a notification watcher reads only these channels.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        mentions_reader: bool,
     },
     /// Plan slice S44f: who of the Space's members is online, or an offline
     /// member's last seen, changed.
@@ -66,6 +89,25 @@ pub(crate) enum InvalidationScope {
     SpaceMemberProfiles {
         space_id: String,
         account_ids: Option<Vec<String>>,
+    },
+    /// B4: these members of the Space joined, left, were removed, banned, unbanned or purged;
+    /// nothing else of the Space changed. `account_ids` is `None` when more than
+    /// [`MAX_MEMBER_PROFILE_ACCOUNTS`] did in one batch.
+    SpaceMembers {
+        space_id: String,
+        account_ids: Option<Vec<String>>,
+    },
+    /// B4: the Space's roles, their permissions or who holds them changed.
+    SpaceRoles {
+        space_id: String,
+    },
+    /// B4: the Space's channels or categories changed.
+    SpaceChannels {
+        space_id: String,
+    },
+    /// B4: the Space's moderation settings changed.
+    SpaceModeration {
+        space_id: String,
     },
     /// #37: whether this device's clock is off enough to tell its user changed
     /// (`message_clock_notice`).
@@ -122,7 +164,7 @@ pub(crate) fn spawn(app: AppHandle) {
             let mut batch = InvalidationBatch::new(pending_full);
             pending_full = false;
             batch.push(first, &mut last_sequence);
-            let deadline = tokio::time::sleep(INVALIDATION_BATCH_WINDOW);
+            let deadline = tokio::time::sleep(batch_window());
             tokio::pin!(deadline);
             while batch.event_count < MAX_INVALIDATION_BATCH_EVENTS {
                 tokio::select! {
@@ -406,6 +448,8 @@ impl InvalidationBatch {
     pub(crate) fn prepare_for(self, account_id: AccountId) -> Option<PreparedInvalidation> {
         let mut scopes = BTreeSet::new();
         let mut member_profiles: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
+        let mut members: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
+        let mut mentions = BTreeSet::new();
         let mut matched = false;
         let mut full_cause = self.full.then_some(FullCause::Lag);
         let mut refresh_network = full_cause.is_some();
@@ -428,6 +472,22 @@ impl InvalidationBatch {
                         .insert(account_id);
                     continue;
                 }
+                if let StateInvalidationScope::SpaceMember {
+                    room_id,
+                    account_id,
+                } = *scope
+                {
+                    members.entry(room_id).or_default().insert(account_id);
+                    continue;
+                }
+                if let StateInvalidationScope::SpaceChannelMention {
+                    room_id,
+                    channel_id,
+                } = *scope
+                {
+                    mentions.insert((room_id, channel_id));
+                    continue;
+                }
                 if let Some(visible) = map_scope(*scope) {
                     scopes.insert(visible);
                 }
@@ -435,6 +495,21 @@ impl InvalidationBatch {
         }
         if !matched && full_cause.is_none() {
             return None;
+        }
+        // B5: a channel with a new mention is named once, as mentioning the reader.
+        for (room_id, channel_id) in mentions {
+            let space_id = encode_id(room_id.as_bytes());
+            let channel_id = encode_id(channel_id.as_bytes());
+            scopes.remove(&InvalidationScope::SpaceChannel {
+                space_id: space_id.clone(),
+                channel_id: channel_id.clone(),
+                mentions_reader: false,
+            });
+            scopes.insert(InvalidationScope::SpaceChannel {
+                space_id,
+                channel_id,
+                mentions_reader: true,
+            });
         }
         // One scope per Space however many of its cards changed (G7-01).
         for (room_id, accounts) in member_profiles {
@@ -445,6 +520,19 @@ impl InvalidationBatch {
                     .collect()
             });
             scopes.insert(InvalidationScope::SpaceMemberProfiles {
+                space_id: encode_id(room_id.as_bytes()),
+                account_ids,
+            });
+        }
+        // B4: one scope per Space however many of its members changed.
+        for (room_id, accounts) in members {
+            let account_ids = (accounts.len() <= MAX_MEMBER_PROFILE_ACCOUNTS).then(|| {
+                accounts
+                    .iter()
+                    .map(|account_id| encode_id(account_id.as_bytes()))
+                    .collect()
+            });
+            scopes.insert(InvalidationScope::SpaceMembers {
                 space_id: encode_id(room_id.as_bytes()),
                 account_ids,
             });
@@ -490,6 +578,10 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
             | InvalidationScope::SpaceMemberProfiles { .. }
+            | InvalidationScope::SpaceMembers { .. }
+            | InvalidationScope::SpaceRoles { .. }
+            | InvalidationScope::SpaceChannels { .. }
+            | InvalidationScope::SpaceModeration { .. }
             | InvalidationScope::SpaceReports { .. }
             | InvalidationScope::MessageClock
             | InvalidationScope::Mirror
@@ -536,15 +628,27 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         } => InvalidationScope::SpaceChannel {
             space_id: encode_id(room_id.as_bytes()),
             channel_id: encode_id(channel_id.as_bytes()),
+            mentions_reader: false,
         },
         StateInvalidationScope::SpacePresence { room_id } => InvalidationScope::SpacePresence {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceRoles { room_id } => InvalidationScope::SpaceRoles {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceChannels { room_id } => InvalidationScope::SpaceChannels {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceModeration { room_id } => InvalidationScope::SpaceModeration {
             space_id: encode_id(room_id.as_bytes()),
         },
         StateInvalidationScope::MessageClock => InvalidationScope::MessageClock,
         StateInvalidationScope::Mirror => InvalidationScope::Mirror,
         StateInvalidationScope::BackupBuddies => InvalidationScope::Account,
-        // Folded per Space by `InvalidationBatch::prepare_for`.
-        StateInvalidationScope::SpaceMemberProfile { .. } => return None,
+        // Folded per Space, and per channel, by `InvalidationBatch::prepare_for`.
+        StateInvalidationScope::SpaceMemberProfile { .. }
+        | StateInvalidationScope::SpaceMember { .. }
+        | StateInvalidationScope::SpaceChannelMention { .. } => return None,
     })
 }
 
@@ -627,6 +731,74 @@ mod tests {
             account_id,
             scopes: BoundedInvalidationScopes::try_from_scopes(scopes).unwrap(),
         }
+    }
+
+    /// B5: a channel whose change includes a new mention of the reader is named once, as
+    /// mentioning the reader; the others stay plain, and the flag serializes only when true.
+    #[test]
+    fn a_channel_mention_marks_its_channel_scope_once() {
+        let account_id = account(1);
+        let room_id = RoomId::from_bytes([3; 32]);
+        let mentioned = RoomChannelId::from_bytes([4; RoomChannelId::BYTE_LEN]);
+        let plain = RoomChannelId::from_bytes([5; RoomChannelId::BYTE_LEN]);
+        let mut last_sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(
+                1,
+                account_id,
+                [
+                    StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id: mentioned,
+                    },
+                    StateInvalidationScope::SpaceChannelMention {
+                        room_id,
+                        channel_id: mentioned,
+                    },
+                    StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id: plain,
+                    },
+                ],
+            ),
+            &mut last_sequence,
+        );
+        let prepared = batch.prepare_for(account_id).unwrap();
+        let space_id = encode_id(room_id.as_bytes());
+        let expected = [
+            InvalidationScope::SpaceChannel {
+                space_id: space_id.clone(),
+                channel_id: encode_id(mentioned.as_bytes()),
+                mentions_reader: true,
+            },
+            InvalidationScope::SpaceChannel {
+                space_id,
+                channel_id: encode_id(plain.as_bytes()),
+                mentions_reader: false,
+            },
+        ];
+        let mut scopes = prepared.scopes.clone();
+        scopes.sort();
+        let mut sorted = expected.to_vec();
+        sorted.sort();
+        assert_eq!(scopes, sorted);
+        let json = serde_json::to_value(&prepared.scopes).unwrap();
+        let flagged = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|scope| scope.get("mentionsReader") == Some(&serde_json::json!(true)))
+            .count();
+        assert_eq!(flagged, 1);
+        assert_eq!(
+            json.as_array()
+                .unwrap()
+                .iter()
+                .filter(|scope| scope.get("mentionsReader").is_none())
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -971,6 +1143,7 @@ mod tests {
                 InvalidationScope::SpaceChannel {
                     space_id: encode_id(room_id.as_bytes()),
                     channel_id: encode_id(channel_id.as_bytes()),
+                    mentions_reader: false,
                 },
             ],
         })

@@ -195,12 +195,23 @@ pub struct PushWakeResponse {
     fetched_items: u32,
     pub(crate) incoming_call: Option<PushIncomingCall>,
     timed_out: bool,
+    /// The app password seals the keys: nothing could be fetched or shown.
+    keys_sealed: bool,
+}
+impl PushWakeResponse {
+    /// M8: whether the wake did its work, so the native side shows no fallback notice. A wake
+    /// that found the keys sealed or ran out of time did not, and the cold notice must stand in.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) const fn handled(&self) -> bool {
+        !self.timed_out && !self.keys_sealed
+    }
 }
 impl From<PushWakeOutcome> for PushWakeResponse {
     fn from(value: PushWakeOutcome) -> Self {
         Self {
             fetched_items: value.fetched_items,
             timed_out: value.timed_out,
+            keys_sealed: false,
             incoming_call: value.incoming_call.map(|call| PushIncomingCall {
                 call_id: encode_id(call.call_id.as_bytes()),
                 peer_account_id: encode_id(call.peer_account_id.as_bytes()),
@@ -326,6 +337,13 @@ impl DesktopState {
             },
             "push: woken by a push"
         );
+        if self.app_password_keys_sealed() {
+            tracing::info!("push: wake left to the cold notice, the keys are sealed");
+            return PushWakeResponse {
+                keys_sealed: true,
+                ..PushWakeOutcome::default().into()
+            };
+        }
         let mut changed = self.push_settings.network_changed.subscribe();
         let deadline = tokio::time::Instant::now() + budget;
         let outcome = tokio::time::timeout_at(deadline, async {
@@ -383,6 +401,21 @@ mod tests {
         assert_eq!(loaded.push_choice, Some(false));
         assert!(loaded.unregister_pending);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn a_wake_is_handled_only_when_it_ran_with_open_keys_and_in_time() {
+        let done = PushWakeResponse::from(PushWakeOutcome::default());
+        assert!(done.handled());
+        let late = PushWakeResponse::from(PushWakeOutcome {
+            timed_out: true,
+            ..PushWakeOutcome::default()
+        });
+        assert!(!late.handled());
+        let sealed = PushWakeResponse {
+            keys_sealed: true,
+            ..PushWakeOutcome::default().into()
+        };
+        assert!(!sealed.handled());
     }
     #[test]
     fn desktop_snapshot_is_unsupported_without_exposing_tokens() {

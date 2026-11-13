@@ -908,7 +908,11 @@ fn role_changes_preserve_space_list_in_addition_to_report_access_events() {
                 StateInvalidationScope::SpaceList,
                 StateInvalidationScope::SpaceDashboard { room_id },
             ],
-            vec![StateInvalidationScope::Space { room_id }],
+            // B4: a role record publishes its part beside the whole Space (S1).
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceRoles { room_id },
+            ],
         ];
         if gains_access {
             expected.insert(0, vec![StateInvalidationScope::SpaceReports { room_id }]);
@@ -929,7 +933,10 @@ fn role_changes_preserve_space_list_in_addition_to_report_access_events() {
                 StateInvalidationScope::SpaceList,
                 StateInvalidationScope::SpaceDashboard { room_id }
             ],
-            vec![StateInvalidationScope::Space { room_id }]
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceRoles { room_id }
+            ]
         ]
     );
 }

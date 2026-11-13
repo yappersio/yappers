@@ -1629,11 +1629,35 @@ pub enum BlobStoreError {
     GcTaskJoin(tokio::task::JoinError),
 }
 
+/// The corruption markers a lower crate's erased error message can carry. A journal this build
+/// does not know is not damage: it is data a newer app wrote, and moving the store aside would
+/// throw it away.
+fn is_corruption_text(detail: &str) -> bool {
+    let detail = detail.to_ascii_lowercase();
+    detail.contains("corrupt")
+        || detail.contains("repair")
+        || detail.contains("inconsistent database")
+        || detail.contains("invalid data")
+}
+
 impl BlobStoreError {
-    fn upstream(operation: &'static str, error: impl std::fmt::Display) -> Self {
+    /// Wraps a lower crate's error as [`Self::Upstream`].
+    #[must_use]
+    pub fn upstream(operation: &'static str, error: impl std::fmt::Display) -> Self {
         Self::Upstream {
             operation,
             detail: error.to_string(),
+        }
+    }
+
+    /// Whether this is a corruption-class load failure: redb found damaged pages or aborted a
+    /// repair. The underlying crates erase their error types here, so the message is the only
+    /// classification left (D4).
+    #[must_use]
+    pub fn is_corruption(&self) -> bool {
+        match self {
+            Self::Upstream { detail, .. } => is_corruption_text(detail),
+            _ => false,
         }
     }
 

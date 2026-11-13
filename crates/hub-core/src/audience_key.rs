@@ -18,9 +18,10 @@ pub enum AudienceDomain {
     ChannelKey,
     ChannelHistoryKey,
     RootGrant,
+    HistoryLink,
 }
 impl AudienceDomain {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Id,
         Self::RootEpochId,
         Self::RootCommitment,
@@ -28,6 +29,7 @@ impl AudienceDomain {
         Self::ChannelKey,
         Self::ChannelHistoryKey,
         Self::RootGrant,
+        Self::HistoryLink,
     ];
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -38,6 +40,7 @@ impl AudienceDomain {
             Self::ChannelKey => "hub.audience-channel-epoch-key.v1",
             Self::ChannelHistoryKey => "hub.audience-channel-history-key.v1",
             Self::RootGrant => "hub.audience-root-grant.v1",
+            Self::HistoryLink => "hub.audience-history-link.v1",
         }
     }
 }
@@ -165,6 +168,10 @@ pub struct AudienceRootContext {
     pub history_commitment: [u8; 32],
     pub anchor: RoomScopedAnchor,
     pub previous_root_id: Option<[u8; 32]>,
+    /// Opens the previous root's key and history root key to a holder of this
+    /// root's history root key (`hub_crypto::audience_key::open_audience_history_link`).
+    /// Absent on a first root, and when the announcer could not open the previous root.
+    pub history_link: Option<crate::wire::ChannelKeyHistoryLink>,
 }
 impl AudienceRootContext {
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -173,6 +180,10 @@ impl AudienceRootContext {
             || self.history_commitment == [0; 32]
             || self.anchor.validate_shape().is_err()
             || self.previous_root_id == Some([0; 32])
+            || (self.history_link.is_some() && self.previous_root_id.is_none())
+            || self.history_link.is_some_and(|link| {
+                link.as_bytes() == &[0; crate::wire::ChannelKeyHistoryLink::BYTE_LEN]
+            })
         {
             return Err(CanonicalShapeError::new("invalid audience root context"));
         }
@@ -206,6 +217,88 @@ canonical_body!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        bounded::BoundedVec, codec::decode_canonical_body, ids::RoomOperationId,
+        wire::ChannelKeyHistoryLink,
+    };
+
+    fn root_context() -> AudienceRootContext {
+        let epoch = AudienceRootEpochIdBody {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            audience_id: [7; 32],
+            epoch: 1,
+            issuer_account_id: AccountId::from_bytes([3; 32]),
+            issuer_device_id: DeviceId::from_bytes([4; 32]),
+            issuer_device_generation: 1,
+            nonce: [8; 32],
+        };
+        let root_id = derive_audience_root_epoch_id(&epoch).unwrap();
+        AudienceRootContext {
+            epoch,
+            root_id,
+            key_commitment: [5; 32],
+            history_commitment: [6; 32],
+            anchor: RoomScopedAnchor {
+                space: BoundedVec::new(vec![RoomOperationId::from_bytes([9; 32])]).unwrap(),
+                channel: BoundedVec::new(vec![]).unwrap(),
+            },
+            previous_root_id: None,
+            history_link: None,
+        }
+    }
+
+    fn linked_root_context() -> AudienceRootContext {
+        let mut root = root_context();
+        root.previous_root_id = Some([9; 32]);
+        root.history_link = Some(ChannelKeyHistoryLink::from_bytes(
+            [10; ChannelKeyHistoryLink::BYTE_LEN],
+        ));
+        root
+    }
+
+    #[test]
+    fn a_root_context_with_a_link_needs_a_previous_root() {
+        assert!(linked_root_context().validate_shape().is_ok());
+
+        let mut no_previous = linked_root_context();
+        no_previous.previous_root_id = None;
+        assert!(no_previous.validate_shape().is_err());
+
+        let mut zero_link = linked_root_context();
+        zero_link.history_link = Some(ChannelKeyHistoryLink::from_bytes(
+            [0; ChannelKeyHistoryLink::BYTE_LEN],
+        ));
+        assert!(zero_link.validate_shape().is_err());
+    }
+
+    #[test]
+    fn a_root_context_round_trips_with_and_without_a_link() {
+        let plain = root_context();
+        let linked = linked_root_context();
+        for root in [&plain, &linked] {
+            let encoded = encode_canonical_body(root).unwrap();
+            assert_eq!(
+                &decode_canonical_body::<AudienceRootContext>(&encoded).unwrap(),
+                root
+            );
+        }
+        assert_ne!(
+            encode_canonical_body(&plain).unwrap(),
+            encode_canonical_body(&linked).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_root_context_encoding_is_pinned() {
+        let encoded = encode_canonical_body(&linked_root_context()).unwrap();
+        let hex: String = encoded.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            hex,
+            "01010101010101010101010101010101010101010101010101010101010101010107070707070707070707070707070707070707070707070707070707070707070103030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404010808080808080808080808080808080808080808080808080808080808080808cd24f9a0df11d1d2797ddaafa9f7562c97f9d36b636b088bdaf2d3bae09ebff40505050505050505050505050505050505050505050505050505050505050505060606060606060606060606060606060606060606060606060606060606060601090909090909090909090909090909090909090909090909090909090909090900010909090909090909090909090909090909090909090909090909090909090909010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+        );
+    }
+
     #[test]
     fn audience_domains_are_unique_and_do_not_reuse_existing_domains() {
         let values: std::collections::BTreeSet<_> = AudienceDomain::ALL

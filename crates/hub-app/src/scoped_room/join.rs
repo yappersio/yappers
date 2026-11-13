@@ -971,6 +971,7 @@ async fn run_issuer_join(
                 peer_account_id,
                 peer_endpoint,
                 request_frame,
+                // L8 (kept by decision): no proof first here, as the `join_catch_up_tests` require.
                 Some(&[]),
                 false,
             )
@@ -1126,7 +1127,7 @@ async fn finish_ticket_join_inner(
 
     // ADR 0055 plan slice S34d: see the module doc's "Issuer-side sealing
     // rule".
-    use_cases.seal_open_channels(device, room_id, peer_account_id, now_ms)?;
+    use_cases.seal_join(device, room_id, peer_account_id, now_ms)?;
 
     // This is the join exchange's very last frame: `finish_ticket_join` does
     // not return until this write completes, and the caller
@@ -1480,6 +1481,7 @@ async fn run_link_issuer_join(
                 peer_account_id,
                 peer_endpoint,
                 first_frame,
+                // L8 (kept by decision): no proof first here, as the `join_catch_up_tests` require.
                 Some(&[]),
                 false,
             )
@@ -1542,6 +1544,7 @@ async fn run_link_issuer_join(
             room_id,
             join_link.operation_id,
             peer_account_id,
+            peer_endpoint,
             ext.work,
             now_ms,
         )
@@ -1565,10 +1568,10 @@ async fn run_link_issuer_join(
             challenge,
             work,
             bits,
+            retry_bits,
         } => {
-            let (verified, work) = tokio::task::spawn_blocking(move || {
+            let verified = tokio::task::spawn_blocking(move || {
                 hub_crypto::verify_work(JoinGuard::params(), &challenge, &work.work, bits)
-                    .map(|verified| (verified, work))
             })
             .await
             .map_err(|_| ScopedJoinError::WorkUnavailable)?
@@ -1583,11 +1586,39 @@ async fn run_link_issuer_join(
                     now_ms,
                 );
             } else {
+                // R4: a proof that only lacks the level the flood raised may
+                // retry once at the calm level, and is not garbage.
+                let mut level_rose = false;
+                if let Some(retry_bits) = retry_bits
+                    && guard.reserve_level_retry(
+                        room_id,
+                        join_link.operation_id,
+                        peer_account_id,
+                        &work,
+                        now_ms,
+                    )
+                {
+                    level_rose = tokio::task::spawn_blocking(move || {
+                        hub_crypto::verify_work(
+                            JoinGuard::params(),
+                            &challenge,
+                            &work.work,
+                            retry_bits,
+                        )
+                        .unwrap_or(false)
+                    })
+                    .await
+                    .map_err(|_| ScopedJoinError::WorkUnavailable)?;
+                }
+                if !level_rose {
+                    guard.note_failed(peer_account_id, peer_endpoint, now_ms);
+                }
                 let fresh = guard
                     .check(
                         room_id,
                         join_link.operation_id,
                         peer_account_id,
+                        peer_endpoint,
                         None,
                         now_ms,
                     )

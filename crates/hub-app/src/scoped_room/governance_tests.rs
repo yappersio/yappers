@@ -1880,6 +1880,7 @@ fn mirror_actor_rejects_real_signed_commit_before_land_and_unwitnessed_index_cha
         operations: BoundedVec::new(tokens).unwrap(),
         objects: BoundedVec::new(Vec::new()).unwrap(),
         index: rows,
+        deletion_work: false,
     };
     let outcome = owner
         .app

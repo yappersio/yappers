@@ -1,6 +1,7 @@
 //! Independent custody scopes validate all counters before any capacity fallback commits.
 
 use super::*;
+use crate::mailbox::inbox_state::skips::DeferredScope;
 use hub_core::mailbox::{ids::GrantId, storage_types::client_ticket::ClientControlJob};
 
 /// One grant cannot consume the account's contact quarantine.
@@ -94,16 +95,6 @@ fn own_scopes(
     }
     scopes
 }
-fn kind_scope(limit: storage::PoolLimit, kind: u16) -> (storage::PoolLimit, Vec<u8>) {
-    (
-        storage::PoolLimit {
-            rows: 512,
-            bytes: 32 * 1024 * 1024,
-            ..limit
-        },
-        [limit.key, b"/kind/", &kind.to_be_bytes()].concat(),
-    )
-}
 pub(super) fn charge_row(
     tx: &WriteTransaction,
     row: &ClientQuarantineRow,
@@ -119,11 +110,43 @@ pub(super) fn charge_row(
         grant,
         row.ext.peer,
     );
-    limits.push(kind_scope(
-        storage::QUARANTINE,
+    limits.push(storage::quarantine_kind_scope(
         row.ext.pool_kind.unwrap_or(row.state.code()),
     ));
     storage::charge_many(tx, &limits, key_bytes, old, new)
+}
+
+/// MB-1: the shared scope that refused `row`, so its deferral re-checks exactly that scope.
+/// A refusal of the row's own grant or peer share is not a deferral (MC-5).
+pub(super) fn shared_scope_full(
+    tx: &WriteTransaction,
+    row: &ClientQuarantineRow,
+    key_bytes: usize,
+    old: Option<usize>,
+    new: Option<usize>,
+) -> MailboxResult<Option<DeferredScope>> {
+    if matches!(
+        storage::updated(
+            tx,
+            storage::QUARANTINE,
+            storage::QUARANTINE.key,
+            key_bytes,
+            old,
+            new
+        ),
+        Err(MailboxError::Capacity(_))
+    ) {
+        return Ok(Some(DeferredScope::Global));
+    }
+    let kind = row.ext.pool_kind.unwrap_or(row.state.code());
+    let (limit, key) = storage::quarantine_kind_scope(kind);
+    match storage::updated(tx, limit, &key, key_bytes, old, new) {
+        Err(MailboxError::Capacity(_)) => Ok(Some(DeferredScope::Kind(kind))),
+        other => {
+            other?;
+            Ok(None)
+        }
+    }
 }
 pub(crate) fn charge_control(
     tx: &WriteTransaction,
@@ -140,7 +163,7 @@ pub(crate) fn charge_control(
         grant,
         Some(row.peer),
     );
-    limits.push(kind_scope(storage::CONTROLS, row.kind.code()));
+    limits.push(storage::kind_scope(storage::CONTROLS, row.kind.code()));
     storage::charge_many(tx, &limits, key_bytes, old, new)
 }
 /// MC-5: whether `row` overflows its own grant's or peer's share, rather than a pool its

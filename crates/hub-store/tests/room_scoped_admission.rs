@@ -259,6 +259,7 @@ fn batch(
         operations: BoundedVec::new(tokens).unwrap(),
         objects: BoundedVec::new(objects).unwrap(),
         index: RoomScopedIndexDelta::default(),
+        deletion_work: false,
     }
 }
 
@@ -281,6 +282,36 @@ fn poke_operation_row(
         .insert(key.as_slice(), bytes)
         .unwrap();
     write.commit().unwrap();
+}
+
+/// S6: the deletion room joins the admission's own write. A landed batch marks it, and a batch
+/// refused before its write leaves it unmarked.
+#[test]
+fn a_landed_admission_records_its_deletion_room_and_a_failed_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let account = Account::new(FIRST_MNEMONIC, 1, 1);
+    let authorities =
+        BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
+    let operation = account.message(ROOM, 1, None, Vec::new(), 10);
+    let mut landed = batch(&authorities, ROOM, vec![operation], Vec::new());
+    landed.deletion_work = true;
+    store.commit_room_scoped_admission(&landed, 64).unwrap();
+    assert_eq!(store.room_scoped_deletion_rooms().unwrap(), vec![ROOM]);
+
+    let other = RoomId::from_bytes([239; 32]);
+    let mut failed = batch(&authorities, other, Vec::new(), Vec::new());
+    failed.deletion_work = true;
+    failed.index = RoomScopedIndexDelta::for_room(ROOM);
+    assert!(matches!(
+        store.commit_room_scoped_admission(&failed, 64),
+        Err(RoomScopedAdmissionError::WrongRoom)
+    ));
+    assert_eq!(
+        store.room_scoped_deletion_rooms().unwrap(),
+        vec![ROOM],
+        "a refused admission never marks its room"
+    );
 }
 
 #[test]

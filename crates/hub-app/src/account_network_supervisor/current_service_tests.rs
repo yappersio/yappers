@@ -178,10 +178,11 @@ async fn run(service: CurrentService) {
     let mut a = start(&alice, &service).await;
     wait_contact(&alice, &mut a, bob_id, ContactState::ACCEPTED).await;
     wait_ticket(&alice, &mut a, &mut b, bob_id).await;
-    for (app, network, peer, bytes) in [
-        (&alice, &a, bob_id, b"Alice DM".as_slice()),
-        (&bob, &b, alice_id, b"Bob DM".as_slice()),
+    for (app, network, peer, text) in [
+        (&alice, &a, bob_id, "Alice DM"),
+        (&bob, &b, alice_id, "Bob DM"),
     ] {
+        let bytes = hub_core::direct_message::DirectMessage::encode_text(text, None).unwrap();
         let runtime = network.active_runtime().unwrap();
         let packet = app
             .friend_packet_authoring()
@@ -192,7 +193,7 @@ async fn run(service: CurrentService) {
                 peer,
                 ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
                     .unwrap(),
-                bytes,
+                &bytes,
                 now(),
                 &mut OsEntropy,
             )

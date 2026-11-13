@@ -435,3 +435,55 @@ fn a_peer_failure_skips_its_update_and_a_storage_failure_keeps_it() {
         "the next friend's update is next"
     );
 }
+
+/// MC-6 (B2): a switch tells an accepted contact and a request this account sent; an incoming
+/// request nobody answered gets no job, so no grant.
+#[test]
+fn a_switch_informs_sent_requests_but_not_unanswered_incoming_ones() {
+    use hub_core::{
+        bounded::BoundedVec,
+        ids::{AccountId, ManifestId, RelationshipEventId},
+        view::{ContactView, RelationshipEventProvenance},
+        wire::{ContactState, WireVersion},
+    };
+    let (account, peer) = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let contact = |state, requester: Option<AccountId>| ContactView {
+        version: WireVersion::new(),
+        peer_account: peer,
+        state,
+        request_id: None,
+        requested: requester.map(|event_account| RelationshipEventProvenance {
+            version: WireVersion::new(),
+            event_id: RelationshipEventId::from_bytes([3; 32]),
+            event_account,
+            author_manifest_id: ManifestId::from_bytes([4; 32]),
+            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+            freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
+        }),
+        accepted: None,
+        private_policy_operation_id: None,
+    };
+    assert!(switch_informs(
+        &contact(ContactState::ACCEPTED, None),
+        account
+    ));
+    assert!(switch_informs(
+        &contact(ContactState::PENDING, Some(account)),
+        account
+    ));
+    assert!(!switch_informs(
+        &contact(ContactState::PENDING, Some(peer)),
+        account
+    ));
+    assert!(!switch_informs(
+        &contact(ContactState::PENDING, None),
+        account
+    ));
+    assert!(!switch_informs(
+        &contact(ContactState::IGNORED, Some(account)),
+        account
+    ));
+}
