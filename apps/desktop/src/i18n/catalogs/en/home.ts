@@ -86,6 +86,7 @@ export const homeMessages = {
   attention: "Needs attention",
   recentTitle: "Recent",
   recentNew: "New",
+  recentShowInChat: "Show in chat",
   requestsTitle: "Friend requests",
   requestsAll: (count: number) => `All (${count})`,
   settingsAction: "Settings",

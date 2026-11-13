@@ -9,6 +9,8 @@ import { type InboxEvent, type InboxItem } from "../app/notifications/inboxModel
 import { openBackupBuddy, refreshBackupBuddies } from "../features/backup/backupBuddyStore";
 import { openPersonProfile } from "../features/profile/PersonProfileModal";
 import { canonicalStore } from "../state/canonical/canonicalStore";
+import { scopedChannelMessages } from "../bridge/scopedMessagesBridge";
+import { downloadKey, settleDownload, startDownload } from "../features/downloads/downloadsStore";
 
 /** Explicit capture fixtures only. Production never imports this module. */
 export async function seedInboxPreview(variant: string): Promise<void> {
@@ -55,6 +57,37 @@ export async function seedInboxPreview(variant: string): Promise<void> {
     count: 1, receipts: [`buddy:${peer.accountId}:1`], acknowledgedAt: null, outcome: null,
   });
   const make = (event: InboxEvent, read = false): InboxItem => ({ ...event, count: 1, receipts: [event.id], acknowledgedAt: read ? now : null, outcome: null });
+  if (variant === "download") {
+    const spaceId = previewIds.space("tokyo");
+    const channelId = previewIds.channel("tokyo", "general");
+    const page = await scopedChannelMessages(spaceId, channelId, null, 200);
+    const message = page.messages.find((row) => row.content.kind === "available" &&
+      row.content.attachments.some((attachment) => attachment.fileName === "shibuya-crossing.jpg"));
+    const attachment = message?.content.kind === "available"
+      ? message.content.attachments.find((row) => row.fileName === "shibuya-crossing.jpg") : undefined;
+    if (message !== undefined && attachment !== undefined) {
+      const file = { kind: "space" as const, spaceId, channelId,
+        createOperationId: message.createOperationId, originOperationId: attachment.originOperationId };
+      const sender = load.snapshot.account.contacts.find((contact) =>
+        contact.accountId === message.authorAccountId)?.profile?.displayName ?? "";
+      startDownload({
+        accountId: previewIds.localAccountId, file, fileName: attachment.fileName,
+        mediaType: attachment.mediaType, plaintextBytes: attachment.plaintextBytes,
+        senderName: sender, received: message.authorAccountId !== previewIds.localAccountId,
+        source: { kind: "space", spaceName: "Tokyo Crew", channelName: "general" }, listed: true,
+      }, now - 60_000);
+      settleDownload(downloadKey(previewIds.localAccountId, file), "done", now);
+      const event: InboxEvent = {
+        id: `download:${attachment.originOperationId}`, kind: "downloadComplete", at: now + 1_000,
+        actor: "", context: attachment.fileName,
+        source: { type: "status", key: `download:${attachment.originOperationId}`,
+          route: `/spaces/${spaceId}/channels/${channelId}` },
+        ext: {},
+      };
+      inboxStore.setState({ document: { ...inboxStore.getState().document, items: [make(event)] } });
+      persistInbox(); return;
+    }
+  }
   const events: InboxEvent[] = [
     { id: "fixture:mention", kind: "mention", at: now - 20_000, actor: name, context: "#general · Tokyo Crew", source: { type: "channel", space: previewIds.space("tokyo"), channel: previewIds.channel("tokyo", "general"), message: "ab".repeat(32), createdAt: now }, ext: {} },
     { id: "fixture:missed", kind: "missedCall", at: now - 80_000, actor: name, context: "",
