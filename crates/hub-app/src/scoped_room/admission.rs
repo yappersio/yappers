@@ -340,6 +340,9 @@ pub struct ScopedAdmissionReport {
     /// Of `admitted`, what this call's own commit admitted, never an
     /// operation that was durable already (plan slice M07e1).
     pub newly_admitted: Vec<ScopedNewlyAdmitted>,
+    /// Of `pending`, what this call newly left pending, never an operation
+    /// the buffer held already.
+    pub newly_pending: Vec<RoomOperationId>,
     /// SR-A1: of `pending`, the writer-lane operations waiting for their
     /// chain's previous position, as the positions they wait for.
     pub lane_gaps: Vec<ScopedLaneGap>,
@@ -2638,6 +2641,7 @@ impl ScopedRoomUseCases {
         // replaces it; one that judged part of it changes that part, and the
         // buffer applies its bound and what rests on what the group dropped,
         // whose drops the group reports as its own.
+        let pending_before = runtime.pending_ids(room_id);
         let pending_ids = if sweep {
             overflowed.extend(runtime.set_pending(room_id, pending_entries));
             runtime.pending_ids(room_id)
@@ -2672,6 +2676,14 @@ impl ScopedRoomUseCases {
             }
             applied.ids
         };
+        // R5: only operations the buffer did not hold before this call are
+        // newly pending; a repeat of one still waiting is not a store.
+        report.newly_pending = report
+            .pending
+            .iter()
+            .map(|pending| pending.operation_id)
+            .filter(|operation_id| !pending_before.contains(operation_id))
+            .collect();
         #[cfg(feature = "scale-lab")]
         if let Some(device) = local_account_id {
             let at = tokio::time::Instant::now().into_std();

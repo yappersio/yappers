@@ -1,12 +1,14 @@
 //! The relayed-admission flusher (ADR 0055 plan slice PB-B). Operations that
 //! arrive from peers are committed without waiting for the disk
 //! (`hub_store::Store::commit_room_scoped_relayed_admission`); this task puts
-//! them on disk about once every [`RELAYED_FLUSH_INTERVAL`], and at once
-//! when the store wakes it after
+//! them on disk [`RELAYED_FLUSH_INTERVAL`] after the first of them, and at
+//! once when the store wakes it after
 //! [`hub_store::ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] of them, with one
 //! durable commit on a blocking thread
-//! (`hub_store::Store::flush_relayed_admissions`). A tick on a clean store
-//! costs a few locks and no thread.
+//! (`hub_store::Store::flush_relayed_admissions`). B15: the store wakes it
+//! when a commit finds it clean, so while nothing waits for the disk it
+//! sleeps, looking only every [`RELAYED_FLUSH_IDLE_CHECK`] for what wakes
+//! nobody: delivery watermarks and local diagnostics coming due.
 //!
 //! One runs beside each `super::session_runtime::ScopedRoomSessionRuntime`,
 //! whose sessions admit every relayed operation in production, and stops
@@ -42,7 +44,7 @@ use hub_store::RelayedFlushWaker;
 use tokio::{
     sync::Notify,
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior, interval_at},
+    time::{Instant, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +53,10 @@ use crate::HubApp;
 /// How long a relayed admission waits for the disk at most, unless the
 /// store wakes the flusher sooner.
 pub(super) const RELAYED_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// B15: how often a flusher with nothing armed looks for what does not wake
+/// it -- delivery watermarks held in memory, local diagnostics coming due.
+const RELAYED_FLUSH_IDLE_CHECK: Duration = Duration::from_secs(30);
 
 /// Starts `app`'s flusher, which runs until `cancel` fires. Its waker is
 /// registered before this returns, so a relayed commit after it never goes
@@ -69,17 +75,37 @@ async fn run(
     waker: RelayedFlushWaker,
     cancel: CancellationToken,
 ) {
-    let first = Instant::now() + RELAYED_FLUSH_INTERVAL;
-    let mut ticks = interval_at(first, RELAYED_FLUSH_INTERVAL);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // When the next flush is due: an interval after the first commit the
+    // store woke us for, or an idle check.
+    let mut due = Instant::now() + RELAYED_FLUSH_IDLE_CHECK;
+    let mut armed = false;
     loop {
         tokio::select! {
             biased;
             () = cancel.cancelled() => break,
-            () = wake.notified() => {}
-            _ = ticks.tick() => {}
+            () = wake.notified() => {
+                // The bound woke us, or a store reopen: at once. A commit
+                // that found the store clean: an interval from now.
+                let full = app.store().relayed_unflushed_commits()
+                    >= hub_store::ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS;
+                if !full {
+                    if !armed {
+                        armed = true;
+                        due = Instant::now() + RELAYED_FLUSH_INTERVAL;
+                    }
+                    continue;
+                }
+            }
+            () = sleep_until(due) => {}
         }
         flush(&app).await;
+        armed = app.store().relayed_flush_pending();
+        due = Instant::now()
+            + if armed {
+                RELAYED_FLUSH_INTERVAL
+            } else {
+                RELAYED_FLUSH_IDLE_CHECK
+            };
     }
     app.store().clear_relayed_flush_waker(&waker);
     flush(&app).await;

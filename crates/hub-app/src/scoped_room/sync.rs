@@ -2454,8 +2454,9 @@ async fn run_scoped_sync_loop_body(
                 ))??;
                 // P-FORWARD-COMPAT: what the frame carried that this build
                 // does not know arrived all the same: no repair waits for it,
-                // and this session asks its peer for none of it again.
-                repair.arrived(&not_understood);
+                // and this session asks its peer for none of it again. It is
+                // held for no range's page to land: this build never stores it.
+                repair.arrived(&not_understood, &[]);
                 peer.note_not_understood(&not_understood);
                 let Some(frame) = frame else {
                     continue;
@@ -4324,6 +4325,21 @@ fn scope_topics(scopes: &[RoomScopeIdBody]) -> Result<BTreeSet<RoomScopeId>, Sco
     Ok(topics)
 }
 
+/// B9: the topics of the scopes `peer_account_id` may see
+/// ([`visible_scopes_for_peer`]), read off the Space's state alone: a writer
+/// lane's topic is its channel's, and every channel whose lanes the peer may
+/// see has its authority scope among the governance scopes, so the lanes add
+/// no topic and are not listed -- an anti-entropy round costs no lane read,
+/// whatever the Space's size.
+pub(super) fn digest_topics(
+    app: &HubApp,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) -> Result<BTreeSet<RoomScopeId>, ScopedSyncError> {
+    let state = governance::state(app, room_id)?;
+    scope_topics(&visible_governance_scopes(&state, room_id, peer_account_id))
+}
+
 /// ADR 0055 plan slice S46g: the digest of `topic` held by a device that
 /// holds nothing of it ([`derive_room_scoped_heads_digest`] over no heads).
 fn empty_topic_digest(topic: RoomScopeId) -> RoomScopedHeadsDigest {
@@ -4332,7 +4348,8 @@ fn empty_topic_digest(topic: RoomScopeId) -> RoomScopedHeadsDigest {
 
 /// ADR 0055 plan slice M11e: one anti-entropy round (module doc step 5) --
 /// one `HeadsDigest`, `request` unset, per topic of the scopes the peer may
-/// see, each digest from the room's cache ([`gossip::SessionGossip::heads_digest`]).
+/// see ([`digest_topics`]), each digest from the room's cache
+/// ([`gossip::SessionGossip::heads_digest`]).
 /// On the control class: a digest the class drops only waits for the next
 /// round. Each digest sent is noted in `peer`, so the heads answering it are
 /// never taken for a nudge (plan slice P1).
@@ -4344,8 +4361,7 @@ fn send_all_digests(
     gossip: &gossip::SessionGossip,
     peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
-    let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
-    for topic in scope_topics(&visible)? {
+    for topic in digest_topics(app, room_id, peer_account_id)? {
         let digest = gossip.heads_digest(app.store(), room_id, topic)?;
         if queue.enqueue_control(heads_digest_frame(topic, digest, false))? {
             peer.digest_sent(topic);
@@ -7640,7 +7656,8 @@ async fn handle_ops_push(
     let mut ops = gossip.unknown_operations(app.store(), ops)?;
     ops.extend(refills);
     if supplied && ops.is_empty() {
-        repair.arrived(&received);
+        // All held already: nothing this arrival changed.
+        repair.arrived(&received, &[]);
         return Ok(());
     }
     if answers_nudge {
@@ -7692,7 +7709,8 @@ async fn handle_ops_push(
         }
     }
     want_missing(app, gossip, repair, peer, &outcome)?;
-    repair.arrived(&received);
+    let (held, stored) = arrival_changes(&received, &outcome.report);
+    repair.arrived(&held, &stored);
     note_pull_stored(peer, &received, &pending_before, &outcome.report)?;
     // ADR 0055 plan slice S27a: this session's own peer is exactly who
     // delivered the operations that just landed on `unknown_author_authorities`
@@ -7814,6 +7832,38 @@ fn held_without_objects(
     Ok(refills)
 }
 
+/// M4: of `received`, the operations one arrival brought, those this device
+/// holds once `report`'s admission ran -- all but what it rejected -- and
+/// those that admission itself newly stored or left pending: only these
+/// changed what this device holds ([`RepairSession::arrived`]).
+fn arrival_changes(
+    received: &[RoomOperationId],
+    report: &admission::ScopedAdmissionReport,
+) -> (Vec<RoomOperationId>, Vec<RoomOperationId>) {
+    let rejected: BTreeSet<RoomOperationId> = report
+        .rejected
+        .iter()
+        .map(|rejection| rejection.operation_id)
+        .collect();
+    let changed: BTreeSet<RoomOperationId> = report
+        .newly_admitted
+        .iter()
+        .map(|admitted| admitted.operation_id)
+        .chain(report.newly_pending.iter().copied())
+        .collect();
+    let held = received
+        .iter()
+        .copied()
+        .filter(|id| !rejected.contains(id))
+        .collect();
+    let stored = received
+        .iter()
+        .copied()
+        .filter(|id| changed.contains(id))
+        .collect();
+    (held, stored)
+}
+
 /// ADR 0055 plan slice M11c: serves one `GossipPush` (see the module doc's
 /// step 6). A push on a topic this session's peer may not
 /// read is dropped silently. [`gossip::SessionGossip::triage`] keeps every
@@ -7891,7 +7941,8 @@ async fn handle_gossip_push(
             outcome.unknown_author_authorities,
             authority_relay,
         )?;
-        repair.arrived(&in_flight);
+        let (held, stored) = arrival_changes(&in_flight, &outcome.report);
+        repair.arrived(&held, &stored);
     }
     gossip.report_duplicates(topic, triage).await;
     Ok(())
@@ -10763,5 +10814,53 @@ mod heads_round_tests {
         assert!(peer.may_ask(&id(1)), "the oldest left first");
         assert!(!peer.may_ask(&id(2)));
         assert!(!peer.may_ask(&id(SCOPED_SYNC_PEER_NOT_UNDERSTOOD_CAPACITY + 1)));
+    }
+}
+
+#[cfg(test)]
+mod arrival_changes_tests {
+    use super::*;
+    use crate::scoped_room::admission::{
+        ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,
+        ScopedAdmissionRejection, ScopedAdmissionReport, ScopedNewlyAdmitted,
+    };
+
+    /// R5: of an arrival, only what admission newly admitted or newly left
+    /// pending counts as stored; a repeat of an operation the buffer held
+    /// already does not.
+    #[test]
+    fn only_newly_pending_and_newly_admitted_count_as_stored() {
+        let id = |byte: u8| RoomOperationId::from_bytes([byte; 32]);
+        let pending = |byte: u8| ScopedAdmissionPending {
+            operation_id: id(byte),
+            reason: ScopedAdmissionPendingReason::MissingReference { missing: vec![] },
+        };
+        let scope = RoomScopeIdBody {
+            version: WireVersion::new(),
+            kind: RoomScopeKind::SPACE_GOVERNANCE,
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: None,
+            subject_account_id: None,
+            authority_grant_id: None,
+        };
+        let report = ScopedAdmissionReport {
+            admitted: vec![id(1)],
+            pending: vec![pending(2), pending(3)],
+            rejected: vec![ScopedAdmissionRejection {
+                operation_id: id(4),
+                reason: ScopedAdmissionRejectReason::WrongRoom,
+            }],
+            newly_admitted: vec![ScopedNewlyAdmitted {
+                operation_id: id(1),
+                scope,
+                author_account_id: AccountId::from_bytes([9; 32]),
+            }],
+            newly_pending: vec![id(2)],
+            lane_gaps: vec![],
+        };
+        let received = [id(1), id(2), id(3), id(4)];
+        let (held, stored) = arrival_changes(&received, &report);
+        assert_eq!(held, vec![id(1), id(2), id(3)]);
+        assert_eq!(stored, vec![id(1), id(2)], "a held repeat is not stored");
     }
 }

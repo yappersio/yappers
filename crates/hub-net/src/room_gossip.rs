@@ -98,7 +98,10 @@
 //! - `Round::next` overflows at `u16::MAX`, so rounds are clamped.
 //! - Proto message ids are hashes, so each topic maps them back to operation
 //!   ids for [`ROOM_GOSSIP_DUPLICATE_WINDOW`], tracking at most
-//!   `MAX_ANNOUNCED_OPERATIONS` ids that were only announced.
+//!   `MAX_ANNOUNCED_OPERATIONS` ids that were only announced. Announcements
+//!   are unsigned, so each neighbour gets an equal share of that bound: one
+//!   neighbour announcing ids nobody holds fills its own share, never the
+//!   others'.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque, btree_map, hash_map},
@@ -154,7 +157,8 @@ pub const ROOM_GOSSIP_GRAFT_RETRY: Duration = Duration::from_millis(200);
 pub const ROOM_GOSSIP_DISPATCH_TIMEOUT: Duration = Duration::from_millis(20);
 
 /// Ids a topic tracks that were announced but never admitted; further
-/// announcements are dropped until older ones age out.
+/// announcements are dropped until older ones age out. Each neighbour may
+/// hold an equal share of them, counted by the first announcer of an id.
 const MAX_ANNOUNCED_OPERATIONS: usize = 4_096;
 
 const PINNED_LAYOUT: &str = "iroh-gossip 0.101.0 message layout";
@@ -462,7 +466,14 @@ impl RoomGossipCore {
         if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
             let entries: Vec<([u8; 32], u16)> = announcements
                 .iter()
-                .filter(|announcement| state.operations.announce(announcement.operation, now))
+                .filter(|announcement| {
+                    state.operations.announce(
+                        announcement.operation,
+                        from,
+                        state.neighbours.len(),
+                        now,
+                    )
+                })
                 .map(|announcement| {
                     (
                         message_id(&announcement.operation),
@@ -779,12 +790,16 @@ struct TrackedOperations {
     by_message: HashMap<[u8; 32], TrackedOperation>,
     expiry: VecDeque<(Instant, [u8; 32])>,
     announced: usize,
+    /// Of `announced`, how many each neighbour announced first.
+    announced_by: BTreeMap<AccountId, usize>,
 }
 
 #[derive(Debug)]
 struct TrackedOperation {
     operation: RoomOperationId,
-    admitted: bool,
+    /// `None` once admitted; until then, the neighbour that announced it
+    /// first.
+    announcer: Option<AccountId>,
     expires_at: Instant,
 }
 
@@ -796,7 +811,18 @@ impl TrackedOperations {
     fn is_admitted(&self, operation: &RoomOperationId) -> bool {
         self.by_message
             .get(&message_id(operation))
-            .is_some_and(|tracked| tracked.admitted)
+            .is_some_and(|tracked| tracked.announcer.is_none())
+    }
+
+    /// One id only announced, first by `announcer`, is no longer.
+    fn unannounce(&mut self, announcer: AccountId) {
+        self.announced -= 1;
+        if let btree_map::Entry::Occupied(mut count) = self.announced_by.entry(announcer) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
     }
 
     fn operation(&self, message_id: &[u8; 32]) -> Option<RoomOperationId> {
@@ -810,20 +836,21 @@ impl TrackedOperations {
         let id = message_id(&operation);
         let expires_at = now + ROOM_GOSSIP_DUPLICATE_WINDOW;
         match self.by_message.get_mut(&id) {
-            Some(tracked) if tracked.admitted => return false,
             Some(tracked) => {
+                let Some(announcer) = tracked.announcer.take() else {
+                    return false;
+                };
                 // Admitted after an announcement: its window restarts with
                 // the proto's own.
-                tracked.admitted = true;
                 tracked.expires_at = expires_at;
-                self.announced -= 1;
+                self.unannounce(announcer);
             }
             None => {
                 self.by_message.insert(
                     id,
                     TrackedOperation {
                         operation,
-                        admitted: true,
+                        announcer: None,
                         expires_at,
                     },
                 );
@@ -833,16 +860,26 @@ impl TrackedOperations {
         true
     }
 
-    /// Records an announcement; false if the proto must not see it, because
-    /// the operation was admitted or too many ids are only announced.
-    fn announce(&mut self, operation: RoomOperationId, now: Instant) -> bool {
+    /// Records `from`'s announcement, one of the topic's `neighbours`; false
+    /// if the proto must not see it, because the operation was admitted, too
+    /// many ids are only announced, or `from` holds its share of them.
+    fn announce(
+        &mut self,
+        operation: RoomOperationId,
+        from: AccountId,
+        neighbours: usize,
+        now: Instant,
+    ) -> bool {
         let id = message_id(&operation);
         if let Some(tracked) = self.by_message.get(&id) {
             // A repeated announcement keeps the first one's expiry, so each
             // id has at most two expiry entries.
-            return !tracked.admitted;
+            return tracked.announcer.is_some();
         }
-        if self.announced >= MAX_ANNOUNCED_OPERATIONS {
+        let share = MAX_ANNOUNCED_OPERATIONS / neighbours.max(1);
+        if self.announced >= MAX_ANNOUNCED_OPERATIONS
+            || self.announced_by.get(&from).copied().unwrap_or(0) >= share
+        {
             return false;
         }
         let expires_at = now + ROOM_GOSSIP_DUPLICATE_WINDOW;
@@ -850,12 +887,13 @@ impl TrackedOperations {
             id,
             TrackedOperation {
                 operation,
-                admitted: false,
+                announcer: Some(from),
                 expires_at,
             },
         );
         self.expiry.push_back((expires_at, id));
         self.announced += 1;
+        *self.announced_by.entry(from).or_default() += 1;
         true
     }
 
@@ -873,8 +911,8 @@ impl TrackedOperations {
                 && entry.get().expires_at == expires_at
             {
                 let tracked = entry.remove();
-                if !tracked.admitted {
-                    self.announced -= 1;
+                if let Some(announcer) = tracked.announcer {
+                    self.unannounce(announcer);
                     announced_expired = true;
                 }
             }
