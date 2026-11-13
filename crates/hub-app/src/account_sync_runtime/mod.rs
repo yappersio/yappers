@@ -54,6 +54,7 @@ impl AccountSyncRoute {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountSyncRuntimeConfig {
     pub interval: Duration,
+    /// The longest a pass may go without finishing a unit of work.
     pub attempt_timeout: Duration,
 }
 

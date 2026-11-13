@@ -852,19 +852,22 @@ async fn sync_routes(
     for route in routes {
         report.routes_considered = report.routes_considered.saturating_add(1);
         let mut entropy = OsEntropy;
-        match run_with_attempt_timeout(
+        let progress = crate::account_sync::PassProgress::default();
+        match run_with_idle_timeout(
             attempt_timeout,
+            &progress,
             app.account_sync().sync_peer_background(
                 &node,
                 route.destination,
                 route.peer_device_id,
                 route.peer_device_generation,
                 &mut entropy,
+                &progress,
             ),
         )
         .await
         {
-            Some(Ok(sync)) => {
+            PassEnd::Finished(Ok(sync)) => {
                 report.changed_routes = report
                     .changed_routes
                     .saturating_add(u32::from(sync.changed));
@@ -898,7 +901,7 @@ async fn sync_routes(
                     report.last_peer_governance_failure = sync.last_contact_skip;
                 }
             }
-            Some(Err(error)) => {
+            PassEnd::Finished(Err(error)) => {
                 let class = classify_sync_failure(&error);
                 let detail = failure_detail(class, &error);
                 if PASS_FAILURE_WARNINGS.admit((class, detail), Instant::now()) {
@@ -934,7 +937,16 @@ async fn sync_routes(
                 }
                 report.record_failure(class);
             }
-            None => {
+            PassEnd::StalledAfterProgress => {
+                // The pass finished work but made no further progress; it is not a failure and
+                // runs again after one interval rather than the idle delay.
+                report.deferred = report.deferred.saturating_add(1);
+                report.changed_routes = report.changed_routes.saturating_add(1);
+                tracing::debug!(
+                    "account sync: pass stalled after progress; it continues on the next pass"
+                );
+            }
+            PassEnd::TimedOut => {
                 let class = AccountSyncFailureClass::AttemptTimeout;
                 if PASS_FAILURE_WARNINGS.admit((class, class.name()), Instant::now()) {
                     tracing::warn!(class = class.name(), "account sync: pass timed out");
@@ -951,11 +963,34 @@ fn failure_detail(class: AccountSyncFailureClass, error: &crate::AccountSyncErro
     error.as_code().unwrap_or(class.name())
 }
 
-async fn run_with_attempt_timeout<F>(attempt_timeout: Duration, attempt: F) -> Option<F::Output>
+enum PassEnd<T> {
+    Finished(T),
+    StalledAfterProgress,
+    TimedOut,
+}
+
+async fn run_with_idle_timeout<F>(
+    idle: Duration,
+    progress: &crate::account_sync::PassProgress,
+    attempt: F,
+) -> PassEnd<F::Output>
 where
     F: Future,
 {
-    tokio::time::timeout(attempt_timeout, attempt).await.ok()
+    tokio::pin!(attempt);
+    loop {
+        tokio::select! {
+            output = &mut attempt => return PassEnd::Finished(output),
+            _ = progress.ticked() => {}
+            _ = tokio::time::sleep(idle) => {
+                return if progress.any() {
+                    PassEnd::StalledAfterProgress
+                } else {
+                    PassEnd::TimedOut
+                };
+            }
+        }
+    }
 }
 
 fn classify_device_sync_failure(

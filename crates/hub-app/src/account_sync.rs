@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -34,6 +37,31 @@ use crate::{
         DeviceSyncRuntimeConfig, DeviceSyncTarget,
     },
 };
+
+/// Ticks whenever a pass finishes a unit of work, so a slow pass is told from a stuck one.
+#[derive(Clone, Default)]
+pub(crate) struct PassProgress {
+    ticks: Arc<AtomicU64>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl PassProgress {
+    /// Records one finished unit of work.
+    pub(crate) fn tick(&self) {
+        self.ticks.fetch_add(1, Ordering::AcqRel);
+        self.notify.notify_one();
+    }
+
+    /// Whether any unit of work finished since this pass started.
+    pub(crate) fn any(&self) -> bool {
+        self.ticks.load(Ordering::Acquire) > 0
+    }
+
+    /// Resolves at the next finished unit of work.
+    pub(crate) async fn ticked(&self) {
+        self.notify.notified().await;
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerAccountSyncStatus {
@@ -227,6 +255,7 @@ impl AccountSyncUseCases {
         peer_device_generation: u32,
         entropy: &mut E,
     ) -> Result<AccountSyncReport, AccountSyncError> {
+        let progress = PassProgress::default();
         self.sync_peer_inner(
             node,
             destination,
@@ -234,6 +263,7 @@ impl AccountSyncUseCases {
             peer_device_generation,
             entropy,
             false,
+            &progress,
         )
         .await
     }
@@ -245,6 +275,7 @@ impl AccountSyncUseCases {
         peer_device_id: DeviceId,
         peer_device_generation: u32,
         entropy: &mut E,
+        progress: &PassProgress,
     ) -> Result<AccountSyncReport, AccountSyncError> {
         self.sync_peer_inner(
             node,
@@ -253,10 +284,12 @@ impl AccountSyncUseCases {
             peer_device_generation,
             entropy,
             true,
+            progress,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn sync_peer_inner<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
@@ -265,6 +298,7 @@ impl AccountSyncUseCases {
         peer_device_generation: u32,
         entropy: &mut E,
         coordinate_background: bool,
+        progress: &PassProgress,
     ) -> Result<AccountSyncReport, AccountSyncError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = crate::scoped_room::metrics::Timer::start(
@@ -311,6 +345,7 @@ impl AccountSyncUseCases {
                 entropy,
             )
             .await?;
+        progress.tick();
         // Root-signed buddy state is catalog metadata, even on an otherwise unchanged pass.
         let backup_changed = crate::run_store_work(|| {
             crate::device_catalog::adopt_catalog_backup_trust(&self.app, &fetched, &authority)
@@ -325,6 +360,7 @@ impl AccountSyncUseCases {
                     destination.clone(),
                     peer_device_id,
                     peer_device_generation,
+                    progress,
                 )
                 .await?;
             // The memo stays only while the core session applied nothing.
@@ -388,6 +424,7 @@ impl AccountSyncUseCases {
                     &fetched,
                     self.app
                         .account_core_target_generation(identity.account_id())?,
+                    progress,
                 )
                 .await?;
             let mut scopes = adoption.invalidation_scopes();
@@ -481,7 +518,14 @@ impl AccountSyncUseCases {
             ),
         }
         let (refreshed_peer_governance, peer_refresh_failure) = self
-            .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
+            .refresh_peer_governance(
+                node,
+                destination.clone(),
+                &authority,
+                &fetched,
+                entropy,
+                progress,
+            )
             .await?;
         let (reports, core_document_id, skipped_documents) = self
             .sync_documents(
@@ -492,6 +536,7 @@ impl AccountSyncUseCases {
                 &authority,
                 &fetched,
                 growth_view.core_target_generation(),
+                progress,
             )
             .await?;
         // Code review app-sync-dm #6: a pass that changed nothing keeps the current view.
@@ -712,6 +757,7 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         core_target_generation: u32,
+        progress: &PassProgress,
     ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId, u32), AccountSyncError> {
         let identity = node.identity();
         let local_entries = self.local_catalog_entries(identity.account_id())?;
@@ -749,6 +795,7 @@ impl AccountSyncUseCases {
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), core, &mut pass)
                 .await?;
+            progress.tick();
             if document_changed || sync.applied_changes > 0 || sync.mailbox_changed {
                 reports.push(AccountDocumentSyncReport {
                     document_id: core.document_id,
@@ -800,8 +847,10 @@ impl AccountSyncUseCases {
             );
             if !failures.should_attempt(key, fingerprint, Instant::now()) {
                 skipped_documents = skipped_documents.saturating_add(1);
+                progress.tick();
                 continue;
             }
+            progress.tick();
             let sync = match self
                 .client
                 .sync_managed_document(
@@ -881,8 +930,10 @@ impl AccountSyncUseCases {
             );
             if !failures.should_attempt(key, fingerprint, Instant::now()) {
                 skipped_documents = skipped_documents.saturating_add(1);
+                progress.tick();
                 continue;
             }
+            progress.tick();
             let sync = match self
                 .client
                 .sync_managed_relationship_document(
@@ -944,6 +995,7 @@ impl AccountSyncUseCases {
         destination: IrohEndpointAddr,
         peer_device_id: DeviceId,
         peer_device_generation: u32,
+        progress: &PassProgress,
     ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId), AccountSyncError> {
         let account = node.identity().account_id();
         let local_entries = self.local_catalog_entries(account)?;
@@ -957,6 +1009,7 @@ impl AccountSyncUseCases {
         let sync = self
             .sync_entry(node, target, account, &core, &mut pass)
             .await?;
+        progress.tick();
         let documents = if sync.applied_changes > 0 || sync.mailbox_changed {
             vec![AccountDocumentSyncReport {
                 document_id: core.document_id,
@@ -1335,6 +1388,7 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
+        progress: &PassProgress,
     ) -> Result<(u32, Option<&'static str>), AccountSyncError> {
         let mut refreshed = 0_u32;
         let mut failure = None;
@@ -1395,6 +1449,7 @@ impl AccountSyncUseCases {
                             fetched.account_id(),
                             requirement.peer_account,
                         );
+                        progress.tick();
                         continue;
                     }
                     ("target_mismatch", None)
@@ -1414,10 +1469,12 @@ impl AccountSyncUseCases {
                             "account sync: peer authority exceeds a local quota, skipped"
                         );
                     }
+                    progress.tick();
                     continue;
                 }
                 Err(error) => return Err(error.into()),
             };
+            progress.tick();
             if CONTACT_SKIP_WARNINGS.admit((requirement.peer_account, detail), Instant::now()) {
                 tracing::warn!(
                     peer = ?requirement.peer_account,
@@ -1440,7 +1497,6 @@ impl AccountSyncUseCases {
         }
         Ok((refreshed, failure))
     }
-
     async fn sync_entry(
         &self,
         node: &LocalDeviceNode,
