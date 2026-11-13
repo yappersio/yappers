@@ -44,6 +44,8 @@
 //! [`ScopedVoiceCallNotice::ConnectionLost`]. When the expected peers' voice
 //! states expire ([`VOICE_STATE_EXPIRY_MS`]) nobody is expected, so the call
 //! is solo and never ends this way; nor does a device alone in its channel.
+//! A call this device was refused is not linkless and keeps its refusal
+//! notice.
 //!
 //! ## Inbound
 //!
@@ -386,6 +388,18 @@ impl ScopedVoiceLinks {
             .as_ref()
             .map(|media| link_statuses(&media.status))
             .unwrap_or_default()
+    }
+
+    /// Test-only: shows `notice` as the call's status.
+    #[cfg(test)]
+    pub(super) fn show_call_notice_for_test(&self, notice: Option<ScopedVoiceCallNotice>) {
+        publish_changed(
+            &self.call,
+            ScopedVoiceCallStatus {
+                notice,
+                ..ScopedVoiceCallStatus::default()
+            },
+        );
     }
 
     /// Tells the followers of the links and the speakers that no media is
@@ -2329,9 +2343,19 @@ impl LinkManager {
     /// V1/F4: whether no link is up while others are expected (see the
     /// module doc's "Connection lost"), noting since when, and showing it in
     /// the call's status when that changed; the deadline past which the call
-    /// is left, if so.
+    /// is left, if so. A refusal notice is kept: a refused call is not
+    /// linkless.
     fn note_linkless(&mut self) -> Option<Instant> {
         let app = self.app.upgrade()?;
+        let refused = app
+            .scoped_voice_links
+            .call
+            .borrow()
+            .notice
+            .is_some_and(|notice| matches!(notice, ScopedVoiceCallNotice::Full(_)));
+        if refused {
+            return None;
+        }
         let linked = self
             .peers
             .values()
@@ -2377,6 +2401,15 @@ impl LinkManager {
         let Some(app) = self.app.upgrade() else {
             return Flow::Stop;
         };
+        if app
+            .scoped_voice_links
+            .call
+            .borrow()
+            .notice
+            .is_some_and(|notice| matches!(notice, ScopedVoiceCallNotice::Full(_)))
+        {
+            return Flow::Stop;
+        }
         tracing::info!(
             room = ?self.local.room_id,
             channel = ?self.local.channel_id,
@@ -2535,6 +2568,15 @@ impl LinkManager {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        let current = *app.scoped_voice_links.call.borrow();
+        let notice = if matches!(current.notice, Some(ScopedVoiceCallNotice::Full(_))) {
+            // F5: a refused call keeps its refusal notice.
+            current.notice
+        } else if self.linkless_since.is_some() {
+            Some(ScopedVoiceCallNotice::LinksDown)
+        } else {
+            self.call.notice(now)
+        };
         let status = ScopedVoiceCallStatus {
             forwarded: mode == CallMode::Forwarders,
             relaying_for: if self.call.forwards() {
@@ -2542,11 +2584,7 @@ impl LinkManager {
             } else {
                 0
             },
-            notice: if self.linkless_since.is_some() {
-                Some(ScopedVoiceCallNotice::LinksDown)
-            } else {
-                self.call.notice(now)
-            },
+            notice,
         };
         let state = app.scoped_voice_links.state();
         if state

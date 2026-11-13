@@ -2072,6 +2072,33 @@ async fn a_call_whose_only_other_participant_vanishes_never_ends() {
     }
 }
 
+/// V1/F5: a call this device was refused keeps its refusal notice; it is not
+/// linkless and does not leave through the linkless path.
+#[tokio::test(start_paused = true)]
+async fn a_refused_call_keeps_its_refusal_notice() {
+    let (a, b, _, _, a_media, _b_media, sessions) = linked_pair("v1-refused", (48, 49)).await;
+    a.app.scoped_voice_links.show_call_notice_for_test(Some(
+        voice_links::ScopedVoiceCallNotice::Full(voice_links::ScopedVoiceCallFull::NeedsUpdate),
+    ));
+    voice_links::detach_media(&b.app);
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(
+        call_notice(&a),
+        Some(voice_links::ScopedVoiceCallNotice::Full(
+            voice_links::ScopedVoiceCallFull::NeedsUpdate
+        )),
+        "the refusal notice was replaced"
+    );
+    assert!(
+        !a_media.is_stopped(),
+        "the refused call left through linkless"
+    );
+    assert!(a.app.scoped_rooms().local_voice_channel().is_some());
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
 /// V1: a device alone in its channel has no link to lose; its call never
 /// ends.
 #[tokio::test(start_paused = true)]
