@@ -86,7 +86,7 @@ export function DeviceInspector({
     const pending = device?.status === "pending";
     // Only an active device can have sent messages worth cleaning up.
     const cleanup: DeviceCleanupChoice | undefined =
-      device?.status === "active" ? { windowMs: null, deleted: null } : undefined;
+      device?.status === "active" ? { windowMs: null, deleted: null, error: null } : undefined;
     const request = deviceRevokeRequest({
       accountId: projection.accountId,
       target,
@@ -105,6 +105,12 @@ export function DeviceInspector({
       toast.show({ tone: "positive", title: pending ? text.removeDone : text.revoked });
       if (cleanup?.deleted != null) {
         toast.show({ tone: "positive", title: text.cleanupDone(cleanup.deleted) });
+      } else if (cleanup?.error != null) {
+        toast.show({
+          tone: "danger",
+          title: text.error(cleanup.error),
+          dedupeKey: "device-cleanup-failed",
+        });
       }
     }
   }

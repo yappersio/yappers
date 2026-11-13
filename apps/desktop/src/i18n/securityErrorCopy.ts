@@ -23,6 +23,7 @@ export const securityErrorCopy: readonly (readonly [string, string, string, stri
   ["devices.error","seed_input_too_long","That is too long to be recovery words.","Kurtarma kelimeleri için çok uzun."],
   ["devices.error","device_generation_not_active","This device is no longer active.","Bu cihaz artık etkin değil."],
   ["devices.error","cannot_revoke_local_device","You can't revoke the device you are using.","Kullandığın cihazı kaldıramazsın."],
+  ["devices.error","device_cleanup_not_removed","This device isn't marked as removed yet. Retry once the removal finishes.","Bu cihaz henüz kaldırılmış görünmüyor. Kaldırma bitince tekrar dene."],
   ["devices.error","pairing_response_target_mismatch","That finished for a different device, so it wasn't applied here.","İşlem başka bir cihaz için yapıldı; burada geçerli değil."],
   ["devices.error","device_admin_response_target_mismatch","That finished for a different device, so it wasn't applied here.","İşlem başka bir cihaz için yapıldı; burada geçerli değil."],
   ["devices.error","device_response_target_mismatch","That finished for a different device, so it wasn't applied here.","İşlem başka bir cihaz için yapıldı; burada geçerli değil."],

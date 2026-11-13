@@ -306,6 +306,24 @@ export function voiceBackend(context) {
       announceMicTest();
       return stateView();
     },
+    /** A preview-only way to show the V1 call notices, including the call the host ended. */
+    preview_voice_call_notice(args) {
+      state.voice.call = {
+        forwarded: false,
+        relayingFor: 0,
+        ...state.voice.call,
+        notice: args.notice,
+      };
+      if (args.leave === true) {
+        leaveCurrent();
+        state.voice.channel = null;
+        state.voice.transmitHeld = false;
+        setSpeaking(NOBODY_SPEAKING);
+        announceMicTest();
+      }
+      context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
+      return stateView();
+    },
     scoped_voice_set_flags(args) {
       const joined = current();
       if (joined === null) refuse("scoped_rejected");

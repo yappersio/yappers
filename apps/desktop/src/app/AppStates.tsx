@@ -117,6 +117,26 @@ function startupCopy(code: string, messages: MessageCatalog): { title: string; d
       return { title: text.startupPairingTitle, detail: text.startupPairingDetail };
     case "store_open_failed":
       return { title: text.startupOpenTitle, detail: text.startupOpenDetail };
+    case "keystore_unavailable":
+      return { title: text.startupKeystoreTitle, detail: text.startupKeystoreDetail };
+    case "keystore_unavailable_persistent":
+      return {
+        title: text.startupKeystorePersistentTitle,
+        detail: text.startupKeystorePersistentDetail,
+      };
+    case "store_version_unreadable":
+      return { title: text.startupVersionTitle, detail: text.startupVersionDetail };
+    case "store_needs_newer_app":
+      return { title: text.startupNewerAppTitle, detail: text.startupNewerAppDetail };
+    case "deadhand_wipe_unfinished":
+      return { title: text.startupWipeTitle, detail: text.startupWipeDetail };
+    case "startup_fresh_start_unavailable":
+      return {
+        title: text.startupFreshUnavailableTitle,
+        detail: text.startupFreshUnavailableDetail,
+      };
+    case "startup_fresh_start_failed":
+      return { title: text.startupFreshFailedTitle, detail: text.startupFreshFailedDetail };
     default:
       return { title: text.startupBackendTitle, detail: messages.app.backendUnavailable };
   }
@@ -129,6 +149,17 @@ const FRESH_START_CODES: ReadonlySet<string> = new Set([
   "store_corrupt",
   "pairing_journal_failed",
   "store_open_failed",
+  "store_version_unreadable",
+  "keystore_unavailable_persistent",
+]);
+
+/**
+ * Data a newer build may have written, or a keychain that keeps refusing: the normal typed
+ * confirmation is preceded by one more warning, so Start fresh is never a single click here.
+ */
+const SECOND_CONFIRMATION_CODES: ReadonlySet<string> = new Set([
+  "store_version_unreadable",
+  "keystore_unavailable_persistent",
 ]);
 
 export function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
@@ -149,6 +180,13 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
     "pairing_journal_failed",
     "store_open_failed",
     "backend_unavailable",
+    "keystore_unavailable",
+    "keystore_unavailable_persistent",
+    "store_version_unreadable",
+    "store_needs_newer_app",
+    "deadhand_wipe_unfinished",
+    "startup_fresh_start_unavailable",
+    "startup_fresh_start_failed",
   ].includes(code);
   const { title, detail } = known
     ? startupCopy(code, messages)
@@ -170,8 +208,24 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
       }
     }, [messages.diagnostics]),
   );
-  const startFresh = () => {
+  const startFresh = async () => {
     const text = messages.recovery;
+    if (SECOND_CONFIRMATION_CODES.has(code)) {
+      const first = await confirm({
+        title:
+          code === "keystore_unavailable_persistent"
+            ? text.freshStartKeystoreWarningTitle
+            : text.freshStartNewerWarningTitle,
+        description:
+          code === "keystore_unavailable_persistent"
+            ? text.freshStartKeystoreWarningDetail
+            : text.freshStartNewerWarningDetail,
+        confirmLabel: text.freshStartWarningContinue,
+        cancelLabel: messages.common.cancel,
+        tone: "danger",
+      });
+      if (first.status !== "confirmed") return;
+    }
     void confirm({
       title: text.freshStartTitle,
       description: text.freshStartDetail,

@@ -30,7 +30,7 @@ import { marksOfMembers, publishPhotoMarks } from "../../state/photos/personPhot
 
 import { liveScopedSpaces } from "./scopedDeletedSpaces";
 import { patchMemberRows } from "./memberRowPatch";
-import { scopedMemberPaging, setScopedMemberPaging } from "./scopedMemberPaging";
+import { scopedMemberOnScreen, scopedMemberPaging, setScopedMemberPaging } from "./scopedMemberPaging";
 import {
   coalesceLoad,
   isLatestGeneration,
@@ -251,6 +251,11 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
   const members = current?.kind === "members" ? current.members : [];
+  // F4 follow-up: read the first page and, when the reader scrolled further, every page up to
+  // the one holding the row on screen; the tail after it goes back to "load on scroll".
+  const anchor = scopedMemberOnScreen(spaceId);
+  const anchorIndex = anchor === null ? -1 : members.findIndex((member) => member.accountId === anchor);
+  const pagesWanted = anchorIndex < 0 ? 1 : Math.floor(anchorIndex / MEMBER_PAGE) + 1;
   store.getState().replace(key, {
     kind: "members",
     spaceId,
@@ -260,14 +265,21 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
     errorCode: null,
   });
   try {
-    // F4: a refresh reads the first page; the tail the reader had loaded goes back to
-    // "load on scroll", so a busy Space never re-reads every page on each membership change.
-    const page = await scopedSpaceMembersPage(spaceId, null, MEMBER_PAGE);
-    if (!isLatestGeneration(store, key, generation)) return;
-    const loaded = page.members;
+    const loaded: ScopedSpaceMember[] = [];
+    let after: string | null = null;
+    let pages = 0;
+    let total = 0;
+    do {
+      const page = await scopedSpaceMembersPage(spaceId, after, MEMBER_PAGE);
+      if (!isLatestGeneration(store, key, generation)) return;
+      loaded.push(...page.members);
+      after = page.next;
+      total = page.total;
+      pages += 1;
+    } while (after !== null && pages < pagesWanted);
     // Every avatar of these people learns whether, and at which revision, a photo is held.
     publishPhotoMarks(marksOfMembers(spaceId, loaded));
-    setScopedMemberPaging(spaceId, { next: page.next, total: page.total });
+    setScopedMemberPaging(spaceId, { next: after, total });
     store.getState().replace(key, {
       kind: "members",
       spaceId,

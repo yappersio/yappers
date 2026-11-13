@@ -205,6 +205,8 @@ describe("what a failed image says", () => {
       "link_image_not_an_image",
       "link_image_private_address",
       "link_image_invalid_url",
+      "link_previews_off",
+      "link_preview_rate_limited",
     ]) {
       expect(imageFailure(code), code).toBeNull();
     }

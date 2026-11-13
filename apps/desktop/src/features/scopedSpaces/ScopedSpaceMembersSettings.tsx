@@ -49,7 +49,7 @@ import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import { useScopedNaming } from "./useScopedNaming";
 import { useMemberSearch } from "./useMemberSearch";
-import { useScopedMemberPaging } from "./scopedMemberPaging";
+import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
 import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
@@ -251,6 +251,7 @@ export function ScopedSpaceMembersSection({
     askedCards.current = new Set();
   }, [spaceId]);
   const onShown = useCallback((accountIds: string[], nearEnd: boolean) => {
+    rememberScopedMemberOnScreen(spaceId, accountIds[0] ?? null);
     const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
     for (let at = 0; at < wanted.length; at += SCOPED_MEMBER_CARDS_PER_REQUEST) {
       const chunk = wanted.slice(at, at + SCOPED_MEMBER_CARDS_PER_REQUEST);

@@ -109,6 +109,7 @@ export const callsMessages = {
     `The voice call in ${channel} ended: the channel is no longer available.`,
   noticeVoiceLost: (channel: string) => `The voice call in ${channel} ended.`,
   noticeVoiceLostUnknown: "The voice call ended.",
+  noticeVoiceConnectionLost: "Call ended: connection lost",
   noticeAudioDeviceLost:
     "Your mic or speaker stopped. It reconnects when it's back.",
   noticeAudioDeviceFallback: "Your audio device is gone. Using the system default until it's back.",
