@@ -35,7 +35,10 @@ mod swarm;
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -80,6 +83,25 @@ const NEIGHBOUR_WAIT_MIN_MEMBERS: usize = 32;
 const NEIGHBOUR_WAIT_PER_MEMBER: Duration = Duration::from_millis(4);
 const NEIGHBOUR_WAIT_MAX: Duration = Duration::from_secs(2);
 const NEIGHBOUR_POLL: Duration = Duration::from_millis(100);
+/// A message posted at least this long ago has already had its viewers.
+const NEIGHBOUR_FRESH_MS: u64 = 60_000;
+
+/// Numbers every fetch a person asked for, so a waiting automatic fetch stands
+/// aside instead of holding one of the download slots a person waits on.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ManualAttachmentFetches(Arc<AtomicU64>);
+
+impl ManualAttachmentFetches {
+    /// A person asked for an attachment download.
+    pub(crate) fn note(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The number of manual requests so far.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 /// How long a fetch in a Space of `members` waits for a neighbour's copy: nothing
 /// under 32 members, else between half and all of min(2 s, members x 4 ms), by `draw`.
@@ -92,6 +114,18 @@ fn neighbour_wait(members: usize, draw: u64) -> Duration {
         .min(NEIGHBOUR_WAIT_MAX);
     let half = max / 2;
     half + half * u32::try_from(draw % 1_000).unwrap_or(0) / 1_000
+}
+
+/// Whether a message posted at `created_at_ms` is fresh enough that its first
+/// viewers may still be waiting for a neighbour.
+fn posted_recently(created_at_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(created_at_ms) < NEIGHBOUR_FRESH_MS
+}
+
+/// Whether this fetch waits for a neighbour: only an automatic fetch of a
+/// fresh message does. A person's click and an old message start at once.
+fn waits_for_a_neighbour(intent: &AttachmentFetchIntent, created_at_ms: u64, now_ms: u64) -> bool {
+    intent.purpose == AttachmentFetchPurpose::Automatic && posted_recently(created_at_ms, now_ms)
 }
 
 /// Result of a successful [`fetch_scoped_attachment_ciphertext`]: the exact
@@ -589,6 +623,16 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
+    let now_ms = hub_core::time::unix_now_ms().unwrap_or(u64::MAX);
+    let created_at_ms = crate::run_store_work(|| {
+        app.scoped_rooms()
+            .scoped_message_view(device, room_id, channel_id, create_operation_id)
+            .ok()
+            .flatten()
+            .map(|view| view.created_at_ms)
+    });
+    let wait_for_neighbour =
+        created_at_ms.is_some_and(|created| waits_for_a_neighbour(intent, created, now_ms));
     let _progress = app
         .attachment_downloads
         .track(crate::RunningAttachmentDownload {
@@ -620,7 +664,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
             .ok()
             .flatten()
         },
-        intent.purpose == AttachmentFetchPurpose::Automatic,
+        wait_for_neighbour,
     )
     .await;
     let (custody, provider_account_id) = match fetched {
@@ -1165,8 +1209,14 @@ async fn wait_for_a_neighbour(
         return NeighbourOutcome::Continue(first_attempt);
     }
     let deadline = tokio::time::Instant::now() + wait;
+    let manual_epoch = app.manual_attachment_fetch_epoch();
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(NEIGHBOUR_POLL).await;
+        if app.manual_attachment_fetch_epoch() != manual_epoch {
+            // A person wants a download now: give the slot back instead of
+            // finishing this wait.
+            return NeighbourOutcome::Continue(first_attempt);
+        }
         let holders = app
             .scoped_rooms()
             .announced_attachment_holders(room_id, expected.content_id);
@@ -2074,6 +2124,17 @@ mod tests {
 mod neighbour_wait_tests {
     use super::*;
 
+    fn intent(purpose: AttachmentFetchPurpose) -> AttachmentFetchIntent {
+        AttachmentFetchIntent {
+            purpose,
+            expected_metadata: AttachmentFetchMetadata {
+                file_name: "file.bin".to_owned(),
+                media_type: "application/octet-stream".to_owned(),
+                plaintext_bytes: 1,
+            },
+        }
+    }
+
     #[test]
     fn waits_between_half_and_all_of_the_bounded_per_member_time() {
         assert_eq!(neighbour_wait(31, 0), Duration::ZERO);
@@ -2089,5 +2150,43 @@ mod neighbour_wait_tests {
 
         assert_eq!(neighbour_wait(50_000, 0), Duration::from_secs(1));
         assert!(neighbour_wait(50_000, 999) < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_old_message_fetches_with_no_neighbour_wait() {
+        let automatic = intent(AttachmentFetchPurpose::Automatic);
+        let now = 10_000_000;
+        assert!(waits_for_a_neighbour(&automatic, now - 59_999, now));
+        assert!(!waits_for_a_neighbour(&automatic, now - 60_000, now));
+        assert!(!waits_for_a_neighbour(&automatic, now - 3_600_000, now));
+        assert!(!waits_for_a_neighbour(
+            &intent(AttachmentFetchPurpose::Manual),
+            now - 1_000,
+            now
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_manual_fetch_ends_an_automatic_wait() {
+        let manual = ManualAttachmentFetches::default();
+        let epoch = manual.epoch();
+        let waiting = async {
+            for _ in 0..20 {
+                tokio::time::sleep(NEIGHBOUR_POLL).await;
+                if manual.epoch() != epoch {
+                    return true;
+                }
+            }
+            false
+        };
+        let request = async {
+            tokio::time::sleep(NEIGHBOUR_POLL * 2).await;
+            manual.note();
+        };
+        let (ended, ()) = tokio::join!(waiting, request);
+        assert!(
+            ended,
+            "the automatic wait did not yield to the manual fetch"
+        );
     }
 }
