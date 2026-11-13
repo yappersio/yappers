@@ -28,7 +28,7 @@ fn own_query_floor_reads_exact_prefix_without_writing_the_outgoing_cursor() {
         account,
         LocalMessageDirection::Incoming,
         &foreign,
-        b"before",
+        &text_body("before"),
         5000,
     )
     .unwrap();
@@ -38,7 +38,7 @@ fn own_query_floor_reads_exact_prefix_without_writing_the_outgoing_cursor() {
         account,
         LocalMessageDirection::Outgoing,
         &own,
-        b"own",
+        &text_body("own"),
         5001,
     )
     .unwrap();
@@ -48,7 +48,7 @@ fn own_query_floor_reads_exact_prefix_without_writing_the_outgoing_cursor() {
         account,
         LocalMessageDirection::Incoming,
         &later,
-        b"later",
+        &text_body("later"),
         5002,
     )
     .unwrap();
@@ -89,7 +89,7 @@ fn own_query_floor_reads_exact_prefix_without_writing_the_outgoing_cursor() {
         account,
         LocalMessageDirection::Outgoing,
         &own,
-        b"own",
+        &text_body("own"),
         5003,
     )
     .unwrap();
@@ -143,7 +143,7 @@ fn manual_incoming_cursor_and_own_floor_are_monotonic_and_isolated_by_account_an
             account,
             direction,
             &packet,
-            b"first conversation",
+            &text_body("first conversation"),
             5000 + u64::from(marker),
         )
         .unwrap();
@@ -162,7 +162,7 @@ fn manual_incoming_cursor_and_own_floor_are_monotonic_and_isolated_by_account_an
             owner,
             LocalMessageDirection::Incoming,
             &packet,
-            b"unrelated",
+            &text_body("unrelated"),
             5000 + u64::from(marker),
         )
         .unwrap();
@@ -224,7 +224,7 @@ fn a_backdated_foreign_arrival_after_own_archive_sequence_stays_unread_and_clear
         account,
         LocalMessageDirection::Outgoing,
         &own,
-        b"own",
+        &text_body("own"),
         5000,
     )
     .unwrap();
@@ -237,7 +237,7 @@ fn a_backdated_foreign_arrival_after_own_archive_sequence_stays_unread_and_clear
         account,
         LocalMessageDirection::Incoming,
         &late,
-        b"backdated foreign",
+        &text_body("backdated foreign"),
         5001,
     )
     .unwrap();

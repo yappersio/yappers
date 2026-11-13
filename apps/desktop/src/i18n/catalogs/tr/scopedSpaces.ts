@@ -110,6 +110,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   messageDelivered: "Teslim edildi",
   deletedMessage: "Mesaj silindi",
   keyPendingMessage: "Mesajın açılması bekleniyor…",
+  // #168: kilitli mesajlar dizisinin ilk mesajındaki (?).
+  keyPendingTipLabel: "Kilitli mesajlar hakkında",
+  keyPendingTipNote:
+    "Bu mesajın anahtarı diğer üyelerden alınıyor. Birkaç dakika sürebilir, kendiliğinden açılır.",
   contentPendingMessage: "Mesaj içeriği hâlâ indiriliyor…",
   malformedMessage: "Bu mesaj görüntülenemedi.",
   emptyMessageContent: "(içerik yok)",
@@ -276,6 +280,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   manageRoles: "Rolleri yönet",
   manageRolesLabel: (name: string) => `${name} için rolleri yönet`,
   memberRolesEmpty: "Henüz rol yok. Space ayarlarından rol oluştur.",
+  roleAssignTitle: (name: string, role: string) => `${role} rolü ${name} kişisine verilsin mi?`,
+  roleAssignDetail: (role: string) => `${role} rolünün taşıdığı her izni alır.`,
+  roleAssignConfirm: "Rolü ver",
+  roleRemoveTitle: (name: string, role: string) => `${role} rolü ${name} kişisinden alınsın mı?`,
+  roleRemoveDetail: (role: string) => `${role} rolünün taşıdığı her izni kaybeder.`,
+  roleRemoveConfirm: "Rolü al",
   roleNotGrantableHint: "Sahip olmadığın bir izin içeriyor.",
   roleUpdating: "Kaydediliyor…",
   makeAdmin: "Yönetici yap",
@@ -302,6 +312,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   transferOwnershipTitle: (space: string, name: string) => `${space}, ${name} kişisine devredilsin mi?`,
   transferOwnershipDetail: (name: string) =>
     `Sahiplik haklarını kaybedersin. ${name} yeni sahip olur ve yönetici yetkini kaldırabilir.`,
+  transferInviteWarning:
+    "Oluşturduğun davet bağlantıları ve kodlar, kişi davet etme iznini korumadıkça çalışmayı durdurur.",
   transferContinue: "Devam et",
   transferConfirmTitle: (space: string) => `${space} kalıcı olarak devredilsin mi?`,
   transferConfirmDetail: (name: string) => `Sahipliği sana yalnızca ${name} geri verebilir.`,
@@ -498,6 +510,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   mirrorOnDevice: "Bu cihazı ayna yap",
   mirrorBadge: "Ayna",
   mirrorBadgeHelp: "Bu Space'in geçmişini ve dosyalarını hep ulaşılabilir tutar.",
+  mirrorIndicator: "Bu cihaz bu Space'i başkaları için erişilebilir tutuyor",
   mirrorEnable: "Bu cihazı ayna yap",
   mirrorHelp: "Bu Space'in geçmişi ve dosyaları üyeler için burada tutulur. Yappers açık kalmalı.",
   mirrorNotSaved: "Ayna ayarı kaydedilmedi. Tekrar dene.",

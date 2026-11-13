@@ -27,7 +27,7 @@ fn archive_content_scan_removes_messages_keys_and_tokens_from_every_log() {
     assert_eq!(zip.len(), 4);
     for index in 0..zip.len() {
         let mut file = zip.by_index(index).unwrap();
-        let name = file.name().to_owned();
+        let name = file.name().unwrap().into_owned();
         assert!(["about.txt", "app.log", "app.1.log", "app.2.log"].contains(&name.as_str()));
         let mut text = String::new();
         file.read_to_string(&mut text).unwrap();

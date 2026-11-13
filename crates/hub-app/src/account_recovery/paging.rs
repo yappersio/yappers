@@ -371,7 +371,7 @@ pub(super) async fn request_ancestry(
                 stream,
                 budget,
                 context,
-                RecoveryClaimKind::Response,
+                RecoveryClaimKind::RESPONSE,
                 remote_endpoint,
                 fragment.header.nonce,
                 true,
@@ -466,7 +466,7 @@ pub(super) async fn serve_ancestry(
             context,
             header(
                 context,
-                RecoveryClaimKind::Response,
+                RecoveryClaimKind::RESPONSE,
                 local_endpoint,
                 nonce,
                 &records,

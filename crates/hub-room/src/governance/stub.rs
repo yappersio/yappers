@@ -14,6 +14,9 @@
 //!   anchor head h is "is L at or below one of h's newest losses".
 //! - **Admitted**: a stub stands for a record whose verdict is final, so a
 //!   record resting on one rests on an admitted record.
+//! - **Dated**: a stub keeps its record's signed time, so a record naming
+//!   it is held to ADR 0062 R4 (never dated before a parent it names) as on
+//!   a device that kept the record: pruning never changes a verdict.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +33,8 @@ use super::{
 
 /// A pruned record's stub as a device stores it: the record's device chain
 /// (scope, account, device, generation), its sequence there, its depth among
-/// the stored records, and the newest losses in its causal past, ascending.
+/// the stored records, its signed time, and the newest losses in its causal
+/// past, ascending.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceStub {
     pub scope: RoomScopeIdBody,
@@ -41,6 +45,9 @@ pub struct GovernanceStub {
     pub depth: u32,
     /// Original canonical operation-body length, not sealed/container length.
     pub body_bytes: u32,
+    /// The record's signed `created_at_ms`, which ADR 0062 R4 reads of a
+    /// parent.
+    pub created_at_ms: u64,
     pub newest_losses: Vec<RoomOperationId>,
 }
 
@@ -48,12 +55,12 @@ impl GovernanceStub {
     /// The stub's stored form: the scope's canonical encoding behind its
     /// length (2 bytes, big-endian), the account and device (32 each), the
     /// generation (4), the sequence (8), the depth (4), the original body
-    /// length (4), then the newest losses (32 each).
+    /// length (4), the signed time (8), then the newest losses (32 each).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let scope = encode_canonical_body(&self.scope).unwrap_or_default();
         let length = u16::try_from(scope.len()).unwrap_or(u16::MAX);
-        let mut bytes = Vec::with_capacity(2 + scope.len() + 84 + 32 * self.newest_losses.len());
+        let mut bytes = Vec::with_capacity(2 + scope.len() + 92 + 32 * self.newest_losses.len());
         bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(&scope);
         bytes.extend_from_slice(self.account.as_bytes());
@@ -62,6 +69,7 @@ impl GovernanceStub {
         bytes.extend_from_slice(&self.seq.to_be_bytes());
         bytes.extend_from_slice(&self.depth.to_be_bytes());
         bytes.extend_from_slice(&self.body_bytes.to_be_bytes());
+        bytes.extend_from_slice(&self.created_at_ms.to_be_bytes());
         for loss in &self.newest_losses {
             bytes.extend_from_slice(loss.as_bytes());
         }
@@ -81,7 +89,8 @@ impl GovernanceStub {
         {
             return None;
         }
-        let losses = rest.get(84..)?;
+        let created_at_ms = u64::from_be_bytes(rest.get(84..92)?.try_into().ok()?);
+        let losses = rest.get(92..)?;
         if losses.len() % 32 != 0 {
             return None;
         }
@@ -93,6 +102,7 @@ impl GovernanceStub {
             seq: u64::from_be_bytes(rest.get(68..76)?.try_into().ok()?),
             depth: u32::from_be_bytes(rest.get(76..80)?.try_into().ok()?),
             body_bytes,
+            created_at_ms,
             newest_losses: losses
                 .chunks_exact(32)
                 .filter_map(|loss| loss.try_into().ok().map(RoomOperationId::from_bytes))
@@ -107,6 +117,7 @@ pub(super) struct Stub {
     pub(super) seq: u64,
     pub(super) depth: u32,
     pub(super) body_bytes: u32,
+    pub(super) created_at_ms: u64,
     pub(super) newest_losses: Vec<RoomOperationId>,
 }
 
@@ -134,6 +145,7 @@ impl Graph {
                     seq: stub.seq,
                     depth: stub.depth,
                     body_bytes: stub.body_bytes,
+                    created_at_ms: stub.created_at_ms,
                     newest_losses: stub.newest_losses,
                 },
             );
@@ -258,6 +270,7 @@ impl Graph {
             depth: record.depth,
             body_bytes: u32::try_from(record.body().operation_body.as_slice().len())
                 .unwrap_or(u32::MAX),
+            created_at_ms: record.body().created_at_ms,
             newest_losses: self.newest_loss_ids(node),
         }
     }

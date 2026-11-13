@@ -112,6 +112,10 @@ export interface ScopedJoinRequestSummary {
 
 export interface ScopedPendingJoinRequestsResponse {
   requests: ScopedJoinRequestSummary[];
+  /** US-08: new requests this device refused because the Space's request list was full (the requester was told to try later). */
+  refusedCount: number;
+  /** When this device last refused one, `null` if never. */
+  lastRefusedAtMs: number | null;
 }
 
 export interface ScopedApproveJoinRequestResponse {
@@ -257,11 +261,21 @@ function parseScopedPendingJoinRequestsResponse(
   value: unknown,
 ): ScopedPendingJoinRequestsResponse {
   const response = record(value, "Scoped pending join requests response");
-  exactKeys(response, ["requests"], "Scoped pending join requests response");
+  exactKeys(
+    response,
+    ["requests", "refusedCount", "lastRefusedAtMs"],
+    "Scoped pending join requests response",
+  );
   const requests = array(response.requests, "Scoped pending join requests requests").map(
     parseScopedJoinRequestSummary,
   );
-  return { requests };
+  assertSafeCount(response.refusedCount, "Scoped pending join requests refusedCount");
+  assertOptionalCount(response.lastRefusedAtMs, "Scoped pending join requests lastRefusedAtMs");
+  return {
+    requests,
+    refusedCount: response.refusedCount,
+    lastRefusedAtMs: response.lastRefusedAtMs,
+  };
 }
 
 function parseScopedApproveJoinRequestResponse(value: unknown): ScopedApproveJoinRequestResponse {

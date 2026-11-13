@@ -53,6 +53,21 @@ fn corrupt_vault_files_fail_typed_and_the_store_still_opens() {
         std::fs::write(&vault_file, &original).expect("restore original");
     }
 
+    // A newer app's bundle (a higher format version, of any length) is not damage: only an
+    // update reads it.
+    for extra in [0, 32 * 1024] {
+        let mut newer = original.clone();
+        newer[8..10].copy_from_slice(&2_u16.to_be_bytes());
+        newer.resize(newer.len() + extra, 0);
+        std::fs::write(&vault_file, &newer).expect("write newer");
+        let reopened = Store::open(Some(temp.path())).expect("database remains openable");
+        let error = reopened.vault().load(key).unwrap_err();
+        assert!(matches!(error, StoreError::NeedsNewerApp(_)), "{error:?}");
+        assert_eq!(std::fs::read(&vault_file).expect("read newer"), newer);
+        drop(reopened);
+    }
+    std::fs::write(&vault_file, &original).expect("restore original");
+
     let reopened = Store::open(Some(temp.path())).expect("final reopen");
     assert_eq!(reopened.vault().load(key).unwrap().revision(), 1);
 }

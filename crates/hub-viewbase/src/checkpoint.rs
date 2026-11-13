@@ -410,6 +410,11 @@ fn rotating_current_set_from_operations<'a>(
                     payload.operation_body.as_slice(),
                 )
                 .is_ok())
+            || (kind == AccountOperationKind::RING_HOLDS
+                && decode_canonical_body::<hub_core::ring_holds::RingHolds>(
+                    payload.operation_body.as_slice(),
+                )
+                .is_ok())
         {
             let rank = (body.source_seq, id);
             features

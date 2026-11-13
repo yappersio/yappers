@@ -236,8 +236,10 @@ fn append_restore_activation(
     if !matches!(
         activation.signer,
         hub_core::governance::GovernanceSigner::Device { .. }
-    ) || activation.unsigned.id_body.action_kind
-        != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
+    ) || !activation
+        .unsigned
+        .id_body
+        .is_known_action(hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED)
         || activation.unsigned.id_body.account_id != authorization.unsigned.id_body.account_id
         || activated.account_id != authorization.unsigned.id_body.account_id
         || activated.device_id != authorized.device_id
@@ -831,7 +833,7 @@ impl Store {
         if authority.manifest() != &snapshot.manifest {
             return Err(StoreError::IdentityInitCorrupt("restore manifest mismatch"));
         }
-        let card = hub_crypto::verify_hub_card(&snapshot.card, &snapshot.manifest)
+        let card = hub_crypto::verify_hub_card(&snapshot.card, &authority)
             .map_err(|_| StoreError::IdentityInitCorrupt("restore card signature"))?;
         let mut selectors = std::collections::BTreeSet::new();
         for route in snapshot.routes.as_slice() {
@@ -2703,7 +2705,9 @@ mod tests {
         let mut catalog = hub_viewbase::ManifestCatalog::new();
         catalog.validate_and_insert(&manifest, &operations).unwrap();
         let trusted = catalog.validated_manifest(manifest.manifest_id).unwrap();
-        let verified_card = hub_crypto::verify_hub_card(&new_card, &manifest).unwrap();
+        let verified_card =
+            hub_crypto::verify_hub_card(&new_card, &hub_crypto::TestValidatedManifest(&manifest))
+                .unwrap();
         store
             .hub_cards()
             .put_current_local_route(&trusted, &verified_card)

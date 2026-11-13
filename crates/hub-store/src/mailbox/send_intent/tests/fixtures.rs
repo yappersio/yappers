@@ -38,7 +38,10 @@ pub(crate) fn packet(own: bool) -> PacketEnvelope {
         sender_manifest_id: ManifestId::from_bytes([7; 32]),
         recipient_manifest_id: ManifestId::from_bytes([8; 32]),
         kind: PacketKind::GENERIC,
-        content_type: ContentType::new("text/plain; charset=utf-8".to_owned()).unwrap(),
+        content_type: ContentType::new(
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+        )
+        .unwrap(),
         schema_version: 1,
         payload_class: PayloadClass::INLINE,
         key_wrap_suite: KeyWrapSuite::default(),

@@ -67,7 +67,12 @@ fn audio_primitives_and_closed_registries_are_exact() {
     assert_eq!(AudioStopReason::PROTOCOL_ERROR.code(), 4);
     assert_eq!(AudioStopReason::DEVICE_LOST.code(), 5);
     assert!(postcard::from_bytes::<AudioScopeKind>(&[0]).is_err());
-    assert!(postcard::from_bytes::<AudioCodecProfile>(&[6]).is_err());
+    // The codec registry is open: a newer peer's codec decodes, unknown, and cannot be watched.
+    assert!(
+        !postcard::from_bytes::<AudioCodecProfile>(&[6])
+            .unwrap()
+            .is_known()
+    );
     assert!(postcard::from_bytes::<AudioRejectReason>(&[6]).is_err());
     assert!(postcard::from_bytes::<AudioStopReason>(&[6]).is_err());
 }

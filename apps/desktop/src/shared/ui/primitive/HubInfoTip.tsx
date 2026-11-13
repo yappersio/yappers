@@ -13,7 +13,7 @@ import {
   useInteractions,
 } from "@floating-ui/react";
 import { CircleHelp } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
 import { anatomyProps } from "../anatomy";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -29,11 +29,20 @@ export const INFO_TIP_CLOSE_DELAY_MS = 200;
 export function HubInfoTip({
   label,
   children,
+  icon,
+  className,
+  placement = "top-start",
 }: {
   /** The button's accessible name, e.g. "What is a relay?". */
   label: string;
-  /** The note: one or two short sentences. */
-  children: string;
+  /** The note: one or two short sentences, or a short list. */
+  children: ReactNode;
+  /** The trigger glyph; the question mark unless a surface names its own icon. */
+  icon?: ReactNode;
+  /** Extra trigger classes for a surface that places the tip among its own actions. */
+  className?: string;
+  /** A control near a window edge opens its note into the room it has. */
+  placement?: "top-start" | "bottom-start";
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -41,7 +50,7 @@ export function HubInfoTip({
   const root = useLayerRoot("floating");
   const floating = useHubFloating("hover-card", {
     open,
-    placement: "top-start",
+    placement,
     onOpenChange: (next) => setOpen(next),
   });
   const hover = useHover(floating.context, {
@@ -80,9 +89,9 @@ export function HubInfoTip({
         data-scope="info-tip"
         data-part="trigger"
         data-state={open ? "open" : "closed"}
-        className="hub-has-scope hub-scope-info-tip hub-has-part hub-part-trigger"
+        className={["hub-has-scope hub-scope-info-tip hub-has-part hub-part-trigger", className].filter(Boolean).join(" ")}
       >
-        <CircleHelp aria-hidden="true" />
+        {icon ?? <CircleHelp aria-hidden="true" />}
       </button>
       {floating.mounted && (
         <FloatingPortal root={root}>
@@ -104,14 +113,14 @@ export function HubInfoTip({
               data-side={floating.side}
               className="hub-has-scope hub-scope-hover-card hub-has-part hub-part-content"
             >
-              <p
+              <div
                 data-scope="info-tip"
                 data-part="note"
                 data-type="body"
                 className="hub-has-scope hub-scope-info-tip hub-has-part hub-part-note"
               >
                 {children}
-              </p>
+              </div>
             </div>
           </div>
         </FloatingPortal>

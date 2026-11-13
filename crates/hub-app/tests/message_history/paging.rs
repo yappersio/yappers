@@ -4,11 +4,9 @@ use super::*;
 #[tokio::test]
 async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
     let fixture = Fixture::new().await;
-    fixture.send_outgoing(b"old outgoing", 2_800, 100);
-    fixture
-        .receive_incoming(b"middle incoming", 41, 2_900)
-        .await;
-    fixture.send_outgoing(b"new outgoing", 3_000, 110);
+    fixture.send_outgoing("old outgoing", 2_800, 100);
+    fixture.receive_incoming("middle incoming", 41, 2_900).await;
+    fixture.send_outgoing("new outgoing", 3_000, 110);
 
     let first = fixture
         .app
@@ -58,7 +56,7 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
 #[tokio::test]
 async fn an_unreadable_dm_is_a_placeholder_and_the_page_still_opens() {
     let fixture = Fixture::new().await;
-    fixture.send_outgoing(b"before", 2_800, 100);
+    fixture.send_outgoing("before", 2_800, 100);
     let other_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(77)).unwrap();
     fixture
         .app
@@ -75,14 +73,18 @@ async fn an_unreadable_dm_is_a_placeholder_and_the_page_still_opens() {
                 delivery_id: DeliveryId::from_bytes([77; 16]),
                 packet_id: hub_core::ids::PacketId::from_bytes([77; 32]),
                 created_at_ms: 2_900,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"sealed for another device",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "sealed for another device",
+                    None,
+                )
+                .unwrap(),
             },
             2_900,
             &mut PatternEntropy(78),
         )
         .unwrap();
-    fixture.send_outgoing(b"after", 3_000, 110);
+    fixture.send_outgoing("after", 3_000, 110);
     let messages = conversation(&fixture);
     assert_eq!(
         messages
@@ -99,7 +101,7 @@ async fn page_around_holds_the_named_message_with_newer_ones_above_it() {
     for marker in 81..=85_u8 {
         let text = format!("m{marker}");
         fixture
-            .receive_incoming(text.as_bytes(), marker, 2_000 + u64::from(marker))
+            .receive_incoming(&text, marker, 2_000 + u64::from(marker))
             .await;
     }
     let history = fixture.app.message_history();
@@ -153,7 +155,7 @@ async fn page_around_holds_the_named_message_with_newer_ones_above_it() {
 #[tokio::test]
 async fn page_rejects_a_different_local_device() {
     let fixture = Fixture::new().await;
-    fixture.send_outgoing(b"device-bound message", 2_800, 120);
+    fixture.send_outgoing("device-bound message", 2_800, 120);
     let wrong_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(121)).unwrap();
 
     let result = fixture.app.message_history().page(
@@ -174,11 +176,9 @@ async fn page_rejects_a_different_local_device() {
 #[tokio::test]
 async fn read_cursor_accepts_only_incoming_and_never_moves_back() {
     let fixture = Fixture::new().await;
-    fixture.receive_incoming(b"first incoming", 51, 2_800).await;
-    fixture.send_outgoing(b"outgoing", 2_900, 130);
-    fixture
-        .receive_incoming(b"second incoming", 52, 3_000)
-        .await;
+    fixture.receive_incoming("first incoming", 51, 2_800).await;
+    fixture.send_outgoing("outgoing", 2_900, 130);
+    fixture.receive_incoming("second incoming", 52, 3_000).await;
     let page = fixture
         .app
         .message_history()
@@ -243,8 +243,8 @@ async fn read_cursor_accepts_only_incoming_and_never_moves_back() {
 #[tokio::test]
 async fn clear_removes_conversation_rows_and_usage() {
     let fixture = Fixture::new().await;
-    fixture.send_outgoing(b"outgoing", 2_800, 140);
-    fixture.receive_incoming(b"incoming", 61, 2_900).await;
+    fixture.send_outgoing("outgoing", 2_800, 140);
+    fixture.receive_incoming("incoming", 61, 2_900).await;
 
     let usage = fixture
         .app

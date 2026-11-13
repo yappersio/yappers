@@ -853,7 +853,9 @@ impl<'store> AccountViewRepository<'store> {
         let publication = read
             .open_table(schema::RELATIONSHIP_PUBLICATION)?
             .get(publication_key.as_slice())?
-            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
+            .map(|value| {
+                crate::relationship::codec::decode_row::<RelationshipPublication>(value.value())
+            })
             .transpose()
             .map_err(|_| AccountViewEvidenceStoreError::InvalidPublication)?
             .ok_or(AccountViewEvidenceStoreError::MissingPublication)?;
@@ -1096,7 +1098,7 @@ impl<'store> AccountViewRepository<'store> {
             .publication
             .as_ref()
             .ok_or(AccountViewCheckpointStoreError::InvalidPublication)?;
-        let marker_bytes = encode_canonical_body(publication)
+        let marker_bytes = crate::relationship::codec::encode_row(publication)
             .map_err(|_| AccountViewCheckpointStoreError::InvalidPublication)?;
 
         let write = crate::durable_write(&self.store.database())?;

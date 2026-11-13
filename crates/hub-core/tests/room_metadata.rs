@@ -1,5 +1,8 @@
 use hub_core::{
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body,
+        encode_canonical_body,
+    },
     ids::{RoomBrandingBlobHash, RoomBrandingId},
     limits::{
         ROOM_AVATAR_DECODED_ALLOC_BYTES, ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
@@ -58,10 +61,19 @@ fn room_branding_derivations_are_domain_separated_and_stable() {
 }
 
 #[test]
-fn metadata_code_registries_and_trailing_fields_fail_closed() {
+fn a_newer_media_type_is_unknown_and_trailing_fields_fail_closed() {
     let mut unknown_media = encode_canonical_body(&avatar()).unwrap();
     unknown_media[68] = 4;
-    assert!(decode_canonical_body::<RoomAvatarContentRef>(&unknown_media).is_err());
+    assert!(matches!(
+        decode_canonical_body::<RoomAvatarContentRef>(&unknown_media),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(4)))
+    ));
+    let mut newer = avatar();
+    newer.media_type = RoomAvatarMediaType::from_code(4).unwrap();
+    assert_eq!(
+        newer.validate_shape(),
+        Err(RoomMetadataShapeError::UnknownAvatarMediaType(4))
+    );
 
     let mut trailing = encode_canonical_body(&avatar()).unwrap();
     trailing.push(0);

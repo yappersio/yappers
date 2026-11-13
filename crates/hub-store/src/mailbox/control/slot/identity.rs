@@ -117,8 +117,10 @@ fn capture(
         operation.unsigned.id_body.action_payload.as_slice(),
     )?;
     let bootstrap = derive_pairing_bootstrap_hash(&installed.bundle)?;
-    if operation.unsigned.id_body.action_kind
-        != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
+    if !operation
+        .unsigned
+        .id_body
+        .is_known_action(hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED)
         || operation.unsigned.id_body.account_id != account
         || payload.account_id != account
         || payload.device_id != device.device_id()

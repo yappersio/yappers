@@ -16,6 +16,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["store_io_failed", "Local data could not be opened. Check disk space and folder access, then restart Yappers.", "Yerel veriler açılamadı. Disk alanını ve klasör iznini kontrol edip Yappers'ı yeniden başlat."],
   ["store_corrupt", "Local data is damaged. Use account recovery to continue.", "Yerel veriler bozuk. Devam etmek için hesabını geri yükle."],
   ["store_schema_reset_required", "This app cannot open the saved data format. Use a compatible version or account recovery.", "Bu sürüm kayıtlı verileri açamıyor. Uygun bir sürüm kullan ya da hesabını geri yükle."],
+  ["store_needs_newer_app", "A newer version of Yappers saved this data. Update the app to open it.", "Bu veriler Yappers'ın daha yeni bir sürümüyle kaydedildi. Açmak için uygulamayı güncelle."],
   ["deadhand_wipe_unfinished", "The device wipe did not finish. Restart Yappers to retry it.", "Cihazdaki silme bitmedi. Tekrar denemek için Yappers'ı yeniden başlat."],
   ["account_exists", "This device already has an account. Open that account to continue.", "Bu cihazda zaten bir hesap var. Devam etmek için o hesabı aç."],
   ["invalid_seed_phrase recovery_words_invalid invalid_restore_words", "These recovery words are invalid. Check their order and spelling.", "Kurtarma kelimeleri geçersiz. Sırasını ve yazımını kontrol et."],

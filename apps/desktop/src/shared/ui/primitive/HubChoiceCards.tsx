@@ -1,7 +1,6 @@
 import { anatomyClass } from "../anatomy";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
-import { SlidingIndicator } from "./HubSegmented";
 import { HubSpinner } from "./HubSpinner";
 
 export interface HubChoiceCardOption {
@@ -63,8 +62,8 @@ const DEFAULT_DEBOUNCE_MS = 150;
  * experience" and similar heavy-preview choices. Built on native radios (APG
  * behavior for Tab and the arrow keys for free); Home and End are added on
  * top, guarded so Alt/Ctrl/Meta combinations -- the app's own shortcuts --
- * are left alone. The selection frame is inside the checked card and slides
- * in from the previous one (`SlidingIndicator`), so nothing shifts.
+ * are left alone. The checked card fades its own outline in place (m58), so no frame travels
+ * between cards and nothing shifts.
  */
 export function HubChoiceCards({
   legend,
@@ -82,7 +81,6 @@ export function HubChoiceCards({
   variant = "preview",
 }: HubChoiceCardsProps) {
   const name = useId();
-  const frameId = useId();
   const messageId = useId();
   const debounceHandle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pendingValue, setPendingValue] = useState<string | null>(null);
@@ -138,7 +136,6 @@ export function HubChoiceCards({
             key={option.value}
             option={option}
             name={name}
-            frameId={frameId}
             checked={displayValue === option.value}
             disabled={disabled}
             messageId={message !== undefined ? messageId : undefined}
@@ -152,7 +149,6 @@ export function HubChoiceCards({
             key={option.value}
             option={option}
             name={name}
-            frameId={frameId}
             checked={displayValue === option.value}
             disabled={disabled}
             messageId={message !== undefined ? messageId : undefined}
@@ -175,7 +171,6 @@ export function HubChoiceCards({
 function ChoiceCard({
   option,
   name,
-  frameId,
   checked,
   disabled,
   messageId,
@@ -185,7 +180,6 @@ function ChoiceCard({
 }: {
   option: HubChoiceCardOption;
   name: string;
-  frameId: string;
   checked: boolean;
   disabled: boolean;
   /** The group message's id, part of every card's description. */
@@ -263,14 +257,6 @@ function ChoiceCard({
       <span data-scope="choice-cards" data-part="item-indicator" aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-indicator">
         {showBusy && <HubSpinner size={12} />}
       </span>
-      {checked && (
-        <SlidingIndicator
-          group={`choice-cards:${frameId}:selection`}
-          data-scope="choice-cards"
-          data-part="selection"
-          aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-selection"
-        />
-      )}
     </label>
   );
 }

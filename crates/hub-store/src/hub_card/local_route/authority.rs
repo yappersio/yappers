@@ -116,7 +116,7 @@ pub(super) fn exact_authority_in_read(
         card.unsigned.manifest_id,
     )?
     .ok_or(HubCardStoreError::AuthorityMismatch)?;
-    hub_crypto::verify_hub_card(card, &manifest)?;
+    hub_crypto::check_hub_card(card, &manifest)?;
     let governance = governance::snapshot_in_read(read, card.unsigned.account_id)?;
     let complete = validate_complete_governance(card.unsigned.account_id, &governance.operations)
         .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
@@ -172,7 +172,7 @@ pub(super) fn historical_authority_in_read(
         card.unsigned.manifest_id,
     )?
     .ok_or(HubCardStoreError::AuthorityMismatch)?;
-    hub_crypto::verify_hub_card(card, &manifest)?;
+    hub_crypto::check_hub_card(card, &manifest)?;
     let governance = governance::snapshot_in_read(read, card.unsigned.account_id)?;
     authority_from_governance(manifest, &governance.operations)
 }

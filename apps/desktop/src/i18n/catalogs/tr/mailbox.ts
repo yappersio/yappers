@@ -20,7 +20,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   section: "Posta kutusu",
   title: "Posta kutusu",
   description:
-    "Yappers kapalıyken mesajların burada bekler.",
+    "Yappers kapalıyken mesajlar burada bekler.",
   choicesLabel: "Posta kutunu seç",
   operator: "Yappers posta kutusu",
   recommended: "Önerilen",

@@ -175,11 +175,14 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
     drop(store);
     let database = redb::Database::open(database_path).unwrap();
     let write = database.begin_write().unwrap();
-    write
-        .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", u64::MAX)
-        .unwrap();
+    {
+        // A newer build's store that this reader cannot read: its reader level is above ours.
+        let mut meta = write
+            .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
+            .unwrap();
+        meta.insert("schema_version", u64::MAX).unwrap();
+        meta.insert("min_reader_level", u64::MAX).unwrap();
+    }
     write.commit().unwrap();
     drop(database);
     let vault = directory.path().join("vault");
@@ -199,7 +202,7 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
         .expect("schema mismatch must not create desktop state");
         assert_eq!(
             DesktopStartupFailure::from_open_error(&error),
-            DesktopStartupFailure::SchemaResetRequired
+            DesktopStartupFailure::NewerAppRequired
         );
         assert_eq!(
             std::fs::read(&identity).unwrap(),
@@ -262,6 +265,61 @@ async fn a_store_of_an_earlier_schema_offers_a_fresh_start() {
     assert!(!directory.path().join("embedded-mailbox").exists());
 }
 
+/// A store a newer app stamped above this build's reader level is good data: the start asks for
+/// an update, never offers to move the folder aside, and the store stays byte for byte.
+#[tokio::test]
+async fn a_store_from_a_newer_app_asks_for_an_update_and_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = hub_store::Store::open(Some(directory.path())).unwrap();
+    let database_path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(&database_path).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut meta = write
+            .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
+            .unwrap();
+        let newer = hub_store::CURRENT_SCHEMA_VERSION + 1;
+        meta.insert("schema_version", newer).unwrap();
+        meta.insert("min_reader_level", newer).unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let error = DesktopState::open_runtime_with_options(
+        Some(directory.path()),
+        false,
+        EndpointMode::LocalOnly,
+        Default::default(),
+    )
+    .await
+    .err()
+    .expect("a newer store must not create desktop state");
+    assert!(matches!(
+        error,
+        DesktopOpenError::Store(StoreError::NeedsNewerApp(_))
+    ));
+    let failure = DesktopStartupFailure::from_open_error(&error);
+    assert_eq!(failure, DesktopStartupFailure::NewerAppRequired);
+    assert_eq!(failure.code(), "store_needs_newer_app");
+    assert!(!failure.allows_fresh_start());
+    // The store keeps its newer stamp: nothing rewrote or moved it.
+    let database = redb::Database::open(&database_path).unwrap();
+    let read = redb::ReadableDatabase::begin_read(&database).unwrap();
+    let meta = read
+        .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
+        .unwrap();
+    let newer = hub_store::CURRENT_SCHEMA_VERSION + 1;
+    for key in ["schema_version", "min_reader_level"] {
+        let stamp = redb::ReadableTable::get(&meta, key)
+            .unwrap()
+            .unwrap()
+            .value();
+        assert_eq!(stamp, newer, "{key}");
+    }
+    assert!(!directory.path().join("embedded-mailbox").exists());
+}
+
 /// R-DESK-3: every open error has a startup failure, so setup never fails and the window always
 /// opens on the startup error screen with a stable code.
 #[test]
@@ -282,6 +340,10 @@ fn every_open_error_maps_to_a_startup_failure() {
                 supported: hub_store::CURRENT_SCHEMA_VERSION,
             }),
             DesktopStartupFailure::SchemaResetRequired,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::NeedsNewerApp("fixture")),
+            DesktopStartupFailure::NewerAppRequired,
         ),
         (
             DesktopOpenError::Store(StoreError::DataDir(io())),
@@ -368,6 +430,11 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_
             DesktopStartupFailure::SchemaResetRequired,
             "store_schema_reset_required",
             true,
+        ),
+        (
+            DesktopStartupFailure::NewerAppRequired,
+            "store_needs_newer_app",
+            false,
         ),
         (
             DesktopStartupFailure::WipeUnfinished,
@@ -4353,8 +4420,9 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             std::time::Duration::from_secs(2),
             state_a.send_packet(
                 account_b_id.clone(),
-                "text/plain; charset=utf-8".to_owned(),
-                b"hello from desktop A".to_vec(),
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                hub_core::direct_message::DirectMessage::encode_text("hello from desktop A", None)
+                    .unwrap(),
             ),
         )
         .await
@@ -4412,7 +4480,10 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             .unwrap();
         assert_eq!(sent["direction"], "outgoing");
         assert_eq!(sent["state"], "received");
-        assert_eq!(sent["contentType"], "text/plain; charset=utf-8");
+        assert_eq!(
+            sent["contentType"],
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE
+        );
         assert!(sent.get("payload").is_none());
         assert!(sent.get("ciphertext").is_none());
 

@@ -1,10 +1,10 @@
 import type { CSSProperties } from "react";
-import { Building2, MessageCircle, Settings, Users } from "lucide-react";
+import { Building2, House, MessageCircle, Settings, Users } from "lucide-react";
 import "./MobileNavigation.css";
 import { useMobileKit, useMobileSlot, type MobileDestination } from "../shared/theme/mobileKit";
 import { mobileHaptic } from "./mobileHaptic";
 
-const classicIcons = { people: Users, messages: MessageCircle, spaces: Building2, settings: Settings };
+const classicIcons = { people: Users, messages: MessageCircle, home: House, spaces: Building2, settings: Settings };
 
 /** The look's glyph for a tab, else the classic icon. */
 function Glyph({ id }: { id: MobileDestination }) {
@@ -14,7 +14,7 @@ function Glyph({ id }: { id: MobileDestination }) {
   return <Icon className="mobile-navigation-glyph" size={24} aria-hidden="true" />;
 }
 
-/** Four familiar destinations, drawn in each look's own street/signage language. */
+/** Five familiar destinations, drawn in each look's own street/signage language. */
 export function MobileNavigation({ items, label, onNavigate }: {
   items: readonly { id: MobileDestination; label: string; destination: string; active: boolean }[];
   label: string;

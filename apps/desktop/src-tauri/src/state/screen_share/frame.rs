@@ -72,7 +72,6 @@ impl FrameHeader {
             return Err(FrameHeaderError::Reserved);
         }
         let codec = AudioCodecProfile::from_code(u16::from(header[2]))
-            .ok()
             .filter(|codec| codec.is_video())
             .ok_or(FrameHeaderError::Codec)?;
         Ok((

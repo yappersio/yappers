@@ -150,6 +150,7 @@ export function ScopedGranteePicker({
       const option = options[shownActive];
       if (option !== undefined) pick(option);
     } else if (event.key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
+    else if (event.key === "Tab") setOpen(false);
   }
 
   const placeholder = membersOnly ? text.searchPersonPlaceholder : text.searchPersonOrRolePlaceholder;
@@ -170,7 +171,13 @@ export function ScopedGranteePicker({
         // The look's own combobox field, so the input wears each look's field style.
         data-scope="combobox" data-part="input" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-input"
         onFocus={() => setOpen(true)}
-        onBlur={(event) => { if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setOpen(false); }}
+        // A tap on an option blurs the field first on a phone, and a non-focusable option reports no
+        // related target: closing there unmounted the option before its click landed (m31). Close
+        // only when focus really moved to another control; an outside press goes to the layer.
+        onBlur={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (next !== null && !event.currentTarget.parentElement?.contains(next)) setOpen(false);
+        }}
         onChange={(event) => { setQuery(event.target.value); setActive(0); setOpen(true); }}
         onKeyDown={keyDown} />
       {open && (

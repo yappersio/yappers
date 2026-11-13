@@ -44,8 +44,8 @@ use url::Url;
 pub use fallback::{RelayFallbackTask, avoid_dead_custom_relays, spawn_relay_fallback};
 pub use last_resort::{LastResortTask, LastResortTimings, avoid_dead_relays, spawn_last_resort};
 pub use trusted::{
-    AttemptRelayTrust, names_only_untrusted_relays, trust_own_device_relays, trust_relay_choice,
-    trust_relays_for_attempt,
+    AttemptRelayTrust, is_chosen_relay, names_only_untrusted_relays, trust_own_device_relays,
+    trust_relay_choice, trust_relays_for_attempt,
 };
 
 /// The most custom relays one device names.

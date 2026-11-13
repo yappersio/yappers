@@ -72,7 +72,8 @@ async fn slow_failed_oauth_bounds_full_batches_and_recovers_without_a_renewal_st
         Some(url),
     )
     .unwrap();
-    let mut fixture = fixture();
+    // Allowlisted mailboxes: unlisted ones share only one batch in flight.
+    let mut fixture = fixture_with(LimitsSection::default(), &[5, 6, 7, 8]);
     Arc::get_mut(&mut fixture.gateway).unwrap().pusher = Arc::new(crate::providers::Providers {
         apns: None,
         fcm: Some(Arc::new(fcm)),
@@ -165,8 +166,8 @@ fn global_source_and_provider_guards_remain_bounded() {
         (4, PushPlatform::APNS),
     ] {
         let id = IrohEndpointId::from_bytes([source; 32]);
-        let mut permits = admission.reserve(id, 64).unwrap();
-        assert!(admission.reserve(id, 1).is_none());
+        let mut permits = admission.reserve(id, true, 64).unwrap();
+        assert!(admission.reserve(id, true, 1).is_none());
         for permit in &mut permits {
             assert!(permit.provider(platform));
         }
@@ -175,14 +176,14 @@ fn global_source_and_provider_guards_remain_bounded() {
     assert_eq!(admission.used(), 256);
     assert!(
         admission
-            .reserve(IrohEndpointId::from_bytes([5; 32]), 1)
+            .reserve(IrohEndpointId::from_bytes([5; 32]), true, 1)
             .is_none()
     );
     drop(held);
     assert_eq!(admission.used(), 0);
     assert!(
         admission
-            .reserve(IrohEndpointId::from_bytes([5; 32]), 64)
+            .reserve(IrohEndpointId::from_bytes([5; 32]), true, 64)
             .is_some()
     );
 }

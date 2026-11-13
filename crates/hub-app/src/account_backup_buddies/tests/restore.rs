@@ -141,9 +141,11 @@ async fn restored_friendship(via_buddy: bool) {
             target_server.node.shared_signing_device(),
             target.current_manifest_authority(local).unwrap(),
             friend_server.account(),
-            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                .unwrap(),
-            b"after restore",
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("after restore", None).unwrap(),
             now_ms(),
             &mut OsEntropy,
         )

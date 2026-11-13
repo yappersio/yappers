@@ -1,4 +1,6 @@
-//! Checked framing for current canonical account rows; no decoding, allocation or authority effects.
+//! Checked framing for stored rows: a big-endian `version (2) ++ body length (4) ++ body`, so a
+//! row whose layout changes is told apart by its version, never misread; no decoding or
+//! authority effects.
 #![deny(missing_docs)]
 #![deny(
     clippy::unwrap_used,
@@ -18,6 +20,24 @@ pub(crate) enum ValueLayoutError {
     Size,
     /// The declared length does not consume exactly the stored value.
     Length,
+}
+
+/// Frames `body` under `version` with the fixed prefix [`body`] checks. A body over `maximum`
+/// is refused here, so a row that frames always reads back.
+pub(crate) fn frame(
+    version: u16,
+    body: &[u8],
+    maximum: usize,
+) -> Result<Vec<u8>, ValueLayoutError> {
+    if body.len() > maximum {
+        return Err(ValueLayoutError::Size);
+    }
+    let length = u32::try_from(body.len()).map_err(|_| ValueLayoutError::Size)?;
+    let mut encoded = Vec::with_capacity(size_of::<u16>() + size_of::<u32>() + body.len());
+    encoded.extend_from_slice(&version.to_be_bytes());
+    encoded.extend_from_slice(&length.to_be_bytes());
+    encoded.extend_from_slice(body);
+    Ok(encoded)
 }
 
 /// Borrows one exact bounded body after checking its fixed big-endian prefix.
@@ -76,5 +96,12 @@ mod tests {
             Err(ValueLayoutError::Size)
         );
         assert_eq!(body(&[0, 1, 0, 0, 0, 0], 1, 0), Ok([].as_slice()));
+    }
+
+    #[test]
+    fn frame_is_the_prefix_body_reads_and_refuses_an_oversized_body() {
+        assert_eq!(frame(1, &[17, 23], 2), Ok(vec![0, 1, 0, 0, 0, 2, 17, 23]));
+        assert_eq!(frame(1, &[17, 23], 1), Err(ValueLayoutError::Size));
+        assert_eq!(frame(258, &[], 0), Ok(vec![1, 2, 0, 0, 0, 0]));
     }
 }

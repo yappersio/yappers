@@ -23,7 +23,11 @@ async fn preview_waiting_for_network_refuses_stale_generation_before_runtime_use
     state.create_account().await.unwrap();
     let captured = context(&state).await;
     let network = state.network.lock().await;
-    let mut pending = std::pin::pin!(state.read_join_preview(captured, "malformed"));
+    let mut pending = std::pin::pin!(state.read_join_preview(
+        captured,
+        "malformed",
+        hub_app::ScopedPreviewDial::Unasked
+    ));
     assert!(std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await);
     let _operation = state.operations.lock().await;
     state.begin_network_generation();
@@ -36,7 +40,7 @@ async fn preview_waiting_for_network_refuses_stale_generation_before_runtime_use
     // A fresh request on the same offline account still gets its typed verdict.
     assert_eq!(
         state
-            .scoped_preview_join("malformed".into())
+            .scoped_preview_join("malformed".into(), hub_app::ScopedPreviewDial::Unasked)
             .await
             .unwrap()
             .status,
@@ -190,11 +194,20 @@ async fn oversized_preview_stays_local_and_refuses_nonready_account() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
     let oversized = "x".repeat(MAX_PREVIEW_INPUT_BYTES + 1);
-    assert!(state.scoped_preview_join(oversized.clone()).await.is_err());
+    assert!(
+        state
+            .scoped_preview_join(oversized.clone(), hub_app::ScopedPreviewDial::Unasked)
+            .await
+            .is_err()
+    );
     state.create_account().await.unwrap();
     let _network = state.network.lock().await;
     assert_eq!(
-        state.scoped_preview_join(oversized).await.unwrap().status,
+        state
+            .scoped_preview_join(oversized, hub_app::ScopedPreviewDial::Unasked)
+            .await
+            .unwrap()
+            .status,
         "invalid"
     );
 }

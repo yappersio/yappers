@@ -198,7 +198,8 @@ contradict.
 `scoped_search_messages` themselves. `scoped_list_spaces`'s `syncing` holds
 the `syncing-space` scenario's three rows (every other scenario answers `[]`);
 `scoped_retry_syncing_space({ spaceId })` marks one tried now and
-`scoped_remove_syncing_space({ spaceId })` drops it.
+`scoped_remove_syncing_space({ spaceId })` drops it, answering
+`{ outcome: "pending" }` (the leave waits for a member, 0.0.1 test #185).
 
 **New commands, safe as designed** (no existing parser reads them, so their
 shape is free to match the contract exactly):

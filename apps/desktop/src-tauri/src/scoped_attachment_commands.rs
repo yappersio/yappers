@@ -14,7 +14,8 @@ use tauri::{AppHandle, State};
 use crate::commands::CommandError;
 use crate::state::{
     DesktopState, ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse,
-    ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
+    ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse,
+    ScopedSendAttachmentsResponse,
 };
 
 /// `mentions`, the account ids the mention picker picked, are told of the
@@ -82,6 +83,20 @@ pub async fn scoped_cancel_attachment_wait(
 ) -> Result<ScopedCancelAttachmentResponse, CommandError> {
     state
         .scoped_cancel_attachment_wait(space_id, channel_id, origin_operation_id)
+        .map_err(Into::into)
+}
+
+/// Tries a Space file waiting for a holder again now (#212, see
+/// `DesktopState::scoped_retry_attachment_wait`).
+#[tauri::command]
+pub async fn scoped_retry_attachment_wait(
+    space_id: String,
+    channel_id: String,
+    origin_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedRetryAttachmentResponse, CommandError> {
+    state
+        .scoped_retry_attachment_wait(space_id, channel_id, origin_operation_id)
         .map_err(Into::into)
 }
 

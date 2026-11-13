@@ -53,6 +53,14 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
   privateDescription:
     "Yalnızca seçtiğin üye ve roller okuyup yazar. Sahip ve yöneticiler hep girebilir.",
 
+  channelSettingsTitle: "Kanal ayarları",
+  channelSettingsHint: "İsteğe bağlı. Sonradan değiştirebilirsin.",
+  optional: "İsteğe bağlı",
+  topicSaveFailed: (reason: string) =>
+    `Kanal oluşturuldu ama konusu kaydedilemedi. ${reason} Kanal ayarlarından ayarlayabilirsin.`,
+  slowModeSaveFailed: (reason: string) =>
+    `Kanal oluşturuldu ama yavaş modu kaydedilemedi. ${reason} Kanal ayarlarından ayarlayabilirsin.`,
+
   channelKindLabel: (kind: "text" | "voice" | "announcement"): string => {
     switch (kind) {
       case "text":

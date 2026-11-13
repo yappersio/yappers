@@ -75,6 +75,34 @@ fn account_state_roundtrip_preserves_photo_private_settings_and_unknown_fields()
         ))
     ));
 }
+#[test]
+fn a_newer_notification_level_is_unknown_and_unsorted_spaces_stay_malformed() {
+    let space = |marker: u8, notification: u8| ExportSpacePreference {
+        room_id: RoomId::from_bytes([marker; 32]),
+        notification,
+        mirror: false,
+    };
+    let canonical = |snapshot: &AccountStateExport| {
+        let mut bytes = postcard::to_allocvec(snapshot).unwrap();
+        // The empty region is absent from the canonical encoding.
+        assert_eq!(bytes.pop(), Some(0));
+        bytes
+    };
+    let mut snapshot = empty();
+    snapshot.preferences.spaces = BoundedVec::new(vec![space(2, 3), space(3, 4)]).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<AccountStateExport>(&canonical(&snapshot)),
+        Err(CanonicalWireError::Unknown(
+            crate::codec::UnknownPart::Kind(4)
+        ))
+    ));
+    snapshot.preferences.spaces = BoundedVec::new(vec![space(3, 1), space(2, 1)]).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<AccountStateExport>(&canonical(&snapshot)),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+}
+
 /// #181: friends' last known names round-trip in the extension region, sorted by account,
 /// at about 45 bytes a friend with a typical name; an unsorted list or one naming the owner
 /// is refused.

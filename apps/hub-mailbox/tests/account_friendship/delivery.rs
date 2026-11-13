@@ -22,7 +22,7 @@ async fn an_offline_burst_survives_sender_restart_and_service_restart_without_du
     node.shutdown().await;
     drop(app);
     let queued = (0..4)
-        .map(|n| alice.enqueue(peer, format!("offline {n}").as_bytes()))
+        .map(|n| alice.enqueue(peer, &format!("offline {n}")))
         .collect::<Vec<_>>();
     let report = alice.flush(peer, &destination).await;
     assert_eq!(report.mailbox_acknowledged, 4);
@@ -75,7 +75,7 @@ async fn cancelling_committed_local_work_survives_outage_and_does_not_claim_remo
     let bob = Client::new(&service).await;
     befriend(&alice, &bob).await;
     let peer = bob.node.identity().account_id();
-    let delivery = alice.enqueue(peer, b"already stored");
+    let delivery = alice.enqueue(peer, "already stored");
     let report = alice.flush(peer, &bob.node.endpoint().addr()).await;
     assert_eq!(report.mailbox_acknowledged, 1);
     service.pause().await;

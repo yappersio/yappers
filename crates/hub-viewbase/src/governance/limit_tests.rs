@@ -36,14 +36,13 @@ fn governance_ancestry_limit_accepts_boundary_and_rejects_plus_one() {
 }
 
 #[test]
-fn repeated_activation_chain_is_linear_and_preserves_the_effective_minimum() {
+fn repeated_activation_chain_is_linear_and_keeps_the_first_activation() {
     use super::test_support::*;
     let root = root();
     let device = device(42);
     let authorization = authorize(&root, &device, vec![], 0, 2);
     let template = activate(&root, &device, &authorization);
     let mut operations = vec![authorization];
-    let mut minimum = None;
     for height in 1..=6_000 {
         let mut unsigned = template.unsigned.clone();
         // Redundant ancestor parents must not multiply work along the chain.
@@ -59,8 +58,6 @@ fn repeated_activation_chain_is_linear_and_preserves_the_effective_minimum() {
         unsigned.governance_op_id =
             hub_core::governance::derive_governance_op_id(&unsigned.id_body).unwrap();
         let activation = device.sign_mailbox_activation(unsigned).unwrap();
-        let id = activation.unsigned.governance_op_id;
-        minimum = Some(minimum.map_or(id, |old: GovernanceOpId| old.min(id)));
         operations.push(activation);
     }
     let mut steps = 0;
@@ -76,7 +73,16 @@ fn repeated_activation_chain_is_linear_and_preserves_the_effective_minimum() {
     assert_eq!(reduced.reduction().accepted.len(), operations.len());
     let generation = &reduced.reduction().devices[0].generations[0];
     assert!(generation.active);
-    assert_eq!(generation.activation_id, minimum);
+    // Finding #4: every repeat saw the first activation, so the repeats are void (accepted,
+    // never the generation's activation) and the first one stands.
+    assert_eq!(
+        generation.activation_id,
+        Some(operations[1].unsigned.governance_op_id)
+    );
+    assert_eq!(
+        reduced.reduction().void_activations.len(),
+        operations.len() - 2
+    );
     operations.reverse();
     assert_eq!(
         validate_complete_governance(root.account_id(), &operations).unwrap(),

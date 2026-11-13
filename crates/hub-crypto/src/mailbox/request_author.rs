@@ -56,7 +56,7 @@ pub fn verify_live_request_signature(
             decode_canonical_body::<hub_core::manifest::ManifestGovernanceProof>(proof.as_slice())
                 .map_err(crate::canonical::error)?;
         let manifest = proof.manifest.decode().map_err(crate::canonical::error)?;
-        crate::verify_hub_card(&card, &manifest)?;
+        crate::check_hub_card(&card, &manifest)?;
     }
     super::verify_persistent(
         card.unsigned.signer_public_key,

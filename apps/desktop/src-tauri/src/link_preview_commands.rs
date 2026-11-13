@@ -1,22 +1,33 @@
 //! Link previews as Tauri commands (test round 1): a Space join preview for
 //! an invite link, a join link or a Space code (T8, `state/join_preview.rs`),
 //! and a safe fetch of the image a link in a message points at (T16,
-//! `link_image.rs`).
+//! `link_image.rs`). The host refuses every link fetch while previews are
+//! off or Private mode is on (`state/link_previews.rs`, M10), whatever the
+//! renderer asks.
 
 use serde::Serialize;
 use tauri::State;
 
 use crate::commands::CommandError;
 use crate::link_image::{LinkImage, LinkImageError, link_image_fetcher};
-use crate::state::{DesktopState, ScopedJoinPreviewResponse};
+use crate::state::{DesktopState, LinkPreviewsResponse, ScopedJoinPreviewResponse};
 
+/// M-06: `user_asked` is true when the user asked for the preview (a "Load
+/// preview" click on a card that read `needsClick`); a card showing itself
+/// leaves it out.
 #[tauri::command]
 pub async fn scoped_preview_join(
     link_or_code: String,
+    user_asked: Option<bool>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedJoinPreviewResponse, CommandError> {
+    let dial = if user_asked.unwrap_or(false) {
+        hub_app::ScopedPreviewDial::UserAsked
+    } else {
+        hub_app::ScopedPreviewDial::Unasked
+    };
     state
-        .scoped_preview_join(link_or_code)
+        .scoped_preview_join(link_or_code, dial)
         .await
         .map_err(Into::into)
 }
@@ -34,6 +45,27 @@ impl From<LinkImageError> for LinkImageCommandError {
     }
 }
 
+fn previews_allowed(state: &DesktopState) -> Result<(), LinkImageCommandError> {
+    if state.link_previews_allowed() {
+        Ok(())
+    } else {
+        Err(LinkImageError::PreviewsOff.into())
+    }
+}
+
+#[tauri::command]
+pub fn link_previews_get(state: State<'_, DesktopState>) -> LinkPreviewsResponse {
+    state.link_previews_get()
+}
+
+#[tauri::command]
+pub fn link_previews_set(
+    enabled: bool,
+    state: State<'_, DesktopState>,
+) -> Result<LinkPreviewsResponse, CommandError> {
+    state.link_previews_set(enabled).map_err(Into::into)
+}
+
 /// The image `url` points at, as raw bytes: a [`tauri::ipc::Response`],
 /// which the webview receives as an `ArrayBuffer` -- one byte of the content
 /// type's length, the content type, then the image (see
@@ -42,7 +74,9 @@ impl From<LinkImageError> for LinkImageCommandError {
 pub async fn fetch_link_image(
     url: String,
     request_id: Option<String>,
+    state: State<'_, DesktopState>,
 ) -> Result<tauri::ipc::Response, LinkImageCommandError> {
+    previews_allowed(&state)?;
     let fetcher = link_image_fetcher()?;
     let (image, place) = fetcher
         .fetch_request_queued(
@@ -100,12 +134,18 @@ pub fn cancel_link_image(request_id: String) -> Result<(), LinkImageCommandError
 #[tauri::command]
 pub async fn fetch_link_metadata(
     url: String,
+    state: State<'_, DesktopState>,
 ) -> Result<crate::link_metadata::LinkMetadata, LinkImageCommandError> {
+    previews_allowed(&state)?;
     crate::link_metadata::fetch(&url).await.map_err(Into::into)
 }
 
 #[tauri::command]
-pub async fn fetch_link_media(url: String) -> Result<tauri::ipc::Response, LinkImageCommandError> {
+pub async fn fetch_link_media(
+    url: String,
+    state: State<'_, DesktopState>,
+) -> Result<tauri::ipc::Response, LinkImageCommandError> {
+    previews_allowed(&state)?;
     let media = link_image_fetcher()?.fetch_media(&url).await?;
     Ok(tauri::ipc::Response::new(media.into_response_bytes()))
 }

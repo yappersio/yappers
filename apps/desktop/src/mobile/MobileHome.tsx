@@ -7,7 +7,9 @@ import { useUtilityStore } from "../state/utility/utilityStore";
 import { useSnapshotCoordinator } from "../app/bootstrap/SnapshotOwner";
 import { buildConversationRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
 import { countIncomingFriendRequests } from "../features/people/peopleModel";
+import { knownContactProfile } from "../features/people/knownContactProfiles";
 import { useDmSummaries } from "../features/messages/useDmSummaries";
+import { withoutPreviewSecrets } from "../features/messageBody/previewText";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
@@ -75,7 +77,8 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
 
 function MobileHomeRecentMessages({ accountId, contacts }: { accountId: string; contacts: readonly ContactSnapshot[] }) {
   const copy = useMobileHomeCopy();
-  const { localeTag } = useI18n();
+  const { localeTag, messages } = useI18n();
+  const previewLabels = messages.notifications.toast;
   const { summaries, ensure } = useDmSummaries(accountId, contacts);
   const accepted = contacts.filter(contact => contact.state === "accepted");
   const rows = accepted.flatMap(contact => {
@@ -86,13 +89,15 @@ function MobileHomeRecentMessages({ accountId, contacts }: { accountId: string; 
   const loading = accepted.slice(0, 12).some(contact => { const summary = summaries[contact.accountId]; return !summary || summary.status === "idle" || summary.status === "loading"; });
   const skeletons = loading ? Math.max(0, Math.min(5, accepted.length) - rows.length) : 0;
   return <section className="mobile-home-section"><div className="mobile-home-section-heading"><h2>{copy.recent}</h2><Link to={productRoutePaths.messages} state={productLocationState(accountId)}>{copy.allMessages}</Link></div>
-    {rows.map(({ contact, summary }) => <Link key={contact.accountId} className="mobile-home-dm" to={buildConversationRoute(contact.accountId)} state={productLocationState(accountId)}>
-      <HubAvatar seed={contact.accountId} name={contact.profile?.displayName ?? copy.friend} size="md" standalone={false} />
-      <span className="mobile-home-dm-copy"><strong dir="auto">{contact.profile?.displayName ?? copy.friend}</strong><small dir="auto">{summary.preview ?? ""}</small></span>
+    {rows.map(({ contact, summary }) => {
+      const name = contact.profile?.displayName ?? knownContactProfile(contact.accountId)?.displayName ?? copy.friend;
+      return <Link key={contact.accountId} className="mobile-home-dm" to={buildConversationRoute(contact.accountId)} state={productLocationState(accountId)}>
+      <HubAvatar seed={contact.accountId} name={name} size="md" standalone={false} />
+      <span className="mobile-home-dm-copy"><strong dir="auto">{name}</strong><small dir="auto">{summary.preview == null ? "" : withoutPreviewSecrets(summary.preview, previewLabels, true)}</small></span>
       <span className="mobile-home-dm-meta">{summary.updatedAt !== null && <time dateTime={new Date(summary.updatedAt).toISOString()}>{clockTimeFormat(localeTag).format(summary.updatedAt)}</time>}
         {summary.unread > 0 && <span className="mobile-home-count">{summary.unread}{summary.unreadPartial ? "+" : ""}</span>}
       </span>
-    </Link>)}
+    </Link>; })}
     {Array.from({ length: skeletons }, (_, index) => <div key={`loading-${index}`} className="mobile-home-dm mobile-home-dm-skeleton" aria-hidden="true">
       <span className="mobile-home-skeleton-avatar" />
       <span className="mobile-home-dm-copy"><span className="mobile-home-skeleton-name" /><span className="mobile-home-skeleton-preview" /></span>

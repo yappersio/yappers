@@ -9,7 +9,7 @@ use crate::{
     governance::GovernanceEnvelope,
     ids::{AccountId, DeviceId, IrohEndpointId, RecoveryTopicId},
     message::MessageType,
-    wire::{RecoveryProof, WireVersion},
+    wire::{RecoveryProof, WireVersion, open_u16_registry},
 };
 
 pub const ACCOUNT_RECOVERY_BODY_BYTES: usize = 64 * 1024;
@@ -32,12 +32,14 @@ pub struct RecoveryProbe {
     pub proof: RecoveryProof,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[repr(u8)]
-pub enum RecoveryClaimKind {
-    Request = 1,
-    Response = 2,
-}
+open_u16_registry!(
+    /// Which side of a recovery exchange a claim header comes from. The wire code is the
+    /// registry code. Open: a header naming a newer build's kind is unknown, never malformed.
+    RecoveryClaimKind {
+        REQUEST = 1,
+        RESPONSE = 2,
+    }
+);
 
 impl RecoveryProbeBody {
     pub fn validate_shape(&self) -> Result<(), RecoveryClaimShapeError> {
@@ -99,6 +101,20 @@ impl WireBody for RecoveryProbe {
 pub enum RecoveryClaimShapeError {
     #[error("same-account recovery claim is invalid")]
     InvalidClaim,
+    #[error("same-account recovery claim kind {0} is unknown to this build")]
+    UnknownKind(u16),
+}
+
+impl RecoveryClaimShapeError {
+    /// This error at a canonical boundary: an unknown kind stays unknown, anything else is
+    /// `invalid`.
+    #[must_use]
+    pub const fn into_canonical(self, invalid: &'static str) -> CanonicalShapeError {
+        match self {
+            Self::UnknownKind(code) => CanonicalShapeError::unknown(code),
+            Self::InvalidClaim => CanonicalShapeError::new(invalid),
+        }
+    }
 }
 
 /// A claimant fragment is distinct from its missing causal ancestry. Neither
@@ -206,6 +222,9 @@ pub struct RecoveryAncestryPage {
 
 impl RecoveryClaimHeaderBody {
     pub fn validate_shape(&self) -> Result<(), RecoveryClaimShapeError> {
+        if !self.kind.is_known() {
+            return Err(RecoveryClaimShapeError::UnknownKind(self.kind.code()));
+        }
         self.ext.validate_shape()?;
         if self.device_generation == 0
             || self.nonce == [0; 32]
@@ -311,7 +330,7 @@ macro_rules! recovery_frame {
             $ty,
             $name,
             ACCOUNT_RECOVERY_BODY_BYTES,
-            <$ty>::validate_shape;
+            <$ty>::validate_shape => |error| error.into_canonical(concat!("invalid ", $name));
             nested = |value: &$ty| crate::codec::validate_nested_body(&value.body);
             wire = MessageType::AccountRecovery
         );
@@ -321,7 +340,9 @@ canonical_body!(
     RecoveryClaimHeaderBody,
     "account-recovery-claim-header-body-v2",
     ACCOUNT_RECOVERY_BODY_BYTES,
-    RecoveryClaimHeaderBody::validate_shape;
+    RecoveryClaimHeaderBody::validate_shape => |error| error.into_canonical(
+        "invalid account-recovery-claim-header-body-v2"
+    );
     ext = RECOVERY_HEADER_EXTENSION_BYTES
 );
 canonical_body!(
@@ -356,3 +377,63 @@ recovery_frame!(
     "account-recovery-ancestry-header-v2"
 );
 recovery_frame!(RecoveryAncestryPage, "account-recovery-ancestry-page-v2");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{CanonicalWireError, UnknownPart, decode_canonical_body};
+
+    fn header(kind: RecoveryClaimKind) -> RecoveryClaimHeaderBody {
+        RecoveryClaimHeaderBody {
+            version: WireVersion::new(),
+            kind,
+            account_id: AccountId::from_bytes([1; 32]),
+            topic_id: RecoveryTopicId::from_bytes([2; 32]),
+            device_id: DeviceId::from_bytes([3; 32]),
+            device_generation: 1,
+            endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+            nonce: [5; 32],
+            operation_count: 1,
+            aggregate_bytes: 1,
+            chain_digest: [6; 32],
+            ext: RecoveryHeaderExt::default(),
+        }
+    }
+
+    /// The wire code of a claim kind is its declared registry code, never its declaration index.
+    #[test]
+    fn claim_kinds_encode_as_their_codes_and_a_newer_kind_is_unknown() {
+        for (kind, code) in [
+            (RecoveryClaimKind::REQUEST, 1_u8),
+            (RecoveryClaimKind::RESPONSE, 2),
+        ] {
+            assert_eq!(postcard::to_allocvec(&kind).unwrap(), [code]);
+            let bytes = crate::codec::encode_canonical_body(&header(kind)).unwrap();
+            assert_eq!(bytes[..2], [1, code]);
+            assert_eq!(
+                decode_canonical_body::<RecoveryClaimHeaderBody>(&bytes).unwrap(),
+                header(kind)
+            );
+        }
+        for code in [0_u8, 3] {
+            let kind = postcard::from_bytes::<RecoveryClaimKind>(&[code]).unwrap();
+            assert!(!kind.is_known());
+            let mut bytes = postcard::to_allocvec(&header(kind)).unwrap();
+            // The empty region is absent from the canonical encoding.
+            assert_eq!(bytes.pop(), Some(0));
+            let decoded = decode_canonical_body::<RecoveryClaimHeaderBody>(&bytes);
+            assert!(matches!(
+                decoded,
+                Err(CanonicalWireError::Unknown(UnknownPart::Kind(found)))
+                    if found == u16::from(code)
+            ));
+        }
+        // A known kind with a zero nonce stays malformed.
+        let mut zero = header(RecoveryClaimKind::REQUEST);
+        zero.nonce = [0; 32];
+        assert_eq!(
+            zero.validate_shape(),
+            Err(RecoveryClaimShapeError::InvalidClaim)
+        );
+    }
+}

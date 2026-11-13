@@ -14,9 +14,18 @@ fn modified_peer_text_reply_caption_and_edit_admission_enforces_four_thousand_sc
         for character in ['x', 'ş'] {
             let text = character.to_string().repeat(n);
             for (kind, bytes) in [
-                (MESSAGE_ARCHIVE_CONTENT_TYPE, text.as_bytes().to_vec()),
                 (
-                    DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+                    DIRECT_MESSAGE_CONTENT_TYPE,
+                    unchecked_plaintext(&DirectMessage {
+                        version: WireVersion::new(),
+                        reply_to: None,
+                        text: DirectMessageText::new(text.clone()).unwrap(),
+                        ext: Default::default(),
+                    })
+                    .unwrap(),
+                ),
+                (
+                    DIRECT_MESSAGE_CONTENT_TYPE,
                     reply_body(DeliveryId::from_bytes([99; 16]), &text),
                 ),
                 (

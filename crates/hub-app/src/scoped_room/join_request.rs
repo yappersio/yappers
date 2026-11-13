@@ -516,6 +516,20 @@ impl ScopedRoomUseCases {
         Ok(pending)
     }
 
+    /// US-08: the new requests `room_id`'s full book refused on this device
+    /// (each requester was told to retry later), for a member holding
+    /// [`RoomPermissions::INVITE`] -- the standing
+    /// [`Self::pending_join_requests`] requires.
+    pub fn join_request_refusals(
+        &self,
+        room_id: RoomId,
+    ) -> Result<hub_store::RoomScopedJoinRefusals, ScopedJoinRequestError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        require_invite_permission(&state, room_id, local_account_id)?;
+        Ok(self.app.store().room_scoped_join_refusals(room_id)?)
+    }
+
     /// Approves `requester_account_id`'s pending request (ADR 0055 plan
     /// slice S25b1, owner decision 23; 6e E1): hands back an open invite to
     /// the requester when one exists -- a second member approving at once

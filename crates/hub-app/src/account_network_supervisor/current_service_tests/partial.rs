@@ -90,8 +90,13 @@ async fn pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_health
             runtime.signing_device(),
             alice.current_manifest_authority(alice_id).unwrap(),
             bob_id,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"offline while one store is down",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "offline while one store is down",
+                None,
+            )
+            .unwrap(),
             now(),
             &mut OsEntropy,
         )

@@ -33,13 +33,13 @@ pub(crate) async fn send_friend_request_on_endpoint(
     work: Option<FriendRequestWork>,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
-    let direct_deadline = tokio::time::Instant::now() + FRIEND_DIRECT_WAIT;
+    let mut direct_deadline = tokio::time::Instant::now() + FRIEND_DIRECT_WAIT;
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
     let account = local.card().unsigned.account_id;
     let authority = app.current_manifest_authority(account)?;
-    let authored = app.friend_authoring().request_with_work(
+    let mut authored = app.friend_authoring().request_with_work(
         device.as_ref(),
         authority,
         local.card(),
@@ -52,6 +52,25 @@ pub(crate) async fn send_friend_request_on_endpoint(
         &mut OsEntropy,
     )?;
     app.signal_mailbox_work(account);
+    // F9: a pending request sent again as it is keeps its own id, so the work solved for a
+    // fresh one does not fit it: it is solved again for the kept request, and the direct
+    // opportunity starts after that.
+    if let Some(work) = work
+        && *authored.request_id.as_bytes() != work.request_id
+    {
+        let request = authored.request.request.decode()?;
+        authored.request.ext.work = Some(
+            super::solve_kept_request_work(
+                account,
+                peer_card.unsigned.account_id,
+                &request.request_id,
+                request.created_at,
+                work.bits,
+            )
+            .await?,
+        );
+        direct_deadline = tokio::time::Instant::now() + FRIEND_DIRECT_WAIT;
+    }
     let direct = async {
         let destination = crate::delivery_retry::current_peer_delivery_candidates(
             app.store(),

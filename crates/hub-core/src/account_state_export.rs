@@ -50,7 +50,8 @@ pub struct ExportNickname {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportSpacePreference {
     pub room_id: RoomId,
-    /// 0 = default, 1 = all, 2 = mentions, 3 = muted.
+    /// 0 = default, 1 = all, 2 = mentions, 3 = muted; a higher level is a newer build's, and
+    /// the export naming it is unknown to this build.
     pub notification: u8,
     pub mirror: bool,
 }
@@ -165,6 +166,16 @@ impl CanonicalBody for AccountStateExport {
                 crate::codec::UnknownPart::CriticalField(field),
             ));
         }
+        // A notification level a newer build added makes the export one only it reads.
+        if let Some(space) = self
+            .preferences
+            .spaces
+            .as_slice()
+            .iter()
+            .find(|space| space.notification > 3)
+        {
+            return Err(CanonicalShapeError::unknown(u16::from(space.notification)));
+        }
         if self.preferences.ext.entries() > crate::limits::MAX_EXTENSION_ENTRIES
             || self.preferences.ext.encoded_len() > 4096
         {
@@ -193,12 +204,6 @@ impl CanonicalBody for AccountStateExport {
                 .as_slice()
                 .windows(2)
                 .all(|p| p[0].room_id < p[1].room_id)
-            || self
-                .preferences
-                .spaces
-                .as_slice()
-                .iter()
-                .any(|p| p.notification > 3)
             || !self
                 .relationships
                 .as_slice()

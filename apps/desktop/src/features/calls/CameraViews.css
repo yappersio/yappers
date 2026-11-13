@@ -109,6 +109,17 @@
     white-space: nowrap;
   }
   .hub-scope-voice-tile.hub-part-video-label > :is(small, svg) { flex: none; }
+  /* The name over a picture opens the profile: a button in the label, above the picture's own press. */
+  .hub-scope-voice-tile.hub-part-video-label:is(button) {
+    border: 0;
+    text-align: start;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  .hub-scope-voice-tile.hub-part-video-label:is(button):focus-visible {
+    outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset: 2px;
+  }
 
   /* This device's controls, centred over the picture's foot: on hover and focus, always on touch. */
   .hub-scope-voice-tile.hub-part-video-controls {

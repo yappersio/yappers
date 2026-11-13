@@ -521,7 +521,7 @@ impl ManifestRefreshIngress {
                     requested: unsigned.requester_manifest_id,
                     cached: Some(card_snapshot.manifest_id()),
                 })?;
-            let verified = hub_crypto::verify_hub_card(card, closure.manifest())?;
+            let verified = hub_crypto::verify_hub_card(card, &closure)?;
             self.app
                 .store()
                 .hub_cards()
@@ -1211,8 +1211,11 @@ mod tests {
             catalog
                 .validate_and_insert(cached_closure.manifest(), cached_closure.operations())
                 .unwrap();
-            let verified =
-                hub_crypto::verify_hub_card(&cached_card, cached_closure.manifest()).unwrap();
+            let verified = hub_crypto::verify_hub_card(
+                &cached_card,
+                &hub_crypto::TestValidatedManifest(cached_closure.manifest()),
+            )
+            .unwrap();
             app.store()
                 .hub_cards()
                 .put(
@@ -1458,7 +1461,11 @@ mod tests {
         unsigned.rotation_epoch = 2;
         unsigned.inline_manifest_proof = None;
         let proofless = fixture.device.sign_hub_card(unsigned).unwrap();
-        let verified = hub_crypto::verify_hub_card(&proofless, fixture.closure.manifest()).unwrap();
+        let verified = hub_crypto::verify_hub_card(
+            &proofless,
+            &hub_crypto::TestValidatedManifest(fixture.closure.manifest()),
+        )
+        .unwrap();
         fixture
             .app
             .store()

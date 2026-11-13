@@ -293,10 +293,11 @@ impl FriendPacketIngress {
         // refused without a receipt and waits in its sender's outbox for a retry.
         if authenticated_sender.is_some()
             && peer_authored_dm_item(content)
-            && !self
-                .app
-                .live_dm_rate
-                .admit(envelope.to_account, envelope.from_account, now_ms)
+            && !self.app.live_dm_rate.admit(
+                envelope.to_account,
+                envelope.from_account,
+                tokio::time::Instant::now(),
+            )
         {
             return Err(FriendPacketIngressError::LiveDmRateLimited);
         }
@@ -435,8 +436,7 @@ impl FriendPacketIngress {
                 Ok(match content {
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
                     // or waits for it.
-                    SupportedFriendPacketContent::TextPlain
-                    | SupportedFriendPacketContent::DirectMessageReply
+                    SupportedFriendPacketContent::DirectMessage
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
@@ -552,8 +552,7 @@ impl FriendPacketIngress {
                 self.app.answer_profile_card_request(envelope.from_account);
             }
             let shows_row = match content {
-                SupportedFriendPacketContent::TextPlain
-                | SupportedFriendPacketContent::DirectMessageReply
+                SupportedFriendPacketContent::DirectMessage
                 | SupportedFriendPacketContent::DirectMessageAttachments
                 | SupportedFriendPacketContent::DirectMessageEdit
                 | SupportedFriendPacketContent::DirectMessageDelete
@@ -801,8 +800,7 @@ impl FriendPacketService for FriendPacketIngress {
 fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
     matches!(
         content,
-        SupportedFriendPacketContent::TextPlain
-            | SupportedFriendPacketContent::DirectMessageReply
+        SupportedFriendPacketContent::DirectMessage
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageReaction

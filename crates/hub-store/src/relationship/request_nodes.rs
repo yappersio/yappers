@@ -30,6 +30,34 @@ pub(crate) struct Usage {
     pub(crate) bytes: u64,
 }
 
+/// VB-6: the most request nodes one peer's own requests may hold in the pair's document. Only
+/// the peer's inbound requests count -- never this account's own -- so a stranger cannot fill the
+/// pair's event budget with requests; an honest peer sends a handful.
+pub(crate) const MAX_INBOUND_REQUEST_NODES_PER_PEER: u64 = 256;
+
+/// The request nodes among `records` that `sender` signed.
+pub(crate) fn inbound_count(
+    records: &[RelationshipDocumentRecord],
+    sender: AccountId,
+) -> Result<u64, RelationshipStoreError> {
+    let mut count = 0_u64;
+    for record in records
+        .iter()
+        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+    {
+        let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+            hub_core::mailbox::request::RequestPlain,
+        >(record.value.as_slice())
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        if request.sender == sender {
+            count = count
+                .checked_add(1)
+                .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
+        }
+    }
+    Ok(count)
+}
+
 /// Counts request records after the document's canonical identity/pair checks.
 pub(crate) fn usage(
     records: &[RelationshipDocumentRecord],

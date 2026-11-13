@@ -1123,7 +1123,11 @@ async fn a_large_live_card_keeps_discovery_bounded_and_can_still_be_befriended()
     let compact: HubCard = hub_core::codec::decode_canonical_body(direct.as_slice()).unwrap();
     assert!(compact.unsigned.inline_manifest_proof.is_none());
     assert_eq!(compact.unsigned.route, large.unsigned.route);
-    hub_crypto::verify_hub_card(&compact, alice.authority.manifest()).unwrap();
+    hub_crypto::verify_hub_card(
+        &compact,
+        &hub_crypto::TestValidatedManifest(alice.authority.manifest()),
+    )
+    .unwrap();
     alice.app.install_local_hub_card(&large, 2_000).unwrap();
     assert!(!codes.follow_current_card(&alice.device, NOW_MS).unwrap());
     codes.republish(&registry, NOW_MS).await.unwrap();

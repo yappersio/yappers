@@ -267,3 +267,85 @@ fn cleanup_advances_in_bounded_pages_without_removing_current_history() {
         0
     );
 }
+
+/// MC-2: one peer's held identities stop at its share of the receive metadata, with a
+/// peer-share refusal that pauses nobody else; another peer is still held, and expiry gives the
+/// share back.
+#[test]
+fn one_peer_fills_only_its_own_share_of_the_receive_metadata() {
+    let (_directory, store) = fixture();
+    let database = store.database();
+    let flooder = |id: u32| {
+        let mut row = held(7);
+        let mut logical = [7_u8; 16];
+        logical[..4].copy_from_slice(&id.to_be_bytes());
+        row.logical_id = DeliveryId::from_bytes(logical);
+        row
+    };
+    let share = storage::RECEIVE.rows / 8;
+    let write = crate::durable_write(&database).unwrap();
+    for id in 0..share {
+        persist_received_held(&write, &flooder(id)).unwrap();
+    }
+    assert!(matches!(
+        persist_received_held(&write, &flooder(share)),
+        Err(super::super::MailboxError::Capacity(
+            super::super::MailboxPool::PeerShare
+        ))
+    ));
+    let mut other = held(9);
+    other.peer = AccountId::from_bytes([3; 32]);
+    assert!(persist_received_held(&write, &other).unwrap());
+    write.commit().unwrap();
+    // Expiry gives the flooder's share back.
+    let account = held(7).account;
+    let mut cursor = Some(ReceiveCleanupCursor::default());
+    while let Some(next) = cursor {
+        cursor = store
+            .mailbox()
+            .cleanup_receive(account, 500_000, next)
+            .unwrap()
+            .next;
+    }
+    let write = crate::durable_write(&database).unwrap();
+    assert!(persist_received_held(&write, &flooder(share)).unwrap());
+}
+
+/// MC-2: a confirmed REJECTED ACK leaves the receive metadata at once.
+#[test]
+fn a_confirmed_rejected_ack_frees_its_row() {
+    let (_directory, store) = fixture();
+    let row = held(3);
+    let mut rejected = ack(&row, 4);
+    rejected.disposition = AckDisposition::REJECTED;
+    let database = store.database();
+    let write = crate::durable_write(&database).unwrap();
+    persist_ack(&write, &rejected).unwrap();
+    write.commit().unwrap();
+    let pending = store
+        .mailbox()
+        .pending_acks(row.account, rejected.store, 64)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    store
+        .mailbox()
+        .acknowledge_entries(row.account, rejected.store, &pending)
+        .unwrap();
+    use redb::ReadableDatabase;
+    let read = database.begin_read().unwrap();
+    assert!(
+        read.open_table(schema::MAILBOX_RECEIVE_ACKS)
+            .unwrap()
+            .get(ack_key(row.account, rejected.store, rejected.copy_id).as_slice())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        read.open_table(schema::MAILBOX_RECEIVE_USAGE)
+            .unwrap()
+            .get(storage::RECEIVE.key)
+            .unwrap()
+            .is_none(),
+        "the device-wide pool is empty again"
+    );
+}

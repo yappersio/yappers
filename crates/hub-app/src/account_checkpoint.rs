@@ -188,6 +188,49 @@ impl<'app> AccountCheckpointUseCases<'app> {
         })
     }
 
+    /// F4: signs `holds`, the DM call rings this device refuses, as its latest ring-holds
+    /// record, unless its latest one says the same.
+    pub(crate) fn publish_ring_holds(
+        &self,
+        device: &DeviceKeyBundle,
+        holds: &hub_core::ring_holds::RingHolds,
+        at: u64,
+    ) -> Result<Option<OperationId>, AccountCheckpointError> {
+        let identity = self.local_identity(device)?;
+        let selector = local_selector(identity);
+        let mut prepared = self
+            .app
+            .prepare_rebuilt_account_view(identity.account_id())?;
+        self.retry(&mut prepared, |prepared| {
+            let latest = prepared
+                .base
+                .domain()
+                .decoded
+                .iter()
+                .filter(|op| {
+                    let body = &op.operation().unsigned.id_body;
+                    body.author_device_id == selector.device_id
+                        && body.author_device_generation == selector.device_generation
+                        && matches!(op.body(), DecodedDomainBody::RingHolds(_))
+                })
+                .max_by_key(|op| op.operation().unsigned.id_body.source_seq);
+            if latest.is_some_and(
+                |op| matches!(op.body(), DecodedDomainBody::RingHolds(old) if old == holds),
+            ) {
+                return Ok(Step::Idle);
+            }
+            self.publish_own(
+                identity,
+                selector,
+                device,
+                prepared,
+                AccountOperationKind::RING_HOLDS,
+                encode_canonical_body(holds)?,
+                at,
+            )
+        })
+    }
+
     /// Publish up to 128 changed durable positions; return whether another bounded chunk remains.
     /// Old positions survive interest updates and account-core rotation while the account
     /// keeps the Space; none is published for a Space it left, deleted or was removed from.

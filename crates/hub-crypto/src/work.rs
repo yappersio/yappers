@@ -11,7 +11,9 @@
 //! - a friend request to a stranger, bound to the sender and the recipient account, the
 //!   request's id and the UTC day it was made ([`friend_request_work_challenge`]), at the
 //!   difficulty the recipient published: work done for one request is never reused for
-//!   another, nor made days ahead (L-05);
+//!   another (L-05). The day bounds when work counts, not when it is made: a sender that picks
+//!   its own request ids can still solve work for a future day ahead of time (F2, accepted as
+//!   low: it buys nothing a sender could not get by solving the same work on that day);
 //! - mailbox admission, bound to its store and exact signed offer
 //!   ([`mailbox_work_challenge`]), which includes the purpose, writer and frozen body hash;
 //! - a join through a Space's join link (6e E2), bound to the seed the link device handed

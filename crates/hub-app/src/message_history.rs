@@ -5,12 +5,11 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
-        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageDelete, DirectMessageEdit, DirectMessageReaction, DirectMessageReply,
-        DirectMessageText,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachment,
+        DirectMessageAttachments, DirectMessageAttachmentsText, DirectMessageDelete,
+        DirectMessageEdit, DirectMessageReaction, DirectMessageText,
     },
     dm_history::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
@@ -25,9 +24,9 @@ use hub_crypto::{
     open_local_message_body,
 };
 use hub_store::{
-    ArchivedEdit, ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE,
-    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchivePage, MessageArchiveStoreError,
-    MessageArchiveUsage, OutboxStoreError, ParkedUnknownCategory,
+    ArchivedEdit, ArchivedMessage, ArchivedMessageBody, MessageArchiveCursor,
+    MessageArchiveHistoryEntry, MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage,
+    OutboxStoreError, ParkedUnknownCategory,
 };
 
 use crate::{
@@ -43,8 +42,7 @@ pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
     envelope.kind == hub_core::wire::PacketKind::GENERIC
         && matches!(
             envelope.content_type.as_str(),
-            MESSAGE_ARCHIVE_CONTENT_TYPE
-                | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
+            DIRECT_MESSAGE_CONTENT_TYPE
                 | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
                 | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                 | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
@@ -230,9 +228,7 @@ pub struct ConversationPlaceholder {
     pub created_at_ms: u64,
 }
 
-/// What one outgoing DM carries (test round 1, T20): a plain DM's bare UTF-8
-/// text under `text/plain`, byte for byte what it always was, or a reply's
-/// [`DirectMessageReply`] under its own content type.
+/// What one outgoing DM carries: its content type and canonical plaintext.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectMessageDraft {
     pub content_type: ContentType,
@@ -321,22 +317,18 @@ impl<'app> MessageHistoryUseCases<'app> {
         reply_to: Option<DeliveryId>,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
         hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
-        let Some(reply_to) = reply_to else {
-            return Ok(DirectMessageDraft {
-                content_type: ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())?,
-                payload: text.as_bytes().to_vec(),
-            });
-        };
-        self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
-        let reply = DirectMessageReply {
+        if let Some(reply_to) = reply_to {
+            self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
+        }
+        let message = DirectMessage {
             version: WireVersion::new(),
             reply_to,
             text: DirectMessageText::new(text.to_owned())?,
             ext: Default::default(),
         };
         Ok(DirectMessageDraft {
-            content_type: ContentType::new(DIRECT_MESSAGE_REPLY_CONTENT_TYPE.to_owned())?,
-            payload: encode_canonical_body(&reply)?,
+            content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&message)?,
         })
     }
 
@@ -478,16 +470,11 @@ impl<'app> MessageHistoryUseCases<'app> {
         target: DeliveryId,
         text: &str,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
-        let message = self.own_message(local_account, peer, target)?;
+        self.own_message(local_account, peer, target)?;
         if text.trim().is_empty() {
             return Err(MessageHistoryError::EmptyEdit);
         }
         hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
-        if message.body() == ArchivedMessageBody::Attachments
-            && text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
-        {
-            DirectMessageAttachmentsText::new(text.to_owned())?;
-        }
         let edit = DirectMessageEdit {
             version: WireVersion::new(),
             target,
@@ -629,10 +616,10 @@ impl<'app> MessageHistoryUseCases<'app> {
 
     /// The DM history log entry (P-MULTI-DEVICE-DM, D2) of `message`, a DM
     /// this device archived, at `history_seq` of its log: the record opened
-    /// with this device's key and its body rebuilt as exactly the plaintext
-    /// of its original content type -- the bare text, the
-    /// [`DirectMessageReply`] that answers another DM, or the whole
-    /// [`DirectMessageAttachments`] of one that carries files.
+    /// with this device's key, its body exactly the plaintext of its
+    /// original content type, extension region included: the whole
+    /// [`DirectMessage`], or the whole [`DirectMessageAttachments`] of one
+    /// that carries files.
     pub fn history_message_entry(
         &self,
         device: &DeviceKeyBundle,
@@ -640,29 +627,11 @@ impl<'app> MessageHistoryUseCases<'app> {
         message: &ArchivedMessage,
     ) -> Result<DmHistoryEntry, MessageHistoryError> {
         let binding = message.binding(device)?;
-        let (content_type, body) = match (message.body(), message.reply_to()) {
-            (ArchivedMessageBody::Text, None) => (
-                MESSAGE_ARCHIVE_CONTENT_TYPE,
-                open_local_message(device, &binding, message.sealed())?.into_bytes(),
-            ),
-            (ArchivedMessageBody::Text, Some(reply_to)) => {
-                let text = open_local_message(device, &binding, message.sealed())?;
-                let reply = DirectMessageReply {
-                    version: WireVersion::new(),
-                    reply_to,
-                    text: DirectMessageText::new(text)?,
-                    ext: Default::default(),
-                };
-                (
-                    DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
-                    encode_canonical_body(&reply)?,
-                )
-            }
-            (ArchivedMessageBody::Attachments, _) => (
-                DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-                open_local_message_body(device, &binding, message.sealed())?,
-            ),
+        let content_type = match message.body() {
+            ArchivedMessageBody::Text => DIRECT_MESSAGE_CONTENT_TYPE,
+            ArchivedMessageBody::Attachments => DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
         };
+        let body = open_local_message_body(device, &binding, message.sealed())?;
         let entry = DmHistoryMessage {
             direction: match message.direction() {
                 LocalMessageDirection::Outgoing => ActivityDirection::SENT,
@@ -1094,19 +1063,21 @@ fn decode_page_cursor(value: &str) -> Result<MessageArchiveCursor, MessageHistor
 }
 
 /// Opens `message` by what its record says it seals (test round 1, T29h):
-/// a DM's text alone, or the whole body of a DM that carries files.
+/// the whole body of a DM with text, or of one that carries files.
 pub(crate) fn open_archived(
     device: &DeviceKeyBundle,
     message: &ArchivedMessage,
 ) -> Result<OpenedDirectMessage, MessageHistoryError> {
     let binding = message.binding(device)?;
+    let body = open_local_message_body(device, &binding, message.sealed())?;
     Ok(match message.body() {
         ArchivedMessageBody::Text => OpenedDirectMessage {
-            text: open_local_message(device, &binding, message.sealed())?,
+            text: decode_canonical_body::<DirectMessage>(&body)?
+                .text
+                .into_inner(),
             attachments: Vec::new(),
         },
         ArchivedMessageBody::Attachments => {
-            let body = open_local_message_body(device, &binding, message.sealed())?;
             let body = decode_canonical_body::<DirectMessageAttachments>(&body)?;
             OpenedDirectMessage {
                 text: body.text.into_inner(),

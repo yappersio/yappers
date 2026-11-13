@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AudioLines, Bluetooth, Headphones, Phone, Volume2 } from "lucide-react";
 import { useCallStrip } from "../features/calls/useCallStrip";
+import { useScreenShareStartNotice } from "../features/calls/useScreenShareStartNotice";
 import { CallStrip } from "../features/calls/CallStrip";
 import { retryScopedVoiceMedia } from "../features/scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
@@ -16,6 +17,7 @@ import "./MobileVoice.css";
 
 export function MobileVoiceBar() {
   const model = useCallStrip(), { messages } = useI18n(), copy = useMobileVoiceCopy();
+  useScreenShareStartNotice(model);
   const audio = useMobileAudio(model?.key ?? "none", model?.ready ?? false);
   const facts = mobileCallAudio(audio, model?.ready ?? false, model?.muted ?? false);
   const pushToTalk = useScopedVoiceStore(state => state.voice?.pushToTalk === true);

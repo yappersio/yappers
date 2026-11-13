@@ -60,6 +60,17 @@ describe("voiceParticipantMenuEntries", () => {
     expect(item(entries, "mute").label).toBe("Mute for me");
   });
 
+  it("opens the person's profile first when the app can show one", () => {
+    const onOpenProfile = vi.fn();
+    const entries = voiceParticipantMenuEntries(input({ onOpenProfile }));
+    expect(entries.map((entry) => entry.id)).toEqual(["profile", "volume", "mute"]);
+    expect(item(entries, "profile").label).toBe("View profile");
+    void item(entries, "profile").onSelect();
+    expect(onOpenProfile).toHaveBeenCalledTimes(1);
+    expect(item(voiceParticipantMenuEntries(input({ text: tr, onOpenProfile })), "profile").label)
+      .toBe("Profili görüntüle");
+  });
+
   it("shows the person's volume and says it in words", () => {
     const entries = voiceParticipantMenuEntries(
       input({ volume: { gainPercent: 150, muted: false } }),

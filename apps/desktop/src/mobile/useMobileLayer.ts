@@ -9,9 +9,9 @@ let popping = false;
 let pendingBack = false;
 const KEY = "hubMobileLayer";
 
-// The four bottom-navigation roots, as MobileShell's `tabRoot` names them; Home and Activity are
-// pushed pages.
-export const mobileTabPaths: ReadonlySet<string> = new Set(["/people", "/messages", "/messages/classic", "/spaces", "/settings"]);
+// The five bottom-navigation roots, as MobileShell's `tabRoot` names them; Activity is a pushed
+// page.
+export const mobileTabPaths: ReadonlySet<string> = new Set(["/home", "/people", "/messages", "/messages/classic", "/spaces", "/settings"]);
 
 function publish() {
   document.documentElement.dataset.mobileHistoryDepth = String(entries.filter((entry) => entry.active).length);

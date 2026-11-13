@@ -432,3 +432,42 @@ fn active_proof_requires_every_named_predecessor_at_adjacent_sequence() {
         Err(RelationshipShapeError::InvalidPredecessorSequence)
     );
 }
+
+#[test]
+fn an_event_of_a_newer_kind_is_a_lane_link_with_an_opaque_body() {
+    // A newer build's kind decodes as a signed lane link: counted, chained and verifiable, its
+    // body opaque to this build.
+    let first = removed_event(account(1), account(2), device(3), manifest(4));
+    let selector = &first.unsigned.id_body;
+    let newer = signed_event(
+        selector.account_id,
+        selector.peer_account,
+        selector.author_device_id,
+        selector.author_device_generation,
+        manifest(4),
+        2,
+        Some(first.unsigned.event_id),
+        vec![first.unsigned.event_id],
+        RelationshipEventKind::from_code(9).unwrap(),
+        BoundedBytes::new(vec![0xa5; 5]).unwrap(),
+    );
+    assert!(!newer.unsigned.id_body.event_kind.is_known());
+    assert_eq!(newer.validate_integrity(), Ok(()));
+    assert_eq!(
+        decode_canonical_body::<SignedRelationshipEvent>(&encode_canonical_body(&newer).unwrap())
+            .unwrap(),
+        newer
+    );
+    let lane = proof(newer.unsigned.event_id, vec![first.clone(), newer.clone()]);
+    assert_eq!(lane.validate_shape(), Ok(()));
+
+    // Its lane position stays checked, and the retired kind never decodes.
+    let mut unordered = newer;
+    unordered.unsigned.id_body.lane_seq = 0;
+    assert_eq!(
+        unordered.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::InvalidLaneSequence)
+    );
+    assert!(RelationshipEventKind::from_code(1).is_none());
+    assert!(postcard::from_bytes::<RelationshipEventKind>(&[1]).is_err());
+}

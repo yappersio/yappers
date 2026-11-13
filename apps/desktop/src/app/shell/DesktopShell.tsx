@@ -31,6 +31,7 @@ import {
 import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
 import { PortalHost } from "../../shared/ui/portal/PortalHost";
 import { UtilityLayer } from "../../shared/utility/UtilityLayer";
+import { PersonProfileProvider } from "../../features/profile/PersonProfileHost";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { NotificationOwner } from "../notifications/NotificationOwner";
@@ -163,13 +164,15 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <MirrorLimitNotice />
       <RestoreOwner accountId={account.accountId} />
       <PortalHost />
-      <Frame
-        accountId={account.accountId}
-        profile={account.profile}
-        backend={backend}
-        spaces={spaceList.spaces}
-        listStatus={listStatus}
-      />
+      <PersonProfileProvider accountId={account.accountId}>
+        <Frame
+          accountId={account.accountId}
+          profile={account.profile}
+          backend={backend}
+          spaces={spaceList.spaces}
+          listStatus={listStatus}
+        />
+      </PersonProfileProvider>
       <UtilityLayer />
     </>
   );

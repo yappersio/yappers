@@ -86,7 +86,6 @@ export function highestIncomingArchiveSequence(
   return highest;
 }
 
-export const MESSAGE_TEXT_CONTENT_TYPE = "text/plain; charset=utf-8";
 /** The DM text's wire byte bound, which every text of `MESSAGE_TEXT_MAX_CHARACTERS` fits. */
 export const MESSAGE_TEXT_MAX_BYTES = 16 * 1024;
 

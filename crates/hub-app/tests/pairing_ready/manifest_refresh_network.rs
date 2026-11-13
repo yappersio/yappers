@@ -213,8 +213,11 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
     responder_app
         .rebuild_account_view(fixture.account_id())
         .unwrap();
-    let verified_card =
-        hub_crypto::verify_hub_card(&card, &fixture.bundle.manifest.decode().unwrap()).unwrap();
+    let verified_card = hub_crypto::verify_hub_card(
+        &card,
+        &hub_crypto::TestValidatedManifest(&fixture.bundle.manifest.decode().unwrap()),
+    )
+    .unwrap();
     responder_app
         .store()
         .hub_cards()

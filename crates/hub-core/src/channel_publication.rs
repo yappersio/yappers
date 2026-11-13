@@ -3,9 +3,10 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
-    channel_object::{ChannelObjectCommitment, ChannelObjectKind},
+    channel_object::{ChannelObjectCommitment, ChannelObjectKind, ChannelObjectShapeError},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, UnknownPart, decode_canonical_body,
+        private,
     },
     ids::{ChannelKeyEpochId, RoomOperationId},
     limits::{CHANNEL_OBJECT_COMMITMENT_BYTES, ROOM_OPERATION_BODY_BYTES},
@@ -87,7 +88,12 @@ impl ChannelObjectPublication {
     pub fn validate_shape(&self) -> Result<(), ChannelPublicationError> {
         self.commitment
             .validate_shape()
-            .map_err(|_| ChannelPublicationError::InvalidShape)?;
+            .map_err(|error| match error {
+                ChannelObjectShapeError::Unknown(code) => ChannelPublicationError::Canonical(
+                    CanonicalWireError::Unknown(UnknownPart::Kind(code)),
+                ),
+                _ => ChannelPublicationError::InvalidShape,
+            })?;
         if self.epoch_id.as_bytes() == &[0; 32] {
             return Err(ChannelPublicationError::InvalidShape);
         }
@@ -124,8 +130,12 @@ impl CanonicalBody for ChannelObjectPublication {
         if !self.kind.is_known() {
             return Err(CanonicalShapeError::unknown(self.kind.code()));
         }
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid channel object publication"))
+        self.validate_shape().map_err(|error| match error {
+            ChannelPublicationError::Canonical(CanonicalWireError::Unknown(part)) => {
+                CanonicalShapeError::from_unknown(part)
+            }
+            _ => CanonicalShapeError::new("invalid channel object publication"),
+        })
     }
 }
 

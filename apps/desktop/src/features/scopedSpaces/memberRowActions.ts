@@ -15,6 +15,7 @@ import { memberRelationActions, type MemberRelation, type MemberRelationAction }
 import type { MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
 import { setScopedMemberRoleAction } from "./scopedRoleActions";
+import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
   canManageScopedMemberRoles,
   scopedMemberMenuActions,
@@ -51,6 +52,17 @@ export interface MemberRowContext {
   onRelation(action: MemberRelationAction, accountId: string, name: string): void;
   /** The accounts an Add friend request is on its way to: their item says so, disabled. */
   sendingFriendRequests: ReadonlySet<string>;
+  /** Whether the reader's person actions (Message, Add friend, Block, Report) show on a row. */
+  personActions?: boolean;
+  /** Whether the row's own Manage roles popover shows; Space settings keeps roles in the menu. */
+  roleControl?: boolean;
+  /** A role change the caller asks about first; `run` performs it and returns the backend result. */
+  confirmRoleToggle?(
+    member: Pick<MemberView, "accountId" | "name">,
+    role: ScopedRoleSummary,
+    assign: boolean,
+    run: () => Promise<ScopedActionResult>,
+  ): void;
 }
 
 type SpacesText = MessageCatalog["scopedSpaces"];
@@ -102,7 +114,7 @@ export function memberMenuItems(
   const items: HubMenuEntry[] = [];
   const accountId = member.accountId;
   // Every reader's person actions on another member, before the gated ones.
-  if (!member.isLocal) {
+  if (context.personActions !== false && !member.isLocal) {
     const sending = context.sendingFriendRequests.has(accountId);
     for (const action of memberRelationActions(context.relationOf(accountId))) {
       items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text, sending));
@@ -118,19 +130,27 @@ export function memberMenuItems(
     }
   }
   const allRoles = context.rolesEntry?.kind === "roles" ? context.rolesEntry.roles : [];
+  const runRoleToggle = async (
+    role: ScopedRoleSummary,
+    assign: boolean,
+    report: boolean,
+  ): Promise<ScopedActionResult> => {
+    const result = await setScopedMemberRoleAction(scopedSpaceQueryStore, context.spaceId, role.roleId, accountId, assign);
+    if (!result.ok && report) {
+      toast.show({
+        tone: "danger",
+        title: text.memberRoleFailed(role.name),
+        description: text.errorMessage(result.errorCode),
+        dedupeKey: `member-role:${accountId}:${role.roleId}`,
+      });
+    }
+    return result;
+  };
   const rolesMenu = memberRolesSubmenu(view, standing, context.held, allRoles, text.memberRolesMenu, (role, assign) => {
-    void setScopedMemberRoleAction(scopedSpaceQueryStore, context.spaceId, role.roleId, accountId, assign).then(
-      (result) => {
-        if (!result.ok) {
-          toast.show({
-            tone: "danger",
-            title: text.memberRoleFailed(role.name),
-            description: text.errorMessage(result.errorCode),
-            dedupeKey: `member-role:${accountId}:${role.roleId}`,
-          });
-        }
-      },
-    );
+    const confirmed = context.confirmRoleToggle !== undefined;
+    const run = () => runRoleToggle(role, assign, !confirmed);
+    if (confirmed) context.confirmRoleToggle?.(view, role, assign, run);
+    else void run();
   });
   if (rolesMenu !== null) {
     items.push(rolesMenu);

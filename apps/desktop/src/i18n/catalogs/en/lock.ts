@@ -32,8 +32,7 @@ export const lockMessages = {
   // The lock screen and the startup prompt.
   lockedTitle: "Yappers is locked",
   startupTitle: "Welcome back",
-  lockedLead: "Enter your password to unlock Yappers. It keeps running in the background.",
-  startupLead: "Enter your password to start Yappers. Nothing connects until you do.",
+  backgroundChange: "Change lock background",
   unnamedAccount: "Your account",
   passwordLabel: "Password",
   unlock: "Unlock",

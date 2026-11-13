@@ -43,8 +43,8 @@ use hub_core::{
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword, VaultRecord,
-    decrypt_packet, encrypt_packet, encrypt_packet_with_nonce, open_local_message, verify_hub_card,
-    verify_receipt_for_manifest,
+    decrypt_packet, encrypt_packet, encrypt_packet_with_nonce, open_local_message_body,
+    verify_hub_card, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -53,8 +53,7 @@ use hub_net::{
     HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler, PreparedFriendReceipt,
 };
 use hub_store::{
-    AcceptedContactManifestAdoptionError, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE,
-    SenderSelector, SourceSelector,
+    AcceptedContactManifestAdoptionError, InitialIdentity, SenderSelector, SourceSelector,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -970,7 +969,7 @@ async fn friend_packet_ingress_rejects_known_metadata_mismatch_before_effects() 
         let body = generic_body_with_metadata(
             &sender,
             &receiver,
-            MESSAGE_ARCHIVE_CONTENT_TYPE,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
             schema_version,
             payload_class,
         );
@@ -1185,15 +1184,17 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         .apply_test_receipt_exchange(&decision_receipt, 2_700)
         .unwrap();
 
-    let plaintext = b"durable exact text";
+    let plaintext =
+        hub_core::direct_message::DirectMessage::encode_text("durable exact text", None).unwrap();
     let text = sender_app
         .friend_packet_authoring()
         .enqueue(
             Arc::clone(&sender_device),
             sender_proof.clone(),
             receiver_account,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            plaintext,
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &plaintext,
             ACTIVITY_BASE_MS + 2_800,
             &mut PatternEntropy(160),
         )
@@ -1210,13 +1211,12 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         LocalMessageDirection::Outgoing
     );
     assert_eq!(
-        open_local_message(
+        open_local_message_body(
             &sender_device,
             &sender_page.messages[0].binding(&sender_device).unwrap(),
             sender_page.messages[0].sealed(),
         )
-        .unwrap()
-        .as_bytes(),
+        .unwrap(),
         plaintext
     );
 
@@ -1279,8 +1279,10 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             Arc::clone(&sender_device),
             sender_proof.clone(),
             receiver_account,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"durable mailbox text",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("durable mailbox text", None)
+                .unwrap(),
             ACTIVITY_BASE_MS + 2_900,
             &mut PatternEntropy(165),
         )
@@ -1343,18 +1345,19 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         .messages
         .iter()
         .map(|message| {
-            open_local_message(
+            open_local_message_body(
                 &receiver_device,
                 &message.binding(&receiver_device).unwrap(),
                 message.sealed(),
             )
             .unwrap()
-            .as_bytes()
-            .to_vec()
         })
         .collect::<Vec<_>>();
     receiver_plaintexts.sort();
-    let mut expected_plaintexts = vec![plaintext.to_vec(), b"durable mailbox text".to_vec()];
+    let mut expected_plaintexts = vec![
+        plaintext.clone(),
+        hub_core::direct_message::DirectMessage::encode_text("durable mailbox text", None).unwrap(),
+    ];
     expected_plaintexts.sort();
     assert_eq!(receiver_plaintexts, expected_plaintexts);
 
@@ -2425,7 +2428,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
         .unwrap();
     let verified_refresh_card = verify_hub_card(
         &receiver_refresh_card,
-        &receiver.proof.manifest.decode().unwrap(),
+        &hub_crypto::TestValidatedManifest(&receiver.proof.manifest.decode().unwrap()),
     )
     .unwrap();
     let baseline = sender_app

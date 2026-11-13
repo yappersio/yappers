@@ -17,7 +17,7 @@
 //! it is what the dialed device says, for display before a join, which
 //! checks everything on its own.
 
-use crate::wire::closed_u16_registry;
+use crate::wire::open_u16_registry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -65,25 +65,22 @@ impl RoomJoinPreviewRequest {
     }
 }
 
-closed_u16_registry!(
-    /// A preview's closed answer.
+open_u16_registry!(
+    /// A preview's answer: `OPEN` (the link can join, the response carries the preview),
+    /// `EXPIRED` (the invite expired), `REVOKED` (the invite was cancelled or no longer lets its
+    /// target join; or, for a join link, the Space's policy accepts no requests, or the device's
+    /// account is no member any more), `UNKNOWN` (the device holds no such Space, or no such
+    /// invite in it), `BUSY` (the device answers no more previews to this asker for a while) or
+    /// `ACCEPTED` (the invite's target joined through it already). Open: a response naming a
+    /// status this build does not know is unknown, an answer only a newer build reads.
     RoomJoinPreviewStatus {
-        /// The link can join: the response carries the preview.
         OPEN = 1,
-        /// The invite expired.
         EXPIRED = 2,
-        /// The invite was cancelled, or no longer lets its target join; or, for
-        /// a join link, the Space's policy accepts no requests, or the device's
-        /// account is no member any more.
         REVOKED = 3,
-        /// The device holds no such Space, or no such invite in it.
         UNKNOWN = 4,
-        /// The device answers no more previews to this asker for a while.
         BUSY = 5,
-        /// The invite's target joined through it already.
         ACCEPTED = 6,
     }
-    error: RoomJoinPreviewShapeError = |_| RoomJoinPreviewShapeError::UnknownStatus
 );
 
 /// What an open link joins, as the answering device sees it.
@@ -198,6 +195,9 @@ impl CanonicalBody for RoomJoinPreviewResponse {
     const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_RESPONSE_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.status.is_known() {
+            return Err(CanonicalShapeError::unknown(self.status.code()));
+        }
         RoomJoinPreviewResponse::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid room join preview response"))
     }
@@ -217,8 +217,6 @@ pub enum RoomJoinPreviewShapeError {
     ZeroRoomId,
     #[error("room join preview invite id must not be zero")]
     ZeroInviteId,
-    #[error("room join preview status code is unknown")]
-    UnknownStatus,
     #[error("room join preview must count at least one member")]
     NoMembers,
     #[error("room join preview join policy is unknown")]
@@ -346,19 +344,23 @@ mod tests {
     }
 
     #[test]
-    fn unknown_status_codes_do_not_decode() {
-        assert_eq!(
-            RoomJoinPreviewStatus::from_code(0),
-            Err(RoomJoinPreviewShapeError::UnknownStatus)
-        );
-        assert_eq!(
-            RoomJoinPreviewStatus::from_code(7),
-            Err(RoomJoinPreviewShapeError::UnknownStatus)
-        );
+    fn a_newer_status_is_unknown_and_a_known_one_keeps_its_shape() {
+        assert!(!RoomJoinPreviewStatus::from_code(7).unwrap().is_known());
         let busy = RoomJoinPreviewResponse::closed(RoomJoinPreviewStatus::BUSY);
         let mut encoded = encode_canonical_body(&busy).expect("encode response");
-        // The version is one byte and the status the next; 7 is no status.
+        // The version is one byte and the status the next; 7 is no status this build knows.
         encoded[1] = 7;
-        assert!(decode_canonical_body::<RoomJoinPreviewResponse>(&encoded).is_err());
+        assert!(matches!(
+            decode_canonical_body::<RoomJoinPreviewResponse>(&encoded),
+            Err(crate::codec::CanonicalWireError::Unknown(
+                crate::codec::UnknownPart::Kind(7)
+            ))
+        ));
+        // OPEN without its preview stays malformed.
+        encoded[1] = 1;
+        assert!(matches!(
+            decode_canonical_body::<RoomJoinPreviewResponse>(&encoded),
+            Err(crate::codec::CanonicalWireError::InvalidShape { .. })
+        ));
     }
 }

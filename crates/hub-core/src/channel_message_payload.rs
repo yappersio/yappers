@@ -33,11 +33,26 @@
 //! references, the reference stays inside the encrypted body; which channel
 //! its target lies in is checked where it can be, by the author before it
 //! signs and by each reader against what it holds, never by admission.
+//!
+//! # References (#220)
+//!
+//! A `#channel`, `@person` or `@role` mention is a stable reference: the
+//! text keeps a readable stand-in (`#name`, `@name`), and the payload's
+//! extension region ([`ChannelMessagePayloadExt`]) carries, per mention, the
+//! byte span of that stand-in and the id it names. Every field is ignorable
+//! (even): a reader that does not know it shows the text as typed. Decoding
+//! bounds only the counts; whether a span is usable is judged where it is
+//! used ([`valid_text_refs`]), and an unusable one is skipped, never making
+//! the message unreadable. Each reader resolves the references against what
+//! it may see (`hub_app`'s scoped room projection), so a private channel's
+//! name never reaches one who does not read it, and the author writes no
+//! private channel's name into the text at all ([`CHANNEL_REF_NEUTRAL`]).
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
+    codec::extensions,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
@@ -46,8 +61,11 @@ use crate::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName,
         content_chunk_count,
     },
-    ids::{CiphertextBlobHash, ContentId, RoomOperationId},
-    limits::CHANNEL_OBJECT_PLAINTEXT_BYTES,
+    ids::{AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomOperationId},
+    limits::{
+        CHANNEL_MESSAGE_EXTENSION_BYTES, CHANNEL_OBJECT_PLAINTEXT_BYTES, DISPLAY_NAME_BYTES,
+        ROOM_CHANNEL_NAME_BYTES,
+    },
     wire::{ContentType, WireVersion},
 };
 
@@ -74,40 +92,51 @@ pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize = 494;
 /// and the two bounds' lifecycles should not be coupled.
 pub const CHANNEL_MESSAGE_ATTACHMENT_REFS: usize = 8;
 
-/// [`ChannelMessagePayload`]'s own ceiling. Exactly
-/// [`CHANNEL_OBJECT_PLAINTEXT_BYTES`] (owner decision 10's "up to 16 KiB
-/// inline" budget) -- this body *is* "the plaintext
-/// `hub_crypto::channel_object::encrypt_channel_object` accepts" that
-/// constant's own doc comment describes, now structured instead of bare
-/// UTF-8 (owner decision 21). It is not a new ceiling stacked on top of the
-/// existing one; the identity prefix that precedes this body on the wire is
-/// accounted for separately, in `CHANNEL_OBJECT_IDENTITY_BYTES` and the
-/// object-ciphertext budgets built from it (see `hub_core::limits`).
-pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES;
+/// The largest a message's own text may be in UTF-8 bytes: 4,000 characters
+/// of four bytes each ([`crate::limits::MESSAGE_TEXT_CHARS`]) fit in full, so
+/// the character limit is the only one a user ever meets.
+pub const CHANNEL_MESSAGE_TEXT_BYTES: usize = 16_000;
+const _: () = assert!(
+    4 * crate::limits::MESSAGE_TEXT_CHARS <= CHANNEL_MESSAGE_TEXT_BYTES
+        && CHANNEL_MESSAGE_TEXT_BYTES < 1 << 14,
+    "the most characters fit, and the text's length is a two-byte varint"
+);
 
-/// The largest a message's own text may be, so that a maximum-size text
-/// together with [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] maximum-size references
-/// exactly fills [`CHANNEL_MESSAGE_PAYLOAD_BYTES`] with nothing left over
-/// and nothing cut short. Deliberately not a round number --
-/// `CHANNEL_MESSAGE_PAYLOAD_BYTES` (16384) minus:
-/// - 1: this body's own `version` field.
-/// - 1: the `text` field's Postcard `Option` tag.
-/// - 2: the `text` string's own Postcard length varint at the bound this
-///   constant resolves to (12427 falls in Postcard's 2-byte varint range,
-///   `[128, 16383]` -- self-consistent, and checked directly by the
-///   `payload.maximum` wire vector, which would simply be the wrong length
-///   if that stopped holding).
-/// - 1: the `attachments` list's own Postcard length varint (a count of at
-///   most [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] (8) fits one byte).
-/// - `CHANNEL_MESSAGE_ATTACHMENT_REFS *
-///   CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES` (8 * 494 = 3952): the
-///   attachment list at its own worst case.
-///
-/// 16384 - 1 - 1 - 2 - 1 - 3952 = 12427.
-pub const CHANNEL_MESSAGE_TEXT_BYTES: usize = 12_427;
+/// [`ChannelMessagePayload`]'s exact worst case without its extension region:
+/// `version` (1) + the `text` field's `Option` tag (1) + its two-byte length
+/// varint and [`CHANNEL_MESSAGE_TEXT_BYTES`] + the `attachments` count (1,
+/// at most 8) + [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] references at
+/// [`CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES`] each. 1 + 1 + 2 + 16000 +
+/// 1 + 3952 = 19957, checked by the `payload.maximum` wire vector.
+pub const CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES: usize = 1
+    + 1
+    + 2
+    + CHANNEL_MESSAGE_TEXT_BYTES
+    + 1
+    + CHANNEL_MESSAGE_ATTACHMENT_REFS * CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES;
+
+/// [`ChannelMessagePayload`]'s own ceiling: its core worst case plus its whole
+/// extension region ([`CHANNEL_MESSAGE_EXTENSION_BYTES`]), 24053.
+pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize =
+    CHANNEL_MESSAGE_PAYLOAD_CORE_BYTES + CHANNEL_MESSAGE_EXTENSION_BYTES;
 
 /// A reply reference's core size with its empty region omitted: version and target.
 pub const CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES: usize = 33;
+
+/// A reply reference's extension region cap, its length prefix included.
+pub const CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+
+/// [`ChannelMessageBody`]'s ceiling: a payload and a reply reference, each at
+/// its own worst case with a full region, 24342. Any message every body
+/// bound admits therefore encodes; the channel object's plaintext
+/// ([`CHANNEL_OBJECT_PLAINTEXT_BYTES`], 32 KiB) holds it with room to spare.
+pub const CHANNEL_MESSAGE_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES
+    + CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES
+    + CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
+const _: () = assert!(
+    CHANNEL_MESSAGE_BODY_BYTES <= CHANNEL_OBJECT_PLAINTEXT_BYTES,
+    "a full message body fits one channel object"
+);
 
 /// [`ChannelMessageBody`]'s own name in a [`CanonicalWireError`].
 const CHANNEL_MESSAGE_BODY_NAME: &str = "channel-message-body-v1";
@@ -135,7 +164,243 @@ pub struct ChannelMessagePayload {
     pub version: WireVersion,
     pub text: Option<ChannelMessageText>,
     pub attachments: ChannelMessageAttachmentRefs,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: ChannelMessagePayloadExt,
+}
+
+/// The most `#channel` references one message carries; a later mention is
+/// plain text.
+pub const CHANNEL_MESSAGE_CHANNEL_REFS: usize = 16;
+/// The most `@person` references one message carries.
+pub const CHANNEL_MESSAGE_MEMBER_REFS: usize = 16;
+/// The most `@role` references one message carries.
+pub const CHANNEL_MESSAGE_ROLE_REFS: usize = 8;
+
+/// The neutral stand-in of a channel mention: what an author writes for a
+/// mention of a private channel, whose name never travels, and what a reader
+/// shows for a channel it may not see.
+pub const CHANNEL_REF_NEUTRAL: &str = "#\u{2026}";
+
+/// A `#channel` mention: `len` bytes of the text from byte `start` -- a `#`
+/// and the channel's name as the author saw it, or [`CHANNEL_REF_NEUTRAL`]
+/// -- naming `channel_id` of this message's Space. At most 3 + 3 + 32 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRef {
+    pub start: u16,
+    pub len: u16,
+    pub channel_id: RoomChannelId,
+}
+
+/// An `@person` mention: the span of `@` and the person's name as the author
+/// saw it, naming `account_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRef {
+    pub start: u16,
+    pub len: u16,
+    pub account_id: AccountId,
+}
+
+/// An `@role` mention: the span of `@` and the role's name as the author saw
+/// it, naming the role its definition's operation `role_id` founded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRef {
+    pub start: u16,
+    pub len: u16,
+    pub role_id: RoomOperationId,
+}
+
+pub type ChannelRefs = BoundedVec<ChannelRef, CHANNEL_MESSAGE_CHANNEL_REFS>;
+pub type MemberRefs = BoundedVec<MemberRef, CHANNEL_MESSAGE_MEMBER_REFS>;
+pub type RoleRefs = BoundedVec<RoleRef, CHANNEL_MESSAGE_ROLE_REFS>;
+
+extensions! {
+    /// P-FORWARD-COMPAT: the fields a message payload gained after its core.
+    /// Every one is ignorable: a reader that does not know it shows the text
+    /// as typed. With every list full the region is about 1.4 KiB of its
+    /// 4,096 bytes.
+    pub struct ChannelMessagePayloadExt {
+        /// `#channel` references, ascending by `start`.
+        2 => channel_refs: ChannelRefs,
+        /// `@person` references, ascending by `start`.
+        4 => member_refs: MemberRefs,
+        /// `@role` references, ascending by `start`.
+        6 => role_refs: RoleRefs,
+    }
+}
+
+/// What one reference names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextRefTarget {
+    Channel(RoomChannelId),
+    Member(AccountId),
+    Role(RoomOperationId),
+}
+
+impl TextRefTarget {
+    /// The character a mention of this kind starts with.
+    #[must_use]
+    pub const fn sigil(self) -> char {
+        match self {
+            Self::Channel(_) => '#',
+            Self::Member(_) | Self::Role(_) => '@',
+        }
+    }
+
+    /// The longest span a mention of this kind covers: its sigil and the
+    /// longest name of its kind.
+    const fn max_len(self) -> usize {
+        match self {
+            Self::Channel(_) | Self::Role(_) => 1 + ROOM_CHANNEL_NAME_BYTES,
+            Self::Member(_) => 1 + DISPLAY_NAME_BYTES,
+        }
+    }
+
+    fn is_zero(self) -> bool {
+        let bytes = match &self {
+            Self::Channel(id) => id.as_bytes(),
+            Self::Member(id) => id.as_bytes(),
+            Self::Role(id) => id.as_bytes(),
+        };
+        bytes == &[0; 32]
+    }
+}
+
+/// One reference as the byte range `start..end` of a text, whatever its
+/// kind: what [`valid_text_refs`] returns and what an author hands
+/// [`ChannelMessagePayloadExt::set_text_refs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextRef {
+    pub start: usize,
+    pub end: usize,
+    pub target: TextRefTarget,
+}
+
+impl TextRef {
+    /// Whether this reference is usable in `text`: inside it, on character
+    /// boundaries, starting with its kind's sigil, at least one more byte
+    /// after it and no longer than its kind's longest mention, naming a
+    /// nonzero id.
+    #[must_use]
+    pub fn fits(&self, text: &str) -> bool {
+        self.start < self.end
+            && self.end <= text.len()
+            && self.end - self.start >= 2
+            && self.end - self.start <= self.target.max_len()
+            && text.is_char_boundary(self.start)
+            && text.is_char_boundary(self.end)
+            && text[self.start..].starts_with(self.target.sigil())
+            && !self.target.is_zero()
+    }
+}
+
+/// The usable references of `ext` in `text`, ascending and never
+/// overlapping. Within each kind's list, an entry that does not
+/// [`TextRef::fits`], or starts before the previous kept one ends, is
+/// skipped; across kinds, one overlapping an earlier kept one is skipped. An
+/// unusable reference never makes a message unreadable: its span is plain
+/// text.
+#[must_use]
+pub fn valid_text_refs(text: &str, ext: &ChannelMessagePayloadExt) -> Vec<TextRef> {
+    fn keep(text: &str, refs: impl Iterator<Item = TextRef>, out: &mut Vec<TextRef>) {
+        let mut end = 0;
+        for reference in refs {
+            if reference.start >= end && reference.fits(text) {
+                end = reference.end;
+                out.push(reference);
+            }
+        }
+    }
+    fn span(start: u16, len: u16, target: TextRefTarget) -> TextRef {
+        let start = usize::from(start);
+        TextRef {
+            start,
+            end: start + usize::from(len),
+            target,
+        }
+    }
+    let mut all = Vec::new();
+    let channels = ext.channel_refs.iter().flat_map(BoundedVec::as_slice);
+    keep(
+        text,
+        channels.map(|r| span(r.start, r.len, TextRefTarget::Channel(r.channel_id))),
+        &mut all,
+    );
+    let members = ext.member_refs.iter().flat_map(BoundedVec::as_slice);
+    keep(
+        text,
+        members.map(|r| span(r.start, r.len, TextRefTarget::Member(r.account_id))),
+        &mut all,
+    );
+    let roles = ext.role_refs.iter().flat_map(BoundedVec::as_slice);
+    keep(
+        text,
+        roles.map(|r| span(r.start, r.len, TextRefTarget::Role(r.role_id))),
+        &mut all,
+    );
+    all.sort_by_key(|reference| reference.start);
+    let mut kept: Vec<TextRef> = Vec::with_capacity(all.len());
+    for reference in all {
+        if kept.last().is_none_or(|last| reference.start >= last.end) {
+            kept.push(reference);
+        }
+    }
+    kept
+}
+
+impl ChannelMessagePayloadExt {
+    /// Replaces this region's references with `refs`, usable in the text they
+    /// go with and ascending: each kind keeps its first
+    /// [`CHANNEL_MESSAGE_CHANNEL_REFS`], [`CHANNEL_MESSAGE_MEMBER_REFS`] or
+    /// [`CHANNEL_MESSAGE_ROLE_REFS`], a later one is plain text, and a kind
+    /// with none is absent. A span past `u16` is dropped (a text's bound is
+    /// far below it). Every other field is kept.
+    pub fn set_text_refs(&mut self, refs: &[TextRef]) {
+        let mut channels = Vec::new();
+        let mut members = Vec::new();
+        let mut roles = Vec::new();
+        for reference in refs {
+            let (Ok(start), Ok(len)) = (
+                u16::try_from(reference.start),
+                u16::try_from(reference.end - reference.start),
+            ) else {
+                continue;
+            };
+            match reference.target {
+                TextRefTarget::Channel(channel_id)
+                    if channels.len() < CHANNEL_MESSAGE_CHANNEL_REFS =>
+                {
+                    channels.push(ChannelRef {
+                        start,
+                        len,
+                        channel_id,
+                    });
+                }
+                TextRefTarget::Member(account_id)
+                    if members.len() < CHANNEL_MESSAGE_MEMBER_REFS =>
+                {
+                    members.push(MemberRef {
+                        start,
+                        len,
+                        account_id,
+                    });
+                }
+                TextRefTarget::Role(role_id) if roles.len() < CHANNEL_MESSAGE_ROLE_REFS => {
+                    roles.push(RoleRef {
+                        start,
+                        len,
+                        role_id,
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.channel_refs = BoundedVec::new(channels)
+            .ok()
+            .filter(|refs| !refs.is_empty());
+        self.member_refs = BoundedVec::new(members)
+            .ok()
+            .filter(|refs| !refs.is_empty());
+        self.role_refs = BoundedVec::new(roles).ok().filter(|refs| !refs.is_empty());
+    }
 }
 
 /// One attachment's binding from inside a message's encrypted payload (owner
@@ -198,21 +463,18 @@ pub struct ChannelMessageBody {
 
 impl ChannelMessageBody {
     /// The payload's canonical bytes, followed by the reply reference's when
-    /// there is one. Refused when the two together exceed
-    /// [`CHANNEL_MESSAGE_PAYLOAD_BYTES`], the channel object's plaintext
-    /// ceiling: only a reply whose payload is within 33 bytes of that
-    /// ceiling -- maximum text and eight maximum attachment references --
-    /// has no room left for its reference.
+    /// there is one. Each part is held to its own bound, so the two together
+    /// never exceed [`CHANNEL_MESSAGE_BODY_BYTES`].
     pub fn encode(&self) -> Result<Vec<u8>, CanonicalWireError> {
         let mut encoded = encode_canonical_body(&self.payload)?;
         if let Some(reply_to) = &self.reply_to {
             encoded.extend_from_slice(&encode_canonical_body(reply_to)?);
         }
-        if encoded.len() > CHANNEL_MESSAGE_PAYLOAD_BYTES {
+        if encoded.len() > CHANNEL_MESSAGE_BODY_BYTES {
             return Err(CanonicalWireError::BodyTooLarge {
                 body_name: CHANNEL_MESSAGE_BODY_NAME,
                 actual: encoded.len(),
-                max: CHANNEL_MESSAGE_PAYLOAD_BYTES,
+                max: CHANNEL_MESSAGE_BODY_BYTES,
             });
         }
         Ok(encoded)
@@ -223,11 +485,11 @@ impl ChannelMessageBody {
     /// either part -- framing, shape, a non-canonical encoding, bytes after
     /// the reference -- refuses the whole body, as it would a bare payload.
     pub fn decode(bytes: &[u8]) -> Result<Self, CanonicalWireError> {
-        if bytes.len() > CHANNEL_MESSAGE_PAYLOAD_BYTES {
+        if bytes.len() > CHANNEL_MESSAGE_BODY_BYTES {
             return Err(CanonicalWireError::BodyTooLarge {
                 body_name: CHANNEL_MESSAGE_BODY_NAME,
                 actual: bytes.len(),
-                max: CHANNEL_MESSAGE_PAYLOAD_BYTES,
+                max: CHANNEL_MESSAGE_BODY_BYTES,
             });
         }
         // Find the core boundary first: a canonical empty region is absent.
@@ -334,7 +596,7 @@ impl ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessagePayload {}
 impl CanonicalBody for ChannelMessagePayload {
-    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
@@ -359,14 +621,14 @@ impl CanonicalBody for ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessageReplyReference {}
 impl CanonicalBody for ChannelMessageReplyReference {
-    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "channel-message-reply-reference-v1";
     const MAX_BODY_BYTES: usize =
-        CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES + crate::limits::SMALL_EXTENSION_BYTES;
+        CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES + CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid channel message reply reference"))

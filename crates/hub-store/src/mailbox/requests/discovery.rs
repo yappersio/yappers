@@ -36,7 +36,7 @@ impl MailboxRepository<'_> {
                 .get_trusted(discovery.account_id, card.unsigned.manifest_id)
                 .map_err(|_| MailboxError::PendingAuthority)?
                 .ok_or(MailboxError::PendingAuthority)?;
-            hub_crypto::verify_hub_card(&card, &manifest)?;
+            hub_crypto::check_hub_card(&card, &manifest)?;
         } else {
             hub_crypto::mailbox::verify_bootstrap_access(
                 discovery.account_id,

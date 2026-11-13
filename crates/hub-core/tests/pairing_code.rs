@@ -179,3 +179,24 @@ fn zbase32() -> Encoding {
     specification.check_trailing_bits = true;
     specification.encoding().unwrap()
 }
+
+#[test]
+fn a_pairing_code_from_a_newer_app_is_unsupported_and_a_broken_one_invalid() {
+    let canonical = encode_canonical_body(&qr_payload()).unwrap();
+    let text = |bytes: &[u8]| format!("{PAIRING_QR_PREFIX}{}", zbase32().encode(bytes));
+    // A critical extension field (61) this build does not know closes the payload.
+    let newer = [canonical.as_slice(), &[3, 61, 1, 9]].concat();
+    assert_eq!(
+        decode_pairing_qr(&text(&newer)),
+        Err(PairingCodeError::Unsupported)
+    );
+    // An ignorable one (60) is kept and the code still reads.
+    let ignorable = [canonical.as_slice(), &[3, 60, 1, 9]].concat();
+    assert!(decode_pairing_qr(&text(&ignorable)).is_ok());
+    // A region that overruns itself is malformed, not newer.
+    let broken = [canonical.as_slice(), &[3, 61, 5, 9]].concat();
+    assert_eq!(
+        decode_pairing_qr(&text(&broken)),
+        Err(PairingCodeError::InvalidPayload)
+    );
+}

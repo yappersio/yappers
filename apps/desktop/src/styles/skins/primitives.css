@@ -331,6 +331,15 @@
   .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]) {
     --_cut: var(--hub-cut-s);
   }
+  /* Relay's button labels are uppercase Bahnschrift: the font's ascent/descent box leaves the
+     caps above the line box's middle, so an icon beside them looks low. Trim each label to its
+     cap height and baseline, but let the ink (İ's dot, Ö's umlaut, Ş's cedilla) paint past the
+     trimmed box: a hidden overflow would cut Turkish capitals. */
+  .hub-scope-button.hub-part-label {
+    text-box: trim-both cap alphabetic;
+    overflow: clip;
+    overflow-clip-margin: 0.3em;
+  }
   :is(
       .hub-scope-text-field,
       .hub-scope-secret-field,

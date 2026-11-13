@@ -3,6 +3,7 @@
 // to that channel instead of passing through the Space's own route.
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
+import { readLastTextChannel } from "./lastTextChannel";
 import { groupScopedChannels } from "./scopedSpaceViewModel";
 
 /** Spaces whose last channel this session remembers, oldest first (bounded). */
@@ -32,10 +33,18 @@ export function landingChannel(spaceId: string, channels: readonly ScopedChannel
   return (ordered.find((channel) => channel.channelType === "text") ?? null)?.channelId ?? null;
 }
 
-/** A voice call's chat: the Space's first text channel members can write in, else its first one. */
+/**
+ * A voice call's chat: the text channel this device last showed in the Space (#214), then the
+ * Space's first writable text channel, else its first one. The channel DTO has no voice-to-text
+ * pairing, so a voice channel's own text chat is only used when the backend supplies one.
+ */
 export function callChatChannel(
+  spaceId: string,
   channels: readonly ScopedChannelSummary[],
+  storage?: Pick<Storage, "getItem"> | null,
 ): ScopedChannelSummary | null {
   const text = channels.filter((channel) => channel.channelType === "text");
-  return text.find((channel) => channel.mode !== "read_only") ?? text[0] ?? null;
+  const remembered = readLastTextChannel(spaceId, storage);
+  const lastText = remembered === null ? undefined : text.find((channel) => channel.channelId === remembered);
+  return lastText ?? text.find((channel) => channel.mode !== "read_only") ?? text[0] ?? null;
 }

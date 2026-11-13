@@ -40,7 +40,7 @@ impl OwnHistoryComposer for Composer<'_> {
                 let binding = message
                     .binding(self.0)
                     .map_err(|_| MailboxError::InvalidInput("fixture binding"))?;
-                let text = hub_crypto::open_local_message(self.0, &binding, message.sealed())
+                let body = hub_crypto::open_local_message_body(self.0, &binding, message.sealed())
                     .map_err(|_| MailboxError::InvalidInput("fixture opening"))?;
                 DmHistoryEntry::encode(
                     *history_seq,
@@ -51,10 +51,10 @@ impl OwnHistoryComposer for Composer<'_> {
                         packet_id: message.packet_id(),
                         created_at_ms: message.created_at_ms(),
                         content_type: ContentType::new(
-                            crate::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned(),
+                            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
                         )
                         .unwrap(),
-                        body: BoundedBytes::new(text.into_bytes()).unwrap(),
+                        body: BoundedBytes::new(body).unwrap(),
                         ext: Default::default(),
                     }),
                 )?
@@ -141,9 +141,9 @@ fn stage(f: &Fixture, commit: bool) -> SendKey {
             hub_core::ids::DeliveryId::from_bytes([61; 16]),
             1,
             1000,
-            crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
         ),
-        b"source history",
+        &hub_core::direct_message::DirectMessage::encode_text("source history", None).unwrap(),
         &mut Entropy(60),
     )
     .unwrap();
@@ -153,7 +153,7 @@ fn stage(f: &Fixture, commit: bool) -> SendKey {
         f.local.account(),
         LocalMessageDirection::Outgoing,
         &packet,
-        b"source history",
+        &hub_core::direct_message::DirectMessage::encode_text("source history", None).unwrap(),
         1000,
         &mut Entropy(65),
     )
@@ -282,9 +282,9 @@ fn local_clear_has_no_carrier_and_read_markers_keep_their_source_sequence() {
             hub_core::ids::DeliveryId::from_bytes([62; 16]),
             1,
             1000,
-            crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
         ),
-        b"incoming",
+        &hub_core::direct_message::DirectMessage::encode_text("incoming", None).unwrap(),
         &mut Entropy(60),
     )
     .unwrap();
@@ -294,7 +294,7 @@ fn local_clear_has_no_carrier_and_read_markers_keep_their_source_sequence() {
         f.local.account(),
         LocalMessageDirection::Incoming,
         &packet,
-        b"incoming",
+        &hub_core::direct_message::DirectMessage::encode_text("incoming", None).unwrap(),
         1000,
         &mut Entropy(65),
     )

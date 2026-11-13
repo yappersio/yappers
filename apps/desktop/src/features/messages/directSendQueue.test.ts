@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { uiSound } from "../../app/sounds/uiSounds";
-import { sendPacket, type PacketDeliveryResponse } from "../../bridge/backend";
+import { sendDirectMessage, type PacketDeliveryResponse } from "../../bridge/backend";
 import { dmSendAttachments } from "../../bridge/dmAttachmentsBridge";
 import { createSendQueue } from "../../state/sendQueue";
 
@@ -11,7 +11,7 @@ import { directSendDependencies, directSendKey, pendingDirectMessage, sendDirect
 vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
-  sendPacket: vi.fn(),
+  sendDirectMessage: vi.fn(),
 }));
 vi.mock("../../bridge/dmAttachmentsBridge", () => ({ dmSendAttachments: vi.fn() }));
 vi.mock("./ConversationQueryAdapter", () => ({
@@ -63,7 +63,7 @@ function freshQueue() {
 }
 
 beforeEach(() => {
-  vi.mocked(sendPacket).mockReset();
+  vi.mocked(sendDirectMessage).mockReset();
   vi.mocked(dmSendAttachments).mockReset();
 });
 
@@ -74,7 +74,7 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
     queue.enqueue({ ...TARGET, files: FILES }, "the report and a photo");
     await settle();
     expect(dmSendAttachments).toHaveBeenCalledWith(PEER, "the report and a photo", FILES.selection, null);
-    expect(sendPacket).not.toHaveBeenCalled();
+    expect(sendDirectMessage).not.toHaveBeenCalled();
   });
 
   it("sends files without a caption as none, a blank one too", async () => {
@@ -88,11 +88,11 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
   });
 
   it("sends a plain text message as it always did", async () => {
-    vi.mocked(sendPacket).mockResolvedValue(delivered("d0"));
+    vi.mocked(sendDirectMessage).mockResolvedValue(delivered("d0"));
     const { queue } = freshQueue();
     queue.enqueue(TARGET, "hello");
     await settle();
-    expect(sendPacket).toHaveBeenCalledTimes(1);
+    expect(sendDirectMessage).toHaveBeenCalledTimes(1);
     expect(dmSendAttachments).not.toHaveBeenCalled();
   });
 
@@ -109,7 +109,7 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
           };
         }),
     );
-    vi.mocked(sendPacket).mockImplementation(async () => {
+    vi.mocked(sendDirectMessage).mockImplementation(async () => {
       order.push("text sent");
       return delivered("d4");
     });
@@ -128,24 +128,24 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
     vi.mocked(dmSendAttachments)
       .mockRejectedValueOnce({ code: "dm_attachment_storage_unavailable" })
       .mockResolvedValueOnce(delivered("d5"));
-    vi.mocked(sendPacket).mockResolvedValue(delivered("d6"));
+    vi.mocked(sendDirectMessage).mockResolvedValue(delivered("d6"));
     const { queue, status } = freshQueue();
     const filesLocalId = queue.enqueue({ ...TARGET, files: FILES }, "caption");
     queue.enqueue(TARGET, "behind it");
     await settle();
     expect(status(filesLocalId)).toMatchObject({ state: "failed", errorCode: "dm_attachment_storage_unavailable" });
-    expect(sendPacket).not.toHaveBeenCalled();
+    expect(sendDirectMessage).not.toHaveBeenCalled();
 
     queue.retry(filesLocalId);
     await settle();
     expect(dmSendAttachments).toHaveBeenCalledTimes(2);
     expect(vi.mocked(dmSendAttachments).mock.calls[1]?.[2]).toEqual(FILES.selection);
-    expect(sendPacket).toHaveBeenCalledTimes(1);
+    expect(sendDirectMessage).toHaveBeenCalledTimes(1);
   });
 
   it("lets a discarded failed send go without touching what waits behind it", async () => {
     vi.mocked(dmSendAttachments).mockRejectedValue({ code: "space_attachment_selection_expired" });
-    vi.mocked(sendPacket).mockResolvedValue(delivered("d7"));
+    vi.mocked(sendDirectMessage).mockResolvedValue(delivered("d7"));
     const { queue, status } = freshQueue();
     const filesLocalId = queue.enqueue({ ...TARGET, files: FILES }, "caption");
     queue.enqueue(TARGET, "behind it");
@@ -153,7 +153,7 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
     expect(status(filesLocalId)?.errorCode).toBe("space_attachment_selection_expired");
     queue.discard(filesLocalId);
     await settle();
-    expect(sendPacket).toHaveBeenCalledTimes(1);
+    expect(sendDirectMessage).toHaveBeenCalledTimes(1);
   });
 
   it("queues a send while the network is down like a text: it fails with its code and waits for a retry", async () => {
@@ -170,7 +170,7 @@ describe("pendingDirectMessage", () => {
   it("lists a pending send's files, and a text message none", () => {
     const { queue, rows } = freshQueue();
     vi.mocked(dmSendAttachments).mockReturnValue(new Promise(() => undefined));
-    vi.mocked(sendPacket).mockReturnValue(new Promise(() => undefined));
+    vi.mocked(sendDirectMessage).mockReturnValue(new Promise(() => undefined));
     queue.enqueue({ ...TARGET, files: FILES }, "caption");
     queue.enqueue(TARGET, "plain");
     const [withFiles, plain] = rows().map(pendingDirectMessage);
@@ -190,7 +190,7 @@ describe("the interface sound of a DM with files (test round 1, T47)", () => {
 
   it("is heard once the message with its files has been sent, and a text message stays silent", async () => {
     vi.mocked(dmSendAttachments).mockResolvedValue(delivered("d1"));
-    vi.mocked(sendPacket).mockResolvedValue(delivered("d2"));
+    vi.mocked(sendDirectMessage).mockResolvedValue(delivered("d2"));
     const { queue } = freshQueue();
     queue.enqueue({ ...TARGET, files: FILES }, "the report");
     await settle();

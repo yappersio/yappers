@@ -109,7 +109,7 @@ impl MailboxRepository<'_> {
         };
         if let Some(bytes) = &request.ext.direct_card {
             let card = decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())?;
-            hub_crypto::verify_hub_card(&card, manifest)?;
+            hub_crypto::check_hub_card(&card, manifest)?;
             if request.ext.author_manifest_id != Some(card.unsigned.manifest_id.into_bytes()) {
                 return Err(MailboxError::InvalidInput("direct request anchor"));
             }

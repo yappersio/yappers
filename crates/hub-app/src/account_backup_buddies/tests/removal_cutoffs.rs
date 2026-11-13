@@ -87,9 +87,11 @@ async fn message(
                 .current_manifest_authority(sender_server.account())
                 .unwrap(),
             receiver_server.account(),
-            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
-                .unwrap(),
-            b"still friends",
+            hub_core::wire::ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("still friends", None).unwrap(),
             now_ms(),
             &mut OsEntropy,
         )

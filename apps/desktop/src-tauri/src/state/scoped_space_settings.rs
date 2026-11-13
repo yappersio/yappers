@@ -251,6 +251,11 @@ pub enum ScopedRedeemJoinLinkResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedPendingJoinRequestsResponse {
     requests: Vec<ScopedJoinRequestSummaryDto>,
+    /// US-08: new requests this device refused while the Space's book was
+    /// full; each requester was told to retry later.
+    refused_count: u64,
+    /// When this device last refused one, `None` if never.
+    last_refused_at_ms: Option<u64>,
 }
 
 /// #36: how many join requests wait in each Space whose requests the local
@@ -601,6 +606,12 @@ fn scoped_join_link_redemption_error_kind(
             ScopedErrorKind::NetworkUnavailable
         }
         E::InvalidEndpointHint(_) => ScopedErrorKind::InvalidInput,
+        E::JoinRefused(hub_app::ScopedJoinError::LinkRefused(code))
+            if *code
+                == hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL =>
+        {
+            ScopedErrorKind::JoinRequestsFull
+        }
         E::IssuerBlocked | E::JoinRefused(_) | E::JoinWork(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
@@ -1441,6 +1452,8 @@ impl DesktopState {
             now,
         );
         let operation_id = result.map_err(map_scoped_join_link_create_error)?;
+        // The bound device holds `self.operations`, which retiring the code takes again.
+        drop(device);
         // The link's code, if this device shares one, stops with it.
         if let Err(error) = self
             .app
@@ -1575,16 +1588,20 @@ impl DesktopState {
         let now = now_ms()?;
         let _operation = self.operations.lock().await;
         self.ready_account()?;
-        let requests = self
-            .app
-            .scoped_rooms()
+        let rooms = self.app.scoped_rooms();
+        let requests = rooms
             .pending_join_requests(room_id, now)
+            .map_err(map_scoped_join_request_error)?;
+        let refusals = rooms
+            .join_request_refusals(room_id)
             .map_err(map_scoped_join_request_error)?;
         Ok(ScopedPendingJoinRequestsResponse {
             requests: requests
                 .into_iter()
                 .map(scoped_join_request_summary_dto)
                 .collect(),
+            refused_count: refusals.count,
+            last_refused_at_ms: (refusals.count > 0).then_some(refusals.last_refused_at_ms),
         })
     }
 
@@ -1683,6 +1700,14 @@ mod tests {
         );
         assert!(transient.is_transient());
         assert!(!refused.is_transient());
+        // US-08: a full request book asks the requester to try again later.
+        let full = hub_app::ScopedJoinError::LinkRefused(
+            hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL,
+        )
+        .into();
+        let kind = scoped_join_link_redemption_error_kind(&full);
+        assert_eq!(kind, ScopedErrorKind::JoinRequestsFull);
+        assert_eq!(kind.code(), "scoped_join_requests_full");
         let banned = ScopedJoinLinkRedemptionError::HandshakeFailed(
             hub_app::ScopedSessionError::ClosedByPeer {
                 code: hub_core::room_scoped_session::RoomScopedCloseCode::UNAUTHORIZED.code(),
@@ -2314,6 +2339,8 @@ mod tests {
             .unwrap();
         let pending = serde_json::to_value(pending).unwrap();
         assert!(pending["requests"].as_array().unwrap().is_empty());
+        assert_eq!(pending["refusedCount"], 0);
+        assert!(pending["lastRefusedAtMs"].is_null());
 
         let (_other_directory, other) = ready_state().await;
         let other_snapshot = serde_json::to_value(other.snapshot().unwrap()).unwrap();

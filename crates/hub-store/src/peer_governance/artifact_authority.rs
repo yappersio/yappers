@@ -197,7 +197,12 @@ impl PeerGovernanceRepository<'_> {
         let delta =
             self.prepare_relationship_merge_validated(local_account, peer_account, current)?;
         let evaluation = evaluate(delta.expected_governance())?;
-        if delta.proposed_governance().operations() != current.operations() {
+        // The packet's current authority must be what is stored, up to the stored copy of a
+        // re-signed operation (finding #5) and activations the stored union voids (finding #4).
+        if !delta
+            .proposed_governance()
+            .adds_only_void_activations(current)
+        {
             return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
         }
         if artifact_governance.subject() != ArtifactSubject::packet(packet_id) {

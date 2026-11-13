@@ -108,6 +108,29 @@ async fn meet_due(
         return true;
     }
     let own = status.own_backup;
+    // RS-6: a buddy whose friendship ended (removed, ignored or blocked) is not met, and the
+    // copy this device held for them goes.
+    let mut former = std::collections::BTreeSet::new();
+    if let Ok(friends) = app.backup_friends(account) {
+        for buddy in status
+            .buddies
+            .iter()
+            .filter(|buddy| !friends.contains(&buddy.account))
+        {
+            former.insert(buddy.account);
+            schedule.remove(&buddy.account);
+            if buddy.holding.is_some()
+                && app
+                    .store()
+                    .backup_buddies()
+                    .drop_held(buddy.account)
+                    .unwrap_or(false)
+            {
+                tracing::info!(peer = ?buddy.account, "backup buddies: dropped a former friend's copy");
+                app.notify_backup_buddies_changed(account);
+            }
+        }
+    }
     schedule.retain(|peer, _| {
         status
             .buddies
@@ -123,6 +146,7 @@ async fn meet_due(
         .buddies
         .iter()
         .filter(|buddy| buddy.trusted || buddy.trusts_back)
+        .filter(|buddy| !former.contains(&buddy.account))
     {
         if !has_own_statement(app, account, buddy.account) {
             schedule.remove(&buddy.account);

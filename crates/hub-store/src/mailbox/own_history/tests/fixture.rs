@@ -155,8 +155,15 @@ pub(super) fn message(fixture: &Fixture) -> DmHistoryEntry {
             delivery_id: DeliveryId::from_bytes([61; 16]),
             packet_id: PacketId::from_bytes([62; 32]),
             created_at_ms: 1000,
-            content_type: ContentType::new(crate::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            body: BoundedBytes::new(b"own history plaintext".to_vec()).unwrap(),
+            content_type: ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            body: BoundedBytes::new(
+                hub_core::direct_message::DirectMessage::encode_text("own history plaintext", None)
+                    .unwrap(),
+            )
+            .unwrap(),
             ext: Default::default(),
         }),
     )

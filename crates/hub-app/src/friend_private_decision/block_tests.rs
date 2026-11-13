@@ -21,7 +21,7 @@ use hub_crypto::{
     RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_net::FriendControlBody;
-use hub_store::{InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery};
+use hub_store::{InitialIdentity, OutboxDelivery};
 use hub_viewbase::validate_complete_governance;
 use tempfile::TempDir;
 
@@ -594,8 +594,8 @@ fn queue_dm(from: &LocalAccount, to: &LocalAccount, text: &str, at_ms: u64) -> O
     queue_packet(
         from,
         to,
-        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-        text.as_bytes(),
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(text, None).unwrap(),
         at_ms,
     )
 }
@@ -2233,8 +2233,10 @@ fn send_dm(
             Arc::clone(&from.device),
             from.authority.clone(),
             to.account_id,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"sent through a burst",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("sent through a burst", None)
+                .unwrap(),
             at_ms,
             &mut PatternEntropy(u8::try_from(at_ms % 251).unwrap()),
         )
@@ -2491,7 +2493,9 @@ async fn acceptance_reloads_after_an_unrelated_private_write_changes_its_cas() {
 async fn a_live_dm_burst_over_the_bucket_is_deferred_then_delivered() {
     const AT: u64 = 2_000_000;
     let Friends { alice, bob } = friends().await;
-    let burst: Vec<_> = (0..=crate::live_dm_rate::BURST)
+    // The bucket runs on the monotonic clock (F5): the test moves it by hand.
+    tokio::time::pause();
+    let burst: Vec<_> = (0..=u64::from(crate::live_dm_rate::BURST))
         .map(|index| queue_dm(&bob, &alice, &format!("burst {index}"), AT + index))
         .collect();
     let now = AT + 1_000;
@@ -2507,6 +2511,7 @@ async fn a_live_dm_burst_over_the_bucket_is_deferred_then_delivered() {
     assert_eq!(shown.len(), burst.len() - 1, "the 31st is not taken yet");
     assert!(!shown.contains(&"burst 30".to_owned()));
 
+    tokio::time::advance(std::time::Duration::from_millis(500)).await;
     deliver_dm(&bob, &alice, last, Path::Direct { now_ms: now + 500 })
         .expect("the retry after the refill is taken");
     assert_eq!(

@@ -15,6 +15,8 @@ import { HubListRow } from "../../shared/ui/primitive/HubListRow";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
 import { ScopedSpaceAvatar } from "./ScopedSpaceAvatar";
+import { SpaceMirrorBadge } from "./SpaceMirrorBadge";
+import { useMirrorSpaces } from "./mirrorSpacesStore";
 import { scopedUnreadDisplay } from "./scopedSpaceViewModel";
 import { deriveScopedDashboardChannelRows, sortScopedDashboardSpaces,
   type ScopedDashboardSpace } from "./scopedSpacesDashboardModel";
@@ -35,6 +37,7 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
   const text = messages.scopedSpaces;
   const ordered = sortScopedDashboardSpaces(spaces, "activity", [], localeTag);
   const rows = deriveScopedDashboardChannelRows(ordered);
+  const mirror = useMirrorSpaces();
   const pending = spaces.some((space) => space.channels === null);
   const unknown = loading ? text.dashboardLoading : text.dashboardUnknown;
 
@@ -42,7 +45,8 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
     <section aria-labelledby="dashboard-nav-spaces-title">
       <h2 id="dashboard-nav-spaces-title" data-type="section-label">{text.dashboardNavSpaces}</h2>
       <ul data-scope="spaces-dashboard-nav" data-part="spaces" aria-label={text.dashboardNavSpaces} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-spaces">
-        {ordered.map((space) => <DashboardSpaceNavRow key={space.spaceId} accountId={accountId} space={space} />)}
+        {ordered.map((space) => <DashboardSpaceNavRow key={space.spaceId} accountId={accountId} space={space}
+          mirrored={mirror.spaces.has(space.spaceId)} />)}
       </ul>
     </section>
     <section aria-labelledby="dashboard-nav-unread-title">
@@ -103,7 +107,9 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
   </div>;
 }
 
-function DashboardSpaceNavRow({ accountId, space }: { accountId: string; space: ScopedDashboardSpace }) {
+function DashboardSpaceNavRow({ accountId, space, mirrored }: {
+  accountId: string; space: ScopedDashboardSpace; mirrored: boolean;
+}) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
   const travel = useSpaceTravel();
@@ -123,7 +129,8 @@ function DashboardSpaceNavRow({ accountId, space }: { accountId: string; space: 
 })}>
       <HubListRow icon={<ScopedSpaceAvatar spaceId={space.spaceId} name={space.name}
         avatar={space.avatar} size="compact" />}
-        label={<span data-user-text="">{space.name}</span>} meta={online}
+        label={<span data-user-text="">{space.name}</span>}
+        meta={<><span>{online}</span><SpaceMirrorBadge mirrored={mirrored} /></>}
         end={<ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
           partial={space.mentionsPartial} />} />
     </Link>

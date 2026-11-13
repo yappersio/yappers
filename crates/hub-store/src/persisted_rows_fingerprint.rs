@@ -148,12 +148,8 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_backfill_cursors",
     "room_scoped_chain_rows",
     "room_scoped_chain_touches",
-    "room_scoped_checkpoint_accepted",
-    "room_scoped_checkpoint_tips",
     "room_scoped_decrypt_queue",
     "room_scoped_delivery_watermarks",
-    "room_scoped_durable_document_index",
-    "room_scoped_durable_documents",
     "room_scoped_durable_operations",
     "room_scoped_fallout",
     "room_scoped_fingerprints",
@@ -171,6 +167,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_history_window",
     "room_scoped_index_meta",
     "room_scoped_join_denials",
+    "room_scoped_join_refusals",
     "room_scoped_join_requests",
     "room_scoped_key_bundles",
     "room_scoped_key_grants",
@@ -189,6 +186,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_objectless",
     "room_scoped_op_rows",
     "room_scoped_outgoing_joins",
+    "room_scoped_pending_leaves",
     "room_scoped_postings",
     "room_scoped_reaction_chips",
     "room_scoped_reaction_reactors",
@@ -319,7 +317,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            211 + crate::mailbox::schema::TABLES.len()
+            209 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

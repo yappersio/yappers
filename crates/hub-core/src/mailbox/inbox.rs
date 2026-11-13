@@ -9,7 +9,7 @@ use super::validation::strictly_ordered;
 use crate::codec::CanonicalBytes;
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBody, CanonicalShapeError},
+    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, UnknownPart},
 };
 
 /// Common pending/get/ACK/status cardinality ceiling for one inbox operation.
@@ -38,18 +38,30 @@ mailbox_body! {
     }; validate = |value: &GrantResult| check_result(value.state.code(), value.state.is_known())
 }
 mailbox_body! {
-    /// One pending header; listing it never consumes its pending bit.
+    /// One pending header; listing it never consumes its pending bit. An entry this
+    /// build does not know keeps its page known, so the client parks only that entry.
     PendingEntry, max=209, ext=64, {
         /// Monotonic allocation inbox sequence.
         seq: u64,
         /// Exact authenticated copy header without downloading its body.
         header: CanonicalBytes<CopyHeader, 133>,
-    }
+    }; retain_unknown = true
 }
 impl PendingEntry {
     /// Largest complete canonical-byte child, including its own length prefix.
     pub const MAX_CANONICAL_BYTES: usize =
         Self::MAX_BODY_BYTES + super::limits::prefix(Self::MAX_BODY_BYTES);
+
+    /// Reads a listed entry's sequence and copy identity, and whether the entry or
+    /// its header holds semantics this build does not know. An unknown entry's
+    /// identity grants nothing; it only keys that entry's parked evidence.
+    pub fn inspect(
+        bytes: &CanonicalBytes<Self, 209>,
+    ) -> Result<(u64, CopyId, Option<UnknownPart>), CanonicalWireError> {
+        let (entry, unknown) = bytes.decode_preserving_unknown()?;
+        let (header, _) = entry.header.decode_preserving_unknown()?;
+        Ok((entry.seq, header.copy_id, unknown))
+    }
 }
 mailbox_body! {
     /// Recipient disposition affecting only the authenticated slot's bit.

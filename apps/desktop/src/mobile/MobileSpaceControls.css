@@ -7,10 +7,12 @@
   .mobile-channel-identity small { display: block; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-channel-identity:active { background: var(--hub-surface-pressed); }
   .mobile-channel-topic { white-space: pre-wrap; overflow-wrap: anywhere; }
-  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; gap: var(--hub-space-1); }
-  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool { position: static; inline-size: 100%; }
+  /* m30: every tool takes its equal share of the row, whether a channel has three or four of
+     them, and all four glyphs share the header's size and stroke. */
+  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-actions { display: flex; align-items: stretch; gap: var(--hub-space-1); }
+  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool { position: static; flex: 1 1 0; min-inline-size: 0; }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool::before { content: none; }
-  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool .hub-scope-button.hub-part-root { display: flex; justify-content: center; align-items: center; inline-size: 100%; min-inline-size: 48px; min-block-size: 48px; gap: 0; padding: 8px 4px; text-align: center; }
+  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool .hub-scope-button.hub-part-root { --_icon: var(--hub-icon-2xl); display: flex; justify-content: center; align-items: center; inline-size: 100%; min-inline-size: 48px; min-block-size: 48px; gap: 0; padding: 8px 4px; text-align: center; }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool .hub-scope-button.hub-part-root [data-part="label-stack"] { position: absolute; inline-size: 1px; block-size: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool .hub-scope-button.hub-part-root [data-part="label"] { display: block; min-inline-size: 0; max-inline-size: 100%; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }

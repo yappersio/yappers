@@ -73,7 +73,12 @@ fn commit(f: &Fixture, case: &PacketCase, now: u64, finish: bool) -> bool {
 fn live_received_packets_are_known_at_both_stores_without_a_get_or_early_ack() {
     let f = Fixture::new();
     install_receive_grants(&f);
-    let case = PacketCase::new(&f, 109, crate::MESSAGE_ARCHIVE_CONTENT_TYPE, b"live first");
+    let case = PacketCase::new(
+        &f,
+        109,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("live first", None).unwrap(),
+    );
     assert!(commit(&f, &case, 2000, true));
     let secret = MailboxSecret::from_bytes([37; 32].into());
     for store in Fixture::stores() {
@@ -118,7 +123,12 @@ fn live_received_packets_are_known_at_both_stores_without_a_get_or_early_ack() {
 fn live_identity_and_ack_rows_roll_back_with_the_inbox_and_history_effect() {
     let f = Fixture::new();
     install_receive_grants(&f);
-    let case = PacketCase::new(&f, 110, crate::MESSAGE_ARCHIVE_CONTENT_TYPE, b"atomic live");
+    let case = PacketCase::new(
+        &f,
+        110,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("atomic live", None).unwrap(),
+    );
     assert!(commit(&f, &case, 2000, false));
     assert!(
         f.store
@@ -158,8 +168,8 @@ fn a_live_commit_racing_an_already_selected_get_requeues_ack_without_a_second_re
     let mut case = PacketCase::new(
         &f,
         113,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"live won the race",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("live won the race", None).unwrap(),
     );
     assert!(commit(&f, &case, 2000, true));
     let secret = MailboxSecret::from_bytes([37; 32].into());
@@ -233,8 +243,8 @@ fn duplicate_live_admission_keeps_the_original_index_horizon_and_full_metadata_d
     let case = PacketCase::new(
         &f,
         111,
-        crate::MESSAGE_ARCHIVE_CONTENT_TYPE,
-        b"live duplicates",
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("live duplicates", None).unwrap(),
     );
     assert!(commit(&f, &case, 2000, true));
     let key = held_key(
@@ -302,7 +312,12 @@ fn duplicate_live_admission_keeps_the_original_index_horizon_and_full_metadata_d
         .unwrap();
     assert!(plan.missing.is_empty());
     assert_eq!(plan.acknowledgements.len(), 1);
-    let next = PacketCase::new(&f, 112, crate::MESSAGE_ARCHIVE_CONTENT_TYPE, b"still live");
+    let next = PacketCase::new(
+        &f,
+        112,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("still live", None).unwrap(),
+    );
     assert!(!commit(&f, &next, 3000, true));
     assert!(
         f.store

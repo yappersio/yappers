@@ -1,5 +1,5 @@
-use crate::codec::canonical_body;
-use crate::wire::closed_u16_registry;
+use crate::codec::{CanonicalShapeError, canonical_body};
+use crate::wire::open_u16_registry;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,11 +17,12 @@ use super::{
 
 pub type ContentFileName = BoundedString<CONTENT_FILE_NAME_BYTES>;
 
-closed_u16_registry!(
+open_u16_registry!(
+    /// Encrypted content kind. Open: a newer author's kind decodes, and the binding naming it is
+    /// unknown to this build.
     ContentKind {
         FILE = 1,
     }
-    error: ContentShapeError = |_| ContentShapeError::UnsupportedContentKind
 );
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,14 +41,17 @@ pub struct ContentDescriptorBinding {
 
 impl ContentDescriptorBinding {
     pub fn validate_shape(&self) -> Result<(), ContentShapeError> {
-        if self.content_kind != ContentKind::FILE {
-            return Err(ContentShapeError::UnsupportedContentKind);
+        if !self.content_kind.is_known() {
+            return Err(ContentShapeError::Unknown(self.content_kind.code()));
         }
-        if self.container_version != CONTENT_CONTAINER_VERSION
-            || self.cipher_suite != CONTENT_CIPHER_SUITE
-            || self.key_wrap_suite != KeyWrapSuite::new()
-        {
-            return Err(ContentShapeError::UnsupportedSuite);
+        if self.container_version != CONTENT_CONTAINER_VERSION {
+            return Err(ContentShapeError::Unknown(self.container_version));
+        }
+        if self.cipher_suite != CONTENT_CIPHER_SUITE {
+            return Err(ContentShapeError::Unknown(self.cipher_suite));
+        }
+        if let Some(id) = self.key_wrap_suite.unknown_id() {
+            return Err(ContentShapeError::Unknown(id));
         }
         if self.revision == 0 {
             return Err(ContentShapeError::ZeroRevision);
@@ -65,17 +69,31 @@ canonical_body!(
     ContentDescriptorBinding,
     "content-descriptor-binding-v1",
     256,
-    ContentDescriptorBinding::validate_shape
+    ContentDescriptorBinding::validate_shape => |error| error.into_canonical(
+        "invalid content-descriptor-binding-v1"
+    )
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContentShapeError {
-    #[error("content kind is unsupported")]
-    UnsupportedContentKind,
-    #[error("content format or crypto suite is unsupported")]
-    UnsupportedSuite,
+    /// The binding names a content kind, container version, cipher suite or key-wrap suite
+    /// this build does not know.
+    #[error("content names code {0} this build does not know")]
+    Unknown(u16),
     #[error("content descriptor revision must be at least one")]
     ZeroRevision,
     #[error("content ciphertext size is invalid")]
     InvalidCiphertextSize,
+}
+
+impl ContentShapeError {
+    /// This error at a canonical boundary: an unknown code stays unknown, anything else is
+    /// `invalid`.
+    #[must_use]
+    pub const fn into_canonical(self, invalid: &'static str) -> CanonicalShapeError {
+        match self {
+            Self::Unknown(code) => CanonicalShapeError::unknown(code),
+            _ => CanonicalShapeError::new(invalid),
+        }
+    }
 }

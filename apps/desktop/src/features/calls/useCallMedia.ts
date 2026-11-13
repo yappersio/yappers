@@ -65,13 +65,15 @@ export function bindCallMedia(runtime: CallMediaRuntime,
 
 export function useCallMediaBinding(
   bind: (available: () => boolean | null) => ReturnType<typeof bindCallMedia>,
+  enabled = true,
 ): void {
-  const capabilities = useScreenShareCapabilities(), device = useCameraDevice();
+  const capabilities = useScreenShareCapabilities(enabled), device = useCameraDevice();
   const available = useRef<boolean | null>(null);
   available.current = capabilities === null || device === null ? null
     : capabilities.cameraPreset !== null && device;
   const binding = useRef<ReturnType<typeof bindCallMedia> | null>(null);
   useEffect(() => {
+    if (!enabled) return undefined;
     const media = bind(() => available.current);
     binding.current = media;
     // Call stores are each binder's own sources (`bindCallMedia`), so no store updates twice.
@@ -82,6 +84,8 @@ export function useCallMediaBinding(
       document.removeEventListener("visibilitychange", media.update);
       releases.forEach(release => release()); media.stop(); binding.current = null;
     };
-  }, [bind]);
-  useEffect(() => binding.current?.update(), [capabilities, device]);
+  }, [bind, enabled]);
+  useEffect(() => {
+    if (enabled) binding.current?.update();
+  }, [capabilities, device, enabled]);
 }

@@ -20,6 +20,7 @@ import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
 import { DmAttachmentView } from "./DmAttachmentView";
 import { openPersonProfile } from "../profile/PersonProfileModal";
+import { usePersonProfileHost } from "../profile/PersonProfileHost";
 import { DmPendingFiles } from "./DmPendingFiles";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { DmReplyQuote } from "../messageBody/ReplyQuote";
@@ -40,7 +41,6 @@ import { useNavigate } from "react-router";
 import { LayoutGrid } from "lucide-react";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { showDmMessage } from "./dmJump";
-import { useWorkspaceOpenProfile } from "../workspaces/sources/WorkspaceProfileContext";
 import { Ban, Copy, Info, Pencil, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
 import {
   memo,
@@ -232,8 +232,14 @@ export function MessageTimeline({
   onHighlightEnd,
 }: MessageTimelineProps) {
   const { localeTag, messages } = useI18n();
-  const workspaceProfile = useWorkspaceOpenProfile();
-  const openAuthor = workspaceProfile ?? openPersonProfile;
+  const personProfile = usePersonProfileHost();
+  const openAuthor = useCallback(
+    (peerAccountId: string, anchor?: HTMLElement | null) => {
+      if (personProfile !== null) personProfile(peerAccountId, anchor);
+      else openPersonProfile(peerAccountId);
+    },
+    [personProfile],
+  );
   const text = messages.messages;
   const { effective } = useAppearance();
   const people = packPalette(effective.look).people;
@@ -317,7 +323,7 @@ export function MessageTimeline({
               dateTime: new Date(group.startedAtMs).toISOString(),
             }}
             own={group.own}
-            onOpenAuthor={() => openAuthor(seed)}
+            onOpenAuthor={(anchor) => openAuthor(seed, anchor)}
           >
             {group.messages.map((message) => (
               <DirectMessageRow

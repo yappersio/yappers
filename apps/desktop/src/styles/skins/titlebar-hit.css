@@ -55,7 +55,7 @@ header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizo
 header.hub-scope-shell.hub-part-titlebar :is(
   .hub-scope-sysnav[data-fit-axis="horizontal"] [data-destination="overflow"] > .hub-scope-icon-button,
   [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
-):hover:not(:disabled)::before {
+):hover:not(:disabled):not([data-pressed])::before {
   background: var(--_hit-hover);
 }
 
@@ -66,6 +66,20 @@ header.hub-scope-shell.hub-part-titlebar :is(
 )[data-pressed]::before {
   background: var(--hub-chrome-selected);
   box-shadow: var(--hub-chrome-selected-edge);
+}
+
+/* The side-panel toggle always shows that it owns the column: some looks keep the chrome's
+   selected fill transparent for their own title-bar marks, so this one falls back to the
+   selected-page fill and edge the rest of the shell uses. */
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-icon-button.hub-part-root[data-shell-part="context-toggle"][data-pressed]::before {
+  background: var(--hub-titlebar-hit-selected, var(--hub-surface-selected));
+  box-shadow: var(--hub-titlebar-hit-selected-edge, var(--hub-surface-selected-edge));
+}
+
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-icon-button.hub-part-root[data-shell-part="context-toggle"][data-pressed] {
+  color: var(--hub-text-primary);
 }
 
 header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizontal"]

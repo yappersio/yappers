@@ -1,7 +1,7 @@
 //! D4-01: a sibling's late copy of an old sent message is not a read here; a live one still is.
 use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
-use hub_store::{CopiedArchiveMessage, MESSAGE_ARCHIVE_CONTENT_TYPE, Store};
+use hub_store::{CopiedArchiveMessage, Store};
 
 const ACCOUNT: AccountId = AccountId::from_bytes([1; 32]);
 const PEER: AccountId = AccountId::from_bytes([2; 32]);
@@ -28,8 +28,8 @@ fn copy(
                 delivery_id: DeliveryId::from_bytes([marker; 16]),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms,
-                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                body: b"text",
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_core::direct_message::DirectMessage::encode_text("text", None).unwrap(),
             },
             admitted_at_ms,
             &mut OsEntropy,

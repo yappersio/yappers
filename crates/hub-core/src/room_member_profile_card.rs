@@ -215,6 +215,10 @@ impl CanonicalBody for RoomMemberProfileCardUnsigned {
 
 impl private::Sealed for RoomMemberProfileCard {}
 impl CanonicalBody for RoomMemberProfileCard {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
+    }
+
     const BODY_NAME: &'static str = "room-member-profile-card-v1";
     const MAX_BODY_BYTES: usize = ROOM_MEMBER_PROFILE_CARD_BYTES;
 

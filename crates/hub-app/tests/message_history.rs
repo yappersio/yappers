@@ -20,9 +20,9 @@ use hub_core::{
     codec::encode_canonical_body,
     content::ContentFileName,
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage,
         DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageContentKey, DirectMessageReply, DirectMessageText,
+        DirectMessageContentKey, DirectMessageText,
     },
     friend::FriendPacketBody,
     governance::GovernanceRefs,
@@ -37,8 +37,8 @@ use hub_crypto::{
 };
 use hub_net::FilesystemBlobStore;
 use hub_store::{
-    InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveStoreError, OutboxState,
-    ParkedUnknownCategory, SourceSelector, VaultKey,
+    InitialIdentity, MessageArchiveStoreError, OutboxState, ParkedUnknownCategory, SourceSelector,
+    VaultKey,
 };
 use hub_viewbase::{HistoricalPacketAuthorError, validate_complete_governance};
 use iroh::SecretKey;
@@ -166,8 +166,13 @@ impl Fixture {
         self.peer.root.account_id()
     }
 
-    fn send_outgoing(&self, text: &[u8], now_ms: u64, entropy: u8) {
-        self.send_outgoing_as(MESSAGE_ARCHIVE_CONTENT_TYPE, text, now_ms, entropy);
+    fn send_outgoing(&self, text: &str, now_ms: u64, entropy: u8) {
+        self.send_outgoing_as(
+            DIRECT_MESSAGE_CONTENT_TYPE,
+            &DirectMessage::encode_text(text, None).unwrap(),
+            now_ms,
+            entropy,
+        );
     }
 
     fn send_outgoing_as(&self, content_type: &str, payload: &[u8], now_ms: u64, entropy: u8) {
@@ -185,11 +190,11 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn receive_incoming(&self, text: &[u8], marker: u8, now_ms: u64) {
+    async fn receive_incoming(&self, text: &str, marker: u8, now_ms: u64) {
         self.receive_from(
             &self.peer,
-            MESSAGE_ARCHIVE_CONTENT_TYPE,
-            text,
+            DIRECT_MESSAGE_CONTENT_TYPE,
+            &DirectMessage::encode_text(text, None).unwrap(),
             marker,
             now_ms,
         )
@@ -263,9 +268,9 @@ fn conversation(fixture: &Fixture) -> Vec<ConversationMessage> {
 }
 
 fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
-    encode_canonical_body(&DirectMessageReply {
+    encode_canonical_body(&DirectMessage {
         version: WireVersion::new(),
-        reply_to,
+        reply_to: Some(reply_to),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
     })
@@ -289,6 +294,7 @@ fn picture_body(fixture: &Fixture) -> Vec<u8> {
             media_type: ContentType::new("image/png".to_owned()).unwrap(),
             provider_device_id: fixture.peer.device.device_id(),
             provider_device_generation: fixture.peer.device.generation(),
+            ext: Default::default(),
         }])
         .unwrap(),
         ext: Default::default(),

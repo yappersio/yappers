@@ -137,7 +137,7 @@ describe("inviteDialogJoinLinkAction", () => {
 describe("approveScopedJoinRequestAction", () => {
   it("calls the bridge with the right ids then refetches pending requests", async () => {
     vi.mocked(scopedApproveJoinRequest).mockResolvedValue({ inviteOperationId: "o".repeat(64) });
-    vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [] });
+    vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [], refusedCount: 0, lastRefusedAtMs: null });
     const store = createScopedSpaceQueryStore();
 
     const result = await approveScopedJoinRequestAction(store, SPACE_ID, REQUESTER_ACCOUNT_ID);
@@ -153,7 +153,7 @@ describe("approveScopedJoinRequestAction", () => {
 describe("denyScopedJoinRequestAction", () => {
   it("calls the bridge with the right ids then refetches pending requests", async () => {
     vi.mocked(scopedDenyJoinRequest).mockResolvedValue({ removed: true });
-    vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [] });
+    vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [], refusedCount: 0, lastRefusedAtMs: null });
     const store = createScopedSpaceQueryStore();
 
     const result = await denyScopedJoinRequestAction(store, SPACE_ID, REQUESTER_ACCOUNT_ID);

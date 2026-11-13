@@ -40,6 +40,22 @@ fn small_recovery_backup_and_clock_regions_fit_their_carriers() {
         root_signature: Ed25519Signature::from_bytes([7; 64]),
     };
     encode_canonical_body(&backup).unwrap();
+    // A newer build's AEAD is unknown, a backup this build cannot open; a broken one stays
+    // malformed.
+    let mut newer = backup.clone();
+    newer.unsigned.metadata.aead = 2;
+    assert!(matches!(
+        decode_canonical_body::<AccountBackupEnvelope>(&postcard::to_allocvec(&newer).unwrap()),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::Kind(2)
+        ))
+    ));
+    let mut empty = backup.clone();
+    empty.unsigned.metadata.ciphertext_len = 0;
+    assert!(matches!(
+        decode_canonical_body::<AccountBackupEnvelope>(&postcard::to_allocvec(&empty).unwrap()),
+        Err(hub_core::codec::CanonicalWireError::InvalidShape { .. })
+    ));
     encode_canonical_body(&RecoveryProbeBody {
         version,
         topic_id: topic,

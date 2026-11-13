@@ -442,8 +442,8 @@ fn page_bounds_its_entries_and_its_bytes() {
     let raw = postcard::to_allocvec(&(WireVersion::new(), LOG, over, 65_u64, 65_u64)).unwrap();
     assert!(decode_canonical_body::<DmHistoryPage>(&raw).is_err());
 
-    // Each largest message entry encodes to 17,549 bytes, so 59 fit a page
-    // and 60 do not.
+    // Each largest message entry encodes to 23,839 bytes, so 43 fit a page
+    // and 44 do not.
     let largest = |count: u64| {
         page(
             (1..=count)
@@ -453,9 +453,9 @@ fn page_bounds_its_entries_and_its_bytes() {
             count,
         )
     };
-    let fits = encode_canonical_body(&largest(59)).unwrap();
+    let fits = encode_canonical_body(&largest(43)).unwrap();
     assert!(fits.len() <= DM_HISTORY_PAGE_BODY_BYTES);
-    let too_large = largest(60);
+    let too_large = largest(44);
     assert!(matches!(
         encode_canonical_body(&too_large),
         Err(CanonicalWireError::BodyTooLarge { .. })
@@ -702,7 +702,7 @@ fn dm_sibling_copy_round_trips_at_its_largest_entry() {
     let largest = sibling_copy(message(u64::MAX, DM_HISTORY_MESSAGE_BODY_BYTES));
     let encoded = encode_canonical_body(&largest).unwrap();
     assert!(encoded.len() <= DM_SIBLING_COPY_BODY_BYTES - SMALL_EXTENSION_BYTES);
-    const _: () = assert!(DM_SIBLING_COPY_BODY_BYTES < 19 * 1024);
+    const _: () = assert!(DM_SIBLING_COPY_BODY_BYTES < 24 * 1024);
     let decoded = decode_canonical_body::<DmSiblingCopy>(&encoded).unwrap();
     assert_eq!(decoded, largest);
     assert_eq!(

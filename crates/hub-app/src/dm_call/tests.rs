@@ -1012,3 +1012,168 @@ async fn call_refused(caller: &Device, callee: &Device, records: usize) -> DmCal
     assert!(callee.app.dm_calls().current().is_none(), "nothing rang");
     outcome
 }
+
+/// F4: a decline on one device of the callee holds the caller off on its
+/// other devices too, by the declining device's signed ring holds: the
+/// caller's own word (it only says "answered elsewhere") is never taken.
+#[tokio::test]
+async fn a_decline_on_one_device_holds_a_ring_off_on_its_sibling() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let alice_laptop = device(&network, 1, 12);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+
+    let started = alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob_desk, ringing).await;
+    view_until(&bob_phone, ringing).await;
+    bob_desk.app.dm_calls().decline(started.call_id).unwrap();
+    assert_eq!(
+        records_until(&bob_phone, 1).await[0].outcome,
+        DmCallOutcome::AnsweredElsewhere
+    );
+    view_until(&bob_desk, idle).await;
+    view_until(&bob_phone, idle).await;
+
+    // Alice's laptop keeps no book of its own: only Bob's devices refuse it.
+    assert_eq!(
+        call_refused(&alice_laptop, &bob_phone, 1).await,
+        DmCallOutcome::DeclinedTryLater
+    );
+    assert!(bob_desk.app.dm_calls().current().is_none());
+    assert_eq!(records_until(&bob_phone, 1).await.len(), 1, "no record");
+}
+
+/// F4: a sibling's hold that has ended holds nothing.
+#[tokio::test]
+async fn an_expired_sibling_hold_does_not_hold() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let now_ms = wall_ms();
+    let ended = hub_core::ring_holds::RingHolds::active(
+        [RingHold {
+            caller: account(1),
+            until_ms: now_ms.saturating_sub(1),
+        }],
+        0,
+    );
+    network.publish_ring_holds(account(2), device_id(22), ended);
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob, ringing).await;
+    alice.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+
+    // The same record with an end still ahead holds.
+    let held = hub_core::ring_holds::RingHolds::active(
+        [RingHold {
+            caller: account(1),
+            until_ms: wall_ms() + 60_000,
+        }],
+        0,
+    );
+    network.publish_ring_holds(account(2), device_id(22), held);
+    assert_eq!(
+        call_refused(&alice, &bob, 2).await,
+        DmCallOutcome::DeclinedTryLater
+    );
+}
+
+/// Bob in a call with Carol: Alice's first ring is answered busy. The call
+/// runs while the returned media is held.
+async fn bob_busy_with_carol(
+    alice: &Device,
+    bob: &Device,
+    carol: &Device,
+) -> (DmCallId, impl Sized) {
+    let (carol_media, carol_io) = live_audio_media_channel();
+    let carols = carol.app.dm_calls().start(account(2), carol_io).unwrap();
+    view_until(bob, ringing).await;
+    let (bob_media, bob_io) = live_audio_media_channel();
+    bob.app.dm_calls().accept(carols.call_id, bob_io).unwrap();
+    view_until(bob, in_call).await;
+    view_until(carol, in_call).await;
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    assert_eq!(
+        records_until(alice, 1).await[0].outcome,
+        DmCallOutcome::Busy
+    );
+    assert_eq!(records_until(bob, 1).await[0].outcome, DmCallOutcome::Busy);
+    (carols.call_id, (carol_media, bob_media))
+}
+
+/// L4: ringing again and again through the callee's call: after the first
+/// busy answer, the next ring is refused before it rings, with no record.
+#[tokio::test]
+async fn a_second_busy_ring_within_the_window_is_refused_before_ringing() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let carol = device(&network, 3, 31);
+    let (carols, _media) = bob_busy_with_carol(&alice, &bob, &carol).await;
+
+    assert_eq!(
+        call_refused_while_in_call(&alice, &bob, 2, carols).await,
+        DmCallOutcome::DeclinedTryLater
+    );
+    assert_eq!(
+        bob.records.borrow().len(),
+        1,
+        "a refused ring leaves no record"
+    );
+    carol.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+/// L4: what the busy answers held ends with the call: a ring after it rings.
+#[tokio::test]
+async fn a_busy_ring_after_the_call_ends_rings_normally() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let carol = device(&network, 3, 31);
+    let (_carols, _media) = bob_busy_with_carol(&alice, &bob, &carol).await;
+    carol.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+
+    alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .expect("a busy answer never holds the caller's own book");
+    view_until(&bob, ringing).await;
+    alice.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+/// Calls account 2 from `caller` while `callee` is in call `ongoing`: how
+/// the `records`th call ended, with `callee` still in `ongoing`.
+async fn call_refused_while_in_call(
+    caller: &Device,
+    callee: &Device,
+    records: usize,
+    ongoing: DmCallId,
+) -> DmCallOutcome {
+    caller
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    let outcome = records_until(caller, records).await[records - 1].outcome;
+    let still = callee.app.dm_calls().current().unwrap();
+    assert_eq!(still.call_id, ongoing);
+    assert_eq!(still.phase, DmCallPhase::InCall);
+    outcome
+}

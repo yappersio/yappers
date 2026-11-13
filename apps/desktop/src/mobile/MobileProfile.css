@@ -5,7 +5,7 @@
   .mobile-shell .hub-scope-settings-profile.hub-part-layout:has(.mobile-profile-header) { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
   .mobile-shell .hub-scope-settings-profile.hub-part-preview:has(.mobile-profile-header) { position: static; margin: 0; padding: 0; inline-size: 100%; border: 0; border-radius: 0; background: transparent; }
   .mobile-profile-header { margin: 16px; inline-size: calc(100% - 32px); background: var(--hub-surface-raised); border: 1px solid var(--hub-line-default); overflow: hidden; }
-  .mobile-profile-banner { block-size: 128px; overflow: hidden; }
+  .mobile-profile-banner { --profile-banner-radius: 0; block-size: 128px; overflow: hidden; }
   .mobile-shell .settings-page .mobile-profile-banner .hub-scope-profile-banner.hub-part-root { display: block; inline-size: 100%; block-size: 128px; min-block-size: 0; margin: 0; padding: 0; }
   .mobile-profile-photo-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: center; gap: 16px; padding: 16px; }
   .mobile-profile-photo-row > .hub-scope-avatar.hub-part-root { position: relative; justify-self: center; inline-size: min(128px,100%); block-size: auto; aspect-ratio: 1; border: 0; outline: 0; box-shadow: none; background: transparent; }

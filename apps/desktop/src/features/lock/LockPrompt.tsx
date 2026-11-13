@@ -105,7 +105,7 @@ export function LockPromptView({
       <OnboardingCard
         size="md"
         title={kind === "sealed" ? text.startupTitle : text.lockedTitle}
-        lead={<p>{kind === "sealed" ? text.startupLead : text.lockedLead}</p>}
+        titleHidden
         hero={clock}
         feedbackLines={0}
         onSubmit={(event) => {

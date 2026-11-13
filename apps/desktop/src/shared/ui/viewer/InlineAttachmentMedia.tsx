@@ -20,6 +20,7 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import { useAppearance } from "../../theme/useAppearance";
 import { attachmentMetadataKey, attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 import { gifImage } from "./imagePreview";
+import { previewRetryDelay } from "./previewRetry";
 import { permitsAutomaticDownload } from "../../files/localDownloadChoices";
 import { useCurrentSession } from "../../../state/session/currentSession";
 
@@ -186,6 +187,10 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   const [requested, setRequested] = useState(false);
   const [preview, setPreview] = useState<InlineAttachmentResult>(null);
   const [failed, setFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+  const retry = useRef({ key: "", index: 0 });
+  const retryKey = `${identity}:${available ? 1 : 0}`;
+  if (retry.current.key !== retryKey) retry.current = { key: retryKey, index: 0 };
   useLayoutEffect(() => {
     setRequested(false);
     setPreview(null);
@@ -241,9 +246,19 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       (!available && !downloadable) || !eligibleForAutomaticPreview) return undefined;
     let live = true;
     let held: InlineAttachmentResult = null;
+    let retryTimer = 0;
     const current = facts.current;
     const networkState = network.current;
     const epoch = networkState.epoch;
+    const scheduleRetry = () => {
+      const delay = previewRetryDelay(retry.current.index);
+      if (delay === null) return false;
+      retry.current.index += 1;
+      retryTimer = window.setTimeout(() => {
+        if (live) setRetryTick((tick) => tick + 1);
+      }, delay);
+      return true;
+    };
     const fetch = networkState.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
       if (purpose === "automatic" && (kind !== "image" || !canAutomaticallyDownloadPhoto(trustedSender) ||
         !permitsAutomaticDownload(downloadSession, automaticDownloadId))) return false;
@@ -256,11 +271,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       });
       return networkState.pending;
     };
-    const thumbnail = current.thumbnail === undefined ? undefined : async () => {
-      const result = await current.thumbnail!(() => live && current.source.actionTarget?.isCurrent() !== false, imageReducedMotion);
-      if (result === null && live) networkState.decodeFailed = true;
-      return result;
-    };
+    const thumbnail = current.thumbnail === undefined ? undefined : async () =>
+      current.thumbnail!(() => live && current.source.actionTarget?.isCurrent() !== false, imageReducedMotion);
     void loadInlineAttachment(current.source, fetch,
       () => live && current.source.actionTarget?.isCurrent() !== false, thumbnail).then((result) => {
       if (!live) {
@@ -269,15 +281,24 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       }
       held = result;
       setPreview(result);
+      if (result !== null) retry.current.index = 0;
+      if (result === null && kind === "image" && available && scheduleRetry()) {
+        setFailed(false);
+        return;
+      }
       setFailed(result === null);
-      if (result === null) networkState.failed = true;
+      if (result === null) {
+        networkState.failed = true;
+        if (kind === "image") networkState.decodeFailed = true;
+      }
     });
     return () => {
       live = false;
+      window.clearTimeout(retryTimer);
       releaseInlinePreview(held);
       setPreview(null);
     };
-  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId, trustedSender]);
+  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId, trustedSender, retryTick]);
 
   const shown = visible && observed.current ? preview : null;
   const audioUrl = shown?.kind === "audio" ? shown.url : undefined;

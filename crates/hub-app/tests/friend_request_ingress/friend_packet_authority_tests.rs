@@ -1033,8 +1033,13 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
             Arc::clone(&sender_device),
             sender_proof.clone(),
             receiver_account,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"immutable direct archived message",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "immutable direct archived message",
+                None,
+            )
+            .unwrap(),
             ACTIVITY_BASE_MS + 3_200,
             &mut PatternEntropy(232),
         )
@@ -1962,7 +1967,10 @@ fn packet_body(
             created_at_ms: 1_500 + packet_seq,
             expires_at_ms: None,
             kind: PacketKind::GENERIC,
-            content_type: ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            content_type: ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },

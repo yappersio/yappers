@@ -986,53 +986,71 @@ fn build_peer_contexts(
 ) -> Result<BTreeMap<AccountId, PeerContext>, AccountViewPublicationError> {
     let mut contexts = BTreeMap::new();
     for peer in peers.iter().filter(|peer| peer.frontier.is_some()) {
-        let governance = validate_complete_governance(peer.peer_account, &peer.operations)?;
-        let current = governance
-            .reduction()
-            .manifest
-            .clone()
-            .map_err(hub_viewbase::AccountReduceError::from)?;
-        let mut manifests = ManifestCatalog::new();
-        manifests.seed_from_complete_governance(&current, &peer.operations, &governance)?;
-        let anchor = manifests.trusted_manifest_anchor(current.manifest_id)?;
-        let known_operations = peer
-            .operations
-            .iter()
-            .map(|operation| operation.unsigned.governance_op_id)
-            .collect::<BTreeSet<_>>();
-        for manifest in &peer.manifests {
-            if manifest.id_body.account_id != peer.peer_account {
+        // VB-3: a peer whose governance or manifests do not validate -- its manifests' closures
+        // past the validation budget, say -- is buffered alone: its relationship reduces as with
+        // no authority, and every other peer's view still builds.
+        match peer_context(peer) {
+            Ok(context) => {
+                contexts.insert(peer.peer_account, context);
+            }
+            Err(AccountViewPublicationError::EvidenceMismatch) => {
                 return Err(AccountViewPublicationError::EvidenceMismatch);
             }
+            Err(error) => tracing::warn!(
+                peer = ?peer.peer_account,
+                %error,
+                "account view: a peer's governance does not validate; its authority is buffered"
+            ),
         }
-        manifests.validate_and_insert_from_trusted_anchor_batch(
-            peer.manifests.iter().filter(|manifest| {
-                let available = manifest
-                    .id_body
-                    .governance_heads
-                    .as_slice()
-                    .iter()
-                    .all(|head| known_operations.contains(head));
-                if !available {
-                    tracing::warn!(
-                        peer = ?peer.peer_account,
-                        manifest = ?manifest.manifest_id,
-                        "account view: peer manifest awaits governance refresh"
-                    );
-                }
-                available && manifest.manifest_id != current.manifest_id
-            }),
-            &anchor,
-        )?;
-        contexts.insert(
-            peer.peer_account,
-            PeerContext {
-                governance,
-                manifests,
-            },
-        );
     }
     Ok(contexts)
+}
+
+fn peer_context(
+    peer: &AccountViewPeerGovernanceEvidence,
+) -> Result<PeerContext, AccountViewPublicationError> {
+    let governance = validate_complete_governance(peer.peer_account, &peer.operations)?;
+    let current = governance
+        .reduction()
+        .manifest
+        .clone()
+        .map_err(hub_viewbase::AccountReduceError::from)?;
+    let mut manifests = ManifestCatalog::new();
+    manifests.seed_from_complete_governance(&current, &peer.operations, &governance)?;
+    let anchor = manifests.trusted_manifest_anchor(current.manifest_id)?;
+    let known_operations = peer
+        .operations
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    for manifest in &peer.manifests {
+        if manifest.id_body.account_id != peer.peer_account {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+    }
+    manifests.validate_and_insert_from_trusted_anchor_batch(
+        peer.manifests.iter().filter(|manifest| {
+            let available = manifest
+                .id_body
+                .governance_heads
+                .as_slice()
+                .iter()
+                .all(|head| known_operations.contains(head));
+            if !available {
+                tracing::warn!(
+                    peer = ?peer.peer_account,
+                    manifest = ?manifest.manifest_id,
+                    "account view: peer manifest awaits governance refresh"
+                );
+            }
+            available && manifest.manifest_id != current.manifest_id
+        }),
+        &anchor,
+    )?;
+    Ok(PeerContext {
+        governance,
+        manifests,
+    })
 }
 
 fn build_manifest_catalog(
@@ -1309,6 +1327,14 @@ fn reduce_relationships(
                 .map(|descriptor| (descriptor.peer_account, document))
         })
         .collect::<BTreeMap<_, _>>();
+    // VB-5: each policy is decoded once and each pair reduced over its own policies.
+    let policies_by_peer =
+        hub_viewbase::group_private_policies_by_peer(local_account, source_operations);
+    let peer_policies = |peer_account: AccountId| {
+        policies_by_peer
+            .get(&peer_account)
+            .map_or(&[][..], Vec::as_slice)
+    };
     let mut views = Vec::new();
     for reservation in evidence.reservations() {
         let peer_account = reservation.descriptor.peer_account;
@@ -1367,19 +1393,41 @@ fn reduce_relationships(
             lanes: &peer_lanes,
             quarantine: direction_quarantine(evidence, peer_account, local_account)?,
         })?;
-        let pair = reduce_relationship_pair(RelationshipPairInput {
-            local_account,
-            peer_account,
-            local_direction: &local_direction,
-            peer_direction: &peer_direction,
-        })?;
-        let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
-            local_account,
-            peer_account,
-            source_operations,
-            public_pair: &pair,
-        })?;
-        views.push(project_account_relationship(&pair, &policies)?);
+        let reduced = (|| -> Result<AccountRelationshipView, AccountViewPublicationError> {
+            let pair = reduce_relationship_pair(RelationshipPairInput {
+                local_account,
+                peer_account,
+                local_direction: &local_direction,
+                peer_direction: &peer_direction,
+            })?;
+            let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+                local_account,
+                peer_account,
+                source_operations: peer_policies(peer_account),
+                public_pair: &pair,
+            })?;
+            Ok(project_account_relationship(&pair, &policies)?)
+        })();
+        let view = match reduced {
+            Ok(view) => view,
+            // VB-2: a pair whose public evidence does not reduce (a work or size limit) is
+            // denied -- no contact from it, only the account's own blocks -- instead of failing
+            // every account-view rebuild.
+            Err(error) => {
+                tracing::warn!(
+                    peer = ?peer_account,
+                    %error,
+                    "account view: a relationship pair does not reduce; it is denied"
+                );
+                policy_only_view(
+                    local_account,
+                    peer_account,
+                    evidence,
+                    peer_policies(peer_account),
+                )?
+            }
+        };
+        views.push(view);
     }
     // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
     // no relationship document reserved -- has its pair reduced over no public event. A block
@@ -1396,33 +1444,12 @@ fn reduce_relationships(
         if reserved.contains(&peer_account) {
             continue;
         }
-        let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &[],
-            event_account: local_account,
-            peer_account,
-            lanes: &[],
-            quarantine: direction_quarantine(evidence, local_account, peer_account)?,
-        })?;
-        let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &[],
-            event_account: peer_account,
-            peer_account: local_account,
-            lanes: &[],
-            quarantine: direction_quarantine(evidence, peer_account, local_account)?,
-        })?;
-        let pair = reduce_relationship_pair(RelationshipPairInput {
+        let view = policy_only_view(
             local_account,
             peer_account,
-            local_direction: &local_direction,
-            peer_direction: &peer_direction,
-        })?;
-        let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
-            local_account,
-            peer_account,
-            source_operations,
-            public_pair: &pair,
-        })?;
-        let view = project_account_relationship(&pair, &policies)?;
+            evidence,
+            peer_policies(peer_account),
+        )?;
         if !view.block_intervals().is_empty() {
             unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
         }
@@ -1435,6 +1462,43 @@ fn reduce_relationships(
         }
     }
     Ok((views, unrelated_blocks, unrelated_intervals))
+}
+
+/// `peer_account`'s relationship reduced over no public event: only the account's own policies
+/// (a block) count.
+fn policy_only_view(
+    local_account: AccountId,
+    peer_account: AccountId,
+    evidence: &UntrustedAccountViewEvidence,
+    source_operations: &[&hub_viewbase::AcceptedSourceOperation],
+) -> Result<AccountRelationshipView, AccountViewPublicationError> {
+    let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+        requests: &[],
+        event_account: local_account,
+        peer_account,
+        lanes: &[],
+        quarantine: direction_quarantine(evidence, local_account, peer_account)?,
+    })?;
+    let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+        requests: &[],
+        event_account: peer_account,
+        peer_account: local_account,
+        lanes: &[],
+        quarantine: direction_quarantine(evidence, peer_account, local_account)?,
+    })?;
+    let pair = reduce_relationship_pair(RelationshipPairInput {
+        local_account,
+        peer_account,
+        local_direction: &local_direction,
+        peer_direction: &peer_direction,
+    })?;
+    let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+        local_account,
+        peer_account,
+        source_operations,
+        public_pair: &pair,
+    })?;
+    Ok(project_account_relationship(&pair, &policies)?)
 }
 
 fn relationship_records(

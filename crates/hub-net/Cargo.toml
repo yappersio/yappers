@@ -29,7 +29,7 @@ iroh-blobs.workspace = true
 iroh-dns.workspace = true
 iroh-gossip.workspace = true
 # The Mainline DHT, the discovery fallback (Wave R1): client mode, async API only.
-mainline = { version = "=7.0.0", default-features = false, features = ["async"] }
+mainline = { version = "=8.0.1", default-features = false, features = ["async"] }
 n0-future.workspace = true
 postcard.workspace = true
 rand_core.workspace = true
@@ -48,3 +48,8 @@ iroh = { workspace = true, features = ["test-utils"] }
 postcard.workspace = true
 tempfile = "=3.20.0"
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+
+# Shortens the blob stream limits through `BlobProtocol::with_stream_limits`.
+[[test]]
+name = "blob_stream_limits"
+required-features = ["test-support"]

@@ -11,6 +11,12 @@ import {
   EMPTY_MENTION_DIRECTORY,
   type MentionDirectory,
 } from "../../shared/ui/composite/messageMarkup/mentionMatch";
+import {
+  buildChannelMentionDirectory,
+  EMPTY_CHANNEL_MENTION_DIRECTORY,
+  type ChannelMentionDirectory,
+  type ChannelMentionTarget,
+} from "../../shared/ui/composite/messageMarkup/channelMention";
 
 export interface MentionEnvironment {
   /** Finds the mentions in a text. */
@@ -27,6 +33,46 @@ const EMPTY_ENVIRONMENT: MentionEnvironment = {
 };
 
 const MentionEnvironmentContext = createContext<MentionEnvironment>(EMPTY_ENVIRONMENT);
+
+export interface ChannelMentionEnvironment {
+  /** Finds the channel mentions in a text. */
+  directory: ChannelMentionDirectory;
+  /** Opens a channel the reader can see. */
+  open(channelId: string): void;
+}
+
+const EMPTY_CHANNEL_ENVIRONMENT: ChannelMentionEnvironment = {
+  directory: EMPTY_CHANNEL_MENTION_DIRECTORY,
+  open: () => undefined,
+};
+
+const NO_OPEN_CHANNEL = () => undefined;
+
+const ChannelMentionEnvironmentContext =
+  createContext<ChannelMentionEnvironment>(EMPTY_CHANNEL_ENVIRONMENT);
+
+/** The channels a "#name" may open in this timeline (none outside a Space channel). */
+export function ChannelMentionProvider({
+  channels,
+  onOpen,
+  children,
+}: {
+  /** The channels the reader can see, by their current names. */
+  channels: readonly ChannelMentionTarget[];
+  onOpen?(channelId: string): void;
+  children: ReactNode;
+}) {
+  const directory = useMemo(() => buildChannelMentionDirectory(channels), [channels]);
+  const value = useMemo<ChannelMentionEnvironment>(
+    () => ({ directory, open: onOpen ?? NO_OPEN_CHANNEL }),
+    [directory, onOpen],
+  );
+  return (
+    <ChannelMentionEnvironmentContext.Provider value={value}>
+      {children}
+    </ChannelMentionEnvironmentContext.Provider>
+  );
+}
 
 export function MentionEnvironmentProvider({
   names,
@@ -51,4 +97,8 @@ export function MentionEnvironmentProvider({
 
 export function useMentionEnvironment(): MentionEnvironment {
   return useContext(MentionEnvironmentContext);
+}
+
+export function useChannelMentionEnvironment(): ChannelMentionEnvironment {
+  return useContext(ChannelMentionEnvironmentContext);
 }

@@ -64,6 +64,16 @@ const LEASE_HEARTBEAT_MS: u64 = 60_000;
 /// fires once per chunk group, far too often for a check that reads the
 /// store, so it re-decides the permit at most this often per transfer.
 const SCOPED_REVALIDATE_INTERVAL: Duration = Duration::from_secs(5);
+/// Admitted transfers one requesting endpoint holds at once.
+const MAX_ENDPOINT_TRANSFERS: u8 = 8;
+/// Admitted transfers one requesting account holds at once, all its devices
+/// together.
+const MAX_ACCOUNT_TRANSFERS: u8 = 12;
+/// [`MAX_ACCOUNT_TRANSFERS`] once [`TRANSFER_PRESSURE`] transfers are running.
+const MAX_ACCOUNT_TRANSFERS_UNDER_PRESSURE: u8 = 4;
+/// Running transfers, every account together, from which an account may add
+/// only up to [`MAX_ACCOUNT_TRANSFERS_UNDER_PRESSURE`].
+const TRANSFER_PRESSURE: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ServeClass {
@@ -124,14 +134,125 @@ impl ScopedTransferAuthority {
         valid
     }
 
-    /// [`Self::revalidate`], unless the permit was confirmed less than
-    /// [`SCOPED_REVALIDATE_INTERVAL`] ago.
-    fn revalidate_if_due(&self, app: &Arc<HubApp>) -> bool {
-        let confirmed_at = *self
-            .confirmed_at
+    /// Whether the permit was confirmed [`SCOPED_REVALIDATE_INTERVAL`] ago or
+    /// longer: a clock read, no store access.
+    fn due(&self) -> bool {
+        self.confirmed_at
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        confirmed_at.elapsed() < SCOPED_REVALIDATE_INTERVAL || self.revalidate(app)
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed()
+            >= SCOPED_REVALIDATE_INTERVAL
+    }
+
+    /// [`Self::revalidate`], unless it is not [`Self::due`].
+    fn revalidate_if_due(&self, app: &Arc<HubApp>) -> bool {
+        !self.due() || self.revalidate(app)
+    }
+}
+
+impl ActiveRequest {
+    /// Whether a check of the authority this request runs under is due. Not
+    /// due, its throttle is answered without touching the store.
+    fn check_due(&self) -> bool {
+        self.scoped.as_ref().is_some_and(|scoped| scoped.due())
+            || self.dm.as_ref().is_some_and(|dm| dm.due())
+    }
+}
+
+/// The transfers a provider runs, by requesting endpoint and account, so one
+/// member's streams leave room for everyone else's. A slot is taken before a
+/// Space GET's permit is spent (the endpoint and global caps), bound to the
+/// account once it is known, and held by the [`ServeAdmission`] until the
+/// transfer ends.
+#[derive(Default)]
+struct TransferBook {
+    counts: std::sync::Mutex<TransferCounts>,
+    /// Throttles that went to a check task (store work) instead of being
+    /// answered in the provider loop.
+    #[cfg(test)]
+    throttle_checks: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Default)]
+struct TransferCounts {
+    total: usize,
+    endpoints: BTreeMap<IrohEndpointId, u8>,
+    accounts: BTreeMap<AccountId, u8>,
+}
+
+type Transfers = Arc<TransferBook>;
+
+impl TransferBook {
+    fn counts(&self) -> std::sync::MutexGuard<'_, TransferCounts> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A slot for one more transfer to `endpoint`, refused `RateLimited`
+    /// when every slot or the endpoint's share is taken.
+    fn reserve(self: &Arc<Self>, endpoint: IrohEndpointId) -> Result<TransferSlot, AbortReason> {
+        let mut counts = self.counts();
+        let held = counts.endpoints.get(&endpoint).copied().unwrap_or(0);
+        if counts.total >= hub_net::MAX_CONCURRENT_BLOB_STREAMS || held >= MAX_ENDPOINT_TRANSFERS {
+            return Err(AbortReason::RateLimited);
+        }
+        counts.total += 1;
+        counts.endpoints.insert(endpoint, held + 1);
+        Ok(TransferSlot {
+            book: Arc::clone(self),
+            endpoint,
+            account: None,
+        })
+    }
+}
+
+/// One admitted transfer's place in the [`TransferBook`], given back on drop.
+struct TransferSlot {
+    book: Transfers,
+    endpoint: IrohEndpointId,
+    account: Option<AccountId>,
+}
+
+impl TransferSlot {
+    /// Counts this transfer against `account`, refused `RateLimited` when the
+    /// account holds its share: [`MAX_ACCOUNT_TRANSFERS`], or
+    /// [`MAX_ACCOUNT_TRANSFERS_UNDER_PRESSURE`] while [`TRANSFER_PRESSURE`]
+    /// other transfers run.
+    fn bind_account(&mut self, account: AccountId) -> Result<(), AbortReason> {
+        debug_assert!(self.account.is_none(), "a transfer slot binds one account");
+        let mut counts = self.book.counts();
+        let others = counts.total.saturating_sub(1);
+        let cap = if others >= TRANSFER_PRESSURE {
+            MAX_ACCOUNT_TRANSFERS_UNDER_PRESSURE
+        } else {
+            MAX_ACCOUNT_TRANSFERS
+        };
+        let held = counts.accounts.get(&account).copied().unwrap_or(0);
+        if held >= cap {
+            return Err(AbortReason::RateLimited);
+        }
+        counts.accounts.insert(account, held + 1);
+        drop(counts);
+        self.account = Some(account);
+        Ok(())
+    }
+}
+
+impl Drop for TransferSlot {
+    fn drop(&mut self) {
+        fn give_back<K: Ord>(counts: &mut BTreeMap<K, u8>, key: &K) {
+            if let Some(count) = counts.get_mut(key) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    counts.remove(key);
+                }
+            }
+        }
+        let mut counts = self.book.counts();
+        counts.total = counts.total.saturating_sub(1);
+        give_back(&mut counts.endpoints, &self.endpoint);
+        if let Some(account) = self.account {
+            give_back(&mut counts.accounts, &account);
+        }
     }
 }
 
@@ -171,6 +292,7 @@ impl ContentServePolicyRuntime {
             signals,
             messages,
             cancel.child_token(),
+            Transfers::default(),
         ));
         Self {
             events,
@@ -203,6 +325,8 @@ struct ServeShared {
     admissions: Arc<Semaphore>,
     /// Admissions in flight per requesting endpoint, at most [`MAX_ENDPOINT_ADMISSIONS`].
     endpoint_admissions: EndpointAdmissions,
+    /// The transfers admitted and running.
+    transfers: Transfers,
 }
 
 type EndpointAdmissions = Arc<std::sync::Mutex<BTreeMap<Option<IrohEndpointId>, u8>>>;
@@ -258,6 +382,8 @@ impl Drop for AdmissionSlot {
 /// blob write waits on, so such a wait can close a cycle that only a dropped
 /// fetch breaks. A GET's admission and the holding of its transfer run on a
 /// task per request, throttles on bounded tasks of their own.
+// The transfer book is handed in so tests can watch the running transfers.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     app: Arc<HubApp>,
     account_id: AccountId,
@@ -266,6 +392,7 @@ async fn run(
     signals: watch::Receiver<ContentResourceSignals>,
     mut messages: tokio::sync::mpsc::Receiver<ProviderMessage>,
     cancel: CancellationToken,
+    transfers: Transfers,
 ) {
     // Loads the outbox's pending DMs into the audience beside the loop: only a DM file's
     // admission waits for it, within that admission's own deadline.
@@ -286,6 +413,7 @@ async fn run(
         active_requests: ActiveRequests::default(),
         admissions: Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS)),
         endpoint_admissions: EndpointAdmissions::default(),
+        transfers,
     });
     let mut connections = BTreeMap::new();
     let bandwidth_cursor = Arc::new(BandwidthPacer::new());
@@ -452,6 +580,19 @@ async fn run(
                             let _ = message.tx.send(Err(AbortReason::Permission)).await;
                             continue;
                         };
+                        // A direct transfer whose authority check is not due is
+                        // answered here: no task and no store work, once per
+                        // chunk group.
+                        if request.class == ServeClass::Direct {
+                            if request.lifetime.is_cancelled() {
+                                let _ = message.tx.send(Err(AbortReason::Permission)).await;
+                                continue;
+                            }
+                            if !request.check_due() {
+                                let _ = message.tx.send(Ok(())).await;
+                                continue;
+                            }
+                        }
                         // A direct transfer's throttle only revalidates its authority, but
                         // that reads the store, so it too runs beside this loop -- on tasks
                         // of its own, which slow copy pacing never fills.
@@ -471,6 +612,8 @@ async fn run(
                             let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
                             continue;
                         }
+                        #[cfg(test)]
+                        shared.transfers.throttle_checks.fetch_add(1, Ordering::Relaxed);
                         let pacing_app = Arc::clone(&shared.app);
                         let active = Arc::clone(&shared.active_policy_serves);
                         let pacing_signals = shared.signals.clone();
@@ -492,10 +635,24 @@ async fn run(
                             let _ = message.tx.send(allowed).await;
                         });
                     }
+                    // Only single-blob GETs are served: a push would write
+                    // to the store, and a GetMany or an observe never passed
+                    // admission. Refused outright, not by a dropped channel.
                     ProviderMessage::ObserveRequestReceived(message) => {
                         let _ = message.tx.send(Err(AbortReason::Permission)).await;
                     }
-                    _ => {}
+                    ProviderMessage::PushRequestReceived(message) => {
+                        let _ = message.tx.send(Err(AbortReason::Permission)).await;
+                    }
+                    ProviderMessage::GetManyRequestReceived(message) => {
+                        let _ = message.tx.send(Err(AbortReason::Permission)).await;
+                    }
+                    // Notifications carry no answer; the mask asks for none.
+                    ProviderMessage::ClientConnectedNotify(_)
+                    | ProviderMessage::GetRequestReceivedNotify(_)
+                    | ProviderMessage::GetManyRequestReceivedNotify(_)
+                    | ProviderMessage::PushRequestReceivedNotify(_)
+                    | ProviderMessage::ObserveRequestReceivedNotify(_) => {}
                 }
             }
         }
@@ -523,6 +680,7 @@ async fn admit_within_deadline(
         admit_get_with_dm(
             &task_shared.app,
             Some(&task_shared.dm_context),
+            &task_shared.transfers,
             &task_shared.blobs,
             &task_shared.signals,
             Arc::clone(&task_shared.active_policy_serves),
@@ -635,6 +793,8 @@ struct ServeAdmission {
     dm: Option<Arc<DmTransferAuthority>>,
     durable: DurableServeLease,
     _blob: CiphertextBlobLease,
+    /// This transfer's place among the running ones, freed with the lease.
+    _transfer: TransferSlot,
     active_policy_serves: Arc<AtomicU16>,
 }
 
@@ -707,15 +867,25 @@ impl ServeAdmission {
     }
 }
 
+// The transfer book is explicit beside the existing serve inputs.
+#[allow(clippy::too_many_arguments)]
 async fn admit_get_with_dm(
     app: &Arc<HubApp>,
     dm_context: Option<&Arc<DmServeContext>>,
+    transfers: &Transfers,
     blobs: &FilesystemBlobStore,
     signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
     endpoint_id: Option<IrohEndpointId>,
     request: &iroh_blobs::protocol::GetRequest,
 ) -> Result<ServeAdmission, AbortReason> {
+    // Every GET this provider serves names its authenticated endpoint.
+    let endpoint = endpoint_id.ok_or_else(|| {
+        tracing::warn!("blob GET has no authenticated endpoint");
+        AbortReason::Permission
+    })?;
+    // Before a Space GET's permit is spent: a GET over these caps keeps it.
+    let transfer = transfers.reserve(endpoint)?;
     let now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
     let hash = CiphertextBlobHash::from_bytes(*request.hash.as_bytes());
     // Managed serving accepts only one raw root. Hash sequences can otherwise
@@ -734,10 +904,11 @@ async fn admit_get_with_dm(
             admit_generic_get(
                 app,
                 dm_context,
+                transfer,
                 blobs,
                 signals,
                 active_policy_serves,
-                endpoint_id,
+                endpoint,
                 hash,
                 now_ms,
             )
@@ -754,10 +925,11 @@ async fn admit_get_with_dm(
                 .ok_or(AbortReason::Permission)?;
             admit_scoped_attachment_get(
                 app,
+                transfer,
                 blobs,
                 signals,
                 active_policy_serves,
-                endpoint_id,
+                endpoint,
                 intent,
                 class,
             )
@@ -804,14 +976,14 @@ fn scoped_attachment_serve_class(
 async fn admit_generic_get(
     app: &Arc<HubApp>,
     dm_context: &Arc<DmServeContext>,
+    mut transfer: TransferSlot,
     blobs: &FilesystemBlobStore,
     signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
-    endpoint_id: Option<IrohEndpointId>,
+    endpoint: IrohEndpointId,
     hash: CiphertextBlobHash,
     now_ms: u64,
 ) -> Result<ServeAdmission, AbortReason> {
-    let endpoint = endpoint_id.ok_or(AbortReason::Permission)?;
     // A file of a DM still pending in the outbox is known once the audience has loaded the
     // outbox; this admission's deadline bounds the wait.
     dm_context.hydrated().await;
@@ -830,8 +1002,10 @@ async fn admit_generic_get(
     .ok()
     .flatten()
     .ok_or(AbortReason::Permission)?;
+    transfer.bind_account(authority.requester())?;
     let mut admission = admit_content_get(
         app,
+        transfer,
         blobs,
         signals,
         active_policy_serves,
@@ -853,6 +1027,7 @@ async fn admit_generic_get(
 #[allow(clippy::too_many_arguments)]
 async fn admit_content_get(
     app: &HubApp,
+    transfer: TransferSlot,
     blobs: &FilesystemBlobStore,
     signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
@@ -955,6 +1130,7 @@ async fn admit_content_get(
         dm: None,
         durable,
         _blob: blob,
+        _transfer: transfer,
         active_policy_serves,
     })
 }
@@ -965,19 +1141,18 @@ async fn admit_content_get(
 /// another account's under the contribution settings (T38), refused before its permit is spent.
 /// The consumed permit stays on the admission as its [`ScopedTransferAuthority`], which the
 /// heartbeat and throttle re-decide, so a ban or lost channel access ends the send.
+// The transfer slot is explicit beside the existing serve inputs.
+#[allow(clippy::too_many_arguments)]
 async fn admit_scoped_attachment_get(
     app: &Arc<HubApp>,
+    mut transfer: TransferSlot,
     blobs: &FilesystemBlobStore,
     signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
-    endpoint_id: Option<IrohEndpointId>,
+    endpoint_id: IrohEndpointId,
     intent: hub_core::space_blob_get::SpaceBlobGetIntentV1,
     class: ServeClass,
 ) -> Result<ServeAdmission, AbortReason> {
-    let endpoint_id = endpoint_id.ok_or_else(|| {
-        tracing::warn!("scoped attachment GET has no authenticated endpoint");
-        AbortReason::Permission
-    })?;
     if class == ServeClass::Policy {
         require_policy_admission(
             app,
@@ -1006,6 +1181,9 @@ async fn admit_scoped_attachment_get(
             );
             AbortReason::Permission
         })?;
+    // The requester's account is known now; the fetcher asks for a new
+    // permit when this refuses.
+    transfer.bind_account(permit.requester_account_id)?;
     if !crate::run_store_work(|| {
         app.scoped_rooms()
             .revalidate_scoped_attachment_permit(&permit)
@@ -1112,6 +1290,7 @@ async fn admit_scoped_attachment_get(
         dm: None,
         durable,
         _blob: blob,
+        _transfer: transfer,
         active_policy_serves,
     })
 }
@@ -1226,14 +1405,20 @@ async fn throttle(
     } else {
         None
     };
-    // Reads the store: run as store work, never inline on a serving worker.
+    // Reads the store when a check is due: run as store work, never inline
+    // on a serving worker.
     let validate_request = || {
+        if request.lifetime.is_cancelled() {
+            return Err(AbortReason::Permission);
+        }
+        if !request.check_due() {
+            return Ok(());
+        }
         crate::run_store_work(|| {
-            if request.lifetime.is_cancelled()
-                || request
-                    .dm
-                    .as_ref()
-                    .is_some_and(|authority| !authority.revalidate_if_due(app))
+            if request
+                .dm
+                .as_ref()
+                .is_some_and(|authority| !authority.revalidate_if_due(app))
                 || request
                     .scoped
                     .as_ref()

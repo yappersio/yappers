@@ -8,7 +8,7 @@ import { mobileReducedMotion } from "./mobileSpring";
 import { MobileHeaderTool } from "./MobileHeaderTool";
 import { tokenTime } from "../shared/ui/overlay/useHubFloating";
 
-export type MobileTab = "people" | "messages" | "spaces" | "settings";
+export type MobileTab = "people" | "messages" | "home" | "spaces" | "settings";
 
 /** The top-level tab whose root the phone shell shows now; null on every pushed page and open chat. */
 export const MobileTabContext = createContext<MobileTab | null>(null);
@@ -56,8 +56,10 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
     const origin = trigger.current?.getBoundingClientRect();
     flushSync(() => setOpen(true));
     if (origin && field.current && !mobileReducedMotion()) {
-      const inset = Math.max(0, field.current.getBoundingClientRect().width - origin.width);
-      field.current.animate([{ clipPath: `inset(0 0 0 ${inset}px)`, opacity: 0 }, { clipPath: "inset(0)", opacity: 1 }],
+      const width = field.current.getBoundingClientRect().width;
+      const ratio = width > 0 ? Math.max(0.05, origin.width / width) : 0.05;
+      field.current.style.transformOrigin = "left center";
+      field.current.animate([{ transform: `scaleX(${ratio})`, opacity: 0 }, { transform: "scaleX(1)", opacity: 1 }],
         { duration: tokenTime(field.current, "--hub-motion-morph"), easing: getComputedStyle(field.current).getPropertyValue("--hub-ease-settle").trim() });
     }
     field.current?.querySelector("input")?.focus();
@@ -72,14 +74,13 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
     if (value !== "" || (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) return;
     setOpen(false);
   }
-  if (!open) return <MobileHeaderTool leading>
-    <HubIconButton ref={trigger} label={label} icon={<Search size={24} />} aria-expanded={false} data-mobile-action="search"
-      onClick={expand} />
-  </MobileHeaderTool>;
-  return <MobileHeaderSearch open onClose={close}>
-    <div ref={field} className="mobile-tab-search" onBlur={blur}>
+  // The search always lives in the shell's one search slot, closed or open, so the page's own
+  // actions sit to its left and the bell stays pinned at the end (#m27).
+  return <MobileHeaderSearch open={open} onClose={close}>
+    {open ? <div ref={field} className="mobile-tab-search" onBlur={blur}>
       <HubSearchField value={value} onValueChange={onValueChange} label={label} placeholder={label} clearLabel={clearLabel}
         resultCountLabel={resultCountLabel} />
-    </div>
+    </div> : <HubIconButton ref={trigger} label={label} icon={<Search size={24} />} aria-expanded={false}
+      data-mobile-action="search" onClick={expand} />}
   </MobileHeaderSearch>;
 }

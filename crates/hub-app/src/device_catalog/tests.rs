@@ -684,6 +684,88 @@ fn peer_summary_derives_exact_target_and_hides_stale_target() {
 }
 
 #[test]
+fn a_catalog_page_keeps_a_newer_document_kind_and_the_fetch_skips_only_that_entry() {
+    let account_id = AccountId::from_bytes([11; 32]);
+    let scope_id = hub_core::governance::derive_scope_id(
+        &hub_core::governance::ScopeIdBody::account(account_id),
+    )
+    .unwrap();
+    let entry = |document_kind, partition| {
+        let descriptor = hub_core::document::SyncDocumentDescriptor::account(
+            hub_core::governance::DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id,
+                document_kind,
+                partition,
+                generation: 1,
+            },
+        );
+        CatalogEntry {
+            version: WireVersion::new(),
+            document_id: descriptor.derive_document_id().unwrap(),
+            descriptor,
+            heads: SyncHeads::new(vec![[1; 32]]).unwrap(),
+        }
+    };
+    let note = entry(hub_core::wire::DocumentKind::NOTE, 1);
+    let newer = entry(hub_core::wire::DocumentKind::from_code(9).unwrap(), 2);
+    let mut entries = vec![note.clone(), newer.clone()];
+    entries.sort_by_key(|entry| entry.document_id);
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+    let manifest_id = hub_core::ids::ManifestId::from_bytes([12; 32]);
+    let request = device
+        .sign_catalog_request(CatalogRequestUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id,
+            requester_device_id: device.device_id(),
+            requester_device_generation: device.generation(),
+            requester_manifest_id: manifest_id,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
+            request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
+            peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+            limit: 256,
+        })
+        .unwrap();
+    let summaries = BoundedVec::new(Vec::new()).unwrap();
+    let catalog_id = derive_catalog_id(&CatalogIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id,
+        entries: BoundedVec::new(entries.clone()).unwrap(),
+        manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
+        peer_governance_summaries: summaries.clone(),
+    })
+    .unwrap();
+    let pages = build_catalog_pages(
+        &request,
+        &entries,
+        &[],
+        &[],
+        &summaries,
+        catalog_id,
+        manifest_id,
+        &device,
+    )
+    .unwrap();
+    // The signed page holding it stays valid and decodes, its catalog id covering it.
+    for page in &pages {
+        let bytes = encode_canonical_body(page).unwrap();
+        assert_eq!(
+            &hub_core::codec::decode_canonical_body::<CatalogPage>(&bytes).unwrap(),
+            page
+        );
+    }
+    assert!(is_known_document(&note));
+    assert!(!is_known_document(&newer));
+    let mut fetched = entries;
+    fetched.retain(is_known_document);
+    assert_eq!(fetched, vec![note]);
+}
+
+#[test]
 fn head_heavy_catalog_uses_byte_bounded_pages() {
     let account_id = AccountId::from_bytes([11; 32]);
     let scope_id = hub_core::governance::derive_scope_id(

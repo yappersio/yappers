@@ -19,6 +19,7 @@ import { VolumeX } from "lucide-react";
 import {
   useCallback,
   useMemo,
+  useRef,
   useState,
   type HTMLAttributes,
   type KeyboardEvent,
@@ -27,6 +28,7 @@ import {
 } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
+import { usePersonProfileHost } from "../profile/PersonProfileHost";
 import { useI18n } from "../../i18n/I18nProvider";
 import {
   HubContextMenuLayer,
@@ -74,6 +76,8 @@ export type VoiceParticipantMenuTargetProps = Pick<
 >;
 
 export interface VoiceParticipantMenu {
+  /** Whether this row has a menu at all; this device's own row does not. */
+  available: boolean;
   targetProps: VoiceParticipantMenuTargetProps;
   /** The open menu, else nothing; rendered inside the element, it opens in the floating layer. */
   layer: ReactNode;
@@ -84,12 +88,14 @@ interface MenuSession {
   anchor: HTMLElement | null;
 }
 
-const NO_MENU: VoiceParticipantMenu = { targetProps: {}, layer: null };
+const NO_MENU: VoiceParticipantMenu = { available: false, targetProps: {}, layer: null };
 const NO_ITEMS: readonly HubMenuEntry[] = [];
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
 export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): VoiceParticipantMenu {
   const pressable = target.pressable === true;
+  const profile = usePersonProfileHost();
+  const opener = useRef<HTMLElement | null>(null);
   const [session, setSession] = useState<MenuSession | null>(null);
   const onClose = useCallback(() => setSession(null), []);
   const openAtPointer = useCallback((event: MouseEvent<HTMLElement>) => {
@@ -98,6 +104,7 @@ export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): Voi
     event.preventDefault();
     // Focus goes to the element first, so it comes back to it when the menu closes.
     event.currentTarget.focus({ preventScroll: true });
+    opener.current = event.currentTarget;
     setSession({ position: { x: event.clientX, y: event.clientY }, anchor: null });
   }, []);
   const onKeyDown = useCallback(
@@ -107,12 +114,20 @@ export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): Voi
       if (!presses && !opensContextMenu(event.key, event.shiftKey)) return;
       event.preventDefault();
       const rect = event.currentTarget.getBoundingClientRect();
+      opener.current = event.currentTarget;
       setSession({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
     },
     [pressable],
   );
+  const openProfile = useCallback(() => {
+    if (profile === null || target.accountId.trim().length === 0) return;
+    setSession(null);
+    profile(target.accountId, opener.current);
+  }, [profile, target.accountId]);
+  const profileAvailable = profile !== null && target.accountId.trim().length > 0;
   if (target.isLocal) return NO_MENU;
   return {
+    available: true,
     targetProps: pressable
       ? {
           onContextMenu: openAtPointer,
@@ -125,7 +140,12 @@ export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): Voi
       : { onContextMenu: openAtPointer, onKeyDown, tabIndex: 0 },
     layer:
       session === null ? null : (
-        <VoiceParticipantMenuLayer target={target} session={session} onClose={onClose} />
+        <VoiceParticipantMenuLayer
+          target={target}
+          session={session}
+          onOpenProfile={profileAvailable ? openProfile : null}
+          onClose={onClose}
+        />
       ),
   };
 }
@@ -133,16 +153,20 @@ export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): Voi
 function VoiceParticipantMenuLayer({
   target,
   session,
+  onOpenProfile,
   onClose,
 }: {
   target: VoiceParticipantMenuTarget;
   session: MenuSession;
+  onOpenProfile: (() => void) | null;
   onClose(): void;
 }) {
   return target.spaceId === null ? (
-    <ParticipantMenu target={target} session={session} relationItems={NO_ITEMS} onClose={onClose} />
+    <ParticipantMenu target={target} session={session} relationItems={NO_ITEMS}
+      onOpenProfile={onOpenProfile} onClose={onClose} />
   ) : (
-    <RelationMenu target={target} spaceId={target.spaceId} session={session} onClose={onClose} />
+    <RelationMenu target={target} spaceId={target.spaceId} session={session}
+      onOpenProfile={onOpenProfile} onClose={onClose} />
   );
 }
 
@@ -156,11 +180,13 @@ function RelationMenu({
   target,
   spaceId,
   session,
+  onOpenProfile,
   onClose,
 }: {
   target: VoiceParticipantMenuTarget;
   spaceId: string;
   session: MenuSession;
+  onOpenProfile: (() => void) | null;
   onClose(): void;
 }) {
   const { messages } = useI18n();
@@ -222,7 +248,8 @@ function RelationMenu({
 
   return (
     <>
-      <ParticipantMenu target={target} session={session} relationItems={items} onClose={onClose} />
+      <ParticipantMenu target={target} session={session} relationItems={items}
+        onOpenProfile={onOpenProfile} onClose={onClose} />
       {member.dialog}
     </>
   );
@@ -233,11 +260,13 @@ function ParticipantMenu({
   target,
   session,
   relationItems,
+  onOpenProfile,
   onClose,
 }: {
   target: VoiceParticipantMenuTarget;
   session: MenuSession;
   relationItems: readonly HubMenuEntry[];
+  onOpenProfile: (() => void) | null;
   onClose(): void;
 }) {
   const { messages } = useI18n();
@@ -256,6 +285,7 @@ function ParticipantMenu({
       failureCode,
       relationItems,
       detail: target.detail,
+      onOpenProfile,
       onVolumeChange: (gainPercent) =>
         peerVolumeSender.set(accountId, { gainPercent, muted: current().muted }, false),
       onVolumeCommit: (gainPercent) =>
@@ -267,7 +297,7 @@ function ParticipantMenu({
           true,
         ),
     });
-  }, [accountId, failureCode, relationItems, text, volume, target.detail]);
+  }, [accountId, failureCode, onOpenProfile, relationItems, text, volume, target.detail]);
 
   return (
     <HubContextMenuLayer

@@ -72,6 +72,19 @@ export function HubStepper({ steps, className }: HubStepperProps) {
           </li>
         ))}
       </ol>
+      {/* A look whose arc carries the dots puts the current name here, fixed under the arc, and
+          cross-fades the names instead of moving the label with the current dot. */}
+      <span data-scope="stepper" data-part="labels" aria-hidden="true"
+        className="hub-has-scope hub-scope-stepper hub-has-part hub-part-labels"
+      >
+        {steps.map((step) => (
+          <span key={step.id} data-state={step.status}
+            className="hub-has-scope hub-scope-stepper hub-has-part hub-part-label-float"
+          >
+            {step.label}
+          </span>
+        ))}
+      </span>
     </div>
   );
 }

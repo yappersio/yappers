@@ -10,22 +10,18 @@ use super::model::{
 };
 
 const VALUE_VERSION: u16 = 1;
-/// A record of a DM that answers another (test round 1, T20): a
-/// [`VALUE_VERSION`] record with the answered delivery's id after
-/// `admitted_at_ms`. A DM that answers nothing keeps writing, and every
-/// record archived before replies existed keeps reading as, the unchanged
-/// [`VALUE_VERSION`] layout.
-const REPLY_RECORD_VERSION: u16 = 2;
-/// A record of a DM that carries files (test round 1, T29h): the
-/// [`VALUE_VERSION`] layout whose sealed body is
-/// [`ArchivedMessageBody::Attachments`].
-const ATTACHMENTS_RECORD_VERSION: u16 = 3;
-/// A record of a DM that carries files and answers another: the
-/// [`REPLY_RECORD_VERSION`] layout whose sealed body is
-/// [`ArchivedMessageBody::Attachments`].
-const ATTACHMENTS_REPLY_RECORD_VERSION: u16 = 4;
+/// The row frame version (`crate::canonical_value`) of an archive record. A record's body is
+/// `flags (1) ++ header ++ [answered delivery id] ++ sealed length (4) ++ sealed ++ checksum`,
+/// the checksum covering everything before it.
+const RECORD_VERSION: u16 = 1;
+/// [`RECORD_VERSION`] flag: the record answers another DM (test round 1, T20), and carries the
+/// answered delivery's id after `admitted_at_ms`.
+const RECORD_FLAG_REPLY: u8 = 1;
+/// [`RECORD_VERSION`] flag: the sealed body is [`ArchivedMessageBody::Attachments`] (test round
+/// 1, T29h), not text.
+const RECORD_FLAG_ATTACHMENTS: u8 = 2;
 pub(super) const CHECKSUM_BYTES: usize = 32;
-const RECORD_HEADER_BYTES: usize = 2
+const RECORD_HEADER_BYTES: usize = 1
     + DeviceId::BYTE_LEN
     + 4
     + AccountId::BYTE_LEN
@@ -35,7 +31,7 @@ const RECORD_HEADER_BYTES: usize = 2
     + 8
     + 8
     + 4;
-const MAX_RECORD_BYTES: usize =
+const MAX_RECORD_BODY_BYTES: usize =
     RECORD_HEADER_BYTES + DeliveryId::BYTE_LEN + MAX_SEALED_LOCAL_MESSAGE_BYTES + CHECKSUM_BYTES;
 const RECORD_CHECKSUM_CONTEXT: &str = "hub.message-archive-record.v1";
 const GLOBAL_USAGE_CHECKSUM_CONTEXT: &str = "hub.message-archive-global-usage.v1";
@@ -77,35 +73,34 @@ pub(super) fn encode_record(
     let sealed = message.sealed.encode()?;
     let sealed_len =
         u32::try_from(sealed.len()).map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
-    let mut encoded = Vec::with_capacity(
+    let mut body = Vec::with_capacity(
         RECORD_HEADER_BYTES + DeliveryId::BYTE_LEN + sealed.len() + CHECKSUM_BYTES,
     );
-    let version = match (message.body, message.reply_to) {
-        (ArchivedMessageBody::Text, None) => VALUE_VERSION,
-        (ArchivedMessageBody::Text, Some(_)) => REPLY_RECORD_VERSION,
-        (ArchivedMessageBody::Attachments, None) => ATTACHMENTS_RECORD_VERSION,
-        (ArchivedMessageBody::Attachments, Some(_)) => ATTACHMENTS_REPLY_RECORD_VERSION,
-    };
-    encoded.extend_from_slice(&version.to_be_bytes());
-    encoded.extend_from_slice(message.device_id.as_bytes());
-    encoded.extend_from_slice(&message.device_generation.to_be_bytes());
-    encoded.extend_from_slice(message.peer_account_id.as_bytes());
-    encoded.push(direction_code(message.direction));
-    encoded.extend_from_slice(message.delivery_id.as_bytes());
-    encoded.extend_from_slice(message.packet_id.as_bytes());
-    encoded.extend_from_slice(&message.created_at_ms.to_be_bytes());
-    encoded.extend_from_slice(&message.admitted_at_ms.to_be_bytes());
+    let mut flags = 0;
+    if message.reply_to.is_some() {
+        flags |= RECORD_FLAG_REPLY;
+    }
+    if message.body == ArchivedMessageBody::Attachments {
+        flags |= RECORD_FLAG_ATTACHMENTS;
+    }
+    body.push(flags);
+    body.extend_from_slice(message.device_id.as_bytes());
+    body.extend_from_slice(&message.device_generation.to_be_bytes());
+    body.extend_from_slice(message.peer_account_id.as_bytes());
+    body.push(direction_code(message.direction));
+    body.extend_from_slice(message.delivery_id.as_bytes());
+    body.extend_from_slice(message.packet_id.as_bytes());
+    body.extend_from_slice(&message.created_at_ms.to_be_bytes());
+    body.extend_from_slice(&message.admitted_at_ms.to_be_bytes());
     if let Some(reply_to) = message.reply_to {
-        encoded.extend_from_slice(reply_to.as_bytes());
+        body.extend_from_slice(reply_to.as_bytes());
     }
-    encoded.extend_from_slice(&sealed_len.to_be_bytes());
-    encoded.extend_from_slice(&sealed);
-    let checksum = checksum(RECORD_CHECKSUM_CONTEXT, &encoded);
-    encoded.extend_from_slice(checksum.as_bytes());
-    if encoded.len() > MAX_RECORD_BYTES {
-        return Err(MessageArchiveStoreError::InvalidRecord);
-    }
-    Ok(encoded)
+    body.extend_from_slice(&sealed_len.to_be_bytes());
+    body.extend_from_slice(&sealed);
+    let checksum = checksum(RECORD_CHECKSUM_CONTEXT, &body);
+    body.extend_from_slice(checksum.as_bytes());
+    crate::canonical_value::frame(RECORD_VERSION, &body, MAX_RECORD_BODY_BYTES)
+        .map_err(|_| MessageArchiveStoreError::InvalidRecord)
 }
 
 pub(super) fn decode_record(
@@ -115,7 +110,9 @@ pub(super) fn decode_record(
 ) -> Result<ArchivedMessage, MessageArchiveStoreError> {
     #[cfg(test)]
     MESSAGE_ARCHIVE_RECORDS_DECODED.with(|count| count.set(count.get() + 1));
-    if encoded.len() < RECORD_HEADER_BYTES + CHECKSUM_BYTES || encoded.len() > MAX_RECORD_BYTES {
+    let encoded = crate::canonical_value::body(encoded, RECORD_VERSION, MAX_RECORD_BODY_BYTES)
+        .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+    if encoded.len() < RECORD_HEADER_BYTES + CHECKSUM_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let body_len = encoded.len() - CHECKSUM_BYTES;
@@ -123,16 +120,16 @@ pub(super) fn decode_record(
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let mut reader = SliceReader::new(&encoded[..body_len]);
-    let (body, has_reply) = match reader.u16()? {
-        VALUE_VERSION => (ArchivedMessageBody::Text, false),
-        REPLY_RECORD_VERSION => (ArchivedMessageBody::Text, true),
-        ATTACHMENTS_RECORD_VERSION => (ArchivedMessageBody::Attachments, false),
-        ATTACHMENTS_REPLY_RECORD_VERSION => (ArchivedMessageBody::Attachments, true),
-        _ => return Err(MessageArchiveStoreError::InvalidRecord),
-    };
-    if archive_seq == 0 {
+    let flags = reader.u8()?;
+    if flags & !(RECORD_FLAG_REPLY | RECORD_FLAG_ATTACHMENTS) != 0 || archive_seq == 0 {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
+    let has_reply = flags & RECORD_FLAG_REPLY != 0;
+    let body = if flags & RECORD_FLAG_ATTACHMENTS == 0 {
+        ArchivedMessageBody::Text
+    } else {
+        ArchivedMessageBody::Attachments
+    };
     let device_id = DeviceId::from_bytes(reader.array()?);
     let device_generation = reader.u32()?;
     let peer_account_id = AccountId::from_bytes(reader.array()?);

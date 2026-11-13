@@ -18,26 +18,88 @@ pub(super) fn run_one(
     restart: bool,
 ) {
     let pending = match only {
-        Some(peer) => app.store().pending_backup_friend(local, peer),
-        None => app
+        Some(peer) => app
             .store()
-            .pending_backup_friends(local, after, 1)
-            .map(|rows| rows.into_iter().next()),
+            .pending_backup_friend(local, peer)
+            .map(|row| row.into_iter().collect()),
+        None => app.store().pending_backup_friends(local, after, BATCH),
     };
-    let row = match pending {
-        Ok(row) => row,
+    let rows = match pending {
+        Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(?error, "backup friend queue unreadable");
             return;
         }
     };
-    let Some(mut row) = row else { return };
-    let peer = row.contact.peer_account;
+    let Some(last) = rows.last().map(|row| row.contact.peer_account) else {
+        return;
+    };
     let now = app
         .message_clock()
         .now_ms(hub_core::time::unix_now_ms_saturating());
-    let result = (|| -> Result<(), ResyncError> {
-        let view = app.current_account_view(local)?;
+    match due_rows(app, local, rows, now, restart) {
+        Ok(due) if !due.is_empty() => {
+            // RS-5: up to BATCH friends at once, each within REQUEST_DEADLINE: one friend that
+            // never answers no longer holds up the others.
+            let results = tokio::runtime::Handle::current().block_on(async {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Vec::new(),
+                    results = join_all(due.iter().map(|(row, _)| async move {
+                        tokio::time::timeout(
+                            REQUEST_DEADLINE,
+                            request(app, device, endpoint, local, row),
+                        )
+                        .await
+                        .unwrap_or_else(|_| Err("backup friend request timed out".into()))
+                    })) => results,
+                }
+            });
+            for ((row, state), result) in due.iter().zip(results) {
+                let peer = row.contact.peer_account;
+                let done = result.and_then(|()| {
+                    if !cancel.is_cancelled() && *state == Some(ContactState::ACCEPTED) {
+                        app.store().remove_pending_backup_friend(local, peer)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = done {
+                    tracing::debug!(%error, ?peer, "backup contact awaits verified friend resync");
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => tracing::debug!(%error, "backup contacts await verified friend resync"),
+    }
+    if !cancel.is_cancelled() && only.is_none() {
+        app.queue_friend_resync(Check::Backup {
+            local,
+            after: Some(last),
+            restart,
+        });
+    }
+}
+
+/// How many recovered friends are re-linked at once.
+const BATCH: usize = 8;
+/// How long one friend's re-link may take before it waits for its next turn.
+const REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The rows of `rows` due a request now, each with the friend's state in the account view,
+/// marked for their next retry. RS-9: one view load and one blocks read for the whole batch.
+/// Blocked or ignored friends leave the queue here.
+fn due_rows(
+    app: &HubApp,
+    local: AccountId,
+    rows: Vec<PendingBackupFriend>,
+    now: u64,
+    restart: bool,
+) -> Result<Vec<(PendingBackupFriend, Option<ContactState>)>, ResyncError> {
+    let view = app.current_account_view(local)?;
+    let blocks = app.store().account_blocks(local)?;
+    let mut due = Vec::new();
+    for mut row in rows {
+        let peer = row.contact.peer_account;
         let state = view
             .snapshot
             .id_body
@@ -47,38 +109,43 @@ pub(super) fn run_one(
             .find(|contact| contact.peer_account == peer)
             .map(|contact| contact.state);
         if matches!(state, Some(ContactState::BLOCKED | ContactState::IGNORED))
-            || app.store().account_blocks(local)?.contains_key(&peer)
+            || blocks.contains_key(&peer)
         {
             app.store().remove_pending_backup_friend(local, peer)?;
-            return Ok(());
+            continue;
         }
         if row.contact.state != ContactState::ACCEPTED || (!restart && now < row.retry_at_ms) {
-            return Ok(());
+            continue;
         }
         row.retry_at_ms = now.saturating_add(300_000);
         app.store().put_pending_backup_friend(local, &row)?;
-        tokio::runtime::Handle::current().block_on(async {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Ok(()),
-                result = request(app, device, endpoint, local, &row) => result,
+        due.push((row, state));
+    }
+    Ok(due)
+}
+
+/// Polls every future to completion on this one task (they borrow the worker's state).
+async fn join_all<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.map(Box::pin).collect();
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|context| {
+        let mut pending = false;
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(context) {
+                    std::task::Poll::Ready(value) => *output = Some(value),
+                    std::task::Poll::Pending => pending = true,
+                }
             }
-        })?;
-        if !cancel.is_cancelled() && state == Some(ContactState::ACCEPTED) {
-            app.store().remove_pending_backup_friend(local, peer)?;
         }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        tracing::debug!(%error, ?peer, "backup contact awaits verified friend resync");
-    }
-    if !cancel.is_cancelled() && only.is_none() {
-        app.queue_friend_resync(Check::Backup {
-            local,
-            after: Some(peer),
-            restart,
-        });
-    }
+        if pending {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
 }
 
 async fn request(

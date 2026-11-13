@@ -212,6 +212,7 @@ impl Fixture {
             media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             provider_device_id: local.device.device_id(),
             provider_device_generation: local.device.generation(),
+            ext: Default::default(),
         };
         let draft = local
             .app
@@ -1190,8 +1191,9 @@ fn text_delete_with_fifty_thousand_retained_files_never_reads_pin_inventory() {
             Arc::clone(&fixture.local.device),
             app.current_manifest_authority(local).unwrap(),
             peer,
-            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"text only",
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("text only", None).unwrap(),
             now_ms().unwrap(),
             &mut OsEntropy,
         )
