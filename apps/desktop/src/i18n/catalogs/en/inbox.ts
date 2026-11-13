@@ -83,6 +83,7 @@ export const inboxTitles = {
   joinDeclined: "Your join request was declined",
   spaceInvite: (a: string) => `${a} invited you`,
   roleChanged: "Your Space role changed",
+  ownershipOffered: (a: string) => (a ? `${a} offered you ownership` : "You were offered ownership"),
   spaceRemoved: "Your Space access ended",
   mention: (a: string, n: number) => (n > 1 ? `${n} new mentions` : `${a} mentioned you`),
   reply: (a: string, n: number) => (n > 1 ? `${n} new replies` : `${a} replied to you`),

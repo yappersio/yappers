@@ -122,6 +122,12 @@ pub(crate) enum ScopedErrorKind {
     Busy,
     /// #49: the owner, Admins and moderators cannot be reported.
     ReportTargetStaff,
+    /// ADR 0063: a member other than the owner tried to offer the Space.
+    OwnershipOfferNotOwner,
+    /// ADR 0063: the named offer is no longer open to the local account.
+    OwnershipOfferClosed,
+    /// ADR 0063: the owner tried to offer the Space to itself.
+    OwnershipOfferSelf,
     Internal,
 }
 
@@ -168,6 +174,9 @@ impl ScopedErrorKind {
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
             Self::Busy => "scoped_busy",
             Self::ReportTargetStaff => "scoped_report_target_staff",
+            Self::OwnershipOfferNotOwner => "scoped_ownership_offer_not_owner",
+            Self::OwnershipOfferClosed => "scoped_ownership_offer_closed",
+            Self::OwnershipOfferSelf => "scoped_ownership_offer_self",
             Self::Internal => "scoped_internal",
         }
     }
@@ -1067,6 +1076,15 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Signature(_)
         | E::GovernanceDraft(_) => ScopedErrorKind::Internal,
         E::Rejected(hub_app::ScopedRejectReason::SpaceFull) => ScopedErrorKind::SpaceFull,
+        E::Rejected(hub_app::ScopedRejectReason::OwnershipOfferNotOwner) => {
+            ScopedErrorKind::OwnershipOfferNotOwner
+        }
+        E::Rejected(hub_app::ScopedRejectReason::OwnershipOfferClosed) => {
+            ScopedErrorKind::OwnershipOfferClosed
+        }
+        E::Rejected(hub_app::ScopedRejectReason::InvalidOwnershipOfferContext) => {
+            ScopedErrorKind::OwnershipOfferSelf
+        }
         E::Pending { .. } => ScopedErrorKind::Busy,
         E::Rejected(_)
         | E::NotInVoiceChannel
@@ -2333,6 +2351,31 @@ mod tests {
             scoped_room_error_kind(&ScopedRoomError::Pending { missing: 0 }).code(),
             "scoped_busy"
         );
+    }
+
+    /// ADR 0063: the three ownership commands' own refusals carry codes the
+    /// UI can word instead of the generic refusal.
+    #[test]
+    fn ownership_offer_refusals_have_their_own_codes() {
+        for (reason, code) in [
+            (
+                hub_app::ScopedRejectReason::OwnershipOfferNotOwner,
+                "scoped_ownership_offer_not_owner",
+            ),
+            (
+                hub_app::ScopedRejectReason::OwnershipOfferClosed,
+                "scoped_ownership_offer_closed",
+            ),
+            (
+                hub_app::ScopedRejectReason::InvalidOwnershipOfferContext,
+                "scoped_ownership_offer_self",
+            ),
+        ] {
+            assert_eq!(
+                scoped_room_error_kind(&ScopedRoomError::Rejected(reason)).code(),
+                code
+            );
+        }
     }
 
     #[tokio::test]

@@ -2444,6 +2444,9 @@ mod tests {
             ScopedErrorKind::NewcomerProbation.code(),
             ScopedErrorKind::MirrorNotPermitted.code(),
             ScopedErrorKind::JoinRequestsFull.code(),
+            ScopedErrorKind::OwnershipOfferNotOwner.code(),
+            ScopedErrorKind::OwnershipOfferClosed.code(),
+            ScopedErrorKind::OwnershipOfferSelf.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

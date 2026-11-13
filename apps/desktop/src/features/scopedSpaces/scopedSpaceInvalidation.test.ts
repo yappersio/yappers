@@ -100,6 +100,7 @@ const readyRoles: ScopedQueryEntry = {
   spaceId: SPACE_ID,
   status: "ready",
   roles: [],
+  offers: [],
   requestGeneration: 1,
   errorCode: null,
 };

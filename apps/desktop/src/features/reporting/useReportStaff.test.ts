@@ -38,7 +38,7 @@ function loaded(members: ScopedSpaceMember[], roles: ScopedRoleSummary[]): Scope
     kind: "members", spaceId: SPACE, status: "ready", members, requestGeneration: 1, errorCode: null,
   });
   store.getState().replace(scopedRolesKey(SPACE), {
-    kind: "roles", spaceId: SPACE, status: "ready", roles, requestGeneration: 1, errorCode: null,
+    kind: "roles", spaceId: SPACE, status: "ready", roles, offers: [], requestGeneration: 1, errorCode: null,
   });
   return store;
 }
@@ -75,7 +75,7 @@ describe("the report staff set a message row reads (F1)", () => {
 
     store.getState().replace(scopedRolesKey(SPACE), {
       kind: "roles", spaceId: SPACE, status: "ready",
-      roles: [role("mod", ["delete_others_messages"])], requestGeneration: 2, errorCode: null,
+      roles: [role("mod", ["delete_others_messages"])], offers: [], requestGeneration: 2, errorCode: null,
     });
     const after = reportStaffSelector(store.getState(), SPACE);
     expect([...after].sort()).toEqual(["1".repeat(64), "2".repeat(64)]);

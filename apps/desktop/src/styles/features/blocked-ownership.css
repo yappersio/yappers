@@ -124,27 +124,47 @@
   font: var(--hub-type-caption);
 }
 
-/* #174: what a transfer does to the old owner's invite links and codes. One quiet warning
-   line under the new owner's card. */
-.hub-scope-space-transfer.hub-part-invite-warning {
+/* ADR 0063: the owner's open offer, waiting for the heir, and its Withdraw action. */
+.hub-scope-space-ownership.hub-part-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-space-ownership.hub-part-offer-text {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-space-ownership.hub-part-offer > :is(button, .hub-scope-button) {
+  flex: none;
+}
+
+/* #174: what an offer does to the old owner's invite links and codes after it is accepted. One
+   quiet warning line under the heir's card. */
+.hub-scope-space-offer.hub-part-invite-warning {
   margin: 0;
   color: var(--hub-warning-ink);
   font: var(--hub-type-caption);
   text-wrap: pretty;
 }
 
-/* The transfer dialog's last step: the name to type, quoted as a chip in the prompt. */
-.hub-scope-space-transfer.hub-part-type {
+/* The offer dialog's last step: the name to type, quoted as a chip in the prompt. */
+.hub-scope-space-offer.hub-part-type {
   display: grid;
   gap: var(--hub-space-2);
 }
 
-.hub-scope-space-transfer.hub-part-prompt {
+.hub-scope-space-offer.hub-part-prompt {
   color: var(--hub-text-secondary);
   font: var(--hub-type-body);
 }
 
-.hub-scope-space-transfer.hub-part-chip {
+.hub-scope-space-offer.hub-part-chip {
   display: inline-block;
   padding: 0 var(--hub-space-1-5);
   border-radius: var(--hub-radius-badge);

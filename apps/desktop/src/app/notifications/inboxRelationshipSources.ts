@@ -239,7 +239,10 @@ export function createInboxRelationshipSources(
         ? /^\/spaces\/([a-f0-9]{64})(?:\/|$)/.exec(currentView.pathname)?.[1]
         : undefined,
       viewedSpaceList: currentView?.attended && currentView.pathname === "/spaces",
-      resolvedStatuses,
+      resolvedStatuses: new Set([
+        ...resolvedStatuses,
+        ...(otherFacts.resolvedStatuses ?? []),
+      ]),
       viewedStatuses,
     });
   }

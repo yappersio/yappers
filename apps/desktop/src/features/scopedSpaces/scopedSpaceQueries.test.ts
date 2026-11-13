@@ -6,7 +6,11 @@ import {
 } from "../../bridge/scopedChannelAccessBridge";
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
 import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
-import { scopedSpaceRoles, type ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import {
+  scopedSpaceRoles,
+  type ScopedRoleSummary,
+  type ScopedSpaceRolesResponse,
+} from "../../bridge/scopedRolesBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
@@ -489,7 +493,7 @@ describe("fetchScopedSpaceRoles", () => {
 
   it("writes the Space's roles keyed by spaceId and keeps them through a failed refresh", async () => {
     const store = createScopedSpaceQueryStore();
-    vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [moderators] });
+    vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [moderators], offers: [] });
     await fetchScopedSpaceRoles(store, SPACE_ID);
     expect(scopedSpaceRoles).toHaveBeenCalledWith(SPACE_ID);
     expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
@@ -525,6 +529,7 @@ describe("fetchScopedSpaceRoles", () => {
       spaceId: SPACE_ID,
       status: "ready",
       roles: [moderators],
+      offers: [],
       requestGeneration: 1,
       errorCode: null,
     });
@@ -544,16 +549,16 @@ describe("fetchScopedSpaceRoles", () => {
 
   it("never lets a late response overwrite the roles a newer fetch wrote", async () => {
     const store = createScopedSpaceQueryStore();
-    const stale = deferred<{ roles: ScopedRoleSummary[] }>();
-    const fresh = deferred<{ roles: ScopedRoleSummary[] }>();
+    const stale = deferred<ScopedSpaceRolesResponse>();
+    const fresh = deferred<ScopedSpaceRolesResponse>();
     vi.mocked(scopedSpaceRoles).mockReturnValueOnce(stale.promise);
     vi.mocked(scopedSpaceRoles).mockReturnValueOnce(fresh.promise);
 
     const staleCall = fetchScopedSpaceRoles(store, SPACE_ID);
     const freshCall = fetchScopedSpaceRoles(store, SPACE_ID);
-    fresh.resolve({ roles: [] });
+    fresh.resolve({ roles: [], offers: [] });
     await freshCall;
-    stale.resolve({ roles: [moderators] });
+    stale.resolve({ roles: [moderators], offers: [] });
     await staleCall;
 
     expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({

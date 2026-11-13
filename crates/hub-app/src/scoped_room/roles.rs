@@ -1281,13 +1281,16 @@ fn manages_channels(state: &GovernanceState, account_id: AccountId) -> bool {
         .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
 }
 
-/// What a role or Admin change wakes (ADR 0055 plan slice S18): it changes
-/// members' roles and permissions -- the member list and moderation
-/// (`Space`) and the Space list's summary of the local account's own
-/// (`SpaceList`).
+/// What a role, Admin or ownership change wakes (ADR 0055 plan slice S18):
+/// it changes members' roles and permissions -- the role list
+/// (`SpaceRoles`), the member list and moderation (`Space`) and the Space
+/// list's summary of the local account's own (`SpaceList`). ADR 0063's
+/// offers appear in the role read, so an offer opening or closing wakes it
+/// here as well.
 fn role_invalidations(room_id: RoomId) -> Vec<StateInvalidationScope> {
     vec![
         StateInvalidationScope::SpaceList,
+        StateInvalidationScope::SpaceRoles { room_id },
         StateInvalidationScope::Space { room_id },
     ]
 }

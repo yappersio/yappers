@@ -335,24 +335,38 @@ export const scopedSpacesMessages = {
   memberBlock: "Block…",
   memberUnblock: "Unblock…",
   memberRemoveFriend: "Remove friend…",
-  // Ownership transfer (S38): the owner hands the Space to another member.
-  transferOwnership: "Transfer ownership",
-  transferOwnershipEllipsis: "Transfer ownership…",
-  transferOwnershipTitle: (space: string, name: string) => `Transfer ${space} to ${name}?`,
-  transferOwnershipDetail: (name: string) =>
-    `You lose your owner rights. ${name} becomes the owner and can remove your Admin status.`,
-  transferInviteWarning:
-    "Invite links and codes you made stop working unless you keep permission to invite people.",
-  transferContinue: "Continue",
-  transferConfirmTitle: (space: string) => `Hand ${space} over for good?`,
-  transferConfirmDetail: (name: string) => `Only ${name} can give ownership back to you.`,
-  // The words before and after the quoted name the owner types (the Space's, else the new owner's).
-  transferTypeBefore: (_kind: "space" | "owner") => "Type",
-  transferTypeAfter: (_kind: "space" | "owner") => "to transfer it.",
-  transferDone: (name: string, space: string) => `${name} now owns ${space}.`,
-  transferRejected: "Only the owner can transfer this Space, and only to another member.",
-  transferNotMember: (name: string) => `${name} is no longer a member of this Space.`,
-  transferStale: "Ownership of this Space changed meanwhile.",
+  // Ownership offer (ADR 0063): the owner offers the Space to another member; nothing moves until they accept.
+  offerOwnership: "Offer ownership",
+  offerOwnershipEllipsis: "Offer ownership…",
+  offerOwnershipTitle: (space: string, name: string) => `Offer ${space} to ${name}?`,
+  offerOwnershipDetail: (name: string) =>
+    `They can accept and become the owner. Until then you stay the owner; once they accept, you lose your owner rights and they can remove your Admin status.`,
+  offerInviteWarning:
+    "Invite links and codes you made stop working after they accept unless you keep permission to invite people.",
+  offerContinue: "Continue",
+  offerConfirmTitle: (space: string) => `Offer ${space} ownership?`,
+  offerConfirmDetail: (name: string) => `Nothing changes until ${name} accepts.`,
+  // The words before and after the quoted name the owner types (the Space's, else the heir's).
+  offerTypeBefore: (_kind: "space" | "owner") => "Type",
+  offerTypeAfter: (kind: "space" | "owner") =>
+    kind === "space" ? "to offer it." : "to offer it to them.",
+  offerDone: (name: string, space: string) => `Offered ${space} to ${name}.`,
+  offerRejected: "Only the owner can offer this Space, and only to another member.",
+  memberNoLongerMember: (name: string) => `${name} is no longer a member of this Space.`,
+  offerSelf: "You cannot offer the Space to yourself.",
+  offerStale: "Ownership of this Space changed meanwhile.",
+  offeredToWaiting: (name: string) => `Offered to ${name}: waiting for them to accept`,
+  offerWithdraw: "Withdraw",
+  offerWithdrawn: "Ownership offer withdrawn.",
+  ownershipOfferFrom: (owner: string, space: string) =>
+    `${owner} offered you ownership of ${space}`,
+  ownershipAccept: "Accept ownership",
+  ownershipAcceptTitle: (space: string) => `Accept ownership of ${space}?`,
+  ownershipAcceptDetail:
+    "Ownership changes hands now. You cannot give it back on your own.",
+  ownershipAccepted: (space: string) => `You now own ${space}.`,
+  ownershipDecline: "Decline",
+  ownershipDeclined: "Ownership offer declined.",
   rolesLoading: "Loading roles…",
   rolesEmpty: "No roles yet.",
   createRole: "Create role",

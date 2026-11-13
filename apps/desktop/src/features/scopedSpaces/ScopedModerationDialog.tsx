@@ -153,7 +153,7 @@ export function scopedModerationErrorMessage(
 ): string {
   const aboutMember =
     target.kind === "kick" || target.kind === "appointAdmin" || target.kind === "removeAdmin" || target.kind === "cutUse";
-  return aboutMember && code === "scoped_not_member" ? text.transferNotMember(name) : text.errorMessage(code);
+  return aboutMember && code === "scoped_not_member" ? text.memberNoLongerMember(name) : text.errorMessage(code);
 }
 
 /**

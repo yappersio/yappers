@@ -88,6 +88,7 @@ describe("createScopedSpaceQueryStore", () => {
       kind: "roles",
       spaceId: "space",
       status: "ready",
+      offers: [],
       roles: [
         {
           roleId: "role",

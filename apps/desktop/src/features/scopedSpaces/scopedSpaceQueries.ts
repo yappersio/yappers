@@ -439,11 +439,13 @@ export async function fetchScopedSpaceRoles(
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
   const roles = current?.kind === "roles" ? current.roles : [];
+  const offers = current?.kind === "roles" ? current.offers : [];
   store.getState().replace(key, {
     kind: "roles",
     spaceId,
-    status: roles.length > 0 ? "refreshing" : "loading",
+    status: roles.length > 0 || offers.length > 0 ? "refreshing" : "loading",
     roles,
+    offers,
     requestGeneration: generation,
     errorCode: null,
   });
@@ -455,6 +457,7 @@ export async function fetchScopedSpaceRoles(
       spaceId,
       status: "ready",
       roles: response.roles,
+      offers: response.offers,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -465,6 +468,7 @@ export async function fetchScopedSpaceRoles(
       spaceId,
       status: "error",
       roles,
+      offers,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });
