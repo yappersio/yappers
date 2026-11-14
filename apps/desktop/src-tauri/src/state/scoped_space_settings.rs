@@ -611,7 +611,13 @@ fn scoped_join_link_redemption_error_kind(
         {
             ScopedErrorKind::JoinRequestsFull
         }
-        E::IssuerBlocked | E::JoinRefused(_) | E::JoinWork(_) => ScopedErrorKind::Rejected,
+        // The link device's own admission refused: revoked, expired, used up, its creator lost
+        // the right, or the policy no longer takes requests. This is also what a joiner holding
+        // a resolution cached before a revoke gets, after the Space's records caught up.
+        E::JoinRefused(hub_app::ScopedJoinError::LinkRefused(_)) => {
+            ScopedErrorKind::JoinLinkUnavailable
+        }
+        E::IssuerBlocked | E::JoinWork(_) | E::JoinRefused(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
 }
@@ -1695,7 +1701,11 @@ mod tests {
         .into();
         assert_eq!(
             scoped_join_link_redemption_error_kind(&refused),
-            ScopedErrorKind::Rejected
+            ScopedErrorKind::JoinLinkUnavailable
+        );
+        assert_eq!(
+            scoped_join_link_redemption_error_kind(&refused).code(),
+            "join_link_unavailable"
         );
         assert!(transient.is_transient());
         assert!(!refused.is_transient());

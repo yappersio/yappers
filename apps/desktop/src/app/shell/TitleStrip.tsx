@@ -110,7 +110,7 @@ export function HeaderActivityToggle({ shown, docked, onToggle }: {
       data-shell-part="context-toggle"
       data-chrome="plain"
       label={shown ? text.hide : text.show}
-      data-pressed={shown ? "" : undefined}
+      pressed={shown}
       aria-expanded={shown}
       aria-controls={shown && docked ? "hub-shell-context" : undefined}
       icon={<PanelRight size={16} aria-hidden="true" />}
