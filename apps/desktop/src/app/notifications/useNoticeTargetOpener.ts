@@ -58,12 +58,15 @@ export function useNoticeTargetOpener(
           ? `group:${target.spaceId}` as const
           : null;
       if (lockedKey !== null && chatLockHidesKey(lockedKey)) {
+        const openRoute = () => {
+          if (target.kind === "direct") latest.current.travelToPeer({ peerAccountId: target.peerAccountId });
+          else if (target.kind === "channel") latest.current.travelToSpace({ spaceId: target.spaceId, channelId: target.channelId });
+        };
         void openChatLock({ reason: latest.current.messages.chatLock.nativeReason, usePassword: false })
           .then((session) => {
             chatLockStore.getState().applySession(session);
-            if (target.kind === "direct") latest.current.travelToPeer({ peerAccountId: target.peerAccountId });
-            else if (target.kind === "channel") latest.current.travelToSpace({ spaceId: target.spaceId, channelId: target.channelId });
-          }, () => undefined);
+            openRoute();
+          }, openRoute);
         return "opened";
       }
       if (target.kind === "channel" && !facts.locked && (groupDataSnapshot().groups.some(g => g.groupId === target.spaceId && g.textChannelId === target.channelId && !g.archived) || !facts.spaces?.some(s => s.spaceId === target.spaceId))) {

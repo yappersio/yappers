@@ -51,6 +51,8 @@ import { endDmHighlight, useDmHighlight } from "./dmJump";
 import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
+import { LockedChatGate } from "../chatLock/LockedChatGate";
+import { chatLockHidesKey } from "../chatLock/chatLockStore";
 
 /** Skeleton groups while the first page loads (design-system 10.2 and 10.9: eight, in the final geometry). */
 const SKELETON_GROUPS = 8;
@@ -360,6 +362,11 @@ export const ConversationPanel = memo(function ConversationPanel({
                 quiet: true,
               }
             : null;
+
+  // #173: a locked chat's own route or pane raises the gate instead of drawing the redacted page.
+  if (chatLockHidesKey(`dm:${contact.accountId}`)) {
+    return <LockedChatGate chat={`dm:${contact.accountId}`} name={peerName} />;
+  }
 
   return (
     <div

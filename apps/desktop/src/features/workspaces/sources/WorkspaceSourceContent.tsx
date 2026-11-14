@@ -6,6 +6,8 @@ import { placeOfSpace } from "../../../app/shell/spaceTravel";
 import { HubTimelinePolicyContext } from "../../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { ConversationPanel } from "../../messages/ConversationPanel";
+import { LockedChatGate } from "../../chatLock/LockedChatGate";
+import { chatLockHidesKey } from "../../chatLock/chatLockStore";
 import { CanvasChatSurface } from "../../messages/appearance/CanvasChatSurface";
 import { SpaceReplyJumpProvider } from "../../messageBody/replyJump";
 import { ScopedChannelView } from "../../scopedSpaces/ScopedChannelView";
@@ -125,6 +127,8 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{localeTag.startsWith("tr") ? "Sohbete dön" : "Back to chat"}</HubButton>}</div>;
   const isGroup = source.kind === "group";
   const channelList = data.channels?.kind === "channels" ? data.channels.channels : [];
+  if (isGroup && chatLockHidesKey(`group:${spaceId}`))
+    return <LockedChatGate chat={`group:${spaceId}`} name={data.name} />;
   return <SpaceReplyJumpProvider value={operation => jump({ createOperationId: operation })}>
     <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} group={isGroup} composerPlaceholder={isGroup ? groupCopy.messagePlaceholder : undefined} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: data.name } : channel} channels={channelList} onOpenChannel={nextChannelId => source.kind === "channel" && onOpenSource ? onOpenSource({ kind: "channel", spaceId, channelId: nextChannelId }) : false} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={shownMembers} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
   </SpaceReplyJumpProvider>;
