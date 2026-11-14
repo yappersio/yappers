@@ -1,0 +1,485 @@
+//! #182: serving an approved DM-history share over `/hub/dm-history-share/1`.
+//!
+//! The requester shows the signed grant in `HELLO`; the serving device checks it against its
+//! own manifest, the connected endpoint and the friend gate, then answers each `WANT` with the
+//! newest-first groups of the conversation. A group is one message, its newest edit and its
+//! present reactions. Every failure looks the same: `CLOSE { GONE }`.
+
+use std::{sync::Arc, time::Duration};
+
+use hub_core::{
+    bounded::BoundedVec,
+    dm_history::DmHistoryEntry,
+    dm_history_share::{
+        DmHistoryShareClose, DmHistoryShareCloseCode, DmHistoryShareCursor, DmHistoryShareFrame,
+        DmHistoryShareHello, DmHistoryShareKind, DmHistorySharePage, DmHistorySharePayload,
+        DmHistoryShareWant, SignedDmHistoryShareGrant,
+    },
+    ids::AccountId,
+    limits::DM_HISTORY_PAGE_ENTRIES,
+    message::MessageType,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::{HubConnection, HubProtocolHandler, ProtocolAcceptError, read_frame, write_frame};
+use hub_store::{IncomingShare, IncomingShareState, LocalIdentity};
+use tokio::time::timeout;
+
+use crate::HubApp;
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
+const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub struct DmHistoryShareHandler {
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+}
+
+impl DmHistoryShareHandler {
+    pub fn new(app: Arc<HubApp>, identity: LocalIdentity, device: Arc<DeviceKeyBundle>) -> Self {
+        Self {
+            app,
+            identity,
+            device,
+        }
+    }
+}
+
+impl std::fmt::Debug for DmHistoryShareHandler {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DmHistoryShareHandler")
+            .finish_non_exhaustive()
+    }
+}
+
+impl HubProtocolHandler for DmHistoryShareHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        timeout(
+            SESSION_TIMEOUT,
+            serve(&self.app, self.identity, &self.device, connection),
+        )
+        .await
+        .map_err(|_| ProtocolAcceptError::from_err(DmHistoryShareServeError::Timeout))?
+        .map_err(ProtocolAcceptError::from_err)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum DmHistoryShareServeError {
+    #[error("DM history share session timed out")]
+    Timeout,
+    #[error("DM history share grant is not servable here")]
+    Gone,
+    #[error(transparent)]
+    Stream(#[from] hub_net::HubStreamError),
+    #[error(transparent)]
+    Frame(#[from] hub_net::FrameIoError),
+    #[error(transparent)]
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
+    Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    Archive(#[from] hub_store::MessageArchiveStoreError),
+    #[error(transparent)]
+    History(#[from] crate::message_history::MessageHistoryError),
+    #[error(transparent)]
+    Authority(#[from] crate::ManifestAuthorityError),
+}
+
+/// Runs one serving session. It holds a responder work permit only for the grant and each page's
+/// own work, never across a network wait.
+async fn serve(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: &Arc<DeviceKeyBundle>,
+    connection: HubConnection,
+) -> Result<(), DmHistoryShareServeError> {
+    let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
+    let stream = connection.accept_bi().await?;
+    let (mut send, mut recv) = stream.into_parts();
+
+    let hello_frame: DmHistoryShareFrame = read_frame(
+        recv.recv_mut(),
+        &[MessageType::DmHistoryShare],
+        HANDSHAKE_TIMEOUT,
+    )
+    .await?
+    .decode()?;
+    let DmHistorySharePayload::Hello(hello) = hello_frame.payload()? else {
+        return close(
+            &mut send,
+            hello_frame.grant_id,
+            DmHistoryShareCloseCode::GONE,
+        )
+        .await;
+    };
+    let hello = *hello;
+    if hello_frame.kind != DmHistoryShareKind::HELLO
+        || hello.grant.unsigned.grant_id != hello_frame.grant_id
+    {
+        return close(
+            &mut send,
+            hello_frame.grant_id,
+            DmHistoryShareCloseCode::GONE,
+        )
+        .await;
+    }
+
+    let session_key = (
+        identity.account_id(),
+        hello.grant.unsigned.requester_account_id,
+        hello.grant.unsigned.grant_id,
+    );
+    let inserted = {
+        let mut sessions = app
+            .dm_history_share_sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions.insert(session_key)
+    };
+    if !inserted {
+        return close(
+            &mut send,
+            hello_frame.grant_id,
+            DmHistoryShareCloseCode::RETRY_LATER,
+        )
+        .await;
+    }
+    let result = run(
+        app,
+        identity,
+        device,
+        peer.endpoint_id(),
+        &hello,
+        &mut send,
+        &mut recv,
+    )
+    .await;
+    app.dm_history_share_sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&session_key);
+    match result {
+        Ok(()) => Ok(()),
+        Err(DmHistoryShareServeError::Gone) => {
+            close(
+                &mut send,
+                hello_frame.grant_id,
+                DmHistoryShareCloseCode::GONE,
+            )
+            .await
+        }
+        Err(error) => {
+            close(
+                &mut send,
+                hello_frame.grant_id,
+                DmHistoryShareCloseCode::GONE,
+            )
+            .await?;
+            Err(error)
+        }
+    }
+}
+
+async fn run(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    peer_endpoint: hub_core::ids::IrohEndpointId,
+    hello: &DmHistoryShareHello,
+    send: &mut hub_net::HubSendStream,
+    recv: &mut hub_net::HubRecvStream,
+) -> Result<(), DmHistoryShareServeError> {
+    let grant = &hello.grant;
+    let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryShareServeError::Gone)?;
+    authorize(app, identity, device, peer_endpoint, grant, now)?;
+    let mut row = begin_serving(app, identity.account_id(), grant, now)?;
+    let mut sent_done = false;
+    loop {
+        let frame: DmHistoryShareFrame = match read_frame(
+            recv.recv_mut(),
+            &[MessageType::DmHistoryShare],
+            FRAME_TIMEOUT,
+        )
+        .await
+        {
+            Ok(frame) => frame.decode()?,
+            Err(_) if sent_done => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if frame.grant_id != grant.unsigned.grant_id {
+            return Err(DmHistoryShareServeError::Gone);
+        }
+        let payload = match frame.payload() {
+            Ok(payload) => payload,
+            Err(hub_core::codec::CanonicalWireError::Unknown(part)) if !part.is_critical() => {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let DmHistorySharePayload::Want(want) = payload else {
+            if sent_done {
+                mark_served(app, &mut row)?;
+                return Ok(());
+            }
+            return Err(DmHistoryShareServeError::Gone);
+        };
+        // Re-run the friend gate before every page: unfriending, blocking or a device removal
+        // mid-transfer ends it.
+        authorize(app, identity, device, peer_endpoint, grant, now)?;
+        let page = page(app, identity.account_id(), device, grant, &want)?;
+        let done = page.done;
+        write_frame_body(
+            send,
+            &DmHistoryShareFrame::page(grant.unsigned.grant_id, &page)?,
+            FRAME_TIMEOUT,
+        )
+        .await?;
+        if done {
+            sent_done = true;
+        }
+    }
+}
+
+fn authorize(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    peer_endpoint: hub_core::ids::IrohEndpointId,
+    grant: &SignedDmHistoryShareGrant,
+    now_ms: u64,
+) -> Result<(), DmHistoryShareServeError> {
+    let unsigned = &grant.unsigned;
+    if unsigned.owner_account_id != identity.account_id()
+        || unsigned.expires_at_ms <= now_ms
+        || device.device_id() != identity.device_id()
+        || device.generation() != identity.device_generation()
+    {
+        return Err(DmHistoryShareServeError::Gone);
+    }
+    crate::profile_photo::participants(
+        app,
+        identity.account_id(),
+        identity.iroh_endpoint_id(),
+        unsigned.requester_account_id,
+        Some(peer_endpoint),
+    )
+    .map_err(|_| DmHistoryShareServeError::Gone)?;
+    let (snapshot, guard) = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(identity.account_id(), unsigned.requester_account_id)
+        .map_err(|_| DmHistoryShareServeError::Gone)?;
+    if snapshot.is_none() {
+        return Err(DmHistoryShareServeError::Gone);
+    }
+    let requester_manifest = guard
+        .current_manifest()
+        .ok_or(DmHistoryShareServeError::Gone)?;
+    let Some(connected) = requester_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.iroh_endpoint_id == peer_endpoint)
+    else {
+        return Err(DmHistoryShareServeError::Gone);
+    };
+    if connected.device_id != unsigned.requester_device_id
+        || connected.device_generation != unsigned.requester_device_generation
+    {
+        return Err(DmHistoryShareServeError::Gone);
+    }
+    let own = app.current_manifest_authority(identity.account_id())?;
+    let Some(signer) = own
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == unsigned.signer_device_id
+                && entry.device_generation == unsigned.signer_device_generation
+        })
+    else {
+        return Err(DmHistoryShareServeError::Gone);
+    };
+    hub_crypto::verify_dm_history_share_grant_signature(signer.signing_public_key, grant)
+        .map_err(|_| DmHistoryShareServeError::Gone)?;
+    let row = app
+        .store()
+        .dm_history_share_incoming(identity.account_id(), unsigned.requester_account_id)
+        .map_err(|_| DmHistoryShareServeError::Gone)?;
+    if let Some(row) = row {
+        if row.request_id != unsigned.grant_id && row.received_at_ms > unsigned.issued_at_ms {
+            return Err(DmHistoryShareServeError::Gone);
+        }
+        if row.request_id == unsigned.grant_id
+            && matches!(
+                row.state,
+                IncomingShareState::Declined
+                    | IncomingShareState::Stopped
+                    | IncomingShareState::Served
+            )
+        {
+            return Err(DmHistoryShareServeError::Gone);
+        }
+    }
+    Ok(())
+}
+
+fn begin_serving(
+    app: &HubApp,
+    account_id: AccountId,
+    grant: &SignedDmHistoryShareGrant,
+    now_ms: u64,
+) -> Result<IncomingShare, DmHistoryShareServeError> {
+    let unsigned = &grant.unsigned;
+    let mut row = app
+        .store()
+        .dm_history_share_incoming(account_id, unsigned.requester_account_id)?
+        .unwrap_or(IncomingShare {
+            account_id,
+            peer_account_id: unsigned.requester_account_id,
+            request_id: unsigned.grant_id,
+            days: 0,
+            requester_device_id: unsigned.requester_device_id,
+            requester_device_generation: unsigned.requester_device_generation,
+            received_at_ms: now_ms,
+            state: IncomingShareState::Serving,
+            decided_at_ms: Some(now_ms),
+            grant_expires_at_ms: Some(unsigned.expires_at_ms),
+        });
+    row.state = IncomingShareState::Serving;
+    row.decided_at_ms = Some(now_ms);
+    row.grant_expires_at_ms = Some(unsigned.expires_at_ms);
+    app.store().put_dm_history_share_incoming(&row)?;
+    Ok(row)
+}
+
+fn mark_served(app: &HubApp, row: &mut IncomingShare) -> Result<(), DmHistoryShareServeError> {
+    if row.state == IncomingShareState::Served {
+        return Ok(());
+    }
+    row.state = IncomingShareState::Served;
+    app.store().put_dm_history_share_incoming(row)?;
+    Ok(())
+}
+
+fn page(
+    app: &HubApp,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    grant: &SignedDmHistoryShareGrant,
+    want: &DmHistoryShareWant,
+) -> Result<DmHistorySharePage, DmHistoryShareServeError> {
+    want.validate_shape()
+        .map_err(|_| DmHistoryShareServeError::Gone)?;
+    let unsigned = &grant.unsigned;
+    let max_groups = usize::from(want.max_entries).min(DM_HISTORY_PAGE_ENTRIES);
+    let entries = app.store().message_archive().timeline_history_entries(
+        account_id,
+        unsigned.requester_account_id,
+        unsigned.since_ms,
+        unsigned.until_ms,
+        want.after.map(|cursor| hub_store::MessageArchiveCursor {
+            created_at_ms: cursor.created_at_ms,
+            archive_seq: cursor.seq,
+        }),
+        max_groups,
+    )?;
+    let mut groups: Vec<Vec<hub_store::MessageArchiveHistoryEntry>> = Vec::new();
+    for entry in entries {
+        let same_group = groups.last().is_some_and(|group| {
+            group
+                .first()
+                .is_some_and(|first| first.history_seq() == entry.history_seq())
+        });
+        if same_group {
+            if let Some(group) = groups.last_mut() {
+                group.push(entry);
+            }
+        } else {
+            groups.push(vec![entry]);
+        }
+    }
+    let more = groups.len() == max_groups;
+    let mut selected: Vec<DmHistoryEntry> = Vec::new();
+    let mut next = None;
+    let mut cut = false;
+    for group in groups {
+        let mut group_entries = Vec::new();
+        let mut last_cursor = None;
+        for entry in &group {
+            let mut encoded = app.message_history().history_entry(device, entry)?;
+            encoded.seq = u64::try_from(selected.len() + group_entries.len() + 1)
+                .map_err(|_| DmHistoryShareServeError::Gone)?;
+            if let hub_store::MessageArchiveHistoryEntry::Message { message, .. } = entry {
+                last_cursor = Some(DmHistoryShareCursor {
+                    created_at_ms: message.created_at_ms(),
+                    seq: message.archive_seq(),
+                });
+            }
+            group_entries.push(encoded);
+        }
+        let mut trial = selected.clone();
+        trial.extend_from_slice(&group_entries);
+        let page = DmHistorySharePage {
+            entries: BoundedVec::new(trial).map_err(|_| DmHistoryShareServeError::Gone)?,
+            next,
+            done: false,
+            ext: Default::default(),
+        };
+        let too_large = hub_core::codec::encode_canonical_body(&page)
+            .map(|bytes| bytes.len() > hub_core::limits::DM_HISTORY_SHARE_PAYLOAD_BYTES)
+            .unwrap_or(true);
+        if !selected.is_empty() && too_large {
+            cut = true;
+            break;
+        }
+        selected.extend(group_entries);
+        next = last_cursor.or(next);
+    }
+    let done = !cut && !more;
+    Ok(DmHistorySharePage {
+        entries: BoundedVec::new(selected).map_err(|_| DmHistoryShareServeError::Gone)?,
+        next: if done { None } else { next },
+        done,
+        ext: Default::default(),
+    })
+}
+
+async fn close(
+    send: &mut hub_net::HubSendStream,
+    grant_id: [u8; 16],
+    code: DmHistoryShareCloseCode,
+) -> Result<(), DmHistoryShareServeError> {
+    let frame = DmHistoryShareFrame::close(
+        grant_id,
+        &DmHistoryShareClose {
+            code,
+            ext: Default::default(),
+        },
+    )?;
+    write_frame_body(send, &frame, FRAME_TIMEOUT).await?;
+    let _ = send.send_mut().finish();
+    Ok(())
+}
+
+async fn write_frame_body(
+    send: &mut hub_net::HubSendStream,
+    frame: &DmHistoryShareFrame,
+    deadline: Duration,
+) -> Result<(), DmHistoryShareServeError> {
+    let body = hub_core::codec::encode_canonical_body(frame)?;
+    write_frame(
+        send.send_mut(),
+        MessageType::DmHistoryShare,
+        &body,
+        deadline,
+    )
+    .await?;
+    Ok(())
+}

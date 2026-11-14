@@ -304,6 +304,14 @@ impl AccountProtocolServer {
                     ),
                 )?
                 .accept_handler(
+                    HubProtocol::DmHistoryShare,
+                    crate::dm_history_share::DmHistoryShareHandler::new(
+                        Arc::clone(&app),
+                        identity,
+                        Arc::clone(&device),
+                    ),
+                )?
+                .accept_handler(
                     HubProtocol::PeerGovernance,
                     PeerGovernanceHandler::new(ingress.peer_governance.clone()),
                 )?

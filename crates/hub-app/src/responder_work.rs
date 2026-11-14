@@ -26,10 +26,11 @@ pub(crate) enum ResponderProtocol {
     ProfilePhoto,
     AccountBackup,
     DmHistory,
+    DmHistoryShare,
 }
 
 impl ResponderProtocol {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::FriendRequest,
         Self::FriendPacket,
         Self::DeviceCatalog,
@@ -37,6 +38,7 @@ impl ResponderProtocol {
         Self::ProfilePhoto,
         Self::AccountBackup,
         Self::DmHistory,
+        Self::DmHistoryShare,
     ];
 
     /// The protocol's permits: a friend packet keeps the five streams its protocol had in all

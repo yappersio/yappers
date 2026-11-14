@@ -785,6 +785,10 @@ pub struct HubApp {
     live_dm_rate: live_dm_rate::LiveDmRate,
     /// #182: a per-contact flood guard in front of friend history requests.
     dm_history_share_rate: dm_history_share::DmHistoryShareRate,
+    /// #182: the share grants this device serves right now, one session each.
+    dm_history_share_sessions: Mutex<
+        std::collections::BTreeSet<(hub_core::ids::AccountId, hub_core::ids::AccountId, [u8; 16])>,
+    >,
     dm_history_sessions: dm_history::SessionAdmission,
     /// P-SIBLING-MAILBOX-CARRIER: per sibling, how far it holds this device's DM history log, as
     /// live sessions prove; the carrier slots a mailbox copy only to the siblings that lack a row.
@@ -996,6 +1000,7 @@ impl HubApp {
             dm_calls: dm_call::DmCallRuntime::default(),
             live_dm_rate: live_dm_rate::LiveDmRate::default(),
             dm_history_share_rate: dm_history_share::DmHistoryShareRate::default(),
+            dm_history_share_sessions: Mutex::default(),
             dm_history_sessions: dm_history::SessionAdmission::default(),
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),

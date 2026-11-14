@@ -27,6 +27,8 @@ use crate::HubApp;
 
 mod policy;
 pub(crate) use policy::DmHistoryShareRate;
+mod serve;
+pub use serve::DmHistoryShareHandler;
 
 /// A request or declined row blocks a new request for this long (coordinator decision).
 const REQUEST_BLOCK_MS: u64 = 72 * 60 * 60 * 1_000;
