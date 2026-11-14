@@ -35,24 +35,6 @@
 //! S46d removed the last per-message key-grant tables along with their
 //! batch field.
 //!
-//! ADR 0055 plan slice S28a adds [`RoomScopedClosureCache`], an in-memory
-//! cache of each scope's decoded admission closure, to
-//! [`Store::room_scoped_admission_operations`]. B1a's baseline profile
-//! (`docs/mvp-implementation-plans/10-scoped-vertical-slice.md`, "B1a
-//! baseline") found that decoding a scope's whole history back from its
-//! heads -- what [`Store::room_scoped_durable_closure`] does, and what every
-//! prior call to this method paid in full -- was the dominant admission and
-//! read cost, called about ten times per message and growing linearly with
-//! a channel's depth. Because this module never removes an admitted
-//! operation (G6: genesis generation only, no pruning) and a scope's heads
-//! only ever move forward, a cached closure is always a valid, growable
-//! prefix of the current one: the cache only ever extends an entry with the
-//! newly reachable operations a fresh head set adds, so it needs no
-//! invalidation hook anywhere in this module's own commit path above. The
-//! one exception is outside it: SW-16's reopen of the database in place
-//! after an I/O error loses the relayed commits not on disk yet, so the
-//! store empties the cache then (`RoomScopedClosureCache::reopened`).
-//!
 //! ADR 0055 plan slice P1 adds [`Store::commit_room_scoped_relayed_admission`]
 //! for operations a device received from peers: B1 at fifty members found
 //! the durable commit, one disk flush per admission, costing 12.6 ms on
@@ -96,7 +78,7 @@ use std::{
 };
 
 use crate::{
-    Store, StoreError, room_scoped_durable, room_scoped_held_from,
+    Store, StoreError, room_scoped_durable,
     room_scoped_index::{
         RoomScopedIndexDelta, RoomScopedIndexTable, apply_index_delta_in_write,
         apply_index_delta_with_chain_rows, gov_stubs_key,
@@ -794,326 +776,6 @@ enum AdmissionFault {
     CorruptFirstOperation,
 }
 
-/// The memory the closure cache may hold: 48 MiB on a desktop, 16 MiB on a phone. One full
-/// scope (10,000 operations of about 1 KB) takes about 11 MiB, so a phone keeps one.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const ROOM_SCOPED_CLOSURE_CACHE_BYTES: usize = 48 * 1024 * 1024;
-#[cfg(any(target_os = "android", target_os = "ios"))]
-const ROOM_SCOPED_CLOSURE_CACHE_BYTES: usize = 16 * 1024 * 1024;
-/// What one cached operation costs beside its stored row: its map node and key.
-const CACHED_OPERATION_OVERHEAD_BYTES: usize = 128;
-
-/// One [`RoomScopedClosureCache`] entry: the exact decoded closure
-/// [`Store::room_scoped_admission_operations`] would compute uncached for
-/// `heads`, plus a monotonic "last touched" tick
-/// [`RoomScopedClosureCache::evict_to_fit`] uses to pick a least-recently-used
-/// entry when the cache is over its bound.
-struct CachedRoomScopedClosure {
-    /// The exact heads this closure was computed for, in the same sorted
-    /// order [`Store::room_scoped_heads`] always returns (it is itself
-    /// always built from a `BTreeSet`, see `commit_batch_in_transaction`) --
-    /// equal to a fresh read's heads iff nothing new has been admitted for
-    /// this scope since.
-    heads: Vec<RoomOperationId>,
-    operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
-    /// What the operations above cost in memory, as measured when they were decoded.
-    bytes: usize,
-    touched_at: u64,
-}
-
-/// [`Store`]'s in-memory cache of decoded scoped-admission closures (ADR
-/// 0055, plan slice S28a): see the module doc comment for the freshness
-/// argument and [`Store::room_scoped_admission_operations`] for how it is
-/// used. Reachable only through [`Store`]'s own `room_scoped_closure_cache`
-/// field, behind its `Mutex` -- every method here takes `&mut self` (or
-/// `&self` for a pure snapshot read) and assumes exclusive access; none of
-/// them ever perform redb I/O, so holding that `Mutex` across any one of
-/// these calls is always safe and always brief.
-pub(crate) struct RoomScopedClosureCache {
-    entries: BTreeMap<(RoomScopeId, RoomScopeGenerationId), CachedRoomScopedClosure>,
-    /// Sum of every entry's `bytes`, kept in lockstep with `entries` by
-    /// every method that inserts or removes one rather than recomputed on
-    /// demand, since [`Self::evict_to_fit`] needs it on every insert.
-    total_bytes: usize,
-    /// One past the most recently assigned `touched_at`. Wraps rather than
-    /// panics on overflow; in practice a `u64` tick never wraps within one
-    /// process's lifetime.
-    next_tick: u64,
-    /// The bound [`Self::evict_to_fit`] enforces. Always
-    /// [`ROOM_SCOPED_CLOSURE_CACHE_BYTES`] in production (see `Default`,
-    /// below); a smaller value only ever comes from this module's own tests,
-    /// so eviction can be exercised without actually admitting tens of
-    /// megabytes of operations.
-    capacity_bytes: usize,
-    /// SW-16 (review HIGH-1): the database generation the entries were read
-    /// from. A reopen loses the operations relayed commits had not put on
-    /// disk, which breaks the "never removed" argument the module doc makes,
-    /// so it empties the cache ([`Self::reopened`]), and a closure read
-    /// across it is not stored ([`Store::room_scoped_admission_operations`]).
-    epoch: u64,
-}
-
-impl Default for RoomScopedClosureCache {
-    fn default() -> Self {
-        Self::with_capacity(ROOM_SCOPED_CLOSURE_CACHE_BYTES)
-    }
-}
-
-impl RoomScopedClosureCache {
-    fn with_capacity(capacity_bytes: usize) -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            total_bytes: 0,
-            next_tick: 0,
-            capacity_bytes,
-            epoch: 0,
-        }
-    }
-
-    /// SW-16: the store opened its database again as generation `epoch`;
-    /// every entry may hold operations it lost.
-    pub(crate) fn reopened(&mut self, epoch: u64) {
-        self.entries.clear();
-        self.total_bytes = 0;
-        self.epoch = epoch;
-    }
-
-    /// Drops every cached closure; the next read of a scope walks its rows again. Keeps the
-    /// epoch: a reopen across a release is still caught by `Store::store_closure`.
-    pub(crate) fn release(&mut self) {
-        self.entries.clear();
-        self.total_bytes = 0;
-    }
-
-    fn bump_tick(&mut self) -> u64 {
-        self.next_tick = self.next_tick.wrapping_add(1);
-        self.next_tick
-    }
-
-    /// `Some(operations)`, in ascending operation-id order, iff this scope
-    /// and generation is cached for exactly `heads` -- the DAG-exactness
-    /// fast path described in the module doc comment: a hit never touches
-    /// redb. Counts as a use for LRU purposes whether or not it hits, so a
-    /// scope a caller keeps asking about is never evicted just because its
-    /// heads happen to keep moving.
-    fn hit(
-        &mut self,
-        key: (RoomScopeId, RoomScopeGenerationId),
-        heads: &[RoomOperationId],
-    ) -> Option<Vec<SignedRoomScopedOperation>> {
-        let tick = self.bump_tick();
-        let entry = self.entries.get_mut(&key)?;
-        if entry.heads.as_slice() != heads {
-            return None;
-        }
-        entry.touched_at = tick;
-        Some(entry.operations.values().cloned().collect())
-    }
-
-    /// A cheap owned snapshot of whatever this scope and generation
-    /// currently holds (empty if nothing is cached yet), for a caller about
-    /// to extend it with a delta walk outside this cache's lock -- see
-    /// [`Store::room_scoped_admission_operations`].
-    fn base_for_delta(
-        &self,
-        key: (RoomScopeId, RoomScopeGenerationId),
-    ) -> (BTreeMap<RoomOperationId, SignedRoomScopedOperation>, usize) {
-        self.entries
-            .get(&key)
-            .map(|entry| (entry.operations.clone(), entry.bytes))
-            .unwrap_or_default()
-    }
-
-    /// Evicts least-recently-used entries until `incoming` more bytes fit
-    /// under `capacity_bytes`, or nothing is left to evict. `entries.len()`
-    /// is bounded by the number of distinct scopes ever cached, not by
-    /// `capacity_bytes`, so this scan-based choice of the minimum
-    /// `touched_at` -- rather than a proper O(1) LRU list -- is a
-    /// deliberately simple trade-off for an in-memory accelerator of this
-    /// scale.
-    fn evict_to_fit(&mut self, incoming: usize) {
-        while self.total_bytes.saturating_add(incoming) > self.capacity_bytes {
-            let Some(&lru_key) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.touched_at)
-                .map(|(key, _)| key)
-            else {
-                break;
-            };
-            self.evict(lru_key);
-        }
-    }
-
-    /// Replaces (or freshly inserts) this scope and generation's cached
-    /// closure, evicting other least-recently-used entries first if
-    /// needed. A no-op, leaving any existing entry for `key` untouched, if
-    /// its `bytes` alone are already over `capacity_bytes`: an entry that
-    /// big is simply never cached (caching it would immediately evict
-    /// everything else this device is talking to for a single oversized
-    /// scope), but a smaller, stale entry already there is left in place
-    /// rather than discarded for no benefit -- it remains a valid, cheaper
-    /// delta base for the next call.
-    fn store(
-        &mut self,
-        key: (RoomScopeId, RoomScopeGenerationId),
-        heads: Vec<RoomOperationId>,
-        operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
-        bytes: usize,
-    ) {
-        if bytes > self.capacity_bytes {
-            return;
-        }
-        self.evict(key);
-        self.evict_to_fit(bytes);
-        let tick = self.bump_tick();
-        self.total_bytes += bytes;
-        self.entries.insert(
-            key,
-            CachedRoomScopedClosure {
-                heads,
-                operations,
-                bytes,
-                touched_at: tick,
-            },
-        );
-    }
-
-    /// Drops this scope and generation's cached entry, if any. Used both by
-    /// [`Self::store`] (to replace an entry cleanly) and directly by
-    /// [`Store::room_scoped_admission_operations`] when a delta walk proves
-    /// the cached assumption no longer holds.
-    fn evict(&mut self, key: (RoomScopeId, RoomScopeGenerationId)) {
-        if let Some(old) = self.entries.remove(&key) {
-            self.total_bytes -= old.bytes;
-        }
-    }
-
-    /// Forgets every generation of `scope_id`.
-    fn evict_scope(&mut self, scope_id: RoomScopeId) {
-        let keys: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|(scope, _)| *scope == scope_id)
-            .copied()
-            .collect();
-        for key in keys {
-            self.evict(key);
-        }
-    }
-}
-
-#[cfg(test)]
-impl RoomScopedClosureCache {
-    fn contains(&self, key: (RoomScopeId, RoomScopeGenerationId)) -> bool {
-        self.entries.contains_key(&key)
-    }
-
-    fn total(&self) -> usize {
-        self.total_bytes
-    }
-}
-
-/// Extends `cached` with every operation reachable from `new_heads` that
-/// `cached` does not already hold: a depth-first walk over each newly
-/// discovered operation's direct dependencies, stopping the instant it
-/// meets an operation `cached` (or this same walk, earlier in its own pass)
-/// already has. Point lookups reuse `room_scoped_durable`'s own
-/// `decode_operation_row`/`direct_dependencies` against one read
-/// transaction with the durable operations table opened exactly once --
-/// unlike [`Store::room_scoped_durable_closure`], this never builds that
-/// function's disk-backed scratch database, since a delta walk only ever
-/// needs to visit the operations a fresh head set adds (typically a
-/// handful per call), not bound the memory of a whole from-genesis
-/// traversal the way that other callers of that closure need (see the
-/// module doc comment).
-///
-/// A cycle -- impossible in a well-formed causal DAG, so only reachable
-/// through a corrupted or hand-edited store -- cannot make this walk loop
-/// forever: every operation id is pushed and, once popped, is always either
-/// already resolved (in `cached` or `delta`, so skipped) or freshly decoded
-/// into `delta`, so each one is decoded at most once and the walk still
-/// terminates, just with a closure that (like the uncached path's own
-/// cycle handling) reflects however far it got.
-///
-/// `work_limit` bounds the *resulting* closure -- `cached.len()` plus every
-/// operation this call decodes -- the same total
-/// [`Store::room_scoped_durable_closure`] bounds for a fresh computation of
-/// the same heads, not just the delta this call happens to walk; exceeding
-/// it returns the identical
-/// [`room_scoped_durable::RoomScopedDurableStoreError::WorkLimit`] the
-/// uncached path returns, before decoding the operation that would have
-/// crossed it.
-///
-/// Returns
-/// [`room_scoped_durable::RoomScopedDurableStoreError::MissingOperation`] if
-/// some operation this walk needs -- one of `new_heads` itself, or one of
-/// their ancestors not already in `cached` -- has no durable row and is not
-/// absent by design ([`room_scoped_held_from`]: such an operation is a leaf
-/// the walk does not continue past, and is not part of the result).
-/// [`Store::room_scoped_admission_operations`] treats that as proof
-/// `cached` no longer describes a valid prefix of this scope's history
-/// (this protocol's own G6/no-pruning invariant means that should never
-/// happen; this exists only so a corrupted or externally rewritten store
-/// fails safe instead of silently serving a wrong answer) and falls back to
-/// the uncached path instead of propagating it.
-fn room_scoped_closure_delta(
-    store: &Store,
-    scope_id: RoomScopeId,
-    new_heads: &[RoomOperationId],
-    cached: &BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
-    work_limit: u64,
-) -> Result<
-    (BTreeMap<RoomOperationId, SignedRoomScopedOperation>, usize),
-    room_scoped_durable::RoomScopedDurableStoreError,
-> {
-    let mut delta: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
-    let mut delta_bytes = 0_usize;
-    let mut stack: Vec<RoomOperationId> = new_heads.to_vec();
-    // M3: dependencies a walk may meet missing by design.
-    let mut optional: BTreeSet<RoomOperationId> = BTreeSet::new();
-
-    let read = store.database().begin_read()?;
-    let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
-
-    while let Some(operation_id) = stack.pop() {
-        if cached.contains_key(&operation_id) || delta.contains_key(&operation_id) {
-            continue;
-        }
-        if (cached.len() + delta.len()) as u64 >= work_limit {
-            return Err(room_scoped_durable::RoomScopedDurableStoreError::WorkLimit);
-        }
-        let key = operation_key(scope_id, operation_id);
-        let Some(raw) = table.get(key.as_slice())? else {
-            if optional.contains(&operation_id)
-                || room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)?
-            {
-                continue;
-            }
-            return Err(
-                room_scoped_durable::RoomScopedDurableStoreError::MissingOperation { operation_id },
-            );
-        };
-        // Read the row's size before the guard is dropped.
-        let row_bytes = raw
-            .value()
-            .len()
-            .saturating_add(CACHED_OPERATION_OVERHEAD_BYTES);
-        let operation =
-            room_scoped_durable::decode_operation_row(raw.value(), scope_id, operation_id)?;
-        #[cfg(test)]
-        store
-            .room_scoped_closure_rows_decoded
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        optional.extend(room_scoped_durable::optional_dependencies(&operation));
-        stack.extend(room_scoped_durable::direct_dependencies(&operation));
-        delta.insert(operation_id, operation);
-        delta_bytes = delta_bytes.saturating_add(row_bytes);
-    }
-
-    Ok((delta, delta_bytes))
-}
-
 fn prune_in_write(
     write: &redb::WriteTransaction,
     scope_id: RoomScopeId,
@@ -1627,9 +1289,8 @@ impl Store {
 
     /// Prunes `operation_ids` of `scope_id` (P-SPACE-CHECKPOINTS SC4b):
     /// deletes their durable rows and applies `index` in one immediately
-    /// durable write, then forgets every cached closure of the scope, which
-    /// may still hold them. `index` must put each one's `GOV_STUBS` row, so
-    /// every walk that meets it stops there ([`room_scoped_held_from`])
+    /// durable write. `index` must put each one's `GOV_STUBS` row, so
+    /// every walk that meets it stops there ([`crate::room_scoped_held_from`])
     /// instead of failing; an operation without one is refused before
     /// anything is written. The caller prunes only operations a retained
     /// one may name, never a head. A repeated prune deletes nothing new.
@@ -1656,17 +1317,7 @@ impl Store {
                 return Err(error);
             }
         }
-        self.lock_closure_cache().evict_scope(scope_id);
         Ok(())
-    }
-
-    /// Locks this store's scoped-closure cache, recovering from poisoning
-    /// the same way every other guard this store hands out does (a panic
-    /// while holding it must not wedge every later caller).
-    fn lock_closure_cache(&self) -> std::sync::MutexGuard<'_, RoomScopedClosureCache> {
-        self.room_scoped_closure_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A bounded listing of a scope's admitted operations, in the durable
@@ -1674,99 +1325,26 @@ impl Store {
     /// `(scope_id, generation_id)`, walked backward with no stop frontier
     /// (genesis has no accepted checkpoint to stop at).
     ///
-    /// Backed by [`RoomScopedClosureCache`] (ADR 0055, plan slice S28a; see
-    /// the module doc comment and B1a's baseline in
-    /// `docs/mvp-implementation-plans/10-scoped-vertical-slice.md`): in a
-    /// DAG the same heads always determine the same closure, so whenever
-    /// this call's freshly read heads exactly equal the cached ones, the
-    /// cached result is returned untouched, with no redb access at all.
-    /// Otherwise the cache is extended with only the operations newly
-    /// reachable from the fresh heads
-    /// ([`room_scoped_closure_delta`]), which is the common case: admission
-    /// only ever adds operations to a scope (G6: genesis generation only,
-    /// never pruned) and only ever moves heads forward, so a previously
-    /// cached closure is always a valid, growable prefix of the current
-    /// one. A fresh (never-cached) scope, or one whose entry was just
-    /// evicted, runs the same delta walk from an empty base -- exactly a
-    /// full closure computation, one dependency lookup at a time; see
-    /// [`room_scoped_closure_delta`] for why that, not
-    /// [`Self::room_scoped_durable_closure`]'s scratch-database traversal,
-    /// is this cache's own uncached path.
-    ///
-    /// If the delta walk finds that some operation this scope's cache
-    /// assumed durable is no longer there -- only reachable if the store
-    /// were rewritten out from under the cache, since a prune
-    /// ([`Self::prune_room_scoped_operations`]) forgets the scope's cached
-    /// closures and leaves a stub the walk stops at -- the stale entry is dropped
-    /// and [`Self::room_scoped_durable_closure`] recomputes the closure
-    /// fresh, exactly the call this method made before this cache existed.
+    /// Test and swarm helper only: production walks a scope through
+    /// [`Self::room_scoped_durable_scope_reader`] or reads one operation by id,
+    /// never its whole closure. Kept for test oracles, the bot swarm's
+    /// checks and the scale lab, which all need the exact durable closure in
+    /// one call.
+    #[cfg(any(test, feature = "test-support", feature = "swarm-hooks"))]
     pub fn room_scoped_admission_operations(
         &self,
         scope_id: RoomScopeId,
         generation_id: RoomScopeGenerationId,
         work_limit: u64,
     ) -> Result<Vec<SignedRoomScopedOperation>, RoomScopedAdmissionError> {
-        // SW-16: read before anything else, so a closure read across a
-        // reopen of the database is not stored (`RoomScopedClosureCache::epoch`).
-        let epoch = self.lock_closure_cache().epoch;
         let heads = self.room_scoped_heads(scope_id, generation_id)?;
         if heads.is_empty() {
             return Ok(Vec::new());
         }
-        let key = (scope_id, generation_id);
-
-        if let Some(operations) = self.lock_closure_cache().hit(key, &heads) {
-            return Ok(operations);
-        }
-
-        let (base, base_bytes) = self.lock_closure_cache().base_for_delta(key);
-        match room_scoped_closure_delta(self, scope_id, &heads, &base, work_limit) {
-            Ok((delta, delta_bytes)) => {
-                let mut merged = base;
-                merged.extend(delta);
-                let operations: Vec<SignedRoomScopedOperation> = merged.values().cloned().collect();
-                self.store_closure(
-                    epoch,
-                    key,
-                    heads,
-                    merged,
-                    base_bytes.saturating_add(delta_bytes),
-                );
-                Ok(operations)
-            }
-            Err(room_scoped_durable::RoomScopedDurableStoreError::MissingOperation { .. }) => {
-                self.lock_closure_cache().evict(key);
-                let closure =
-                    self.room_scoped_durable_closure(scope_id, &heads, &[], work_limit)?;
-                // No row sizes on this path, so it is not stored: the next call walks from an
-                // empty base and stores it with sizes.
-                Ok(closure.values().cloned().collect())
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Caches `operations` as the closure of `heads`, unless the database was
-    /// opened again since `epoch`, when what was read may hold operations
-    /// the reopen lost.
-    fn store_closure(
-        &self,
-        epoch: u64,
-        key: (RoomScopeId, RoomScopeGenerationId),
-        heads: Vec<RoomOperationId>,
-        operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
-        bytes: usize,
-    ) {
-        let mut cache = self.lock_closure_cache();
-        if cache.epoch == epoch {
-            cache.store(key, heads, operations, bytes);
-        }
-    }
-
-    /// Drops every cached closure: the next read of a scope walks its rows again. For a
-    /// hidden or suspended app (H-3).
-    pub fn release_room_scoped_closure_cache(&self) {
-        self.lock_closure_cache().release();
+        Ok(self
+            .room_scoped_durable_closure(scope_id, &heads, &[], work_limit)?
+            .into_values()
+            .collect())
     }
 
     /// Every room this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
@@ -2644,9 +2222,8 @@ mod tests {
     }
 
     /// Signs and durably admits one more message in `ROOM`'s scope-log
-    /// scope, causally chained onto `previous`. Shared by the closure-cache
-    /// tests below (ADR 0055, plan slice S28a) to build up a scope's history
-    /// one commit at a time.
+    /// scope, causally chained onto `previous`. Shared by the closure tests
+    /// below to build up a scope's history one commit at a time.
     fn commit_message(
         store: &Store,
         account: &Account,
@@ -2840,25 +2417,20 @@ mod tests {
         );
     }
 
-    /// What [`a_reopen_loses_one_relayed_commit`] leaves: the store, its
-    /// durable first operation, the relayed one the reopen lost, and the
+    /// What [`a_reopen_loses_one_relayed_commit`] leaves: the store and the
     /// relayed counts a session stamped delivery evidence naming the relayed
     /// one with.
     struct LostRelayedCommit {
         _dir: tempfile::TempDir,
         store: Store,
-        scope_id: RoomScopeId,
-        generation_id: RoomScopeGenerationId,
-        first: SignedRoomScopedOperation,
         stamped: RelayedCommitCounts,
     }
 
     /// SW-16 (review HIGH-1): admits one operation durably and a relayed one
-    /// after it, reads the scope's closure (caching it) and the relayed
-    /// counts, then fills the disk so the next write fails and poisons the
-    /// database, and frees it again: the flusher's next flush opens the
-    /// database again in place, from what is on disk, which the relayed
-    /// commit never reached.
+    /// after it, reads the scope's closure and the relayed counts, then fills
+    /// the disk so the next write fails and poisons the database, and frees it
+    /// again: the flusher's next flush opens the database again in place, from
+    /// what is on disk, which the relayed commit never reached.
     fn a_reopen_loses_one_relayed_commit() -> LostRelayedCommit {
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -2916,9 +2488,6 @@ mod tests {
         LostRelayedCommit {
             _dir: dir,
             store,
-            scope_id,
-            generation_id,
-            first,
             stamped,
         }
     }
@@ -2947,109 +2516,6 @@ mod tests {
         let generation = lost.store.database_generation();
         assert!(generation >= 1, "{generation}");
         assert_eq!(generation, lost.store.relayed_commit_counts().epoch);
-    }
-
-    /// SW-16 (review HIGH-1): the closure cache never serves an operation a
-    /// reopen lost; the closure is what the database holds.
-    #[test]
-    fn the_closure_cache_forgets_what_a_reopen_lost() {
-        let lost = a_reopen_loses_one_relayed_commit();
-        assert_eq!(
-            lost.store
-                .room_scoped_admission_operations(lost.scope_id, lost.generation_id, 64)
-                .unwrap()
-                .iter()
-                .map(|operation| operation.unsigned.operation_id)
-                .collect::<Vec<_>>(),
-            vec![lost.first.unsigned.operation_id]
-        );
-    }
-
-    #[test]
-    fn cached_admission_operations_match_the_uncached_closure_after_each_commit() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
-        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-
-        let mut previous = None;
-        for seq in 1..=5_u64 {
-            let operation = commit_message(&store, &account, seq, previous, seq as u8);
-            previous = Some(operation.unsigned.operation_id);
-
-            let cached = store
-                .room_scoped_admission_operations(scope_id, generation_id, 64)
-                .unwrap();
-            let heads = store.room_scoped_heads(scope_id, generation_id).unwrap();
-            let uncached: Vec<SignedRoomScopedOperation> = store
-                .room_scoped_durable_closure(scope_id, &heads, &[], 64)
-                .unwrap()
-                .into_values()
-                .collect();
-            assert_eq!(cached, uncached, "mismatch after commit {seq}");
-        }
-    }
-
-    #[test]
-    fn unchanged_heads_read_from_cache_without_decoding_any_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
-        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-        commit_message(&store, &account, 1, None, 1);
-
-        store
-            .room_scoped_admission_operations(scope_id, generation_id, 64)
-            .unwrap();
-        let after_first_read = store
-            .room_scoped_closure_rows_decoded
-            .load(std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            after_first_read > 0,
-            "the first read must decode the genesis operation"
-        );
-
-        store
-            .room_scoped_admission_operations(scope_id, generation_id, 64)
-            .unwrap();
-        let after_second_read = store
-            .room_scoped_closure_rows_decoded
-            .load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            after_first_read, after_second_read,
-            "a read with unchanged heads must not decode any row"
-        );
-    }
-
-    #[test]
-    fn one_new_commit_decodes_only_the_new_operation() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
-        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-        let first = commit_message(&store, &account, 1, None, 1);
-        store
-            .room_scoped_admission_operations(scope_id, generation_id, 64)
-            .unwrap();
-        let before = store
-            .room_scoped_closure_rows_decoded
-            .load(std::sync::atomic::Ordering::Relaxed);
-
-        commit_message(&store, &account, 2, Some(first.unsigned.operation_id), 2);
-        store
-            .room_scoped_admission_operations(scope_id, generation_id, 64)
-            .unwrap();
-        let after = store
-            .room_scoped_closure_rows_decoded
-            .load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            after - before,
-            1,
-            "the delta walk must decode exactly the one newly admitted operation"
-        );
     }
 
     /// A scope past the 10,000-operation work limit (a 5,000-member Space's
@@ -3101,37 +2567,8 @@ mod tests {
         assert_eq!(walked, TOTAL);
     }
 
-    /// The encoded size of the largest closure the existing scale fixture
-    /// builds: the same `MAX_SCOPED_LOG_ACTIONS + 50` chain as
-    /// `a_scope_past_the_work_limit_walks_through_the_scope_reader` -- the
-    /// two records a member of a full 5,000-member Space produces. If this
-    /// fits the phone cache, an oversized closure is not a real admission
-    /// pattern, so refusing to cache one is correct.
     #[test]
-    fn the_largest_scale_fixture_closure_fits_the_phone_closure_cache() {
-        const PHONE_CLOSURE_CACHE_BYTES: usize = 16 * 1024 * 1024;
-        const TOTAL: u64 = MAX_SCOPED_LOG_ACTIONS as u64 + 50;
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let closure = message_chain(&account, TOTAL);
-
-        let encoded: usize = closure
-            .iter()
-            .map(|operation| encode_canonical_body(operation).unwrap().len())
-            .sum();
-        let cached = encoded + closure.len() * CACHED_OPERATION_OVERHEAD_BYTES;
-        eprintln!(
-            "largest scale fixture closure: {TOTAL} operations, {encoded} encoded bytes, \
-             {cached} cached bytes"
-        );
-        assert!(
-            cached <= PHONE_CLOSURE_CACHE_BYTES,
-            "the largest scale fixture closure costs {cached} bytes, over the \
-             {PHONE_CLOSURE_CACHE_BYTES}-byte phone cache"
-        );
-    }
-
-    #[test]
-    fn work_limit_still_errors_through_the_cache() {
+    fn the_helper_still_refuses_a_closure_over_its_work_limit() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
@@ -3143,8 +2580,8 @@ mod tests {
             previous = Some(operation.unsigned.operation_id);
         }
 
-        // The closure has 3 operations; a work limit of 2 must still refuse
-        // it, exactly like `room_scoped_durable_closure` does uncached.
+        // The closure has 3 operations; a work limit of 2 must refuse it,
+        // exactly as `room_scoped_durable_closure` does.
         let result = store.room_scoped_admission_operations(scope_id, generation_id, 2);
         assert!(
             matches!(
@@ -3155,97 +2592,6 @@ mod tests {
             ),
             "a closure over the work limit must still error: {result:?}"
         );
-    }
-
-    #[test]
-    fn eviction_keeps_the_cached_bytes_under_the_bound() {
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let room1 = RoomId::from_bytes([1; 32]);
-        let room2 = RoomId::from_bytes([2; 32]);
-        let room3 = RoomId::from_bytes([3; 32]);
-        let key_for = |room_id: RoomId| {
-            let scope_id = derive_room_scope_id(&scope_log_scope(room_id)).unwrap();
-            let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-            (scope_id, generation_id)
-        };
-        let entry_for = |room_id: RoomId, marker: u8| {
-            let operation = account.message(room_id, 1, None, marker);
-            let heads = vec![operation.unsigned.operation_id];
-            let operations = BTreeMap::from([(operation.unsigned.operation_id, operation)]);
-            (heads, operations)
-        };
-
-        // Capacity 200 bytes, three 100-byte scopes: the third insert must
-        // evict exactly one existing entry to stay at or under the bound.
-        let mut cache = RoomScopedClosureCache::with_capacity(200);
-        let key1 = key_for(room1);
-        let key2 = key_for(room2);
-        let key3 = key_for(room3);
-        let (heads1, ops1) = entry_for(room1, 1);
-        let (heads2, ops2) = entry_for(room2, 2);
-        let (heads3, ops3) = entry_for(room3, 3);
-
-        cache.store(key1, heads1.clone(), ops1, 100);
-        cache.store(key2, heads2, ops2, 100);
-        assert_eq!(cache.total(), 200);
-
-        // Touch key1 so key2, not key1, becomes the least-recently-used
-        // entry once key3 needs room.
-        assert!(cache.hit(key1, &heads1).is_some());
-        cache.store(key3, heads3, ops3, 100);
-
-        assert!(
-            cache.contains(key1),
-            "a recently touched entry must survive eviction"
-        );
-        assert!(
-            cache.contains(key3),
-            "the just-inserted entry must survive eviction"
-        );
-        assert!(
-            !cache.contains(key2),
-            "the least-recently-used entry must be evicted"
-        );
-        assert!(
-            cache.total() <= 200,
-            "total cached bytes must stay at or under the bound"
-        );
-    }
-
-    #[test]
-    fn a_closure_larger_than_the_cache_is_not_stored() {
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let room = RoomId::from_bytes([4; 32]);
-        let scope_id = derive_room_scope_id(&scope_log_scope(room)).unwrap();
-        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-        let key = (scope_id, generation_id);
-        let operation = account.message(room, 1, None, 5);
-        let heads = vec![operation.unsigned.operation_id];
-        let operations = BTreeMap::from([(operation.unsigned.operation_id, operation)]);
-
-        let mut cache = RoomScopedClosureCache::with_capacity(100);
-        cache.store(key, heads, operations, 101);
-        assert!(!cache.contains(key), "an oversized closure is never cached");
-        assert_eq!(cache.total(), 0);
-    }
-
-    #[test]
-    fn a_released_cache_reads_the_same_closure_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
-        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-        commit_message(&store, &account, 1, None, 1);
-
-        let first = store
-            .room_scoped_admission_operations(scope_id, generation_id, 64)
-            .unwrap();
-        store.release_room_scoped_closure_cache();
-        let second = store
-            .room_scoped_admission_operations(scope_id, generation_id, 64)
-            .unwrap();
-        assert_eq!(first, second);
     }
 
     /// A delta putting a stub for each of `operations` (P-SPACE-CHECKPOINTS
@@ -3262,9 +2608,8 @@ mod tests {
         index
     }
 
-    /// P-SPACE-CHECKPOINTS SC4b: a pruned operation's stub stops both closure
-    /// walks, the cached one forgets what it held, and a prune without a
-    /// stub writes nothing.
+    /// P-SPACE-CHECKPOINTS SC4b: a pruned operation's stub stops the closure
+    /// walk, and a prune without a stub writes nothing.
     #[test]
     fn closure_walks_stop_at_a_pruned_operations_stub() {
         let dir = tempfile::tempdir().unwrap();
@@ -3318,12 +2663,12 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(kept, expected);
         let heads = store.room_scoped_heads(scope_id, generation_id).unwrap();
-        let uncached: Vec<RoomOperationId> = store
+        let durable: Vec<RoomOperationId> = store
             .room_scoped_durable_closure(scope_id, &heads, &[], 64)
             .unwrap()
             .into_keys()
             .collect();
-        assert_eq!(uncached, expected);
+        assert_eq!(durable, expected);
     }
 
     /// A missing operation with no stub is still a broken store, not a
