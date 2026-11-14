@@ -736,7 +736,11 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
         .unwrap(),
         container.body.clone(),
     );
-    let entries = vec![checkpoint_op.clone(), profiles.device_b.clone()];
+    let entries = vec![
+        checkpoint_op.clone(),
+        profiles.device_a_second.clone(),
+        profiles.device_b.clone(),
+    ];
     let save = |ops: &[SignedOp]| {
         let mut doc = AutoCommit::new();
         for op in ops {
@@ -1028,11 +1032,12 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     };
     let carried = vec![
         checkpoint_op.clone(),
+        profiles.device_a_second.clone(),
         profiles.device_b.clone(),
         feature.clone(),
     ];
     let extracted = extract(&carried).unwrap().0;
-    assert_eq!(extracted.operations.len(), 3);
+    assert_eq!(extracted.operations.len(), 4);
     let provenance = RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
     assert_eq!(
         hub_viewbase::account_document::extract_saved_account_document(
@@ -1113,7 +1118,12 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         },
     ] {
         let bad = sign_checkpoint(&wrong);
-        let entries = vec![bad.clone(), profiles.device_b.clone(), feature.clone()];
+        let entries = vec![
+            bad.clone(),
+            profiles.device_a_second.clone(),
+            profiles.device_b.clone(),
+            feature.clone(),
+        ];
         let extraction = extract(&entries).unwrap().0;
         let mut bad_full = old_ops.clone();
         bad_full.push(bad);
