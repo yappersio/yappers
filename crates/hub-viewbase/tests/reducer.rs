@@ -304,6 +304,36 @@ fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snaps
 }
 
 #[test]
+fn a_later_space_directory_reason_reads_as_removed_on_every_sibling() {
+    let fixture = Fixture::new();
+    let ended = (
+        RoomId::from_bytes([0x41; 32]),
+        RoomOperationId::from_bytes([0x42; 32]),
+    );
+    let joined = fixture.space_directory_joined_operation(&fixture.device_a, 1, None, ended, &[]);
+    // Two siblings see a later reason this build does not know: both fold the
+    // record as a removal, so neither directory diverges.
+    let left_for_one = fixture.space_directory_left_operation_with_reason(
+        &fixture.device_b,
+        1,
+        None,
+        ended,
+        SpaceDirectoryLeftReason::from_code(3).unwrap(),
+    );
+    let left_for_another = fixture.space_directory_left_operation_with_reason(
+        &fixture.device_b,
+        1,
+        None,
+        ended,
+        SpaceDirectoryLeftReason::from_code(4).unwrap(),
+    );
+    for left in [left_for_one, left_for_another] {
+        let reduction = fixture.reduce_sources(&fixture.account_sources(&[joined.clone(), left]));
+        assert!(reduction.space_directory().has_left(ended.0, ended.1));
+    }
+}
+
+#[test]
 fn space_directory_folds_both_devices_records_in_any_input_order() {
     let fixture = Fixture::new();
     let first_room = RoomId::from_bytes([70; 32]);
@@ -1485,11 +1515,28 @@ impl Fixture {
         previous_operation_id: Option<OperationId>,
         (room_id, membership_operation_id): (RoomId, RoomOperationId),
     ) -> SignedOp {
+        self.space_directory_left_operation_with_reason(
+            device,
+            source_seq,
+            previous_operation_id,
+            (room_id, membership_operation_id),
+            SpaceDirectoryLeftReason::LEFT,
+        )
+    }
+
+    fn space_directory_left_operation_with_reason(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        (room_id, membership_operation_id): (RoomId, RoomOperationId),
+        reason: SpaceDirectoryLeftReason,
+    ) -> SignedOp {
         let body = SpaceDirectoryLeft {
             version: WireVersion::new(),
             room_id,
             membership_operation_id,
-            reason: SpaceDirectoryLeftReason::LEFT,
+            reason,
             ext: Default::default(),
         };
         self.domain_operation(

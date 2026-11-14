@@ -1409,6 +1409,24 @@ fn frame_reports_an_unknown_tag_and_rejects_trailing_bytes() {
 }
 
 #[test]
+fn a_later_close_code_decodes_and_reads_as_protocol() {
+    let future = RoomScopedCloseCode::from_code(9).unwrap();
+    assert!(!future.is_known());
+    let value = frame(RoomScopedFrameKind::Close {
+        code: future,
+        retry_after_ms: None,
+    });
+    value.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&value).unwrap();
+    let decoded = decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap();
+    let RoomScopedFrameKind::Close { code, .. } = decoded.kind else {
+        panic!("expected a close frame");
+    };
+    assert_eq!(code.code(), 9);
+    assert_eq!(code.reader_code(), RoomScopedCloseCode::PROTOCOL);
+}
+
+#[test]
 fn frame_rejects_version_mismatch() {
     let value = frame(RoomScopedFrameKind::Close {
         code: RoomScopedCloseCode::DONE,
@@ -1789,15 +1807,18 @@ fn attachment_permit_response_rejects_zero_selectors_and_malformed_grant() {
 }
 
 #[test]
-fn attachment_permit_refusal_code_is_closed() {
+fn attachment_permit_refusal_code_is_open() {
     for code in [1_u16, 2, 3, 4, 5] {
-        RoomScopedAttachmentPermitRefusal::from_code(code).unwrap();
+        assert!(
+            RoomScopedAttachmentPermitRefusal::from_code(code)
+                .unwrap()
+                .is_known()
+        );
     }
     for code in [0_u16, 6, u16::MAX] {
-        assert!(matches!(
-            RoomScopedAttachmentPermitRefusal::from_code(code),
-            Err(RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal)
-        ));
+        let future = RoomScopedAttachmentPermitRefusal::from_code(code).unwrap();
+        assert!(!future.is_known());
+        assert_eq!(future.code(), code);
     }
 }
 
@@ -2054,15 +2075,18 @@ fn join_link_response_invite_issued_requires_operation_integrity() {
 }
 
 #[test]
-fn join_link_refusal_code_is_closed() {
+fn join_link_refusal_code_is_open() {
     for code in [1_u16, 2, 3, 4] {
-        RoomScopedJoinLinkRefusal::from_code(code).unwrap();
+        assert!(
+            RoomScopedJoinLinkRefusal::from_code(code)
+                .unwrap()
+                .is_known()
+        );
     }
     for code in [0_u16, 5, u16::MAX] {
-        assert!(matches!(
-            RoomScopedJoinLinkRefusal::from_code(code),
-            Err(RoomScopedSessionShapeError::UnknownJoinLinkRefusal)
-        ));
+        let future = RoomScopedJoinLinkRefusal::from_code(code).unwrap();
+        assert!(!future.is_known());
+        assert_eq!(future.code(), code);
     }
 }
 
@@ -3827,7 +3851,7 @@ fn topic_pull_end_counts_at_most_one_window() {
 }
 
 #[test]
-fn topic_pull_part_codes_are_closed() {
+fn topic_pull_part_codes_are_open() {
     for (part, code) in [
         (RoomScopedTopicPullPart::AUTHORITY, 1),
         (RoomScopedTopicPullPart::LANES, 2),
@@ -3838,17 +3862,22 @@ fn topic_pull_part_codes_are_closed() {
         assert_eq!(RoomScopedTopicPullPart::from_code(code).unwrap(), part);
     }
     for code in [0, 5] {
-        assert!(matches!(
-            RoomScopedTopicPullPart::from_code(code),
-            Err(RoomScopedSessionShapeError::UnknownTopicPullPart)
-        ));
+        let future = RoomScopedTopicPullPart::from_code(code).unwrap();
+        assert!(!future.is_known());
+        assert_eq!(future.code(), code);
     }
 
-    // On the wire: the vector's part byte, right after the topic, set to 5.
+    // On the wire: the vector's part byte, right after the topic, set to 5. A
+    // later part decodes, unknown; a reader answers `Unsupported`.
     let mut encoded = session_vector("topic_pull.frame");
     assert_eq!(encoded[34], 2);
     encoded[34] = 5;
-    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+    let decoded = decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap();
+    let RoomScopedFrameKind::TopicPull(pull) = decoded.kind else {
+        panic!("expected a topic pull");
+    };
+    assert_eq!(pull.part.code(), 5);
+    assert!(!pull.part.is_known());
 }
 
 // ---------------------------------------------------------------------------

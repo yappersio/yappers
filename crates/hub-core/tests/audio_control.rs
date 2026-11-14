@@ -39,14 +39,14 @@ fn audio_controls_round_trip_with_exact_roles() {
 }
 
 #[test]
-fn audio_primitives_and_closed_registries_are_exact() {
+fn audio_primitives_and_registries_are_exact() {
     assert_eq!(AudioSessionId::BYTE_LEN, 16);
     assert_eq!(AudioAdmissionSecret::BYTE_LEN, 32);
     assert_eq!(AudioScopeKind::DIRECT.code(), 1);
     // Code 2, the retired legacy room audio, is reserved: it never decodes and is never reused.
     assert_eq!(AudioScopeKind::RESERVED, &[2]);
     assert!(AudioScopeKind::is_reserved(2));
-    assert!(AudioScopeKind::from_code(2).is_err());
+    assert!(AudioScopeKind::from_code(2).is_none());
     assert!(postcard::from_bytes::<AudioScopeKind>(&[2]).is_err());
     assert_eq!(AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS.code(), 1);
     assert_eq!(AudioCodecProfile::H264_ANNEXB.code(), 2);
@@ -63,15 +63,28 @@ fn audio_primitives_and_closed_registries_are_exact() {
     assert_eq!(AudioStopReason::CANCELLED.code(), 1);
     assert_eq!(AudioStopReason::PROTOCOL_ERROR.code(), 4);
     assert_eq!(AudioStopReason::DEVICE_LOST.code(), 5);
-    assert!(postcard::from_bytes::<AudioScopeKind>(&[0]).is_err());
-    // The codec registry is open: a newer peer's codec decodes, unknown, and cannot be watched.
+    assert!(
+        !postcard::from_bytes::<AudioScopeKind>(&[0])
+            .unwrap()
+            .is_known()
+    );
+    // The codec and reason registries are open: a newer peer's code decodes,
+    // unknown, and reads as the generic reason.
     assert!(
         !postcard::from_bytes::<AudioCodecProfile>(&[6])
             .unwrap()
             .is_known()
     );
-    assert!(postcard::from_bytes::<AudioRejectReason>(&[6]).is_err());
-    assert!(postcard::from_bytes::<AudioStopReason>(&[6]).is_err());
+    assert!(
+        !postcard::from_bytes::<AudioRejectReason>(&[6])
+            .unwrap()
+            .is_known()
+    );
+    assert!(
+        !postcard::from_bytes::<AudioStopReason>(&[6])
+            .unwrap()
+            .is_known()
+    );
 }
 
 #[test]
@@ -169,6 +182,20 @@ fn scope_requires_exact_direct_shape() {
     );
 
     assert!(offer().validate_shape().is_ok());
+
+    // A later scope kind is unknown, critical: never a malformed offer.
+    let mut later_kind = offer();
+    later_kind.context.scope.kind = AudioScopeKind::from_code(3).unwrap();
+    assert_eq!(
+        later_kind.validate_shape(),
+        Err(AudioControlShapeError::UnknownScopeKind(3))
+    );
+    assert!(matches!(
+        encode_canonical_body(&later_kind),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::Kind(3)
+        ))
+    ));
 }
 
 #[test]

@@ -66,7 +66,7 @@
 //! answer. A decoded answer proves only that it carries at most a friend
 //! invite's worth of bytes.
 
-use crate::wire::closed_u16_registry;
+use crate::wire::{closed_u16_registry, open_u16_registry};
 use std::fmt;
 
 use serde::{

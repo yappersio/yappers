@@ -1,6 +1,6 @@
 //! Public, bounded governance bootstrap for Hub Cards without inline proofs.
 
-use crate::codec::canonical_body;
+use crate::codec::{CanonicalShapeError, canonical_body};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -266,6 +266,11 @@ impl HubCardGovernanceBootstrapEvidenceSetHashBody {
 
 impl HubCardGovernanceBootstrapRequestUnsigned {
     pub fn validate_shape(&self) -> Result<(), HubCardGovernanceBootstrapShapeError> {
+        if !self.purpose.is_known() {
+            return Err(HubCardGovernanceBootstrapShapeError::UnknownPurpose(
+                self.purpose.code(),
+            ));
+        }
         if all_zero(self.candidate_card_hash.as_bytes())
             || all_zero(self.account_id.as_bytes())
             || all_zero(self.target_manifest_id.as_bytes())
@@ -330,6 +335,11 @@ impl HubCardGovernanceBootstrapRequest {
 
 impl HubCardGovernanceBootstrapAnchorUnsigned {
     pub fn validate_shape(&self) -> Result<(), HubCardGovernanceBootstrapShapeError> {
+        if !self.purpose.is_known() {
+            return Err(HubCardGovernanceBootstrapShapeError::UnknownPurpose(
+                self.purpose.code(),
+            ));
+        }
         if all_zero(self.request_id.as_bytes())
             || !(1..=MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES as u16).contains(&self.limit)
             || !valid_bootstrap_binding(self.into())
@@ -386,6 +396,11 @@ impl HubCardGovernanceBootstrapAnchor {
 
 impl HubCardGovernanceBootstrapPageUnsigned {
     pub fn validate_shape(&self) -> Result<(), HubCardGovernanceBootstrapShapeError> {
+        if !self.purpose.is_known() {
+            return Err(HubCardGovernanceBootstrapShapeError::UnknownPurpose(
+                self.purpose.code(),
+            ));
+        }
         if all_zero(self.request_id.as_bytes())
             || all_zero(self.anchor_id.as_bytes())
             || !valid_bootstrap_binding(self.into())
@@ -717,6 +732,18 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
+fn hub_card_bootstrap_shape_error(
+    reason: &'static str,
+    error: HubCardGovernanceBootstrapShapeError,
+) -> CanonicalShapeError {
+    match error {
+        HubCardGovernanceBootstrapShapeError::UnknownPurpose(code) => {
+            CanonicalShapeError::unknown(code)
+        }
+        _ => CanonicalShapeError::new(reason),
+    }
+}
+
 canonical_body!(
     HubCardGovernanceBootstrapEvidenceSetHashBody,
     "hub-card-governance-bootstrap-evidence-set-hash-body-v1",
@@ -727,35 +754,55 @@ canonical_body!(
     HubCardGovernanceBootstrapRequestUnsigned,
     "hub-card-governance-bootstrap-request-unsigned-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapRequestUnsigned::validate_shape;
+    HubCardGovernanceBootstrapRequestUnsigned::validate_shape
+    => |error| hub_card_bootstrap_shape_error(
+        "invalid hub-card-governance-bootstrap-request-unsigned-v1",
+        error
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     HubCardGovernanceBootstrapRequest,
     "hub-card-governance-bootstrap-request-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapRequest::validate_shape;
+    HubCardGovernanceBootstrapRequest::validate_shape
+    => |error| hub_card_bootstrap_shape_error(
+        "invalid hub-card-governance-bootstrap-request-v1",
+        error
+    );
     nested = |value: &HubCardGovernanceBootstrapRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     HubCardGovernanceBootstrapAnchorUnsigned,
     "hub-card-governance-bootstrap-anchor-unsigned-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapAnchorUnsigned::validate_shape;
+    HubCardGovernanceBootstrapAnchorUnsigned::validate_shape
+    => |error| hub_card_bootstrap_shape_error(
+        "invalid hub-card-governance-bootstrap-anchor-unsigned-v1",
+        error
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     HubCardGovernanceBootstrapAnchor,
     "hub-card-governance-bootstrap-anchor-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapAnchor::validate_shape;
+    HubCardGovernanceBootstrapAnchor::validate_shape
+    => |error| hub_card_bootstrap_shape_error(
+        "invalid hub-card-governance-bootstrap-anchor-v1",
+        error
+    );
     nested = |value: &HubCardGovernanceBootstrapAnchor| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     HubCardGovernanceBootstrapPageUnsigned,
     "hub-card-governance-bootstrap-page-unsigned-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-    HubCardGovernanceBootstrapPageUnsigned::validate_shape;
+    HubCardGovernanceBootstrapPageUnsigned::validate_shape
+    => |error| hub_card_bootstrap_shape_error(
+        "invalid hub-card-governance-bootstrap-page-unsigned-v1",
+        error
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &HubCardGovernanceBootstrapPageUnsigned| {
 for nested_0 in value.envelopes.as_slice() {
@@ -768,7 +815,11 @@ canonical_body!(
     HubCardGovernanceBootstrapPage,
     "hub-card-governance-bootstrap-page-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-    HubCardGovernanceBootstrapPage::validate_shape;
+    HubCardGovernanceBootstrapPage::validate_shape
+    => |error| hub_card_bootstrap_shape_error(
+        "invalid hub-card-governance-bootstrap-page-v1",
+        error
+    );
     nested = |value: &HubCardGovernanceBootstrapPage| crate::codec::validate_nested_body(&value.unsigned)
 );
 
@@ -778,6 +829,8 @@ pub enum HubCardGovernanceBootstrapShapeError {
     InvalidPolicy,
     #[error("Hub Card governance bootstrap request is invalid")]
     InvalidRequest,
+    #[error("Hub Card governance bootstrap purpose {0} is unknown to this build")]
+    UnknownPurpose(u16),
     #[error("Hub Card governance bootstrap anchor is invalid")]
     InvalidAnchor,
     #[error("Hub Card governance bootstrap page is invalid")]

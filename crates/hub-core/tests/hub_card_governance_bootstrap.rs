@@ -163,6 +163,18 @@ fn request_for(card: &HubCard) -> HubCardGovernanceBootstrapRequest {
     }
 }
 
+#[test]
+fn a_later_bootstrap_purpose_is_unknown_not_malformed() {
+    let mut later = request_for(&route_card());
+    later.unsigned.purpose = HubCardGovernanceBootstrapPurpose::from_code(2).unwrap();
+    assert!(matches!(
+        encode_canonical_body(&later),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::Kind(2)
+        ))
+    ));
+}
+
 fn anchor_for(
     request: &HubCardGovernanceBootstrapRequest,
     heads: GovernanceRefs,

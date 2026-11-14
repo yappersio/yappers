@@ -242,10 +242,11 @@ closed_u16_registry!(
     error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownRole
 );
 
-closed_u16_registry!(
-    /// Closed session-close registry. `6` is reserved and unassigned; `BUSY`
-    /// stays numerically aligned with `RoomScopedSupportFetchRefusal::BUSY`
-    /// (owner decisions items 7 and 12).
+open_u16_registry!(
+    /// Session-close registry. `6` is reserved and unassigned; `BUSY` stays
+    /// numerically aligned with its former support-fetch meaning (owner
+    /// decisions items 7 and 12). Open: a later close code is read as
+    /// `PROTOCOL`, so it never makes a frame malformed.
     RoomScopedCloseCode {
         DONE = 1,
         UNAUTHORIZED = 2,
@@ -254,8 +255,21 @@ closed_u16_registry!(
         VERSION = 5,
         BUSY = 7,
     }
-    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownCloseCode
+    reserved [6]
 );
+
+impl RoomScopedCloseCode {
+    /// The close code a reader acts on: a code this build does not know reads
+    /// as [`Self::PROTOCOL`].
+    #[must_use]
+    pub const fn reader_code(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            Self::PROTOCOL
+        }
+    }
+}
 
 /// Lower/upper bound for `Close`'s `retry_after_ms` when `code == BUSY`
 /// (ADR 0055 owner decision item 12 / gap G14).

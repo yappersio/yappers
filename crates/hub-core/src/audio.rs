@@ -1,6 +1,6 @@
 //! Canonical durable controls for live-audio sessions.
 
-use crate::codec::canonical_body;
+use crate::codec::{CanonicalShapeError, canonical_body};
 use serde::{Deserialize, Serialize};
 
 pub use crate::wire::{
@@ -124,10 +124,14 @@ impl AudioParticipant {
 
 impl AudioScope {
     pub fn validate_shape(self) -> Result<(), AudioControlShapeError> {
-        AudioScopeKind::from_code(self.kind.code())
-            .map_err(|_| AudioControlShapeError::InvalidScope)?;
-        match (self.kind, self.room_id, self.room_authority) {
-            (AudioScopeKind::DIRECT, None, None) => Ok(()),
+        if AudioScopeKind::is_reserved(self.kind.code()) {
+            return Err(AudioControlShapeError::InvalidScope);
+        }
+        if self.kind != AudioScopeKind::DIRECT {
+            return Err(AudioControlShapeError::UnknownScopeKind(self.kind.code()));
+        }
+        match (self.room_id, self.room_authority) {
+            (None, None) => Ok(()),
             _ => Err(AudioControlShapeError::InvalidScope),
         }
     }
@@ -213,8 +217,9 @@ impl AudioReject {
         if self.actor != self.context.answerer {
             return Err(AudioControlShapeError::InvalidActor);
         }
-        AudioRejectReason::from_code(self.reason.code())
-            .map_err(|_| AudioControlShapeError::InvalidReason)?;
+        if AudioRejectReason::is_reserved(self.reason.code()) {
+            return Err(AudioControlShapeError::InvalidReason);
+        }
         Ok(())
     }
 }
@@ -231,8 +236,9 @@ impl AudioStop {
         if self.actor != self.context.offerer && self.actor != self.context.answerer {
             return Err(AudioControlShapeError::InvalidActor);
         }
-        AudioStopReason::from_code(self.reason.code())
-            .map_err(|_| AudioControlShapeError::InvalidReason)?;
+        if AudioStopReason::is_reserved(self.reason.code()) {
+            return Err(AudioControlShapeError::InvalidReason);
+        }
         Ok(())
     }
 }
@@ -279,6 +285,7 @@ canonical_body!(
     "audio-offer-v1",
     AUDIO_CONTROL_BODY_BYTES,
     |value: &AudioOffer| (AudioOffer::validate_shape)(value)
+    => |error| audio_shape_error("invalid audio-offer-v1", error)
 ; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
@@ -286,6 +293,7 @@ canonical_body!(
     "audio-accept-v1",
     AUDIO_CONTROL_BODY_BYTES,
     |value: &AudioAccept| (AudioAccept::validate_shape)(value)
+    => |error| audio_shape_error("invalid audio-accept-v1", error)
 ; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
@@ -293,6 +301,7 @@ canonical_body!(
     "audio-reject-v1",
     AUDIO_CONTROL_BODY_BYTES,
     |value: &AudioReject| (AudioReject::validate_shape)(value)
+    => |error| audio_shape_error("invalid audio-reject-v1", error)
 ; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
@@ -300,8 +309,16 @@ canonical_body!(
     "audio-stop-v1",
     AUDIO_CONTROL_BODY_BYTES,
     |value: &AudioStop| (AudioStop::validate_shape)(value)
+    => |error| audio_shape_error("invalid audio-stop-v1", error)
 ; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
+
+fn audio_shape_error(reason: &'static str, error: AudioControlShapeError) -> CanonicalShapeError {
+    match error {
+        AudioControlShapeError::UnknownScopeKind(kind) => CanonicalShapeError::unknown(kind),
+        _ => CanonicalShapeError::new(reason),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AudioControlShapeError {
@@ -313,6 +330,8 @@ pub enum AudioControlShapeError {
     SameAccount,
     #[error("audio scope is invalid")]
     InvalidScope,
+    #[error("audio scope kind {0} is unknown to this build")]
+    UnknownScopeKind(u16),
     #[error("audio codec profile is invalid")]
     InvalidCodecProfile,
     #[error("audio bitrate is outside the negotiated profile")]

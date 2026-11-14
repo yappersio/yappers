@@ -1,6 +1,6 @@
 use hub_core::room_permissions::RoomPermissions;
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId},
     room::RoomName,
     room_scoped_control::{
@@ -80,14 +80,17 @@ fn group_kind_and_both_slots_are_identity_bound_and_closed() {
         assert_ne!(id, derive_room_scoped_room_id(&changed).unwrap());
     }
     for code in [0, 3, 127, 65535] {
-        assert!(SpaceKind::from_code(code).is_err());
+        assert!(!SpaceKind::from_code(code).unwrap().is_known());
     }
     let mut unsupported_version = encode_canonical_body(&original).unwrap();
     unsupported_version[0] = 2;
     assert!(decode_canonical_body::<RoomScopedGenesisIdBody>(&unsupported_version).is_err());
     let mut unknown = encode_canonical_body(&original).unwrap();
     unknown[1] = 3;
-    assert!(decode_canonical_body::<RoomScopedGenesisIdBody>(&unknown).is_err());
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedGenesisIdBody>(&unknown),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
     for (nonce, kind) in [
         (201, hub_core::room_scoped_control::RoomChannelType::TEXT),
         (202, hub_core::room_scoped_control::RoomChannelType::VOICE),

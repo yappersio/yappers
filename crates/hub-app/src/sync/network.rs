@@ -967,6 +967,7 @@ fn session_error_for(
         DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_error(error),
         DeviceSyncNetworkError::Authority(error) => authority_session_error(error),
         DeviceSyncNetworkError::UnexpectedDocument => (Code::INVALID_OPEN, Detail::InvalidOpen),
+        DeviceSyncNetworkError::UnknownDocumentKind => (Code::PROTOCOL, Detail::InvalidOpen),
         // An unknown critical extension field in the remote open is a newer sync format, not a
         // malformed frame: the user is told to update.
         DeviceSyncNetworkError::Wire(error) if is_unknown_critical_field(error) => {
@@ -1163,6 +1164,7 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
         | DeviceSyncNetworkError::Wire(_)
         | DeviceSyncNetworkError::UnexpectedDocument
         | DeviceSyncNetworkError::UnexpectedRecordKind(_) => LocalDiagnosticOutcome::Malformed,
+        DeviceSyncNetworkError::UnknownDocumentKind => LocalDiagnosticOutcome::Rejected,
         DeviceSyncNetworkError::Authority(SyncAuthorityStateError::Authorization(
             AuthorizedPeerError::InvalidOpen(_)
             | AuthorizedPeerError::PeerSelectorMismatch
@@ -1238,6 +1240,9 @@ fn relationship_session_outcome(error: &RelationshipSyncSessionError) -> LocalDi
 }
 
 fn descriptor_from_open(open: &SyncOpen) -> Result<SelectedDocument, DeviceSyncNetworkError> {
+    if !open.document.descriptor_kind.is_known() {
+        return Err(DeviceSyncNetworkError::UnknownDocumentKind);
+    }
     let descriptor = if let Some(body) = open.document.account.clone() {
         SelectedDocument::Account(
             AccountDocumentDescriptor::new(open.account_id, body)
@@ -1640,6 +1645,8 @@ pub enum DeviceSyncNetworkError {
     Rebuild(Box<crate::RebuildAccountViewError>),
     #[error("device-sync peer selected an unexpected document")]
     UnexpectedDocument,
+    #[error("device-sync peer selected a document kind unknown to this build")]
+    UnknownDocumentKind,
     #[error("device-sync target generation must be nonzero")]
     InvalidTarget,
     #[error("Iroh authenticated endpoint changed after target authorization")]

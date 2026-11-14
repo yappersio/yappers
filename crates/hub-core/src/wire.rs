@@ -712,7 +712,7 @@ macro_rules! open_u16_registry {
     (
         $(#[$meta:meta])*
         $name:ident {
-            $($constant:ident = $code:literal),+ $(,)?
+            $($(#[$constant_meta:meta])* $constant:ident = $code:literal),+ $(,)?
         }
         $(reserved [$($reserved:literal),+ $(,)?])?
     ) => {
@@ -721,7 +721,9 @@ macro_rules! open_u16_registry {
         pub struct $name(u16);
 
         impl $name {
-            $(#[doc = concat!("Registry code `", stringify!($constant), "`.")]
+            $(
+            #[doc = concat!("Registry code `", stringify!($constant), "`.")]
+            $(#[$constant_meta])*
             pub const $constant: Self = Self($code);)+
 
             /// Retired codes: they never decode and are never reused.
@@ -857,15 +859,16 @@ open_u16_registry!(
     }
     reserved [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Why an account's Space directory entry ended (ADR 0055 plan slice
     /// S37a): the account left the Space itself, or a kick or ban removed it.
+    /// Open: a later reason is read as `REMOVED`, so siblings agree.
     SpaceDirectoryLeftReason {
         LEFT = 1,
         REMOVED = 2,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Account packet-activity direction registry.
     ActivityDirection {
         SENT = 1,
@@ -894,8 +897,10 @@ open_u16_registry!(
     }
     reserved [3]
 );
-closed_u16_registry!(
-    /// account and relationship document descriptor registry.
+open_u16_registry!(
+    /// account and relationship document descriptor registry. Open: a sibling
+    /// that opens a later document kind is answered `SESSION_ERROR`, not a
+    /// malformed open.
     SyncDocumentDescriptorKind {
         ACCOUNT = 1,
         RELATIONSHIP = 2,
@@ -923,7 +928,7 @@ open_u16_registry!(
         SESSION_CONTROL = 3,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Authorization scope for one live-audio session. Code 2, the retired legacy room audio, is
     /// reserved.
     AudioScopeKind {
@@ -971,8 +976,9 @@ impl AudioCodecProfile {
         self.is_video() || self.is_stream_audio()
     }
 }
-closed_u16_registry!(
-    /// Durable rejection reason for a live-audio offer.
+open_u16_registry!(
+    /// Durable rejection reason for a live-audio offer. Open: a later reason
+    /// reads as `DECLINED`.
     AudioRejectReason {
         DECLINED = 1,
         BUSY = 2,
@@ -981,8 +987,9 @@ closed_u16_registry!(
         EXPIRED = 5,
     }
 );
-closed_u16_registry!(
-    /// Durable stop reason for a live-audio session.
+open_u16_registry!(
+    /// Durable stop reason for a live-audio session. Open: a later reason
+    /// reads as `CANCELLED`.
     AudioStopReason {
         CANCELLED = 1,
         AUTHORITY_CHANGED = 2,
@@ -1028,7 +1035,7 @@ open_u16_registry!(
         HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE = 5,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Public Hub Card governance-bootstrap purpose registry.
     HubCardGovernanceBootstrapPurpose { HUB_CARD_IMPORT = 1 }
 );
@@ -1075,7 +1082,7 @@ closed_u16_registry!(
         INITIATOR = 2,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Post-authorization pairing recovery purpose registry.
     PairingRecoveryPurpose { POST_AUTHORIZATION = 1 }
 );
@@ -1086,7 +1093,7 @@ closed_u16_registry!(
         SOURCE = 2,
     }
 );
-closed_u16_registry!(
+open_u16_registry!(
     /// Versioned opaque payload-descriptor registry.
     DescriptorCarrierKind { OPAQUE_DESCRIPTOR = 1 }
 );

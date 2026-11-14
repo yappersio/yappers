@@ -1,6 +1,6 @@
 //! Canonical post-authorization pairing recovery bodies.
 
-use crate::codec::canonical_body;
+use crate::codec::{CanonicalShapeError, canonical_body};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -168,6 +168,11 @@ impl PairingRecoveryDeviceSelector {
 impl PairingRecoveryRequestUnsigned {
     pub fn validate_shape(&self) -> Result<(), PairingRecoveryShapeError> {
         validate_version(self.version)?;
+        if !self.purpose.is_known() {
+            return Err(PairingRecoveryShapeError::UnknownPurpose(
+                self.purpose.code(),
+            ));
+        }
         if self.purpose != PairingRecoveryPurpose::POST_AUTHORIZATION {
             return Err(PairingRecoveryShapeError::InvalidPurpose);
         }
@@ -228,6 +233,11 @@ impl PairingRecoveryRequest {
 impl PairingRecoveryBootstrapEnvelopeMetadata {
     pub fn validate_shape(&self) -> Result<(), PairingRecoveryShapeError> {
         validate_version(self.version)?;
+        if !self.purpose.is_known() {
+            return Err(PairingRecoveryShapeError::UnknownPurpose(
+                self.purpose.code(),
+            ));
+        }
         if self.purpose != PairingRecoveryPurpose::POST_AUTHORIZATION {
             return Err(PairingRecoveryShapeError::InvalidPurpose);
         }
@@ -315,6 +325,11 @@ impl PairingRecoveryBootstrap {
 impl PairingRecoveryInstalledUnsigned {
     pub fn validate_shape(&self) -> Result<(), PairingRecoveryShapeError> {
         validate_version(self.version)?;
+        if !self.purpose.is_known() {
+            return Err(PairingRecoveryShapeError::UnknownPurpose(
+                self.purpose.code(),
+            ));
+        }
         if self.purpose != PairingRecoveryPurpose::POST_AUTHORIZATION {
             return Err(PairingRecoveryShapeError::InvalidPurpose);
         }
@@ -417,6 +432,16 @@ pub fn derive_pairing_recovery_proposal_hash(
     )))
 }
 
+fn pairing_recovery_shape_error(
+    reason: &'static str,
+    error: PairingRecoveryShapeError,
+) -> CanonicalShapeError {
+    match error {
+        PairingRecoveryShapeError::UnknownPurpose(code) => CanonicalShapeError::unknown(code),
+        _ => CanonicalShapeError::new(reason),
+    }
+}
+
 fn validate_version(version: WireVersion) -> Result<(), PairingRecoveryShapeError> {
     if version != WireVersion::new() {
         return Err(PairingRecoveryShapeError::UnsupportedVersion);
@@ -484,6 +509,8 @@ pub enum PairingRecoveryShapeError {
     InvalidSelector,
     #[error("pairing recovery purpose is invalid")]
     InvalidPurpose,
+    #[error("pairing recovery purpose {0} is unknown to this build")]
+    UnknownPurpose(u16),
     #[error("pairing recovery role is invalid for body")]
     InvalidRole,
     #[error("pairing recovery proposal is invalid")]
@@ -510,7 +537,11 @@ canonical_body!(
     PairingRecoveryRequestUnsigned,
     "pairing-recovery-request-unsigned-v1",
     PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES,
-    PairingRecoveryRequestUnsigned::validate_shape;
+    PairingRecoveryRequestUnsigned::validate_shape
+    => |error| pairing_recovery_shape_error(
+        "invalid pairing-recovery-request-unsigned-v1",
+        error
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &PairingRecoveryRequestUnsigned| {
 crate::codec::validate_nested_body(&value.transcript)?;
@@ -525,7 +556,8 @@ canonical_body!(
     PairingRecoveryRequest,
     "pairing-recovery-request-v1",
     PAIRING_RECOVERY_REQUEST_BYTES,
-    PairingRecoveryRequest::validate_shape;
+    PairingRecoveryRequest::validate_shape
+    => |error| pairing_recovery_shape_error("invalid pairing-recovery-request-v1", error);
     nested = |value: &PairingRecoveryRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
@@ -538,21 +570,30 @@ canonical_body!(
     PairingRecoveryBootstrapUnsigned,
     "pairing-recovery-bootstrap-unsigned-v1",
     PAIRING_RECOVERY_BOOTSTRAP_UNSIGNED_BYTES,
-    PairingRecoveryBootstrapUnsigned::validate_shape;
+    PairingRecoveryBootstrapUnsigned::validate_shape
+    => |error| pairing_recovery_shape_error(
+        "invalid pairing-recovery-bootstrap-unsigned-v1",
+        error
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     PairingRecoveryBootstrap,
     "pairing-recovery-bootstrap-v1",
     PAIRING_RECOVERY_BOOTSTRAP_BYTES,
-    PairingRecoveryBootstrap::validate_shape;
+    PairingRecoveryBootstrap::validate_shape
+    => |error| pairing_recovery_shape_error("invalid pairing-recovery-bootstrap-v1", error);
     nested = |value: &PairingRecoveryBootstrap| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     PairingRecoveryInstalledUnsigned,
     "pairing-recovery-installed-unsigned-v1",
     PAIRING_RECOVERY_INSTALLED_UNSIGNED_BYTES,
-    PairingRecoveryInstalledUnsigned::validate_shape;
+    PairingRecoveryInstalledUnsigned::validate_shape
+    => |error| pairing_recovery_shape_error(
+        "invalid pairing-recovery-installed-unsigned-v1",
+        error
+    );
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &PairingRecoveryInstalledUnsigned| crate::codec::validate_nested_body(&value.activation)
 );
@@ -560,6 +601,7 @@ canonical_body!(
     PairingRecoveryInstalled,
     "pairing-recovery-installed-v1",
     PAIRING_RECOVERY_INSTALLED_BYTES,
-    PairingRecoveryInstalled::validate_shape;
+    PairingRecoveryInstalled::validate_shape
+    => |error| pairing_recovery_shape_error("invalid pairing-recovery-installed-v1", error);
     nested = |value: &PairingRecoveryInstalled| crate::codec::validate_nested_body(&value.unsigned)
 );

@@ -2741,7 +2741,7 @@ async fn handle_inbound_frame(
                 Ok(LoopControl::Stop)
             } else {
                 Err(ScopedSyncError::ClosedByPeer {
-                    code: code.code(),
+                    code: code.reader_code().code(),
                     retry_after_ms,
                 })
             }
@@ -3197,6 +3197,13 @@ async fn handle_inbound_frame(
         // pulls").
         RoomScopedFrameKind::TopicPull(pull) => {
             let topic = pull.topic;
+            if !pull.part.is_known() {
+                let _queued = queue.enqueue_required(RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::Unsupported { kind: 33 },
+                })?;
+                return Ok(LoopControl::Continue);
+            }
             match serve_topic_pull(app, room_id, peer_account_id, queue, peer, pull) {
                 Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
                     // No window was sent; retry after the owned index work settles.
