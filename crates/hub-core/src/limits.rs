@@ -1339,28 +1339,31 @@ const _: () = assert!(
     "every topic pull frame must fit the scoped session frame budget"
 );
 
-/// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): exact maximum
-/// canonical `VoiceLinkHello`: V1 byte + 32-byte room, channel, account and
-/// device ids + five-byte device generation + 32-byte manifest id + 32-byte
-/// signing key + 16-byte join id + 32-byte nonce + two ten-byte times = 266.
+/// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): maximum canonical
+/// `VoiceLinkHello` core: V1 byte + 32-byte room, channel, account and device
+/// ids + five-byte device generation + 32-byte manifest id + 32-byte signing
+/// key + 16-byte join id + 32-byte nonce + two ten-byte times = 266, plus the
+/// 1,024-byte frame extension region.
 pub const VOICE_LINK_HELLO_BYTES: usize =
     1 + 4 * 32 + 5 + 32 + 32 + 16 + 32 + 10 + 10 + crate::limits::FRAME_EXTENSION_BYTES;
-/// Exact maximum canonical `VoiceLinkTranscript`: V1 byte + two hellos = 533.
+/// Maximum canonical `VoiceLinkTranscript`: V1 byte + two hellos, each with
+/// its own extension region.
 pub const VOICE_LINK_TRANSCRIPT_BYTES: usize = 1 + 2 * VOICE_LINK_HELLO_BYTES;
-/// Exact maximum canonical `VoiceLinkProofUnsigned`: V1 byte + role byte +
-/// 32-byte transcript digest + 32-byte exporter binding = 66.
+/// Maximum canonical `VoiceLinkProofUnsigned` core: V1 byte + role byte +
+/// 32-byte transcript digest + 32-byte exporter binding = 66, plus the
+/// 1,024-byte frame extension region.
 pub const VOICE_LINK_PROOF_UNSIGNED_BYTES: usize =
     1 + 1 + 32 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
-/// Exact maximum canonical `SignedVoiceLinkProof`: V1 byte + unsigned proof +
-/// 64-byte device signature = 131.
+/// Maximum canonical `SignedVoiceLinkProof`: V1 byte + unsigned proof (with
+/// its extension region) + 64-byte device signature.
 pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 64 + 1;
-/// Exact canonical `VoiceLinkReady`: V1 byte + 32-byte transcript digest = 33.
+/// Maximum canonical `VoiceLinkReady` core: V1 byte + 32-byte transcript
+/// digest = 33, plus the 1,024-byte frame extension region.
 pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
 /// kind's body, a stream control carrying a maximal stream info = 1,079. A
 /// video key carrying one maximal signed media key grant
-/// (`MEDIA_KEY_GRANT_SIGNED_BYTES`, 689) is smaller; a receiver report is 294,
-/// a heartbeat 10 and a close 9.
+/// (`MEDIA_KEY_GRANT_SIGNED_BYTES`, 689) is smaller.
 pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + STREAM_CONTROL_BYTES;
 /// P-VOICE-FORWARDERS: the extension region cap of a voice link frame. A
 /// forward attachment's core (tag byte and ten-byte generation) beside it
