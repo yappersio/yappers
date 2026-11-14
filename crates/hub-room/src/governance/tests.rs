@@ -3007,6 +3007,23 @@ impl<'a> Story<'a> {
         self.space_record(author, &control, parents)
     }
 
+    /// [`Self::accept_offer`] dated at `at` rather than the story's clock.
+    fn accept_offer_at(
+        &mut self,
+        author: usize,
+        offer: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+        at: u64,
+    ) -> RoomOperationId {
+        // The story clock runs at `1_000 + step / 2`, and `accept_offer`
+        // ticks once before it signs.
+        let step = self.builder.step;
+        self.builder.step = usize::try_from((at - 1_000) * 2 - 2).expect("a story date");
+        let acceptance = self.accept_offer(author, offer, parents);
+        self.builder.step = step + 2;
+        acceptance
+    }
+
     /// `author`'s close of `offer` (ADR 0063).
     fn close_offer(
         &mut self,
@@ -3062,6 +3079,13 @@ fn verdict(evaluator: &GovernanceEvaluator, operation_id: RoomOperationId) -> Go
         .verdict(operation_id)
         .cloned()
         .expect("every record of the story is stored")
+}
+
+fn verdicts(evaluator: &GovernanceEvaluator) -> Vec<(RoomOperationId, GovernanceVerdict)> {
+    evaluator
+        .verdicts()
+        .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
+        .collect()
 }
 
 fn no_effect(reason: ScopedRejectReason) -> GovernanceVerdict {
