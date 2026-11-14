@@ -3,11 +3,12 @@
 // outcomes into one result shape (ADR 0055 plan slice S7b2c, brief item
 // 2's "for anyone" join-with-a-link flow). An invite link
 // (`scopedRedeemInviteLink`) always joins outright; a join link
-// (`scopedRedeemJoinLink`) either joins outright or leaves a pending request
-// under an approval policy -- `ScopedRedeemJoinLinkResponse`'s own two
-// outcomes, folded here into the same `"joined" | "requestPending"` shape an
-// invite redemption also produces, so the one dialog that calls this can
-// render both link kinds identically.
+// (`scopedRedeemJoinLink`) either joins outright, leaves a pending request
+// under an approval policy, or is queued while no member answers (#165) --
+// `ScopedRedeemJoinLinkResponse`'s own three outcomes, folded here into the
+// same `"joined" | "requestPending" | "queued"` shape an invite redemption
+// also produces, so the one dialog that calls this can render both link
+// kinds identically.
 //
 // `SCOPED_INVITE_LINK_PREFIX`/`SCOPED_JOIN_LINK_PREFIX` duplicate
 // `scopedInvitesBridge.ts`'s/`scopedJoinBridge.ts`'s own private (unexported)
@@ -45,6 +46,7 @@ const SCOPED_JOIN_LINK_PREFIX = "yapjoin1:";
 export type ScopedLinkRedemptionResult =
   | { outcome: "joined"; spaceId: string }
   | { outcome: "requestPending"; spaceId: string }
+  | { outcome: "queued"; spaceId: string }
   | { outcome: "error"; errorCode: string };
 
 /**
@@ -74,9 +76,7 @@ export async function redeemScopedLinkText(
     }
     if (trimmed.startsWith(SCOPED_JOIN_LINK_PREFIX)) {
       const response = await scopedRedeemJoinLink(trimmed, displayName, note);
-      return response.outcome === "joined"
-        ? { outcome: "joined", spaceId: response.spaceId }
-        : { outcome: "requestPending", spaceId: response.spaceId };
+      return { outcome: response.outcome, spaceId: response.spaceId };
     }
     return { outcome: "error", errorCode: "scoped_invalid_input" };
   } catch (error) {

@@ -267,6 +267,62 @@ pub(super) fn spawn_runtime(
     )
 }
 
+/// 0.0.1 test #165: a join whose link nobody answers is queued on this
+/// device as "waiting for a member" and joins by itself once a member comes
+/// online; nothing fails and nothing is lost across the wait.
+#[tokio::test(start_paused = true)]
+async fn a_join_nobody_answers_waits_for_a_member_and_joins_later() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("q165-owner").await;
+    let requester = TestAccount::create("q165-requester").await;
+    let (room_id, _channel_id, link) =
+        owner_creates_space_with_history_and_join_link(&owner, RoomScopedJoinPolicy::OPEN, base);
+
+    // Only the requester runs: the link's own device is not listening.
+    let network = MemoryNetwork::new();
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let outcome = requester_runtime
+        .redeem_join_link(link, Some("Ada".to_owned()), None)
+        .await
+        .expect("an unreachable link is queued, not failed");
+    assert_eq!(outcome, ScopedJoinLinkRedemption::Queued(room_id));
+
+    let pending = requester
+        .app
+        .scoped_rooms()
+        .pending_joins(test_now_ms())
+        .expect("the requester reads its queued join");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].room_id, room_id);
+    assert!(pending[0].waiting_for_member);
+    assert!(!pending[0].declined);
+
+    // The owner's device comes online; the background task asks again and
+    // the queued join completes without the reader doing anything.
+    let owner_runtime = spawn_runtime(&owner, &network);
+    wait_for(|| {
+        requester
+            .app
+            .scoped_rooms()
+            .pending_joins(test_now_ms())
+            .is_ok_and(|joins| joins.is_empty())
+    })
+    .await;
+    assert!(
+        requester
+            .app
+            .scoped_rooms()
+            .list_spaces()
+            .expect("the requester lists its Spaces")
+            .iter()
+            .any(|space| space.room_id == room_id),
+        "the queued join lands in the Space list"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
+}
+
 /// Requirement 1: under `APPROVAL`, a first redemption is stored (never
 /// joined), the owner sees it in `pending_join_requests` with its own
 /// self-asserted name and trimmed note, approving it lets a *second* redemption of the exact

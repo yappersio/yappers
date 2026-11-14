@@ -234,7 +234,7 @@ struct ScopedJoinLinkSummaryDto {
     own: bool,
 }
 
-/// Mirrors [`ScopedJoinLinkRedemption`]'s own two outcomes.
+/// Mirrors [`ScopedJoinLinkRedemption`]'s own outcomes.
 #[derive(Debug, Serialize)]
 #[serde(
     tag = "outcome",
@@ -242,8 +242,17 @@ struct ScopedJoinLinkSummaryDto {
     rename_all_fields = "camelCase"
 )]
 pub enum ScopedRedeemJoinLinkResponse {
-    Joined { space_id: String },
-    RequestPending { space_id: String },
+    Joined {
+        space_id: String,
+    },
+    RequestPending {
+        space_id: String,
+    },
+    /// #165: no member answered; the join is queued on this device and
+    /// retried in the background.
+    Queued {
+        space_id: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -287,6 +296,8 @@ struct ScopedPendingJoinDto {
     space_name: Option<String>,
     requested_at_ms: u64,
     status: &'static str,
+    /// #165: no member answered the link yet, so it waits for one to come online.
+    waiting_for_member: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1516,6 +1527,9 @@ impl DesktopState {
                     space_id: encode_id(room_id.as_bytes()),
                 }
             }
+            ScopedJoinLinkRedemption::Queued(room_id) => ScopedRedeemJoinLinkResponse::Queued {
+                space_id: encode_id(room_id.as_bytes()),
+            },
         })
     }
 
@@ -1564,6 +1578,7 @@ impl DesktopState {
                     space_name: join.space_name,
                     requested_at_ms: join.requested_at_ms,
                     status: if join.declined { "declined" } else { "waiting" },
+                    waiting_for_member: join.waiting_for_member,
                 })
                 .collect(),
         })
