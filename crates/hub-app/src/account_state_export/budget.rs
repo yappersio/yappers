@@ -148,8 +148,11 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
     let before = snapshot.account_carry.len();
     let operations = std::mem::take(&mut snapshot.account_carry).into_inner();
     // Rule H (AP-5): the applied checkpoint and every covered head it names are the evidence a
-    // restored device needs to re-validate the rotation, so their groups are kept first.
-    let required: BTreeSet<_> = operations
+    // restored device needs to re-validate the rotation, so their groups are kept first. The
+    // applied id is always required, also when its operation is absent or undecodable: the
+    // final check then clears it instead of keeping an id the carry cannot back.
+    let mut required: BTreeSet<_> = snapshot.applied_checkpoint.into_iter().collect();
+    if let Some(checkpoint) = operations
         .iter()
         .find(|operation| Some(operation.unsigned.operation_id) == snapshot.applied_checkpoint)
         .and_then(|operation| {
@@ -161,16 +164,15 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
         .and_then(|payload| {
             decode_canonical_body::<AccountCheckpoint>(payload.operation_body.as_slice()).ok()
         })
-        .map(|checkpoint| {
+    {
+        required.extend(
             checkpoint
                 .covered
                 .as_slice()
                 .iter()
-                .map(|head| head.operation_id)
-                .chain(snapshot.applied_checkpoint)
-                .collect()
-        })
-        .unwrap_or_default();
+                .map(|head| head.operation_id),
+        );
+    }
     let mut groups = BTreeMap::new();
     for operation in operations {
         let body = &operation.unsigned.id_body;
@@ -390,6 +392,14 @@ mod tests {
         assert_eq!(
             snapshot.applied_checkpoint, None,
             "a dropped head group clears the applied checkpoint"
+        );
+
+        // An applied id whose operation the carry never held is cleared the same way.
+        snapshot.applied_checkpoint = Some(OperationId::from_bytes([0xab; 32]));
+        account_carry(&mut snapshot).unwrap();
+        assert_eq!(
+            snapshot.applied_checkpoint, None,
+            "a missing applied checkpoint operation clears the applied checkpoint"
         );
     }
 }
