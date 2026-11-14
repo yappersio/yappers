@@ -5,13 +5,17 @@
 use super::RootVaultSession;
 use crate::{
     AccountMnemonic, CryptoError, EntropyError, EntropySource,
-    account_backup::{AccountBackupCryptoError, verify_account_backup},
+    account_backup::{
+        ACCOUNT_BACKUP_PAD_BUCKET_BYTES, AccountBackupCryptoError, PAD_HEADER_BYTES,
+        verify_account_backup,
+    },
 };
 use data_encoding::HEXLOWER;
 use hub_core::{
     account_backup::{
-        ACCOUNT_BACKUP_AAD_DOMAIN, ACCOUNT_BACKUP_HEADER_BYTES, AccountBackupVersion,
-        MAX_ACCOUNT_BACKUP_BYTES, decode_account_backup, encode_account_backup,
+        ACCOUNT_BACKUP_AAD_DOMAIN, ACCOUNT_BACKUP_HEADER_BYTES, ACCOUNT_BACKUP_TAG_BYTES,
+        AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES, decode_account_backup,
+        encode_account_backup,
     },
     codec::encode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
@@ -25,9 +29,10 @@ const WORDS: &str =
 const OTHER_WORDS: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const KEY_HEX: &str = "174c416ddad2a7e7b25bc46d1e61f503aa429687c6c10cbb264177cfb9d25da5";
-const AAD_HEX: &str = "6875622e6163636f756e742d6261636b75702d6161642e763101482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171d";
-const TRANSCRIPT_HEX: &str = "4855425349470000001f6875622e6163636f756e742d6261636b75702d7369676e61747572652e76310001002a0000007d01482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171dbb78744b053ba9f890cb867cd2bfa0b60aa5b1987c1327f546557cc0b99d6f10";
-const BLOB_HEX: &str = "48554241424b0001000000be01482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171dbb78744b053ba9f890cb867cd2bfa0b60aa5b1987c1327f546557cc0b99d6f100059c564e6680bdc418d16cf9fd5acf5fb76bbe4ae0dffd514e1a953d5127e61f0be6d30e91096cc39d51139655dafa06219dd161a50582a8cb55ed92572d4ac05c4bfd17e9fa07f8eb5c67d88e3b72db83c0c62de8ee4b227190c4aa358";
+const AAD_HEX: &str = "6875622e6163636f756e742d6261636b75702d6161642e763101482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f1011121314151617908004";
+const TRANSCRIPT_HEX: &str = "4855425349470000001f6875622e6163636f756e742d6261636b75702d7369676e61747572652e76310001002a0000007f01482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516179080040c7f56b3fd31a6b477b17a06bf02df82774d55513363e254f96b3ad8a7a285b8";
+const CIPHERTEXT_HASH_HEX: &str =
+    "0c7f56b3fd31a6b477b17a06bf02df82774d55513363e254f96b3ad8a7a285b8";
 
 fn session(words: &str) -> RootVaultSession {
     let mnemonic = AccountMnemonic::import(words).unwrap();
@@ -43,6 +48,10 @@ fn version(counter: u64, device: u8) -> AccountBackupVersion {
         counter,
         author_device_id: DeviceId::from_bytes([device; 32]),
     }
+}
+fn sealed(root: &RootVaultSession) -> Vec<u8> {
+    root.seal_account_backup(version(9, 33), 7, b"account-state", &mut VectorNonce)
+        .unwrap()
 }
 struct VectorNonce;
 impl EntropySource for VectorNonce {
@@ -62,14 +71,31 @@ impl EntropySource for NoEntropy {
 }
 
 #[test]
-fn independently_generated_export_vector_pins_domains_codec_aead_and_root_signature() {
+fn a_padded_export_pins_domains_codec_aead_and_root_signature() {
     let root = session(WORDS);
     assert_eq!(
         HEXLOWER.encode(&root.account_backup_key().unwrap()[..]),
         KEY_HEX
     );
-    let fixed = HEXLOWER.decode(BLOB_HEX.as_bytes()).unwrap();
-    let verified = verify_account_backup(&fixed, root.root().account_id()).unwrap();
+    let blob = root
+        .seal_account_backup(version(9, 33), 7, b"account-state", &mut VectorNonce)
+        .unwrap();
+    let verified = verify_account_backup(&blob, root.root().account_id()).unwrap();
+    // SEC-8: the owner stays in the clear before decryption, because the
+    // restore path selects the account and pending vault from it; the
+    // payload length is a bucket, not the exact snapshot size.
+    assert_eq!(
+        verified.envelope().unsigned.metadata.owner,
+        root.root().account_id()
+    );
+    assert_eq!(
+        verified.envelope().unsigned.metadata.ciphertext_len as usize,
+        ACCOUNT_BACKUP_PAD_BUCKET_BYTES + ACCOUNT_BACKUP_TAG_BYTES
+    );
+    assert_eq!(
+        HEXLOWER.encode(blake3::hash(verified.ciphertext()).as_bytes()),
+        CIPHERTEXT_HASH_HEX,
+    );
     assert_eq!(
         HEXLOWER.encode(
             &signature_preimage(
@@ -84,12 +110,7 @@ fn independently_generated_export_vector_pins_domains_codec_aead_and_root_signat
     aad.extend(encode_canonical_body(&verified.envelope().unsigned.metadata).unwrap());
     assert_eq!(HEXLOWER.encode(&aad), AAD_HEX);
     assert_eq!(
-        root.seal_account_backup(version(9, 33), 7, b"account-state", &mut VectorNonce)
-            .unwrap(),
-        fixed,
-    );
-    assert_eq!(
-        &root.open_account_backup(&fixed).unwrap()[..],
+        &root.open_account_backup(&blob).unwrap()[..],
         b"account-state"
     );
     assert_ne!(
@@ -105,7 +126,7 @@ fn independently_generated_export_vector_pins_domains_codec_aead_and_root_signat
 #[test]
 fn wrong_owner_wrong_words_and_typed_signer_identity_are_rejected() {
     let root = session(WORDS);
-    let blob = HEXLOWER.decode(BLOB_HEX.as_bytes()).unwrap();
+    let blob = sealed(&root);
     assert!(matches!(
         verify_account_backup(&blob, AccountId::from_bytes([9; 32])),
         Err(AccountBackupCryptoError::OwnerMismatch),
@@ -139,7 +160,7 @@ fn wrong_owner_wrong_words_and_typed_signer_identity_are_rejected() {
 #[test]
 fn tampering_and_wrong_signature_domain_fail_public_verification() {
     let root = session(WORDS);
-    let blob = HEXLOWER.decode(BLOB_HEX.as_bytes()).unwrap();
+    let blob = sealed(&root);
     let owner = root.root().account_id();
     let parts = decode_account_backup(&blob).unwrap();
     for offset in [ACCOUNT_BACKUP_HEADER_BYTES + 1, blob.len() - 1] {
@@ -169,7 +190,7 @@ fn tampering_and_wrong_signature_domain_fail_public_verification() {
 #[test]
 fn root_resigned_nonce_version_and_schema_still_require_the_exact_original_aad() {
     let root = session(WORDS);
-    let blob = HEXLOWER.decode(BLOB_HEX.as_bytes()).unwrap();
+    let blob = sealed(&root);
     let parts = decode_account_backup(&blob).unwrap();
     for field in 0..3 {
         let mut unsigned = parts.envelope.unsigned.clone();
@@ -222,15 +243,42 @@ fn fresh_entropy_changes_export_and_entropy_failure_does_not_produce_a_blob() {
     ));
 }
 
+/// SEC-8: two snapshots in one size bucket produce files of one ciphertext
+/// length, and each opens to exactly its own bytes.
+#[test]
+fn snapshots_in_one_bucket_have_one_length_and_open_exactly() {
+    let root = session(WORDS);
+    let short = b"state";
+    let long = vec![0x5a; 1_000];
+    let mut lengths = Vec::new();
+    for payload in [short.as_slice(), long.as_slice()] {
+        let blob = root
+            .seal_account_backup(version(9, 33), 7, payload, &mut VectorNonce)
+            .unwrap();
+        let parts = decode_account_backup(&blob).unwrap();
+        assert_eq!(
+            parts.envelope.unsigned.metadata.ciphertext_len as usize,
+            ACCOUNT_BACKUP_PAD_BUCKET_BYTES + ACCOUNT_BACKUP_TAG_BYTES
+        );
+        assert_eq!(&root.open_account_backup(&blob).unwrap()[..], payload);
+        lengths.push(blob.len());
+    }
+    assert_eq!(lengths[0], lengths[1]);
+}
+
 #[test]
 fn entire_encoded_file_boundary_is_exact_and_oversize_precedes_allocation() {
     let root = session(WORDS);
-    let fixed = HEXLOWER.decode(BLOB_HEX.as_bytes()).unwrap();
+    let fixed = sealed(&root);
     let mut envelope = decode_account_backup(&fixed).unwrap().envelope;
     // Near the maximum, ciphertext_len has a four-byte Postcard varint.
     envelope.unsigned.metadata.ciphertext_len = (MAX_ACCOUNT_BACKUP_BYTES - 512) as u32;
     let envelope_len = encode_canonical_body(&envelope).unwrap().len();
-    let plaintext_len = MAX_ACCOUNT_BACKUP_BYTES - ACCOUNT_BACKUP_HEADER_BYTES - envelope_len - 16;
+    let plaintext_len = MAX_ACCOUNT_BACKUP_BYTES
+        - ACCOUNT_BACKUP_HEADER_BYTES
+        - envelope_len
+        - ACCOUNT_BACKUP_TAG_BYTES
+        - PAD_HEADER_BYTES;
     let plaintext = vec![0x42; plaintext_len];
     let blob = root
         .seal_account_backup(version(9, 33), 7, &plaintext, &mut VectorNonce)
@@ -251,7 +299,8 @@ fn entire_encoded_file_boundary_is_exact_and_oversize_precedes_allocation() {
 
 #[test]
 fn malformed_length_noncanonical_and_unknown_file_version_are_rejected() {
-    let blob = HEXLOWER.decode(BLOB_HEX.as_bytes()).unwrap();
+    let root = session(WORDS);
+    let blob = sealed(&root);
     let mut short = blob.clone();
     short.pop();
     assert!(decode_account_backup(&short).is_err());
@@ -273,7 +322,6 @@ fn malformed_length_noncanonical_and_unknown_file_version_are_rejected() {
     let parts = decode_account_backup(&blob).unwrap();
     let mut unsigned = parts.envelope.unsigned;
     unsigned.metadata.ciphertext_len += 1;
-    let root = session(WORDS);
     let resigned = root.root().sign_account_backup(unsigned).unwrap();
     assert!(encode_account_backup(&resigned, parts.ciphertext).is_err());
 }

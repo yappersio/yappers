@@ -19,8 +19,9 @@
 //! Layout, before `BASE64URL_NOPAD` (version 4): a version byte, `room_id`,
 //! the link's creation operation id and the link key's seed (fixed width),
 //! the link device's [`ScopedEndpointHint`] in that type's own encoding --
-//! its endpoint id plus the direct addresses and relay URLs it can be dialed
-//! at (ADR 0055 plan slice S17b) -- then the optional Space-name display hint
+//! its endpoint id plus the relay URLs it can be dialed at (ADR 0055 plan
+//! slice S17b; a stranger-facing hint carries no IP address, PRIV-2) -- then
+//! the optional Space-name display hint
 //! that device signed ([`ScopedLinkDisplayHint`], verified against the
 //! endpoint id as the link parses), and a trailing checksum over everything
 //! before it. Version 3, which carried no link and admitted by address alone,
@@ -352,6 +353,35 @@ mod tests {
     fn raw_hint(direct: &[&str], relays: &[&str]) -> Vec<u8> {
         let iroh_endpoint_id = IrohEndpointId::from_bytes(*link_endpoint_id().as_bytes());
         postcard::to_allocvec(&(iroh_endpoint_id, direct, relays)).expect("encode raw hint")
+    }
+
+    /// PRIV-2: a join link handed to a stranger names the issuer's relay and
+    /// no IP address, public or LAN.
+    #[test]
+    fn a_join_link_carries_no_ip_address() {
+        let address = IrohEndpointAddr::new(link_endpoint_id())
+            .with_ip_addr("203.0.113.7:4433".parse().unwrap())
+            .with_ip_addr("192.168.1.20:4433".parse().unwrap())
+            .with_relay_url("https://relay.example".parse().unwrap());
+        let link = ScopedJoinLink::new(
+            RoomId::from_bytes([0x11; 32]),
+            RoomOperationId::from_bytes([0x33; 32]),
+            link_key(),
+            ScopedEndpointHint::from_endpoint_addr(&address).expect("a dialable hint"),
+        );
+        let parsed =
+            ScopedJoinLink::parse(&link.into_text().expect("encode text")).expect("parse text");
+        assert!(parsed.issuer_endpoint_hint().direct_addresses().is_empty());
+        assert_eq!(parsed.issuer_endpoint_hint().relay_urls().len(), 1);
+        assert_eq!(
+            parsed
+                .issuer_endpoint_hint()
+                .endpoint_addr()
+                .unwrap()
+                .ip_addrs()
+                .count(),
+            0
+        );
     }
 
     #[test]

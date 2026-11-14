@@ -1,6 +1,9 @@
 //! A bounded, redacted snapshot. Only fixed log names and typed app facts enter the ZIP.
 
-use std::io::{self, Cursor, Seek, Write};
+use std::{
+    collections::HashMap,
+    io::{self, Cursor, Seek, Write},
+};
 
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -65,8 +68,64 @@ impl LogExportInput {
     }
 }
 
+/// Replaces each 8-hex contact id in one export with a stable pseudonym
+/// (PRIV-4): the same id reads the same across the report and every log file
+/// of that ZIP, and a different export uses different names, so two zips
+/// cannot be joined by an id. Conversion is after redaction, where a longer
+/// id has already become its 8-hex prefix.
+#[derive(Default)]
+struct ContactPseudonyms {
+    names: HashMap<String, String>,
+}
+
+impl ContactPseudonyms {
+    fn apply(&mut self, text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut at = 0;
+        while at < bytes.len() {
+            let starts = at == 0 || !is_hex_id_byte(bytes[at - 1]);
+            if starts && bytes[at].is_ascii_hexdigit() {
+                let len = run_len(bytes, at, |byte| byte.is_ascii_hexdigit());
+                let ends = bytes
+                    .get(at + len)
+                    .is_none_or(|byte| !is_hex_id_byte(*byte));
+                if len == 8 && ends {
+                    let id = text.get(at..at + len).unwrap_or("");
+                    let next = self.names.len() + 1;
+                    let name = self
+                        .names
+                        .entry(id.to_owned())
+                        .or_insert_with(|| format!("[id:{next}]"));
+                    out.push_str(text.get(copied..at).unwrap_or(""));
+                    out.push_str(name);
+                    copied = at + len;
+                    at = copied;
+                    continue;
+                }
+                at += len.max(1);
+                continue;
+            }
+            at += 1;
+        }
+        out.push_str(text.get(copied..).unwrap_or(""));
+        out
+    }
+}
+
+fn is_hex_id_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+fn run_len(bytes: &[u8], from: usize, keep: fn(u8) -> bool) -> usize {
+    bytes.get(from..).map_or(0, |rest| {
+        rest.iter().take_while(|&&byte| keep(byte)).count()
+    })
+}
+
 /// Writes the archive: `about.txt`, the diagnostics `report` when there is one, then the logs,
-/// every text redacted.
+/// every text redacted and its contact ids pseudonymized for this export.
 pub(crate) fn write_archive<W: Write + Seek>(
     writer: W,
     input: &LogExportInput,
@@ -79,14 +138,17 @@ pub(crate) fn write_archive<W: Write + Seek>(
         .unix_permissions(0o600);
     zip.start_file("about.txt", options)?;
     zip.write_all(input.about().as_bytes())?;
+    let mut pseudonyms = ContactPseudonyms::default();
     if let Some(report) = report {
         zip.start_file("diagnostics.txt", options)?;
-        zip.write_all(crate::log_redaction::redact_secrets(report).as_bytes())?;
+        let text = pseudonyms.apply(&crate::log_redaction::redact_secrets(report));
+        zip.write_all(text.as_bytes())?;
     }
     for (name, text) in logs {
         zip.start_file(name, options)?;
         // Redact again at export, including files left by older app versions.
-        zip.write_all(crate::log_redaction::redact_secrets(text).as_bytes())?;
+        let text = pseudonyms.apply(&crate::log_redaction::redact_secrets(text));
+        zip.write_all(text.as_bytes())?;
     }
     zip.finish()?.flush()
 }

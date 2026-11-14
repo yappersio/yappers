@@ -61,6 +61,7 @@ mod notification_gate_log;
 mod projection;
 pub mod push_commands;
 mod received_file_safety;
+mod recovery_clipboard;
 mod relay_commands;
 mod reporting_commands;
 #[cfg(feature = "runtime-e2e")]
@@ -475,6 +476,7 @@ pub fn run() {
             commands::enable_device_admin,
             commands::recovery_words_available,
             commands::reveal_recovery_words,
+            recovery_clipboard::recovery_clipboard_copy,
             commands::start_device_pairing,
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
