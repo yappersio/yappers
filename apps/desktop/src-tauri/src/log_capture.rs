@@ -5,12 +5,13 @@
 //! crate); `RUST_LOG` overrides that. With `HUB_TRACE_LATENCY` set the lines also go to stderr and
 //! the latency events are kept too.
 
+use hub_core::sync::LockExt;
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard},
 };
 
 use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
@@ -194,7 +195,7 @@ impl RotatingLogs {
 /// Start persistence once the actual store directory is resolved, including startup events.
 pub(crate) fn persist(data_dir: &Path) -> io::Result<()> {
     let held = ring();
-    let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut files = FILES.lock_unpoisoned();
     let lines = held.lines.clone();
     drop(held);
     // Records can enter the ring while startup events are written to disk.
@@ -209,12 +210,12 @@ pub(crate) fn persist(data_dir: &Path) -> io::Result<()> {
 /// still runs: `app.log` inside it must not stay open, or the rename fails (D1). Logging keeps
 /// going to the memory ring; [`persist`] installs the file writer again.
 pub(crate) fn release() {
-    *FILES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *FILES.lock_unpoisoned() = None;
 }
 
 /// Reading and rotation share a lock, so an export never races a rename.
 pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
-    let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut files = FILES.lock_unpoisoned();
     if let Some(logs) = files.as_mut() {
         return logs.snapshot();
     }
@@ -224,7 +225,7 @@ pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
 
 /// A poisoned lock is still a ring: logging never fails, and never panics, because a thread died.
 fn ring() -> MutexGuard<'static, LogRing> {
-    RING.lock().unwrap_or_else(PoisonError::into_inner)
+    RING.lock_unpoisoned()
 }
 
 /// `line` as it is kept: at most [`LOG_LINE_MAX_BYTES`], cut on a character boundary.
@@ -247,11 +248,7 @@ fn record(bytes: &[u8]) -> String {
     ));
     // Drop the ring guard before waiting for FILES or doing any file I/O.
     ring().push(line.clone());
-    if let Some(logs) = FILES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_mut()
-    {
+    if let Some(logs) = FILES.lock_unpoisoned().as_mut() {
         // Logging stays best effort (disk full, permissions); the ring remains available.
         let _ = logs.append(&line);
     }

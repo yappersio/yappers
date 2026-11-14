@@ -16,6 +16,7 @@
 //! moment its selection lets go of it: a removal, a discard, a spent send or an
 //! expiry. A failed send keeps the selection, and its copies, for a retry.
 
+use hub_core::sync::LockExt;
 #[cfg(test)]
 use std::sync::Arc;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -29,7 +30,7 @@ use hub_crypto::{EntropySource, OsEntropy};
 use serde::Serialize;
 
 use super::scoped_spaces::decode_hex_32;
-use super::{DesktopState, DesktopStateError, lock_unpoisoned, now_ms};
+use super::{DesktopState, DesktopStateError, now_ms};
 
 const SELECTION_TTL_MS: u64 = 10 * 60 * 1_000;
 const MAX_SELECTIONS: usize = 32;
@@ -140,7 +141,9 @@ impl DesktopState {
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         let now_ms = now_ms()?;
-        let selection = lock_unpoisoned(&self.attachment_selections)
+        let selection = self
+            .attachment_selections
+            .lock_unpoisoned()
             .register(
                 account_id,
                 self.session_id,
@@ -168,7 +171,9 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let selection = lock_unpoisoned(&self.attachment_selections)
+        let selection = self
+            .attachment_selections
+            .lock_unpoisoned()
             .remove_file(
                 &selection_token,
                 account_id,
@@ -197,7 +202,8 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        lock_unpoisoned(&self.attachment_selections)
+        self.attachment_selections
+            .lock_unpoisoned()
             .discard(
                 &selection_token,
                 account_id,

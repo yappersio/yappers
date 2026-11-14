@@ -1,9 +1,10 @@
 //! RAM-only ownership for a DM fetch. Never a signed, wire, stored transfer record.
 use hub_core::ids::{AccountId, ContentId, DeliveryId, DeviceId};
+use hub_core::sync::LockExt;
 use hub_crypto::{EntropyError, EntropySource};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
 
@@ -96,7 +97,7 @@ impl DmFetchCancellationRegistry {
         scope: DmFetchScope,
         entropy: &mut impl EntropySource,
     ) -> Result<DmFetchLease, DmFetchRegistrationError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock_unpoisoned();
         if !state.entries.contains_key(&scope) && state.entries.len() >= MAX_RUNNING_DM_FETCHES {
             return Err(DmFetchRegistrationError::Capacity);
         }
@@ -128,7 +129,7 @@ impl DmFetchCancellationRegistry {
     }
 
     pub(crate) fn cancel(&self, scope: DmFetchScope, id: [u8; 16]) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.state.lock_unpoisoned();
         let Some(entry) = state.entries.get(&scope).filter(|entry| entry.id == id) else {
             return false;
         };
@@ -137,7 +138,7 @@ impl DmFetchCancellationRegistry {
     }
 
     pub(crate) fn cancel_all(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock_unpoisoned();
         for entry in state.entries.values() {
             entry.cancellation.cancel();
         }
@@ -156,11 +157,7 @@ impl DmFetchLease {
 
 impl Drop for DmFetchLease {
     fn drop(&mut self) {
-        let mut state = self
-            .registry
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.registry.state.lock_unpoisoned();
         if state
             .entries
             .get(&self.scope)
