@@ -301,6 +301,8 @@ function AttachmentTransfersTable({ transfers }: { transfers: readonly Attachmen
               <th scope="col">{text.attachmentTransferRanges}</th>
               <th scope="col">{text.attachmentTransferHolders}</th>
               <th scope="col">{text.attachmentTransferTransport}</th>
+              <th scope="col">{text.attachmentTransferRetries}</th>
+              <th scope="col">{text.attachmentTransferStalls}</th>
               <th scope="col">{text.attachmentTransferRtt}</th>
             </tr>
           </thead>
@@ -312,6 +314,8 @@ function AttachmentTransfersTable({ transfers }: { transfers: readonly Attachmen
                 <td data-numeric="">{formatNumber(transfer.ranges, localeTag, 0)}</td>
                 <td data-numeric="">{formatNumber(transfer.holders, localeTag, 0)}</td>
                 <td>{transport(transfer.transport)}</td>
+                <td data-numeric="">{formatNumber(transfer.retries, localeTag, 0)}</td>
+                <td data-numeric="">{formatNumber(transfer.stalls, localeTag, 0)}</td>
                 <td data-numeric="">{transfer.rttMs === null
                   ? text.attachmentTransferNone
                   : text.attachmentTransferMs(formatNumber(transfer.rttMs, localeTag, 0))}</td>

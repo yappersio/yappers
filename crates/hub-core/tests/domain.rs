@@ -93,13 +93,13 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
 
     assert_eq!(SpaceDirectoryLeftReason::LEFT.code(), 1);
     assert_eq!(SpaceDirectoryLeftReason::REMOVED.code(), 2);
-    assert!(SpaceDirectoryLeftReason::from_code(0).is_err());
-    assert!(SpaceDirectoryLeftReason::from_code(3).is_err());
+    assert!(!SpaceDirectoryLeftReason::from_code(0).unwrap().is_known());
+    assert!(!SpaceDirectoryLeftReason::from_code(3).unwrap().is_known());
 
     assert_eq!(ActivityDirection::SENT.code(), 1);
     assert_eq!(ActivityDirection::RECEIVED.code(), 2);
-    assert!(ActivityDirection::from_code(0).is_err());
-    assert!(ActivityDirection::from_code(3).is_err());
+    assert!(!ActivityDirection::from_code(0).unwrap().is_known());
+    assert!(!ActivityDirection::from_code(3).unwrap().is_known());
 }
 
 #[test]
@@ -258,7 +258,12 @@ fn space_directory_shapes_fail_closed() {
 
     let mut unknown_reason = encode_canonical_body(&left(1, 2)).unwrap();
     *unknown_reason.last_mut().unwrap() = 3;
-    assert!(decode_canonical_body::<SpaceDirectoryLeft>(&unknown_reason).is_err());
+    let decoded = decode_canonical_body::<SpaceDirectoryLeft>(&unknown_reason).unwrap();
+    assert_eq!(decoded.reason.code(), 3);
+    assert!(
+        !decoded.reason.is_known(),
+        "a later reason decodes, unknown"
+    );
 }
 
 #[test]

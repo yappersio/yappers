@@ -256,7 +256,6 @@ async fn holders_keep_serving_after_the_author_departs(departure: Departure, mar
             "application/octet-stream",
             &bytes,
         )],
-        author.staging_dir.path(),
         test_now_ms(),
     ))
     .await

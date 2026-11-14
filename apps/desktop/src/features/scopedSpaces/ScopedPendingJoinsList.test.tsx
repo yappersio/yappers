@@ -12,6 +12,7 @@ const WAITING: ScopedPendingJoin = {
   spaceName: "Hamzalar",
   requestedAtMs: 1_700_000_000_000,
   status: "waiting",
+  waitingForMember: false,
 };
 
 function wrap(node: ReactNode): string {
@@ -35,6 +36,14 @@ describe("the pending join list", () => {
     expect(html).toContain("Waiting for approval");
     expect(html).toContain('aria-haspopup="dialog"');
     expect(byRole(html, "button", "Cancel request")).not.toBeNull();
+  });
+
+  it("says a queued join waits for a member (#165)", () => {
+    const queued = { ...WAITING, waitingForMember: true };
+    const html = wrap(<ScopedPendingJoinsView joins={[queued]} />);
+    expect(html).toContain("Waiting for a member");
+    expect(html).not.toContain("Waiting for approval");
+    expect(html).toContain('data-waiting-for-member=""');
   });
 });
 

@@ -1,9 +1,10 @@
 use hub_core::{
-    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY_PAGED, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG,
-    ALPN_DEVICE_SYNC, ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_RECOVERY,
-    ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING,
-    ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_RESTORE_RENDEZVOUS, ALPN_ROOM_SCOPED_PREVIEW,
+    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY_PAGED, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
+    ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_RECOVERY, ALPN_FRIEND_REQUEST,
+    ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
+    ALPN_PROFILE_PHOTO, ALPN_RESTORE_RENDEZVOUS, ALPN_ROOM_SCOPED_PREVIEW,
     ALPN_ROOM_SCOPED_SESSION, ALPN_VOICE_LINK, MVP_ALPNS, RESERVED_ALPNS,
+    frame::{FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader},
     limits::{
         ABSOLUTE_FRAME_BODY_BYTES, ARTIFACT_AUTHORITY_PAGE_BODY_BYTES, AUDIO_SESSION_BODY_BYTES,
         DEVICE_CATALOG_BODY_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES,
@@ -63,6 +64,31 @@ fn limits_and_alpns_are_exact() {
     assert_eq!(MVP_ALPNS.len(), 8);
 }
 
+/// A transcript-only message type keeps its signed code but no frame of it is valid.
+#[test]
+fn transcript_only_message_types_carry_no_frame() {
+    for (code, message_type) in [
+        (0x0010_u16, MessageType::Room),
+        (0x0013, MessageType::RoomSync),
+        (0x0015, MessageType::Content),
+        (0x001f, MessageType::RoomJoin),
+    ] {
+        assert_eq!(message_type.code(), code);
+        assert_eq!(
+            FrameHeader::new(message_type, 0),
+            Err(FrameError::TranscriptOnlyMessageType(code))
+        );
+        let mut bytes = [0_u8; FRAME_HEADER_LEN];
+        bytes[..4].copy_from_slice(&FRAME_MAGIC);
+        bytes[4..6].copy_from_slice(&1_u16.to_be_bytes());
+        bytes[6..8].copy_from_slice(&code.to_be_bytes());
+        assert_eq!(
+            FrameHeader::decode(&bytes),
+            Err(FrameError::TranscriptOnlyMessageType(code))
+        );
+    }
+}
+
 /// The retired protocols' ALPNs are reserved: no current protocol takes one, and none is
 /// registered twice.
 #[test]
@@ -80,7 +106,6 @@ fn reserved_alpns_are_never_reused() {
         ALPN_DEVICE_CATALOG,
         ALPN_PEER_GOVERNANCE,
         ALPN_MANIFEST_REFRESH,
-        ALPN_BYTE_STREAM,
         ALPN_LIVE_AUDIO,
         ALPN_ROOM_SCOPED_SESSION,
         ALPN_ROOM_SCOPED_PREVIEW,

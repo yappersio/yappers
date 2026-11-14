@@ -375,10 +375,7 @@
 //! any reason ends the session with a typed error at that exact step
 //! rather than hanging.
 //!
-//! Frame kinds this slice does not serve at all (`SupportFetchRequest`/
-//! `SupportFetchResponse` -- bounded recovery is S12; `ObjectFetch`/
-//! `Objects` -- this slice only ever pushes objects inline alongside their
-//! owning operation, never on a separate fetch; `JoinRequest`/
+//! Frame kinds this slice does not serve at all (`JoinRequest`/
 //! `JoinAccepted` -- the invitee join exchange is S11b2; `AuthorityPage` --
 //! only exchanged during the S11a handshake) are a decided, typed
 //! `Protocol` violation if received here, closed `PROTOCOL`. This is never
@@ -1525,6 +1522,12 @@ impl ScopedSyncHandle {
     /// another device of the local account apart.
     pub(super) fn peer_device_id(&self) -> DeviceId {
         self.peer_device.0
+    }
+
+    /// The endpoint this session authenticated as its peer's, the same value
+    /// a granted attachment permit names as `provider_endpoint_id`.
+    pub(super) fn peer_endpoint_id(&self) -> IrohEndpointId {
+        self.peer_endpoint_id
     }
 
     /// ADR 0055 plan slice S37d: the peer device's generation, which the
@@ -2744,7 +2747,7 @@ async fn handle_inbound_frame(
                 Ok(LoopControl::Stop)
             } else {
                 Err(ScopedSyncError::ClosedByPeer {
-                    code: code.code(),
+                    code: code.reader_code().code(),
                     retry_after_ms,
                 })
             }
@@ -3169,17 +3172,6 @@ async fn handle_inbound_frame(
         },
         // P-SPACE-CHECKPOINTS SC4: a peer's checkpoint attestations, each
         // kept once it holds (`super::checkpoint`).
-        // SC4c carriers are known, but exact ORIGINAL ancestry is still
-        // required before import/serving from a pruned snapshot is enabled.
-        // Explicit Unsupported preserves the existing full-history fallback.
-        RoomScopedFrameKind::CheckpointPagesRequest(_) => {
-            let _queued = queue.enqueue_required(RoomScopedFrame {
-                version: WireVersion::new(),
-                kind: RoomScopedFrameKind::Unsupported { kind: 52 },
-            })?;
-            Ok(LoopControl::Continue)
-        }
-        RoomScopedFrameKind::CheckpointPages(_) => Ok(LoopControl::Continue),
         RoomScopedFrameKind::HistoryPull(pull) => {
             answer_history_pull(app, room_id, peer_account_id, queue, peer, pull)?;
             Ok(LoopControl::Continue)
@@ -3211,6 +3203,13 @@ async fn handle_inbound_frame(
         // pulls").
         RoomScopedFrameKind::TopicPull(pull) => {
             let topic = pull.topic;
+            if !pull.part.is_known() {
+                let _queued = queue.enqueue_required(RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::Unsupported { kind: 33 },
+                })?;
+                return Ok(LoopControl::Continue);
+            }
             match serve_topic_pull(app, room_id, peer_account_id, queue, peer, pull) {
                 Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
                     // No window was sent; retry after the owned index work settles.
@@ -3260,11 +3259,7 @@ async fn handle_inbound_frame(
             peer.join_acceptance_expected = false;
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::SupportFetchRequest(_)
-        | RoomScopedFrameKind::SupportFetchResponse(_)
-        | RoomScopedFrameKind::ObjectFetch { .. }
-        | RoomScopedFrameKind::Objects { .. }
-        | RoomScopedFrameKind::JoinAccepted(_)
+        RoomScopedFrameKind::JoinAccepted(_)
         | RoomScopedFrameKind::AuthorityPage { .. }
         // ADR 0055 plan slice S25b2: a join-link answer belongs only to the
         // join exchange phase that runs before this loop's own frame reader

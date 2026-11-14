@@ -15,7 +15,6 @@ mod diagnostic_runtime;
 mod diagnostics;
 mod message_delivery;
 mod query;
-mod stream;
 
 pub use diagnostic_runtime::LocalDiagnosticRuntime;
 pub use diagnostics::LocalDiagnosticQueryError;
@@ -26,10 +25,6 @@ pub use hub_store::{
 };
 pub use message_delivery::{MAX_MESSAGE_DELIVERY_QUERY, MessageDelivery};
 pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
-pub use stream::{
-    StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
-    StreamActivityTransportPath,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkActivityState {

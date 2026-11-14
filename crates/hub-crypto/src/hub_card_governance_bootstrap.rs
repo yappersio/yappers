@@ -80,7 +80,7 @@ pub fn verify_hub_card_governance_bootstrap_evidence(
 ) -> Result<CryptographicallyVerifiedHubCardGovernanceBootstrapEvidence, CryptoError> {
     let assembled = assemble_hub_card_governance_bootstrap_pages(card, request, anchor, pages)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    for operation in &assembled.envelopes {
+    for operation in assembled.envelopes.as_slice() {
         verify_governance_operation_crypto(anchor.unsigned.account_id, operation)?;
     }
     Ok(

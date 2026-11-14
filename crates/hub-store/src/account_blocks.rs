@@ -274,7 +274,7 @@ fn encode_interval_value(interval: &BlockInterval) -> Result<Vec<u8>, StoreError
     .map_err(|_| StoreError::Corrupt("block interval value is invalid"))
 }
 
-fn decode_interval(key: &[u8], value: &[u8]) -> Result<BlockInterval, StoreError> {
+pub(crate) fn decode_interval(key: &[u8], value: &[u8]) -> Result<BlockInterval, StoreError> {
     let block = <[u8; OperationId::BYTE_LEN]>::try_from(key.get(KEY_BYTES..).unwrap_or_default())
         .ok()
         .filter(|_| key.len() == INTERVAL_KEY_BYTES)
@@ -366,7 +366,7 @@ fn encode_key(account_id: AccountId, peer_account: AccountId) -> [u8; KEY_BYTES]
     key
 }
 
-fn decode_value(value: &[u8]) -> Result<OperationId, StoreError> {
+pub(crate) fn decode_value(value: &[u8]) -> Result<OperationId, StoreError> {
     <[u8; 32]>::try_from(value)
         .map(OperationId::from_bytes)
         .map_err(|_| StoreError::Corrupt("block index value is invalid"))

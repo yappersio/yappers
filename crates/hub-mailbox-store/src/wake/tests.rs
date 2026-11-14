@@ -9,17 +9,21 @@ use crate::{
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    push::{PushGatewayKeyId, PushWakeClass, PushWakeResult, SealedPushRegistration},
+    push::{
+        PushGatewayKeyId, PushWakeClass, PushWakeResult, SEALED_PUSH_REGISTRATION_BODY_BYTES,
+        SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES, SealedPushRegistration,
+    },
     wire::WireVersion,
 };
 
-pub(super) fn registration(byte: u8) -> BoundedBytes<640> {
+pub(super) fn registration(byte: u8) -> BoundedBytes<SEALED_PUSH_REGISTRATION_BODY_BYTES> {
     BoundedBytes::new(
         encode_canonical_body(&SealedPushRegistration {
             version: WireVersion::new(),
             gateway_key_id: PushGatewayKeyId([byte; 8]),
             hpke_enc: [byte; 32],
-            ciphertext: BoundedBytes::new(vec![byte; 272]).unwrap(),
+            ciphertext: BoundedBytes::new(vec![byte; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES])
+                .unwrap(),
             ext: Default::default(),
         })
         .unwrap(),
@@ -213,4 +217,61 @@ fn an_inflight_success_preserves_fresh_dirtiness_without_renewing_its_horizon() 
         .unwrap()
         .into_outcome();
     assert!(take(&f).is_empty());
+}
+
+#[test]
+fn a_maximal_sealed_registration_round_trips_and_is_stored_in_the_slot() {
+    use hub_core::{
+        codec::{CanonicalBody, decode_canonical_body},
+        limits::SMALL_EXTENSION_BYTES,
+    };
+    let sealed = SealedPushRegistration {
+        version: WireVersion::new(),
+        gateway_key_id: PushGatewayKeyId([7; 8]),
+        hpke_enc: [8; 32],
+        ciphertext: BoundedBytes::new(vec![9; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(),
+        ext: Default::default(),
+    };
+    let registration = encode_canonical_body(&sealed).unwrap();
+    assert_eq!(
+        registration.len(),
+        SEALED_PUSH_REGISTRATION_BODY_BYTES - 2 - SMALL_EXTENSION_BYTES
+    );
+
+    let request = PushSet {
+        decision_version: u64::MAX,
+        registration: Some(BoundedBytes::new(registration.clone()).unwrap()),
+        ext: Default::default(),
+    };
+    let wire = encode_canonical_body(&request).unwrap();
+    assert_eq!(
+        wire.len(),
+        PushSet::MAX_BODY_BYTES - 2 - SMALL_EXTENSION_BYTES - 32
+    );
+    let decoded: PushSet = decode_canonical_body(&wire).unwrap();
+    assert_eq!(
+        decoded.registration.as_ref().unwrap().as_slice(),
+        registration.as_slice()
+    );
+
+    let f = Fixture::new(1);
+    let _ = f
+        .store
+        .push_set(f.clock, &f.actors[0], &f.context(0, 89), &decoded)
+        .unwrap();
+    let row = f
+        .store
+        .read(|tx| {
+            Ok(tables::get::<SlotRecord>(
+                tx,
+                schema::SLOTS,
+                &schema::slot_key(f.allocation, f.slots[0]),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    assert_eq!(
+        row.push_registration.as_ref().unwrap().as_slice(),
+        registration.as_slice()
+    );
 }

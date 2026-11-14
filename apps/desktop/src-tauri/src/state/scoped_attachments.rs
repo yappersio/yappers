@@ -785,7 +785,6 @@ impl DesktopState {
                 room_id,
                 channel_id,
                 outgoing,
-                &staging_directory,
                 now,
             )
             .await

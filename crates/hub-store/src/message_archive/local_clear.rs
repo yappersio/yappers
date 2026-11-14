@@ -13,10 +13,10 @@ const BATCH: usize = 64;
 pub(super) const REVISION_KEY: &[u8] = b"local-clear-revision";
 const CONTEXT: &str = "hub.message-archive-local-clear.v1";
 #[derive(Clone, Copy, Default)]
-pub(super) struct Boundary {
-    pub through_seq: u64,
-    pub remaining_records: u64,
-    pub remaining_bytes: u64,
+pub(crate) struct Boundary {
+    pub(crate) through_seq: u64,
+    pub(crate) remaining_records: u64,
+    pub(crate) remaining_bytes: u64,
 }
 impl Boundary {
     fn encode(self) -> Vec<u8> {
@@ -52,7 +52,7 @@ impl Boundary {
         Ok(value)
     }
 }
-pub(super) fn boundary(
+pub(crate) fn boundary(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     account: AccountId,
     peer: AccountId,

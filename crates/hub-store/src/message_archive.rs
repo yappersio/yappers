@@ -7,25 +7,25 @@ mod audit;
 mod blocked;
 pub(crate) use blocked::remove_blocked_items_in_write;
 pub(crate) mod carrier;
-mod changes;
-mod codec;
-mod copied_history;
+pub(crate) mod changes;
+pub(crate) mod codec;
+pub(crate) mod copied_history;
 mod copied_tombstones;
 pub(crate) use copied_history::{
     CopiedHistorySource, PreparedCopiedHistory, apply_copied_history_in_write,
     prepare_copied_history,
 };
 mod history;
-mod local_clear;
+pub(crate) mod local_clear;
 mod mailbox_source;
 pub(crate) use history::record_cursor_in_write;
 pub(crate) use mailbox_source::current_history_source;
-mod keys;
+pub(crate) mod keys;
 mod model;
 mod pending_cleanup;
 // Inactive until complete pending/history and audit/repair wiring is reviewed.
 #[allow(dead_code)]
-mod reactions;
+pub(crate) mod reactions;
 mod read_receipts;
 mod repair;
 mod repository;
@@ -62,4 +62,4 @@ pub(crate) use repair::repair;
 pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

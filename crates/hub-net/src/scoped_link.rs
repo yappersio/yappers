@@ -130,6 +130,9 @@ impl From<crate::AlpnConnectError> for ScopedLinkError {
         match error {
             crate::AlpnConnectError::PeerLacksProtocol(refusal) => Self::PeerLacksProtocol(refusal),
             crate::AlpnConnectError::Connect(error) => Self::Connect(error),
+            // Scoped links never use the blob pool, which is the only source
+            // of this error.
+            crate::AlpnConnectError::PoolFull => Self::Unreachable,
         }
     }
 }

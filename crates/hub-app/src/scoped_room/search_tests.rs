@@ -450,7 +450,6 @@ async fn attachment_file_name_match_without_text_hit() {
     let blobs = FilesystemBlobStore::load(blob_dir.path().join("blobs"))
         .await
         .unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
     let source_dir = tempfile::tempdir().unwrap();
 
     let attachment_path = source_dir.path().join("quarterly-report.pdf");
@@ -469,7 +468,6 @@ async fn attachment_file_name_match_without_text_hit() {
             channel_id,
             "see the numbers",
             vec![attachment],
-            staging_dir.path(),
             2_000,
         )
         .await

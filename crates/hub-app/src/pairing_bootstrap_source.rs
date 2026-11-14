@@ -386,7 +386,7 @@ impl PairingBootstrapSource {
         .ok()?;
         let pages = self.paginate(request, &closure, &envelopes)?;
         let assembled = assemble_account_governance_pages(request, &pages).ok()?;
-        if assembled.envelopes != envelopes || assembled.closure != closure {
+        if assembled.envelopes.as_slice() != envelopes.as_slice() || assembled.closure != closure {
             return None;
         }
         Some(pages)

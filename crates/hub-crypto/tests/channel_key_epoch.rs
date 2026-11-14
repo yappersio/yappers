@@ -12,7 +12,8 @@ use hub_core::{
 };
 use hub_crypto::{
     ChannelEpochKey, ChannelObjectCryptoError, CryptoError, DeviceKeyBundle, EntropyError,
-    EntropySource, derive_channel_epoch_key_commitment, derive_channel_message_key,
+    EntropySource, channel_attachment_plaintext_hash, derive_channel_epoch_key_commitment,
+    derive_channel_message_key, encrypt_channel_attachment_stream_with_epoch,
     encrypt_channel_attachment_with_epoch, encrypt_channel_object_with_epoch,
     open_channel_attachment_with_epoch, open_channel_object, open_channel_object_with_epoch,
     open_compact_key_grant, seal_compact_key_grant,
@@ -610,6 +611,70 @@ fn audience_channel_history_links_never_disclose_another_channels_history() {
     let mut wrong_room = a;
     wrong_room.room_id = RoomId::from_bytes([46; 32]);
     assert!(r.channel_key(&old, &wrong_room).is_err());
+}
+
+/// P7 5.6: a streamed encrypt with the manifest known ahead writes the same
+/// container as the seekable path, and the ciphertext hash the import would
+/// return is exactly the one the reader verifies.
+#[test]
+fn a_streamed_attachment_needs_only_the_import_hash() {
+    let key = ChannelEpochKey::try_from_bytes([0x61; 32]).unwrap();
+    let identity = attachment_identity(0x61);
+    let plaintext = vec![0x62_u8; CONTENT_CHUNK_PLAINTEXT_BYTES as usize * 3 + 17];
+
+    let mut seekable = Cursor::new(Vec::new());
+    let expected = encrypt_channel_attachment_with_epoch(
+        &key,
+        &identity,
+        plaintext.len() as u64,
+        &mut Cursor::new(&plaintext[..]),
+        &mut seekable,
+        &mut PatternEntropy(0x63),
+    )
+    .unwrap();
+
+    let hash = channel_attachment_plaintext_hash(
+        &identity,
+        &mut Cursor::new(&plaintext[..]),
+        plaintext.len() as u64,
+    )
+    .unwrap();
+    let mut ciphertext = Vec::new();
+    let streamed = encrypt_channel_attachment_stream_with_epoch(
+        &key,
+        &identity,
+        plaintext.len() as u64,
+        hash,
+        &mut Cursor::new(&plaintext[..]),
+        &mut ciphertext,
+        &mut PatternEntropy(0x63),
+    )
+    .unwrap();
+
+    assert_eq!(streamed.content_id, expected.binding.content_id);
+    assert_eq!(streamed.ciphertext_bytes, ciphertext.len() as u64);
+    assert_eq!(
+        *blake3::hash(&ciphertext).as_bytes(),
+        *expected.binding.ciphertext_blob_hash.as_bytes()
+    );
+
+    // The commitment built from the import's hash opens to the same file.
+    let commitment = streamed
+        .commitment(
+            &identity,
+            hub_core::ids::CiphertextBlobHash::from_bytes(*blake3::hash(&ciphertext).as_bytes()),
+        )
+        .unwrap();
+    assert_eq!(commitment, expected);
+    let mut opened = Vec::new();
+    open_channel_attachment_with_epoch(
+        &key,
+        &commitment,
+        &mut Cursor::new(&ciphertext[..]),
+        &mut opened,
+    )
+    .unwrap();
+    assert_eq!(opened, plaintext);
 }
 
 #[test]

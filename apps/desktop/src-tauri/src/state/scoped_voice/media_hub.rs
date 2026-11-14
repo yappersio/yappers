@@ -75,6 +75,26 @@ struct HubState {
     bound: Vec<VoiceMediaSettings>,
 }
 
+/// The volumes a stored file holds, keeping the same bounds the open applies.
+fn parse_stored_volumes(stored: StoredVolumes) -> BTreeMap<AccountId, PeerVolume> {
+    stored
+        .volumes
+        .into_iter()
+        .filter_map(|(account_id, stored)| {
+            let volume = PeerVolume {
+                gain_percent: stored.gain_percent,
+                muted: stored.muted,
+            };
+            if stored.gain_percent > MAX_PEER_GAIN_PERCENT || volume == PeerVolume::default() {
+                return None;
+            }
+            let account = parse_account_id(&account_id).ok()?;
+            Some((account, volume))
+        })
+        .take(MAX_PEER_VOLUMES)
+        .collect()
+}
+
 impl MediaHub {
     /// A hub over `data_dir`'s saved volumes, tuning every media `tuning`
     /// until told otherwise.
@@ -87,22 +107,7 @@ impl MediaHub {
                 StoredVolumes::default()
             }
         };
-        let volumes = stored
-            .volumes
-            .into_iter()
-            .filter_map(|(account_id, stored)| {
-                let volume = PeerVolume {
-                    gain_percent: stored.gain_percent,
-                    muted: stored.muted,
-                };
-                if stored.gain_percent > MAX_PEER_GAIN_PERCENT || volume == PeerVolume::default() {
-                    return None;
-                }
-                let account = parse_account_id(&account_id).ok()?;
-                Some((account, volume))
-            })
-            .take(MAX_PEER_VOLUMES)
-            .collect();
+        let volumes = parse_stored_volumes(stored);
         Self {
             path,
             state: Mutex::new(HubState {
@@ -148,6 +153,51 @@ impl MediaHub {
         for media in &state.bound {
             media.set_tuning(state.tuning);
         }
+    }
+
+    /// Imports a salvaged volumes file through the typed reader, refusing one whose entries do
+    /// not all survive its bounds; writes through the one save path and updates every media.
+    pub(super) fn import_salvaged(&self, from: &Path) -> bool {
+        let Ok(Some(stored)) = read_settings_file::<StoredVolumes>(from) else {
+            return false;
+        };
+        if stored.volumes.len() > MAX_PEER_VOLUMES {
+            return false;
+        }
+        let expected = stored.volumes.len();
+        let volumes = parse_stored_volumes(stored);
+        if volumes.len() != expected {
+            return false;
+        }
+        let file = StoredVolumes {
+            volumes: volumes
+                .iter()
+                .map(|(account, volume)| {
+                    (
+                        encode_id(account.as_bytes()),
+                        StoredVolume {
+                            gain_percent: volume.gain_percent,
+                            muted: volume.muted,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        if write_settings_file(&self.path, &file).is_err() {
+            return false;
+        }
+        let mut state = self.state();
+        state.volumes = volumes;
+        state.bound.retain(|bound| !bound.is_stopped());
+        for media in &state.bound {
+            media.set_peer_volumes(
+                state
+                    .volumes
+                    .iter()
+                    .map(|(account, volume)| (*account, *volume)),
+            );
+        }
+        true
     }
 
     /// Every person whose volume differs from the default, by account.
