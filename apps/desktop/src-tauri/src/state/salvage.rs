@@ -267,6 +267,21 @@ fn category_label(category: SalvageCategory) -> &'static str {
     }
 }
 
+/// Whether importing this category needs the old account identity to prove the rows are ours.
+fn category_needs_account(category: SalvageCategory) -> bool {
+    matches!(
+        category,
+        SalvageCategory::Profile
+            | SalvageCategory::Friends
+            | SalvageCategory::Blocks
+            | SalvageCategory::Spaces
+            | SalvageCategory::DmHistory
+            | SalvageCategory::BackupBuddies
+            | SalvageCategory::HeldCopies
+            | SalvageCategory::SentFiles
+    )
+}
+
 fn category_dto(category: SalvageCategory, journal: &SalvageJournal) -> SalvageCategoryDto {
     let report = journal
         .report
@@ -656,7 +671,10 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
     }
     let password_text = password;
     let selected = journal.selected.clone();
+    let old_account = keys.account_id();
     let mut account_outcome: Option<SalvageCategoryDone> = None;
+    let mut account_failure: Option<&'static str> = None;
+    let mut first_error: Option<&'static str> = None;
 
     for name in selected {
         if SALVAGE_CANCEL.load(Ordering::Acquire) {
@@ -670,75 +688,98 @@ async fn run_import(app: AppHandle, password: Option<String>) -> Result<(), &'st
             continue;
         }
         let category = SalvageCategory::parse(&name).ok_or("salvage_category_invalid")?;
-        let outcome = match category {
-            SalvageCategory::Keys => {
-                import_keys(&state, &source, &work, &keys, password_text.as_deref()).await
-            }
-            SalvageCategory::Identity => Ok(SalvageCategoryDone::default()),
-            SalvageCategory::Profile
-            | SalvageCategory::Friends
-            | SalvageCategory::Blocks
-            | SalvageCategory::Spaces
-            | SalvageCategory::BackupBuddies
-            | SalvageCategory::HeldCopies => {
-                if let Some(done) = account_outcome.clone() {
-                    Ok(done)
-                } else {
-                    let done = import_account(
+        // An unreadable old account cannot prove the rows are this account's: every category
+        // that needs the account is refused, while keys and settings still go.
+        let outcome = if category_needs_account(category) && old_account.is_none() {
+            Err("salvage_wrong_account")
+        } else {
+            match category {
+                SalvageCategory::Keys => {
+                    import_keys(&state, &source, &work, &keys, password_text.as_deref()).await
+                }
+                SalvageCategory::Identity => Ok(SalvageCategoryDone::default()),
+                SalvageCategory::Profile
+                | SalvageCategory::Friends
+                | SalvageCategory::Blocks
+                | SalvageCategory::Spaces
+                | SalvageCategory::BackupBuddies
+                | SalvageCategory::HeldCopies => {
+                    if let Some(done) = account_outcome.clone() {
+                        Ok(done)
+                    } else if let Some(error) = account_failure {
+                        Err(error)
+                    } else {
+                        match import_account(
+                            &state,
+                            &source,
+                            &work,
+                            &keys,
+                            password_text.as_deref(),
+                            &journal,
+                        )
+                        .await
+                        {
+                            Ok(done) => {
+                                account_outcome = Some(done.clone());
+                                Ok(done)
+                            }
+                            Err(error) => {
+                                account_failure = Some(error);
+                                Err(error)
+                            }
+                        }
+                    }
+                }
+                SalvageCategory::DmHistory => {
+                    import_dm(
                         &state,
+                        &database,
                         &source,
-                        &work,
                         &keys,
                         password_text.as_deref(),
-                        &journal,
+                        &work,
                     )
-                    .await?;
-                    account_outcome = Some(done.clone());
-                    Ok(done)
+                    .await
                 }
+                SalvageCategory::Settings => import_settings(&state, &source, &directory).await,
+                SalvageCategory::Mailbox => Ok(SalvageCategoryDone {
+                    note: Some("Tickets are re-issued after the device change".to_owned()),
+                    ..Default::default()
+                }),
+                SalvageCategory::SentFiles => import_files(&state, &source, &work).await,
             }
-            SalvageCategory::DmHistory => {
-                import_dm(
-                    &state,
-                    &database,
-                    &source,
-                    &keys,
-                    password_text.as_deref(),
-                    &work,
-                )
-                .await
-            }
-            SalvageCategory::Settings => import_settings(&state, &source, &directory).await,
-            SalvageCategory::Mailbox => Ok(SalvageCategoryDone {
-                note: Some("Tickets are re-issued after the device change".to_owned()),
-                ..Default::default()
-            }),
-            SalvageCategory::SentFiles => import_files(&state, &source, &work).await,
         };
         match outcome {
             Ok(done) => {
                 journal.completed.insert(name, done);
+                journal.updated_at_ms = now_ms();
+                let _ = save_journal(&directory, &journal);
             }
             Err(error) => {
-                journal.state = SalvageState::Failed;
+                first_error.get_or_insert(error);
                 journal.error = Some(error.to_owned());
                 journal.updated_at_ms = now_ms();
                 let _ = save_journal(&directory, &journal);
-                return Err(error);
             }
         }
-        journal.updated_at_ms = now_ms();
-        let _ = save_journal(&directory, &journal);
     }
-    journal.state = if SALVAGE_CANCEL.load(Ordering::Acquire) {
+    let cancelled = SALVAGE_CANCEL.load(Ordering::Acquire);
+    journal.state = if cancelled {
         SalvageState::Cancelled
+    } else if first_error.is_some() {
+        SalvageState::Failed
     } else {
         SalvageState::Completed
     };
     journal.updated_at_ms = now_ms();
     let _ = save_journal(&directory, &journal);
-    cleanup_work(&directory.join(WORK_DIR));
-    Ok(())
+    if cancelled || first_error.is_none() {
+        cleanup_work(&directory.join(WORK_DIR));
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 async fn import_keys(
@@ -879,16 +920,27 @@ async fn import_dm(
                 .map_err(|_| "salvage_device_locked")?
         }
     };
+    let account = state
+        .app
+        .store()
+        .local_identity()
+        .map_err(|_| "salvage_store_unreadable")?
+        .ok_or("salvage_account_unreadable")?
+        .account_id();
     let report = state
         .app
         .salvage_import_dm_history(
             database,
+            account,
             old_device.device(),
             new_device.signing_device(),
             now_ms(),
             |_| {},
         )
-        .map_err(|_| "salvage_dm_import_failed")?;
+        .map_err(|error| match error {
+            hub_store::salvage::dm::SalvageDmError::WrongAccount => "salvage_wrong_account",
+            _ => "salvage_dm_import_failed",
+        })?;
     Ok(SalvageCategoryDone {
         read: report.messages
             + report.edits
@@ -1366,6 +1418,30 @@ mod tests {
         let loaded = load_journal(directory.path()).expect("journal");
         assert_eq!(loaded.completed["friends"].read, 3);
         assert_eq!(loaded.state, SalvageState::Importing);
+    }
+
+    #[test]
+    fn an_unreadable_old_account_leaves_keys_and_settings_independent() {
+        for category in [
+            SalvageCategory::Keys,
+            SalvageCategory::Identity,
+            SalvageCategory::Settings,
+            SalvageCategory::Mailbox,
+        ] {
+            assert!(!category_needs_account(category), "{category:?}");
+        }
+        for category in [
+            SalvageCategory::Profile,
+            SalvageCategory::Friends,
+            SalvageCategory::Blocks,
+            SalvageCategory::Spaces,
+            SalvageCategory::DmHistory,
+            SalvageCategory::BackupBuddies,
+            SalvageCategory::HeldCopies,
+            SalvageCategory::SentFiles,
+        ] {
+            assert!(category_needs_account(category), "{category:?}");
+        }
     }
 
     #[test]

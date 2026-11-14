@@ -65,6 +65,8 @@ pub enum SalvageDmError {
     Commit(#[from] redb::CommitError),
     #[error("the old archive does not open")]
     Unreadable,
+    #[error("the old archive belongs to another account")]
+    WrongAccount,
 }
 
 struct ArchivedRows {
@@ -204,12 +206,18 @@ fn clear_watermarks(database_path: &Path) -> ClearWatermarks {
 pub fn import_dm_history(
     store: &Store,
     database_path: &Path,
+    expected_account: AccountId,
     old_device: &DeviceKeyBundle,
     new_device: &DeviceKeyBundle,
     now_ms: u64,
     mut progress: impl FnMut(&SalvageDmReport),
 ) -> Result<SalvageDmReport, SalvageDmError> {
     let rows = read_rows(database_path).ok_or(SalvageDmError::Unreadable)?;
+    // Every row is this device's account history; whole rows of another account are refused
+    // before one is admitted.
+    if rows.account != expected_account {
+        return Err(SalvageDmError::WrongAccount);
+    }
     let clears = clear_watermarks(database_path);
     let mut report = SalvageDmReport {
         account: Some(rows.account),
@@ -469,6 +477,7 @@ mod tests {
         let report = import_dm_history(
             &destination,
             &source_directory.path().join("hub.redb"),
+            account,
             &old_device,
             &new_device,
             2_000,
@@ -488,6 +497,7 @@ mod tests {
         let again = import_dm_history(
             &destination,
             &source_directory.path().join("hub.redb"),
+            account,
             &old_device,
             &new_device,
             2_001,
@@ -504,6 +514,39 @@ mod tests {
                 .messages
                 .len(),
             2
+        );
+    }
+
+    #[test]
+    fn rows_of_another_account_are_refused_before_anything_is_written() {
+        let source_directory = tempdir().unwrap();
+        let source = Store::open(Some(source_directory.path())).unwrap();
+        let (old_device, account, peer) =
+            crate::message_archive::tests::salvage_fixture(&source, 41);
+        drop(source);
+
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let new_device = crate::message_archive::tests::salvage_device(42);
+        let other = AccountId::from_bytes([0x99; 32]);
+        let error = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            other,
+            &old_device,
+            &new_device,
+            2_000,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, SalvageDmError::WrongAccount));
+        assert!(
+            destination
+                .message_archive()
+                .page(account, peer, None, 10)
+                .unwrap()
+                .messages
+                .is_empty()
         );
     }
 }

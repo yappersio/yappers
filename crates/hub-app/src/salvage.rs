@@ -172,6 +172,7 @@ impl HubApp {
     pub fn salvage_import_dm_history(
         &self,
         database_path: &Path,
+        expected_account: hub_core::ids::AccountId,
         old_device: &hub_crypto::DeviceKeyBundle,
         new_device: &hub_crypto::DeviceKeyBundle,
         now_ms: u64,
@@ -180,6 +181,7 @@ impl HubApp {
         import_dm_history(
             self.store(),
             database_path,
+            expected_account,
             old_device,
             new_device,
             now_ms,
