@@ -458,7 +458,11 @@ mod tests {
             .find("generate_handler![")
             .expect("lib.rs registers its commands");
         let body = &source[start + "generate_handler![".len()..];
-        let body = &body[..body.find("]))").expect("the list ends")];
+        let body = body
+            .lines()
+            .take_while(|line| line.trim() != "],")
+            .collect::<Vec<_>>()
+            .join("\n");
         body.lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))

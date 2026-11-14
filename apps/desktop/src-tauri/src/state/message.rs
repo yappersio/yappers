@@ -19,6 +19,8 @@ const CONVERSATION_PAGE_MESSAGES: usize = 50;
 #[serde(rename_all = "camelCase")]
 pub struct ConversationPageResponse {
     revision: u64,
+    /// The chat is locked and the Locked chats session is closed: the rows carry no content.
+    locked: bool,
     messages: Vec<ConversationMessageSnapshot>,
     next_before_seq: Option<String>,
     read_through_seq: Option<String>,
@@ -55,6 +57,8 @@ impl ConversationPlaceholderSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct ConversationAroundResponse {
     revision: u64,
+    /// The chat is locked and the Locked chats session is closed: the rows carry no content.
+    locked: bool,
     messages: Vec<ConversationMessageSnapshot>,
     next_before_seq: Option<String>,
     read_through_seq: Option<String>,
@@ -140,6 +144,9 @@ struct ConversationMessageSnapshot {
     page_cursor: String,
     text: String,
     edited_at_ms: Option<u64>,
+    /// This message mentions the local account (a reply to one of its own DMs); kept on a
+    /// locked page so the notification engine can still count it.
+    mentions_me: bool,
     /// This device cannot open the DM; the timeline shows a placeholder.
     unreadable: bool,
     reply_to: Option<ConversationReplySnapshot>,
@@ -257,6 +264,7 @@ impl DesktopState {
             page,
             &transfers,
             local_account,
+            self.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer_account_id)),
         ))
     }
 
@@ -315,6 +323,7 @@ impl DesktopState {
             around,
             &transfers,
             local_account,
+            self.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer_account_id)),
         ))
     }
 
@@ -516,6 +525,9 @@ impl DesktopState {
         peer_account_id: String,
     ) -> Result<Vec<ConversationPlaceholderSnapshot>, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
+        if self.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer_account_id)) {
+            return Ok(Vec::new());
+        }
         let _operation = self.operations.write().await;
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
@@ -590,13 +602,17 @@ impl ConversationPageResponse {
         page: ConversationHistoryPage,
         transfers: &DmAttachmentTransfers,
         local_account: hub_core::ids::AccountId,
+        locked: bool,
     ) -> Self {
         Self {
             revision,
+            locked,
             messages: page
                 .messages
                 .into_iter()
-                .map(|message| ConversationMessageSnapshot::new(message, transfers, local_account))
+                .map(|message| {
+                    ConversationMessageSnapshot::new(message, transfers, local_account, locked)
+                })
                 .collect(),
             next_before_seq: page.next_before,
             read_through_seq: page.read_through_seq.map(|value| value.to_string()),
@@ -611,10 +627,13 @@ impl ConversationAroundResponse {
         around: ConversationAroundPage,
         transfers: &DmAttachmentTransfers,
         local_account: hub_core::ids::AccountId,
+        locked: bool,
     ) -> Self {
-        let page = ConversationPageResponse::new(revision, around.page, transfers, local_account);
+        let page =
+            ConversationPageResponse::new(revision, around.page, transfers, local_account, locked);
         Self {
             revision,
+            locked,
             messages: page.messages,
             next_before_seq: page.next_before_seq,
             read_through_seq: page.read_through_seq,
@@ -649,7 +668,37 @@ impl ConversationMessageSnapshot {
         message: ConversationMessage,
         transfers: &DmAttachmentTransfers,
         local_account: hub_core::ids::AccountId,
+        locked: bool,
     ) -> Self {
+        let mentions_me = message.reply_to.as_ref().is_some_and(|reply| {
+            matches!(
+                &reply.state,
+                ConversationReplyState::Available {
+                    mentions_reader: true,
+                    ..
+                }
+            )
+        });
+        if locked {
+            // #173: ids, direction, times and delivery state stay; content does not.
+            return Self {
+                direction: message.direction.into(),
+                peer_account_id: encode_id(message.peer_account_id.as_bytes()),
+                delivery_id: encode_id(message.delivery_id.as_bytes()),
+                packet_id: encode_id(message.packet_id.as_bytes()),
+                created_at_ms: message.created_at_ms,
+                admitted_at_ms: message.admitted_at_ms,
+                archive_seq: message.archive_seq.to_string(),
+                page_cursor: message.page_cursor,
+                text: String::new(),
+                edited_at_ms: None,
+                mentions_me,
+                unreadable: message.unreadable,
+                reactions: Vec::new(),
+                reply_to: None,
+                attachments: Vec::new(),
+            };
+        }
         Self {
             direction: message.direction.into(),
             peer_account_id: encode_id(message.peer_account_id.as_bytes()),
@@ -661,6 +710,7 @@ impl ConversationMessageSnapshot {
             page_cursor: message.page_cursor,
             text: message.text,
             edited_at_ms: message.edited_at_ms,
+            mentions_me,
             unreadable: message.unreadable,
             reactions: message
                 .reactions
@@ -769,10 +819,12 @@ mod tests {
                 },
                 &DmAttachmentTransfers::default(),
                 AccountId::from_bytes([8; 32]),
+                false,
             )
         };
         let page = ConversationPageResponse {
             revision: 9,
+            locked: false,
             messages: vec![
                 row(LocalMessageDirection::Outgoing, 7, 70),
                 row(LocalMessageDirection::Incoming, 6, 60),
@@ -800,6 +852,7 @@ mod tests {
         // With nothing unread, the newest DM alone.
         let read = ConversationPageResponse {
             revision: 9,
+            locked: false,
             messages: vec![
                 row(LocalMessageDirection::Incoming, 2, 20),
                 row(LocalMessageDirection::Incoming, 1, 10),
@@ -820,6 +873,7 @@ mod tests {
                 message(reply_to),
                 &DmAttachmentTransfers::default(),
                 AccountId::from_bytes([8; 32]),
+                false,
             ))
             .unwrap()
         };
@@ -857,6 +911,42 @@ mod tests {
 
     /// Test round 1, T29h: a DM's files cross the snapshot with their state,
     /// and a DM that carries none has an empty list.
+    /// #173 test 3: a locked page keeps ids, direction, times and the mention, and nothing of
+    /// the text, files, reply or reactions.
+    #[test]
+    fn a_locked_message_keeps_ids_and_mentions_but_no_content() {
+        let mut message = message(Some(ConversationReply {
+            delivery_id: DeliveryId::from_bytes([5; 16]),
+            state: ConversationReplyState::Available {
+                author_account_id: AccountId::from_bytes([6; 32]),
+                excerpt: "MARKER reply".to_owned(),
+                mentions_reader: true,
+            },
+        }));
+        message.text = "MARKER message".to_owned();
+        message.attachments = vec![ConversationAttachment {
+            content_id: ContentId::from_bytes([7; 32]),
+            file_name: "MARKER.png".to_owned(),
+            media_type: "image/png".to_owned(),
+            plaintext_bytes: 12,
+            available: true,
+        }];
+        let snapshot = serde_json::to_value(ConversationMessageSnapshot::new(
+            message,
+            &DmAttachmentTransfers::default(),
+            AccountId::from_bytes([8; 32]),
+            true,
+        ))
+        .unwrap();
+        assert_eq!(snapshot["text"], "");
+        assert_eq!(snapshot["editedAtMs"], serde_json::Value::Null);
+        assert_eq!(snapshot["replyTo"], serde_json::Value::Null);
+        assert_eq!(snapshot["attachments"], serde_json::json!([]));
+        assert_eq!(snapshot["reactions"], serde_json::json!([]));
+        assert_eq!(snapshot["mentionsMe"], true);
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains("MARKER"));
+    }
+
     #[test]
     fn a_conversation_message_carries_its_files() {
         let mut with_files = message(None);
@@ -871,6 +961,7 @@ mod tests {
             with_files,
             &DmAttachmentTransfers::default(),
             AccountId::from_bytes([8; 32]),
+            false,
         ))
         .unwrap();
         assert_eq!(
@@ -889,6 +980,7 @@ mod tests {
             message(None),
             &DmAttachmentTransfers::default(),
             AccountId::from_bytes([8; 32]),
+            false,
         ))
         .unwrap();
         assert_eq!(plain["attachments"], serde_json::json!([]));

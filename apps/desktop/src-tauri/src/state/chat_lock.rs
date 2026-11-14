@@ -192,6 +192,16 @@ impl DesktopChatLock {
         }
     }
 
+    /// Test-only: open or close the session without the gate.
+    #[cfg(test)]
+    pub(crate) fn set_session_for_test(&self, open: bool) {
+        let mut state = self.state();
+        state.session_open = open;
+        state.last_activity_ms = if open { u64::MAX } else { 0 };
+        drop(state);
+        self.bump();
+    }
+
     /// The current status, and the locked targets it names.
     pub(crate) fn status(
         &self,
@@ -659,15 +669,26 @@ impl DesktopState {
     }
 
     /// Records input while the Locked view is open (the host's idle close).
-    #[allow(dead_code)]
     pub(crate) fn chat_lock_note_activity(&self) {
         if let Ok(now) = now_ms() {
             self.chat_lock.note_activity(now);
         }
     }
 
+    /// Test-only: put the session in the state a test needs without a platform prompt.
+    #[cfg(test)]
+    pub(crate) fn chat_lock_set_session_for_test(&self, open: bool) {
+        self.chat_lock.sync(&self.app);
+        self.chat_lock.set_session_for_test(open);
+    }
+
+    /// Whether the Locked chats session is open now, without a device probe.
+    pub(crate) fn chat_lock_session_open(&self) -> bool {
+        self.chat_lock
+            .is_open(&self.app, now_ms().unwrap_or_default())
+    }
+
     /// Whether `target` is locked and the session is closed: the guard's question.
-    #[allow(dead_code)]
     pub(crate) fn chat_lock_blocks(&self, target: ChatLockTarget) -> bool {
         let Ok(now) = now_ms() else {
             // A broken clock fails closed: no content leaves while the session's state is unknown.
@@ -677,7 +698,6 @@ impl DesktopState {
     }
 
     /// Whether the Locked chats entry is hidden, for a notification's click target.
-    #[allow(dead_code)]
     pub(crate) fn chat_lock_entry_hidden(&self) -> bool {
         self.chat_lock.settings(&self.app).entry_hidden
     }

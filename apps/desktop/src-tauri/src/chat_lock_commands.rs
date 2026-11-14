@@ -146,5 +146,7 @@ pub async fn chat_lock_reset_code(
 }
 
 fn emit(app: &AppHandle, status: &ChatLockStatus) {
+    // The mobile privacy cover stays on while a locked chat's content is on screen.
+    crate::mirror_privacy_cover(status.app_password || status.session_open);
     let _ = app.emit(CHAT_LOCK_CHANGED_EVENT, status);
 }

@@ -126,7 +126,10 @@ pub(crate) fn emit_status(app: &AppHandle, status: AppLockStatusResponse) {
 }
 
 fn emit(app: &AppHandle, status: AppLockStatusResponse) {
-    crate::mirror_privacy_cover(status.password_set());
+    let chat_lock_open = app
+        .try_state::<DesktopState>()
+        .is_some_and(|state| state.chat_lock_session_open());
+    crate::mirror_privacy_cover(status.password_set() || chat_lock_open);
     let _ = app.emit(APP_LOCK_CHANGED_EVENT, status);
     #[cfg(target_os = "android")]
     crate::android_push::try_pending_accept(app);

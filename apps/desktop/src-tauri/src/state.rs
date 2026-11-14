@@ -222,6 +222,8 @@ use app_lock::DesktopAppLock;
 pub(crate) use app_lock::{AppLockErrorKind, AppUnlock};
 pub(crate) use chat_lock::ChatLockGate;
 use chat_lock::DesktopChatLock;
+#[cfg(target_os = "android")]
+pub(crate) use chat_lock::parse_chat_key;
 pub use chat_lock::{ChatLockSession, ChatLockStatus};
 mod deadhand;
 pub(crate) use deadhand::DeadhandTick;

@@ -999,6 +999,12 @@ impl DesktopState {
     ) -> Result<ScopedMessageSearchResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        if self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id)) {
+            return Ok(ScopedMessageSearchResponse {
+                results: Vec::new(),
+                next_cursor: None,
+            });
+        }
         let cursor = cursor
             .as_deref()
             .map(parse_scoped_message_search_cursor)

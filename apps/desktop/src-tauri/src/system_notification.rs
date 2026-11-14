@@ -22,7 +22,14 @@
 //! The command never fails the caller: a notification that cannot be shown is logged, as it is
 //! not an app error.
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
+
+use crate::state::DesktopState;
+use hub_store::ChatLockTarget;
+
+/// #173: the fixed, content-free notice a locked chat's system notification shows.
+const LOCKED_NOTICE_TITLE: &str = "Yappers";
+const LOCKED_NOTICE_BODY: &str = "New message";
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +52,23 @@ enum Conversation {
         space_id: String,
         channel_id: String,
     },
+}
+
+/// The chat a notification names, when its id is a canonical 64-hex id.
+fn locked_target(conversation: &Conversation) -> Option<ChatLockTarget> {
+    fn id(value: &str) -> Option<[u8; 32]> {
+        let bytes = data_encoding::HEXLOWER.decode(value.as_bytes()).ok()?;
+        let bytes: [u8; 32] = bytes.try_into().ok()?;
+        (crate::state::encode_id(&bytes) == value).then_some(bytes)
+    }
+    match conversation {
+        Conversation::Direct { peer_account_id } => id(peer_account_id)
+            .map(hub_core::ids::AccountId::from_bytes)
+            .map(ChatLockTarget::dm),
+        Conversation::Channel { space_id, .. } => id(space_id)
+            .map(hub_core::ids::RoomId::from_bytes)
+            .map(ChatLockTarget::room),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,9 +143,30 @@ pub fn show_system_notification(
     target: Option<String>,
     history: Option<NotificationHistory>,
 ) {
-    let title = clip(&title);
-    let body = clip(&body);
-    let target = bounded_target(target);
+    let mut title = clip(&title);
+    let mut body = clip(&body);
+    let mut target = bounded_target(target);
+    // #173: a notification for a locked chat is rewritten here whatever the webview sent; with
+    // the entry hidden it also loses its click target.
+    let locked = history
+        .as_ref()
+        .and_then(|history| locked_target(&history.target))
+        .or_else(|| {
+            target
+                .as_deref()
+                .and_then(|target| serde_json::from_str::<Conversation>(target).ok())
+                .and_then(|conversation| locked_target(&conversation))
+        });
+    if let Some(locked) = locked
+        && app
+            .try_state::<DesktopState>()
+            .is_some_and(|state| state.chat_lock_blocks(locked))
+    {
+        let hidden = app
+            .try_state::<DesktopState>()
+            .is_some_and(|state| state.chat_lock_entry_hidden());
+        (title, body, target) = locked_notice(title, body, target, hidden);
+    }
     // This entire branch (including its env name and plaintext writer) is
     // absent from product builds, rather than relying on an unset env var.
     #[cfg(feature = "runtime-e2e")]
@@ -184,6 +229,21 @@ pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) 
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
 fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()
+}
+
+/// #173: a locked chat's notice, whatever the webview asked for; its click target survives only
+/// while the Locked chats entry is visible.
+fn locked_notice(
+    _title: String,
+    _body: String,
+    target: Option<String>,
+    entry_hidden: bool,
+) -> (String, String, Option<String>) {
+    (
+        LOCKED_NOTICE_TITLE.to_owned(),
+        LOCKED_NOTICE_BODY.to_owned(),
+        if entry_hidden { None } else { target },
+    )
 }
 
 /// `target` when it fits [`MAX_TARGET_BYTES`]; a longer one is dropped, and its notification is
@@ -455,6 +515,47 @@ mod tests {
         assert_eq!(
             toast_app_id(scoped, Some(Path::new("C:/Program Files/Hub/debugger"))),
             CONFIGURED
+        );
+    }
+
+    /// #173 test 4: a locked chat's notice never keeps the marker the webview sent, and a hidden
+    /// entry loses the click target.
+    #[test]
+    fn a_locked_chat_notice_replaces_the_words_and_drops_a_hidden_target() {
+        let target = Some("{\"kind\":\"direct\",\"peerAccountId\":\"peer\"}".to_owned());
+        let (title, body, kept) = locked_notice(
+            "Elif".to_owned(),
+            "MARKER secret words".to_owned(),
+            target.clone(),
+            false,
+        );
+        assert_eq!(title, LOCKED_NOTICE_TITLE);
+        assert_eq!(body, LOCKED_NOTICE_BODY);
+        assert!(!body.contains("MARKER"));
+        assert_eq!(kept, target);
+        let (_, _, hidden) = locked_notice("x".to_owned(), "y".to_owned(), target, true);
+        assert_eq!(hidden, None);
+    }
+
+    /// #173: a notification target names a chat only when its id is canonical.
+    #[test]
+    fn a_locked_notice_target_reads_dm_and_group_ids() {
+        let peer = crate::state::encode_id(&[7; 32]);
+        let direct: Conversation =
+            serde_json::from_value(serde_json::json!({"kind":"direct","peerAccountId":peer}))
+                .unwrap();
+        assert_eq!(
+            locked_target(&direct).map(|target| target.kind()),
+            Some(hub_store::ChatLockKind::Dm)
+        );
+        let room = crate::state::encode_id(&[8; 32]);
+        let channel: Conversation = serde_json::from_value(serde_json::json!({
+            "kind":"channel", "spaceId":room, "channelId":crate::state::encode_id(&[9; 32])
+        }))
+        .unwrap();
+        assert_eq!(
+            locked_target(&channel).map(|target| target.kind()),
+            Some(hub_store::ChatLockKind::Room)
         );
     }
 }

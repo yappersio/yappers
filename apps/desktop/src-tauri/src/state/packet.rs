@@ -409,7 +409,13 @@ impl DesktopState {
         let provider_items = self.recent_content_provider_activity(identity.account_id())?;
         Ok(RecentActivityResponse {
             revision: self.revision.load(Ordering::Acquire),
-            items: items.into_iter().map(ActivityItemSnapshot::from).collect(),
+            items: items
+                .into_iter()
+                .filter(|item| {
+                    !self.chat_lock_blocks(hub_store::ChatLockTarget::dm(item.peer_account))
+                })
+                .map(ActivityItemSnapshot::from)
+                .collect(),
             provider_items,
         })
     }
@@ -487,6 +493,9 @@ impl DesktopState {
             items: page
                 .items
                 .into_iter()
+                .filter(|item| {
+                    !self.chat_lock_blocks(hub_store::ChatLockTarget::dm(item.peer_account))
+                })
                 .map(ActivityItemSnapshot::from)
                 .collect(),
             next_cursor: page.next_cursor.map(ActivityCursorSnapshot::from),

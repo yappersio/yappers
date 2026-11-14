@@ -258,6 +258,25 @@ mod tests {
         }
     }
 
+    /// #173 L2: a wake carries only its [`PushWakeClass`], never a sender or content, so a
+    /// locked chat's push path has no plaintext to hide.
+    #[test]
+    fn a_wake_carries_only_its_class() {
+        for (content_type, expected) in [
+            (DIRECT_MESSAGE_CONTENT_TYPE, PushWakeClass::MESSAGE),
+            (AUDIO_OFFER_CONTENT_TYPE, PushWakeClass::CALL),
+        ] {
+            let class = mailbox_wake_class(PacketKind::GENERIC, content_type);
+            assert_eq!(class, expected);
+            let encoded = postcard::to_allocvec(&class).unwrap();
+            assert_eq!(encoded, [expected.0]);
+        }
+        assert_eq!(
+            mailbox_wake_class(PacketKind::GENERIC, DIRECT_MESSAGE_EDIT_CONTENT_TYPE),
+            PushWakeClass::NONE
+        );
+    }
+
     #[test]
     fn registry_matrix_covers_every_supported_label_and_payload_class() {
         let cases = [

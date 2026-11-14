@@ -263,6 +263,8 @@ pub struct ScopedCreateChannelResponse {
 pub struct ScopedMessagePageResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
+    /// The group is locked and the Locked chats session is closed: the rows carry no content.
+    locked: bool,
     /// B5/P2: where an after-read starts from the newest message shown, with the channel's change
     /// counter. Sent when a newest-first page holds a message.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -314,6 +316,8 @@ pub struct ScopedMessagesAroundResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
     has_newer: bool,
+    /// The group is locked and the Locked chats session is closed: the rows carry no content.
+    locked: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -524,6 +528,9 @@ pub(super) struct ScopedMessageDto {
     review: Option<ScopedMessageReviewDto>,
     newcomer: bool,
     role_mention: bool,
+    /// This message mentions the local account: kept on a locked page so the notification
+    /// engine can still count it.
+    mentions_me: bool,
 }
 
 /// Why a message waits for review (test round 1, T34):
@@ -595,6 +602,8 @@ enum ScopedMessageContentDto {
     ContentPending,
     Deleted,
     Malformed,
+    /// #173: the group is locked and the Locked chats session is closed.
+    Locked,
 }
 
 #[derive(Debug, Serialize)]
@@ -731,6 +740,19 @@ pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceM
 }
 
 pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
+    let mentions_me = view.role_mention
+        || view.reply_to.as_ref().is_some_and(|reply| {
+            matches!(
+                &reply.state,
+                ScopedReplyState::Available {
+                    mentions_reader: true,
+                    ..
+                } | ScopedReplyState::Deleted {
+                    mentions_reader: true,
+                    ..
+                }
+            )
+        });
     ScopedMessageDto {
         message_id: encode_id(view.message_id.as_bytes()),
         create_operation_id: encode_id(view.create_operation_id.as_bytes()),
@@ -752,6 +774,45 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         review: view.review.map(scoped_message_review_dto),
         newcomer: view.newcomer,
         role_mention: view.role_mention,
+        mentions_me,
+    }
+}
+
+/// #173: the row of a locked group while the Locked chats session is closed: ids, author,
+/// times, delivery state and the host-computed mention stay; text, files, reactions, reply and
+/// review do not.
+fn scoped_message_locked_dto(view: ScopedMessageView) -> ScopedMessageDto {
+    let mentions_me = view.role_mention
+        || view.reply_to.as_ref().is_some_and(|reply| {
+            matches!(
+                &reply.state,
+                ScopedReplyState::Available {
+                    mentions_reader: true,
+                    ..
+                } | ScopedReplyState::Deleted {
+                    mentions_reader: true,
+                    ..
+                }
+            )
+        });
+    ScopedMessageDto {
+        message_id: encode_id(view.message_id.as_bytes()),
+        create_operation_id: encode_id(view.create_operation_id.as_bytes()),
+        author_account_id: encode_id(view.author_account_id.as_bytes()),
+        author_device_id: encode_id(view.author_device_id.as_bytes()),
+        created_at_ms: view.created_at_ms,
+        received_at_ms: view.received_at_ms,
+        edited: view.edited,
+        content: ScopedMessageContentDto::Locked,
+        delivery: view.delivery.map(scoped_message_delivery_dto),
+        reactions: Vec::new(),
+        pinned: false,
+        blocked_author: view.blocked_author,
+        reply_to: None,
+        review: None,
+        newcomer: view.newcomer,
+        role_mention: view.role_mention,
+        mentions_me,
     }
 }
 
@@ -1601,6 +1662,7 @@ impl DesktopState {
         let mut trace = CommandTrace::start("channel_messages");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let locked = self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id));
         let before = before
             .as_deref()
             .map(parse_scoped_message_cursor)
@@ -1645,6 +1707,7 @@ impl DesktopState {
             return Ok(ScopedMessagePageResponse {
                 messages: Vec::new(),
                 next_cursor: None,
+                locked,
                 after_cursor: None,
                 gap: true,
             });
@@ -1653,8 +1716,19 @@ impl DesktopState {
             trace.operation(newest.create_operation_id.as_bytes());
         }
         Ok(ScopedMessagePageResponse {
-            messages: page.messages.into_iter().map(scoped_message_dto).collect(),
+            messages: page
+                .messages
+                .into_iter()
+                .map(|message| {
+                    if locked {
+                        scoped_message_locked_dto(message)
+                    } else {
+                        scoped_message_dto(message)
+                    }
+                })
+                .collect(),
             next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
+            locked,
             after_cursor: page.after_cursor.map(encode_scoped_message_after_cursor),
             gap: false,
         })
@@ -1675,6 +1749,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let locked = self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id));
         let device = self
             .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1695,10 +1770,17 @@ impl DesktopState {
                 .page
                 .messages
                 .into_iter()
-                .map(scoped_message_dto)
+                .map(|message| {
+                    if locked {
+                        scoped_message_locked_dto(message)
+                    } else {
+                        scoped_message_dto(message)
+                    }
+                })
                 .collect(),
             next_cursor: around.page.next_cursor.map(encode_scoped_message_cursor),
             has_newer: around.has_newer,
+            locked,
         })
     }
 
@@ -2853,6 +2935,7 @@ mod tests {
                 "createdAtMs",
                 "delivery",
                 "edited",
+                "mentionsMe",
                 "messageId",
                 "newcomer",
                 "pinned",
@@ -3241,6 +3324,7 @@ mod tests {
                 "createdAtMs",
                 "delivery",
                 "edited",
+                "mentionsMe",
                 "messageId",
                 "newcomer",
                 "pinned",

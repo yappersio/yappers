@@ -1002,6 +1002,11 @@ impl DesktopState {
         peer_account_id: String,
     ) -> Result<DmCallLogResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
+        if self.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer_account_id)) {
+            return Ok(DmCallLogResponse {
+                entries: Vec::new(),
+            });
+        }
         Ok(DmCallLogResponse {
             entries: self
                 .dm_calls
