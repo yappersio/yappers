@@ -38,7 +38,9 @@ pub async fn recovery_clipboard_copy(words: String) -> Result<bool, String> {
     .await
     .map_err(|_| "recovery clipboard task failed".to_owned())?;
     if !copied {
-        return Ok(false);
+        // The platform has a hinted clipboard path but this write failed:
+        // never fall back to a plain webview copy without the hint.
+        return Err("the recovery words could not be put on the clipboard".to_owned());
     }
     let words = Zeroizing::new(words);
     tokio::spawn(async move {

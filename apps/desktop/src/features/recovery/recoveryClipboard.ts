@@ -10,7 +10,10 @@
 // lets go. A copy made with the keyboard from the selected words is watched the same way
 // (`watch`); clipboard tools that ignore the hint may still keep that one.
 
-import { copyRecoveryWordsWithHost } from "./recoveryClipboardHost";
+import {
+  copyRecoveryWordsWithHost,
+  type HostCopyOutcome,
+} from "./recoveryClipboardHost";
 
 /** How long a copied phrase may stay on the clipboard. */
 export const CLIPBOARD_CLEAR_MS = 60_000;
@@ -26,8 +29,8 @@ export interface ClipboardLike {
 export interface RecoveryClipboardOptions {
   /** The clipboard, if the page may use one (`navigator.clipboard`, which insecure pages lack). */
   clipboard?: () => ClipboardLike | undefined;
-  /** Copies through the host with the OS exclusion hint; `false` when the host has no such path. */
-  hostCopy?: (phrase: string) => Promise<boolean>;
+  /** Copies through the host with the OS exclusion hint; `unsupported` on a platform without one. */
+  hostCopy?: (phrase: string) => Promise<HostCopyOutcome>;
   /** Calls `callback` when the window is next in front; returns a way to stop waiting. */
   whenFocused?: (callback: () => void) => () => void;
   clearAfterMs?: number;
@@ -142,14 +145,17 @@ export function createRecoveryClipboard(options: RecoveryClipboardOptions = {}):
     async copy(phrase) {
       if (hostCopy !== undefined) {
         try {
-          if (await hostCopy(phrase)) {
+          const outcome = await hostCopy(phrase);
+          if (outcome === "copied") {
             // The host clears its own copy; an older webview clear must not race it.
             stopWaiting();
             counter += 1;
             return "copied";
           }
+          // A host whose write failed must not fall back to an unhinted copy.
+          if (outcome === "failed") return "failed";
         } catch {
-          // Fall back to the webview's clipboard below.
+          return "failed";
         }
       }
       const clipboard = clipboardOf();

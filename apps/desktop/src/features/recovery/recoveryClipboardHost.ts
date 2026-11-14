@@ -4,11 +4,22 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-/** Whether the host copied `phrase` with its exclusion hint and armed its own clear. */
-export async function copyRecoveryWordsWithHost(phrase: string): Promise<boolean> {
+/** What the host's clipboard path did: copied, unavailable here, or refused. */
+export type HostCopyOutcome = "copied" | "unsupported" | "failed";
+
+/**
+ * Whether the host copied `phrase` with its exclusion hint and armed its own
+ * clear. `unsupported` means this platform has no hinted path and the
+ * webview may copy; `failed` must not fall back to an unhinted copy.
+ */
+export async function copyRecoveryWordsWithHost(
+  phrase: string,
+): Promise<HostCopyOutcome> {
   try {
-    return (await invoke("recovery_clipboard_copy", { words: phrase })) === true;
+    return (await invoke("recovery_clipboard_copy", { words: phrase })) === true
+      ? "copied"
+      : "unsupported";
   } catch {
-    return false;
+    return "failed";
   }
 }
