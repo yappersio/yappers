@@ -385,6 +385,14 @@ fn fail_interrupted_journal(directory: &Path) {
     let _ = save_journal(directory, &journal);
 }
 
+/// Restore writes the body into the empty account this run just carried the old keys into.
+/// Every other run merges into the current state, so a newer account is never replaced.
+fn adoption_restores(journal: &SalvageJournal) -> bool {
+    journal
+        .completed
+        .contains_key(SalvageCategory::Keys.as_str())
+}
+
 /// Releases the one-job flag however the import task ends. A panic leaves the journal importing,
 /// so the guard also ends it as failed instead of leaving the app busy forever.
 struct SalvageTask {
@@ -819,19 +827,9 @@ async fn import_account(
     let copy_root = work.join("old-account");
     let body = hub_app::build_account_body(source, &copy_root, &root)
         .map_err(|_| "salvage_account_unreadable")?;
-    let restore = !journal
-        .completed
-        .contains_key(SalvageCategory::Keys.as_str())
-        && state
-            .app
-            .store()
-            .local_identity()
-            .ok()
-            .flatten()
-            .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Restored);
     let adoption = state
         .app
-        .salvage_adopt_account_body(&root, &body.bytes, restore)
+        .salvage_adopt_account_body(&root, &body.bytes, adoption_restores(journal))
         .or_else(|_| {
             state
                 .app
@@ -1368,6 +1366,38 @@ mod tests {
         let loaded = load_journal(directory.path()).expect("journal");
         assert_eq!(loaded.completed["friends"].read, 3);
         assert_eq!(loaded.state, SalvageState::Importing);
+    }
+
+    #[test]
+    fn adoption_restores_only_an_account_this_run_just_restored_from_the_old_keys() {
+        let mut journal = SalvageJournal {
+            source: "old".to_owned(),
+            state: SalvageState::Importing,
+            selected: vec!["friends".to_owned()],
+            completed: BTreeMap::new(),
+            report: Some(SalvageReport::default()),
+            account_id: None,
+            old_device_id: None,
+            old_device_generation: None,
+            root_readable: true,
+            root_needs_password: false,
+            device_readable: true,
+            error: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        // The account already has state: the body merges into it.
+        assert!(!adoption_restores(&journal));
+        journal
+            .completed
+            .insert("profile".to_owned(), SalvageCategoryDone::default());
+        assert!(!adoption_restores(&journal));
+        // Keys imported in this run: the account is fresh, so the body restores.
+        journal.completed.insert(
+            SalvageCategory::Keys.as_str().to_owned(),
+            SalvageCategoryDone::default(),
+        );
+        assert!(adoption_restores(&journal));
     }
 
     #[test]
