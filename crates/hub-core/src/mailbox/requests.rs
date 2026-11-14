@@ -22,7 +22,7 @@ use crate::governance::GovernanceEnvelope;
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalShapeError, decode_canonical_body},
-    push::SealedPushRegistration,
+    push::{SEALED_PUSH_REGISTRATION_BODY_BYTES, SealedPushRegistration},
     wire::Ed25519Signature,
 };
 
@@ -156,13 +156,21 @@ mailbox_body! {
         signature: Ed25519Signature,
     }; signature = signature; validate = |value: &Status| super::inbox::validate_ids(value.ids.as_slice())
 }
+/// Maximum canonical `PushSet` body: full scalar widths, a maximal sealed
+/// registration from [`SEALED_PUSH_REGISTRATION_BODY_BYTES`] and the region.
+const PUSH_SET_MAX_BYTES: usize = 10
+    + 1
+    + super::limits::prefix(SEALED_PUSH_REGISTRATION_BODY_BYTES)
+    + SEALED_PUSH_REGISTRATION_BODY_BYTES
+    + 32;
+
 mailbox_body! {
     /// Updates only the authenticated slot's existing R5 registration.
-    PushSet, max=685, ext=32, {
+    PushSet, max=PUSH_SET_MAX_BYTES, ext=32, {
         /// Nonzero monotonic owner decision, shared by enable and disable.
         decision_version: u64,
         /// Exact current canonical R5 blob, or absent to clear it.
-        registration: Option<BoundedBytes<640>>,
+        registration: Option<BoundedBytes<{ SEALED_PUSH_REGISTRATION_BODY_BYTES }>>,
     }; validate = validate_push
 }
 mailbox_body! {

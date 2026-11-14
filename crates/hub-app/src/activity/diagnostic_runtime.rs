@@ -108,7 +108,6 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::DeviceCatalog => LocalDiagnosticProtocol::DeviceCatalog,
             HubProtocol::PeerGovernance => LocalDiagnosticProtocol::PeerGovernance,
             HubProtocol::ManifestRefresh => LocalDiagnosticProtocol::ManifestRefresh,
-            HubProtocol::ByteStream => LocalDiagnosticProtocol::ByteStream,
             HubProtocol::LiveAudio => LocalDiagnosticProtocol::LiveAudio,
             HubProtocol::AccountRecoveryPaged => LocalDiagnosticProtocol::AccountRecovery,
             HubProtocol::FriendRecovery => LocalDiagnosticProtocol::AccountRecovery,
@@ -121,7 +120,6 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
         },
         byte_count: event.byte_count,
         provider_detail: None,
-        stream_detail: None,
     }
 }
 
@@ -170,7 +168,6 @@ mod tests {
                 outcome: LocalDiagnosticOutcome::Malformed,
                 byte_count: 17,
                 provider_detail: None,
-                stream_detail: None,
             }
         );
     }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use hub_core::{
-    ALPN_ACCOUNT_BACKUP, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_DM_HISTORY,
+    ALPN_ACCOUNT_BACKUP, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_DM_HISTORY,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
     ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_ROOM_SCOPED_PREVIEW,
     ALPN_ROOM_SCOPED_SESSION, ALPN_VOICE_LINK,
@@ -249,7 +249,6 @@ pub enum HubProtocol {
     DeviceCatalog,
     PeerGovernance,
     ManifestRefresh,
-    ByteStream,
     LiveAudio,
     AccountRecoveryPaged,
     FriendRecovery,
@@ -260,7 +259,7 @@ pub enum HubProtocol {
 
 impl HubProtocol {
     /// Every Hub protocol.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::FriendRequest,
         Self::FriendPacket,
         Self::DeviceSync,
@@ -270,7 +269,6 @@ impl HubProtocol {
         Self::DeviceCatalog,
         Self::PeerGovernance,
         Self::ManifestRefresh,
-        Self::ByteStream,
         Self::LiveAudio,
         Self::AccountRecoveryPaged,
         Self::FriendRecovery,
@@ -291,7 +289,6 @@ impl HubProtocol {
             Self::DeviceCatalog => ALPN_DEVICE_CATALOG,
             Self::PeerGovernance => ALPN_PEER_GOVERNANCE,
             Self::ManifestRefresh => ALPN_MANIFEST_REFRESH,
-            Self::ByteStream => ALPN_BYTE_STREAM,
             Self::LiveAudio => ALPN_LIVE_AUDIO,
             Self::AccountRecoveryPaged => hub_core::ALPN_ACCOUNT_RECOVERY_PAGED,
             Self::FriendRecovery => hub_core::ALPN_FRIEND_RECOVERY,
@@ -313,7 +310,6 @@ impl HubProtocol {
             Self::DeviceCatalog => "device-catalog",
             Self::PeerGovernance => "peer-governance",
             Self::ManifestRefresh => "manifest-refresh",
-            Self::ByteStream => "byte-stream",
             Self::LiveAudio => "live-audio",
             Self::AccountRecoveryPaged => "account-recovery-paged",
             Self::FriendRecovery => "friend-recovery",

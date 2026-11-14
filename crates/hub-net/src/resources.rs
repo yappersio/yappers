@@ -520,7 +520,6 @@ impl ProtocolLimits {
                 PEER_GOVERNANCE_EXCHANGE_HARD_MAX,
             ),
             HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
-            HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::RestoreRendezvous => Self::restore_rendezvous(),
             HubProtocol::AccountRecoveryPaged => Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
@@ -710,13 +709,6 @@ impl ProtocolLimits {
         limits.max_inbound_connections_per_source = Some(256);
         limits.max_inbound_connections_per_path = Some(3_072);
         limits.max_bi_streams = 4;
-        limits
-    }
-
-    const fn byte_stream() -> Self {
-        let mut limits = Self::new_long_lived(64, 4, 128, 10, 1_800, 60, 60);
-        limits.max_bi_streams = 2;
-        limits.max_uni_streams = 1;
         limits
     }
 

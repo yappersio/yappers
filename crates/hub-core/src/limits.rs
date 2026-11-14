@@ -73,8 +73,15 @@ pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 /// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id +
 /// 32-byte key commitment (ADR 0055 plan slice S46a).
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
-/// Bounded audience-root context and channel binding extension region.
-pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize = 8_192;
+/// Bounded audience-root context and channel binding extension region: the
+/// room its control carrier leaves after the announcement's own bytes.
+pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize =
+    ROOM_SCOPED_CONTROL_BODY_BYTES - CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES;
+const _: () = assert!(
+    CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + CHANNEL_KEY_EPOCH_EXTENSION_BYTES
+        <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a channel key epoch announcement must fit its control carrier"
+);
 /// Owner decision: a targeted Space invite lives thirty days.
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -99,6 +106,8 @@ pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
 /// `hub_audio` `MediaDatagram` wire encoding (48-byte header plus up to 1000
 /// bytes of Opus payload) plus the 16-byte XChaCha20-Poly1305 tag.
 pub const ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES: usize = 1_064;
+/// Ceiling for one length-delimited DM call signal body this build skips.
+pub const CALL_SIGNAL_BODY_BYTES: usize = 1_024;
 // Sealed friend decisions use the ordinary packet body ceiling.
 pub const FRIEND_DECISION_BODY_BYTES: usize = 524_288;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
@@ -833,8 +842,7 @@ pub const ROOM_SCOPED_SESSION_WANT_OPERATIONS: usize = 64;
 /// ADR 0055 plan slice M07e1 (owner decision 57): `OpsAdmitted` names at most
 /// this many admitted operation ids per frame, like `WantOps`.
 pub const ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS: usize = 64;
-/// `ObjectFetch` names at most this many object ids per frame.
-pub const ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS: usize = 64;
+
 /// `Objects`/`OpsPush.objects` carry at most this many object pushes per frame.
 pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
 /// Per-object inline wire ciphertext ceiling (ADR 0055 owner decision item
@@ -887,10 +895,9 @@ const _: () = assert!(
     "an OpsPush's region must fit a frame's region cap"
 );
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
-/// (`Heads`, `WantOps`, `ObjectFetch`, `Objects`, `JoinRequest`,
-/// `JoinAccepted`, `Close`, `AuthorityPage`, and the support-fetch wrappers,
-/// whose own ceilings are all far smaller), plus slack for the manual
-/// tag/padding framing shared by every variant.
+/// (`Heads`, `WantOps`, `Objects`, `JoinRequest`, `JoinAccepted`, `Close`,
+/// `AuthorityPage`, whose own ceilings are all far smaller), plus slack for
+/// the manual tag/padding framing shared by every variant.
 /// RH1's final page includes full operation/object bounds, its own
 /// region, and eight (chain,seq,operation) floors. No payload cap is guessed.
 pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
@@ -907,15 +914,6 @@ pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
 /// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
 /// chunk, and room for a later build's wider ask.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;
-/// The most stubs one checkpoint page holds: the smallest stub entry is 85 bytes (its tag,
-/// operation id, chain, sequence, newest-loss count, depth and body bytes, no newest loss), 89
-/// framed behind its 4-byte length, and a page of several entries holds at most 64 KiB of them.
-pub const CHECKPOINT_STUB_DETAILS_PER_PAGE: usize = 64 * 1024 / (4 + 85);
-const _: () = assert!(
-    64 * 1024 + 32 * 32 + CHECKPOINT_STUB_DETAILS_PER_PAGE * 256 + 128
-        <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
-    "checkpoint pages and their bounded stub details must fit a scoped frame"
-);
 /// P-KEY-BUNDLE: the most bytes one `KeyBundlePart` carries: a whole header, the largest part,
 /// with its extension region.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES: usize =
@@ -1458,24 +1456,6 @@ pub const FRIEND_SMALL_AVATAR_BYTES: usize = 4_096;
 pub const FRIEND_SMALL_AVATAR_MAX_DIMENSION: u32 = 96;
 pub const CONTENT_CONTROL_BODY_BYTES: usize = 65_536;
 pub const CONTENT_FILE_NAME_BYTES: usize = 255;
-pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192;
-pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize =
-    2_048 + crate::limits::SMALL_EXTENSION_BYTES + 1;
-pub const STREAM_SESSION_HELLO_BODY_BYTES: usize = 1_024 + crate::limits::FRAME_EXTENSION_BYTES;
-pub const STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES: usize =
-    1 + 2 * STREAM_SESSION_HELLO_BODY_BYTES;
-pub const STREAM_SESSION_TRANSCRIPT_BODY_BYTES: usize =
-    STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES + 64;
-pub const STREAM_SESSION_PROOF_BODY_BYTES: usize = 256 + crate::limits::FRAME_EXTENSION_BYTES + 1;
-pub const STREAM_SESSION_RECORD_BODY_BYTES: usize = 4_128 + crate::limits::FRAME_EXTENSION_BYTES;
-pub const STREAM_SESSION_RESUME_LANES: usize = 2;
-pub const STREAM_FEATURE_ID_BYTES: usize = 64;
-pub const STREAM_CONTROL_TTL_MS: u64 = 600_000;
-pub const STREAM_RESUME_CAPABILITY_TTL_MS: u64 = 600_000;
-pub const STREAM_MAX_DURATION_MS: u64 = 1_800_000;
-pub const STREAM_MAX_BYTES_PER_LANE: u64 = 1_073_741_824;
-pub const STREAM_DATA_FRAME_PAYLOAD_BYTES: usize = 65_536;
-pub const STREAM_FEATURE_QUEUE_BYTES: usize = 262_144;
 pub const AUDIO_CONTROL_BODY_BYTES: usize = 8_192;
 pub const AUDIO_CONTROL_TTL_MS: u64 = 120_000;
 /// The longest a DM call runs: owner decision 2026-10-24, a day; a dead call
@@ -1737,7 +1717,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
         MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
-        MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
         MessageType::MailboxFrame => ABSOLUTE_FRAME_BODY_BYTES,

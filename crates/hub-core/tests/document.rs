@@ -213,7 +213,23 @@ fn malformed_descriptor_selection_and_relationship_shape_fail_closed() {
     assert!(encode_canonical_body(&wrong_generation).is_err());
     assert_eq!(SyncDocumentDescriptorKind::ACCOUNT.code(), 1);
     assert_eq!(SyncDocumentDescriptorKind::RELATIONSHIP.code(), 2);
-    assert!(SyncDocumentDescriptorKind::from_code(3).is_err());
+    let future = SyncDocumentDescriptorKind::from_code(3).unwrap();
+    assert!(!future.is_known());
+    assert_eq!(future.code(), 3);
+    let unknown_document = SyncDocumentDescriptor {
+        version: WireVersion::new(),
+        descriptor_kind: future,
+        account: None,
+        relationship: None,
+    };
+    assert_eq!(
+        decode_canonical_body::<SyncDocumentDescriptor>(
+            &encode_canonical_body(&unknown_document).unwrap()
+        )
+        .unwrap(),
+        unknown_document,
+        "a later document kind decodes so a sibling can answer SESSION_ERROR"
+    );
 }
 
 #[test]

@@ -17,12 +17,13 @@
 //! signature.
 
 use hub_core::{
+    domains::{SignatureDomain, signature_preimage},
     ids::{IrohEndpointId, RoomId},
     limits::ROOM_NAME_BYTES,
     room::RoomName,
 };
+use serde::Serialize;
 
-const SIGNING_DOMAIN: &[u8] = b"hub.scoped-link-display-hint.v1";
 const SIGNATURE_BYTES: usize = 64;
 
 /// A link's signed Space-name display hint (see the module doc).
@@ -119,15 +120,22 @@ impl ScopedLinkDisplayHint {
     }
 }
 
-/// What a hint's signature covers: the domain tag, the room id and the name,
-/// which runs to the end.
+#[derive(Serialize)]
+struct HintBody<'a> {
+    room_id: RoomId,
+    space_name: &'a str,
+}
+
+/// What a hint's signature covers: the house transcript over the canonical
+/// room id and name body.
 fn signed_message(room_id: RoomId, space_name: &RoomName) -> Vec<u8> {
-    let name = space_name.as_str().as_bytes();
-    let mut message = Vec::with_capacity(SIGNING_DOMAIN.len() + RoomId::BYTE_LEN + name.len());
-    message.extend_from_slice(SIGNING_DOMAIN);
-    message.extend_from_slice(room_id.as_bytes());
-    message.extend_from_slice(name);
-    message
+    let body = postcard::to_allocvec(&HintBody {
+        room_id,
+        space_name: space_name.as_str(),
+    })
+    .expect("a bounded Space name fits its hint body");
+    signature_preimage(SignatureDomain::ScopedLinkDisplayHint, &body)
+        .expect("a bounded Space name fits its signature transcript")
 }
 
 #[cfg(test)]

@@ -179,9 +179,6 @@ mod short_codes;
 mod state_invalidation;
 mod store_audits;
 mod store_work;
-mod stream_control_authoring;
-mod stream_progress;
-mod stream_runtime;
 mod supported_friend_content;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
@@ -286,8 +283,7 @@ pub use activity::{
     LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
     MAX_MESSAGE_DELIVERY_QUERY, MAX_RECENT_LOCAL_DIAGNOSTICS, MessageDelivery,
     NetworkActivityError, NetworkActivityItem, NetworkActivityReason, NetworkActivityState,
-    NetworkActivityUseCases, StreamActivityError, StreamActivityItem, StreamActivityObservation,
-    StreamActivityState, StreamActivityTransportPath,
+    NetworkActivityUseCases,
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
@@ -603,19 +599,6 @@ pub use state_invalidation::{
     StateInvalidationPublishError, StateInvalidationScope,
 };
 pub use store_work::run_store_work;
-pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
-pub use stream_progress::{
-    STREAM_PROGRESS_MAX_INTERVAL_MS, STREAM_PROGRESS_MIN_BYTES, StreamProgressError,
-    StreamProgressPolicy,
-};
-pub use stream_runtime::{
-    HubStreamAuthority, HubStreamHandshakeAttempt, PreparedStreamSession, StreamControlEvent,
-    StreamControlLifecycle, StreamControlLifecycleError, StreamResumeAdmissionAttempt,
-    StreamResumeAdmissionError, StreamResumeControlError, StreamResumeCoordinator,
-    StreamResumeOffsetError, StreamResumeOffsetProvider, StreamRuntimeError,
-    StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
-    prepare_stream_session_resume, prepare_stream_session_start,
-};
 
 pub(crate) fn canonical_governance_set_matches(
     expected: &[hub_core::governance::GovernanceEnvelope],
@@ -1863,11 +1846,6 @@ impl HubApp {
     #[must_use]
     pub const fn audio_control_authoring(&self) -> AudioControlAuthoring<'_> {
         AudioControlAuthoring::new(self)
-    }
-
-    #[must_use]
-    pub const fn stream_control_authoring(&self) -> StreamControlAuthoring<'_> {
-        StreamControlAuthoring::new(self)
     }
 
     #[must_use]

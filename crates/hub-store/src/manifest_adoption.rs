@@ -145,7 +145,7 @@ fn prepare_same_account_manifest_adoption(
     let requester_authority = validate_requester_authority_in_read(&read, request)?;
     let governance = prepare_full_closure_in_read(
         &read,
-        &refresh.envelopes,
+        refresh.envelopes.as_slice(),
         refresh.closure.target_governance_heads.as_slice(),
     )?;
     let target_manifest = governance.authority().manifest();
@@ -157,7 +157,7 @@ fn prepare_same_account_manifest_adoption(
     }
 
     let mut catalog = ManifestCatalog::new();
-    catalog.validate_and_insert(target_manifest, &refresh.envelopes)?;
+    catalog.validate_and_insert(target_manifest, refresh.envelopes.as_slice())?;
     let validated = catalog
         .validated_manifest(target_manifest.manifest_id)
         .ok_or(SameAccountManifestAdoptionError::AuthorityMismatch)?;
@@ -246,7 +246,7 @@ fn prepare_adoption_route_in_read(
         read,
         target_manifest,
         &refresh.route_card,
-        &refresh.envelopes,
+        refresh.envelopes.as_slice(),
     ) {
         Ok(route) => Ok(PreparedAdoptionRoute::Install(Box::new(route))),
         Err(error) if is_nonfatal_route_conflict(&error) => Ok(PreparedAdoptionRoute::Remove(
@@ -426,6 +426,7 @@ fn validate_commitments(
     }
     let entries = refresh
         .envelopes
+        .as_slice()
         .iter()
         .map(|envelope| {
             Ok(ManifestRefreshEvidenceEntry {

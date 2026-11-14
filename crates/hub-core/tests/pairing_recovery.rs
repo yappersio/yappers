@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
     bounded::{BoundedBytes, LimitError},
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
     ids::{DeviceId, GovernanceOpId, IrohEndpointId},
     limits::{PAIRING_RECOVERY_BOOTSTRAP_BYTES, PAIRING_RECOVERY_CIPHERTEXT_BYTES},
     pairing::{PairingAuthorizationProposal, PairingPreAuthorizationTranscript},
@@ -62,8 +62,8 @@ fn recovery_bodies_round_trip_canonically() {
 #[test]
 fn recovery_wire_registries_and_domains_are_frozen() {
     assert_eq!(PairingRecoveryPurpose::POST_AUTHORIZATION.code(), 1);
-    assert!(PairingRecoveryPurpose::from_code(0).is_err());
-    assert!(PairingRecoveryPurpose::from_code(2).is_err());
+    assert!(!PairingRecoveryPurpose::from_code(0).unwrap().is_known());
+    assert!(!PairingRecoveryPurpose::from_code(2).unwrap().is_known());
     assert_eq!(PairingRecoveryRole::REQUESTER.code(), 1);
     assert_eq!(PairingRecoveryRole::SOURCE.code(), 2);
     assert!(PairingRecoveryRole::from_code(0).is_err());
@@ -200,6 +200,16 @@ fn request() -> PairingRecoveryRequest {
         },
         requester_signature: Ed25519Signature::from_bytes([0x43; 64]),
     }
+}
+
+#[test]
+fn a_later_recovery_purpose_is_unknown_not_malformed() {
+    let mut later = request();
+    later.unsigned.purpose = PairingRecoveryPurpose::from_code(2).unwrap();
+    assert!(matches!(
+        encode_canonical_body(&later),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(2)))
+    ));
 }
 
 fn bootstrap(request: &PairingRecoveryRequest) -> PairingRecoveryBootstrap {

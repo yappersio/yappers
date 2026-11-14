@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use hub_net::live_audio::{
-    CallSignal, CallSignalError, LiveAudioSession, read_call_signal, write_call_signal,
+    CallSignal, CallSignalError, CallSignalReader, LiveAudioSession, write_call_signal,
 };
 use iroh::endpoint::VarInt;
 use tokio::{sync::mpsc, time::timeout};
@@ -115,6 +115,7 @@ async fn run_live(
     events: LinkEvents,
 ) {
     let mut seen = SignalGate::default();
+    let mut signals = CallSignalReader::default();
     let media = loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -159,7 +160,7 @@ async fn run_live(
                     return;
                 }
             },
-            signal = read_signal(&mut session) => {
+            signal = read_signal(&mut signals, &mut session) => {
                 let Ok(signal) = signal else {
                     let _ = events.send((id, LinkEvent::Closed));
                     close(&session);
@@ -232,12 +233,14 @@ fn authority_lost(
     true
 }
 
-/// The next signal on `session`'s control stream; cancel-safe.
+/// The next signal on `session`'s control stream; cancel-safe because the
+/// reader keeps a skipped body's remaining bytes across a cancelled call.
 async fn read_signal(
+    reader: &mut CallSignalReader,
     session: &mut LiveAudioSession<HubAudioAuthority>,
 ) -> Result<CallSignal, CallSignalError> {
     match session.control_mut() {
-        Some(control) => read_call_signal(control).await,
+        Some(control) => reader.read(control).await,
         None => Err(CallSignalError::Finished),
     }
 }
