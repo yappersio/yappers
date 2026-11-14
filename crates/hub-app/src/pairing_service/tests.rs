@@ -435,6 +435,141 @@ async fn joiner_ends_the_session_on_a_wrong_tag_after_it_latched_confirmed() {
 
 #[tokio::test]
 #[cfg(windows)]
+async fn joiner_ends_the_session_when_a_second_approver_claims_the_code() {
+    let fixture = Fixture::new();
+    let (service, _peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let second = live_authenticated_peer(SecretKey::from_bytes(&[43; 32])).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let second_prepare = service.prepare_locked(
+        second.peer(),
+        fixture.transcript.clone(),
+        exporter,
+        confirmation,
+    );
+    // C1 completion terminally consumes the offer in the registry, so a second approver is
+    // refused there before it can reach the authenticated handoff. The code stays spent.
+    assert!(
+        matches!(
+            second_prepare,
+            Err(PairingConfirmationServiceError::Registry(
+                PairingSessionRegistryError::TerminalReplay
+            ))
+        ),
+        "a second approver must be refused: {second_prepare:?}"
+    );
+    assert!(
+        events.try_recv().is_err(),
+        "a second approver must not end the first session"
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.transcript.offer.session_id)
+            .unwrap()
+            .is_some(),
+        "the first approver's handoff must survive"
+    );
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_keeps_the_session_when_the_same_approver_redials() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let redial = service.prepare_locked(
+        peer.peer(),
+        fixture.transcript.clone(),
+        exporter,
+        confirmation,
+    );
+    // The offered code is single-use after C1, and the first handoff is kept: a redial of the
+    // same authenticated approver changes nothing.
+    assert!(
+        matches!(
+            redial,
+            Err(PairingConfirmationServiceError::Registry(
+                PairingSessionRegistryError::TerminalReplay
+            ))
+        ),
+        "the same approver's redial must be refused: {redial:?}"
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.transcript.offer.session_id)
+            .unwrap()
+            .is_some(),
+        "the same approver's redial must keep the session"
+    );
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_refuses_a_profile_card_not_signed_by_the_approver_device() {
+    use hub_core::{
+        codec::CanonicalBytes,
+        domain::ProfileDisplayName,
+        limits::PROFILE_CARD_BYTES,
+        profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
+    };
+
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let wrong_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(31)).unwrap();
+    let card = wrong_device
+        .sign_profile_card(ProfileCardUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.transcript.challenge.requested_account_id,
+            manifest_id: fixture.transcript.challenge.approver_manifest_id,
+            manifest_generation: 1,
+            signer_device_id: wrong_device.device_id(),
+            signer_device_generation: wrong_device.generation(),
+            signer_public_key: wrong_device.signing_key().public_key(),
+            profile_revision: 1,
+            display_name: ProfileDisplayName::new("Not the approver".to_owned()).unwrap(),
+            about: None,
+            status: None,
+            issued_at_ms: 1,
+            ext: ProfileCardExt::default(),
+        })
+        .unwrap();
+    let digest = derive_pairing_transcript_digest(&fixture.transcript).unwrap();
+    let commit = hub_core::pairing::PairingComparisonCommit {
+        version: WireVersion::new(),
+        session_id: fixture.transcript.offer.session_id,
+        transcript_digest: digest,
+        commitment: hub_crypto::pairing::pairing_comparison_commitment(
+            fixture.transcript.offer.session_id,
+            digest,
+            PairingNonce::from_bytes([0x35; 32]),
+        ),
+        approver_profile: Some(
+            CanonicalBytes::<ProfileCard, PROFILE_CARD_BYTES>::from_value(&card).unwrap(),
+        ),
+        ext: Default::default(),
+    };
+    assert!(matches!(
+        service
+            .begin_comparison(
+                peer.peer(),
+                commit,
+                PairingExporterSecret::try_from_bytes([74; 32]).unwrap(),
+            )
+            .await,
+        Err(PairingServiceError::ComparisonInvalid)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+#[cfg(windows)]
 async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();

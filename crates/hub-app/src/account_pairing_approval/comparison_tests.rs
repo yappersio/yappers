@@ -1,6 +1,5 @@
 //! T49 approver-side comparison tests against the real pairing service and local network.
 #![cfg(windows)]
-#![allow(dead_code)]
 
 use std::{
     sync::{Arc, Mutex},
@@ -465,3 +464,6 @@ async fn a_failing_authority_read_refuses() {
 
 #[cfg(test)]
 mod timeout_tests;
+
+#[cfg(test)]
+mod spec_tests;

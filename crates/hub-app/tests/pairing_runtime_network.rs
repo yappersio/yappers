@@ -16,8 +16,8 @@ use hub_app::{
     AccountNetworkRefresh, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
     AccountProtocolServer, DevicePairingError, DevicePairingProgress, HubApp,
     InitialVaultProtector, ManifestRefreshRetryRuntimeConfig, PairingApproverServer,
-    PendingDevicePairing, PendingPairingRecovery, ProfileAvatarUpdate, ProfileUpdate,
-    StateInvalidation, StateInvalidationScope,
+    PairingComparisonDecision, PendingDevicePairing, PendingPairingRecovery, ProfileAvatarUpdate,
+    ProfileUpdate, StateInvalidation, StateInvalidationScope,
 };
 use hub_core::pairing_code::decode_pairing_qr;
 use hub_core::{
@@ -39,55 +39,6 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-/// A locally verified comparison for fixtures that drive C1 and C2 without a person.
-fn confirmed_comparison(
-    transcript: &hub_core::pairing::PairingPreAuthorizationTranscript,
-) -> hub_app::ConfirmedPairingComparison {
-    use hub_core::{
-        pairing::{
-            PairingComparisonCommit, PairingComparisonConfirm, derive_pairing_transcript_digest,
-        },
-        wire::{PairingComparisonCommitment, PairingConfirmationRole, PairingNonce, WireVersion},
-    };
-    let digest = derive_pairing_transcript_digest(transcript).unwrap();
-    let approver_nonce = PairingNonce::from_bytes([0x61; 32]);
-    let initiator_nonce = PairingNonce::from_bytes([0x62; 32]);
-    let commit = PairingComparisonCommit {
-        version: WireVersion::new(),
-        session_id: transcript.offer.session_id,
-        transcript_digest: digest,
-        commitment: PairingComparisonCommitment::from_bytes([0; 32]),
-        approver_profile: None,
-        ext: Default::default(),
-    };
-    let mut commit = commit;
-    commit.commitment = hub_crypto::pairing::pairing_comparison_commitment(
-        transcript.offer.session_id,
-        digest,
-        approver_nonce,
-    );
-    let exporter = hub_crypto::PairingExporterSecret::try_from_bytes([0x63; 32]).unwrap();
-    let secret = hub_crypto::pairing::derive_pairing_comparison(
-        &exporter,
-        transcript,
-        &commit,
-        &initiator_nonce,
-        &approver_nonce,
-    )
-    .unwrap();
-    let confirm = PairingComparisonConfirm {
-        version: WireVersion::new(),
-        session_id: transcript.offer.session_id,
-        transcript_digest: digest,
-        role: PairingConfirmationRole::INITIATOR,
-        tag: secret
-            .confirmation(PairingConfirmationRole::INITIATOR, transcript)
-            .unwrap(),
-        ext: Default::default(),
-    };
-    hub_app::ConfirmedPairingComparison::verify(&secret, transcript, &confirm).unwrap()
-}
 
 #[tokio::test]
 async fn pending_pairing_cancel_shuts_down_without_installing_identity() {
@@ -421,11 +372,16 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
         .unwrap();
         let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
         let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let comparison = pending.comparison();
         let joiner_task = tokio::spawn(pending.complete_until(
             async move {
                 let _ = cancelled.await;
             },
-            |_| {},
+            move |progress| {
+                if matches!(progress, DevicePairingProgress::ComparingWords(_)) {
+                    let _ = comparison.answer(PairingComparisonDecision::Match);
+                }
+            },
         ));
 
         let approver_node = approver
@@ -467,14 +423,52 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
             )
             .await
             .unwrap();
+        let mut comparison_entropy = OsEntropy;
+        let secret = PairingClient::new()
+            .compare(
+                approver_node.endpoint(),
+                destination.clone(),
+                &transcript,
+                None,
+                &mut comparison_entropy,
+            )
+            .await
+            .unwrap();
+        let joiner_confirm = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match PairingClient::new()
+                    .confirm_comparison(
+                        approver_node.endpoint(),
+                        destination.clone(),
+                        &transcript,
+                        &secret,
+                    )
+                    .await
+                    .unwrap()
+                {
+                    hub_net::PairingComparisonPoll::Confirmed(confirm) => break confirm,
+                    hub_net::PairingComparisonPoll::Pending(_) => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let confirmed = hub_app::ConfirmedPairingComparison::verify(
+            &secret,
+            &transcript,
+            &joiner_confirm,
+            hub_app::PairingApprovalAuthority::current(
+                &approver,
+                transcript.challenge.requested_account_id,
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let approval = approver.pairing_approval();
         let received = approval
-            .request_authorization(
-                confirmed_comparison(&transcript),
-                approver_node.endpoint(),
-                destination,
-                transcript,
-            )
+            .request_authorization(confirmed, approver_node.endpoint(), destination, transcript)
             .await
             .unwrap();
         let prepared_authorization = approval.prepare_root_authorization(received).unwrap();
@@ -646,11 +640,15 @@ async fn cancellation_after_bootstrap_discards_local_attempt_and_preserves_impor
         let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         let mut cancel = Some(cancel);
+        let comparison = pending.comparison();
         let joiner_task = tokio::spawn(pending.complete_until(
             async move {
                 let _ = cancelled.await;
             },
             move |progress| {
+                if matches!(progress, DevicePairingProgress::ComparingWords(_)) {
+                    let _ = comparison.answer(PairingComparisonDecision::Match);
+                }
                 if progress == DevicePairingProgress::CatchingUp
                     && let Some(cancel) = cancel.take()
                 {
