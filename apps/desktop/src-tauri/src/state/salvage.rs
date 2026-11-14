@@ -1092,18 +1092,142 @@ async fn import_settings(
     })
 }
 
-/// B7: every ciphertext blob whose old owner was this account's own upload is streamed through
-/// the normal verified import. Downloads are left for the network to fetch again.
+/// Headroom kept free beyond a copy's exact source size.
+const COPY_HEADROOM_BYTES: u64 = 32 * 1024 * 1024;
+
+/// One old blob to import, and which owners it had that this account may keep.
+#[derive(Clone, Copy)]
+struct SalvageBlob {
+    bytes: u64,
+    /// The DM content this account sent, when it did.
+    content: Option<hub_core::ids::ContentId>,
+    /// The Space upload this account made, when it did.
+    scoped: Option<hub_core::ids::ContentId>,
+}
+
+/// The content ids the old store kept an outgoing-transfer reference for. `Content` alone also
+/// covers downloaded files, so only these are this account's own sent files.
+fn outgoing_content_ids(
+    pins: &[hub_store::ContentPinRecord],
+) -> std::collections::BTreeSet<hub_core::ids::ContentId> {
+    pins.iter()
+        .filter(|pin| {
+            pin.references
+                .iter()
+                .any(|reference| reference.reason == hub_store::ContentPinReason::OutgoingTransfer)
+        })
+        .map(|pin| pin.content_id)
+        .collect()
+}
+
+/// The old blobs worth importing: this account's sent DM files and its own Space uploads.
+/// Downloads (`Content` without an outgoing reference) and copies of other people's files stay.
+fn salvage_blobs(
+    custody: Vec<hub_store::PhysicalBlobCustody>,
+    sent: &std::collections::BTreeSet<hub_core::ids::ContentId>,
+) -> BTreeMap<[u8; 32], SalvageBlob> {
+    let mut blobs = BTreeMap::new();
+    for blob in custody {
+        let entry = blobs
+            .entry(*blob.record.key.as_bytes())
+            .or_insert(SalvageBlob {
+                bytes: blob.record.exact_bytes,
+                content: None,
+                scoped: None,
+            });
+        for owner in blob.owners {
+            match owner {
+                hub_store::PhysicalBlobOwnerKind::Content(content_id)
+                    if sent.contains(&content_id) =>
+                {
+                    entry.content = Some(content_id);
+                }
+                hub_store::PhysicalBlobOwnerKind::ScopedAttachment(content_id) => {
+                    entry.scoped = Some(content_id);
+                }
+                _ => {}
+            }
+        }
+    }
+    blobs.retain(|_, blob| blob.content.is_some() || blob.scoped.is_some());
+    blobs
+}
+
+/// Whether `free` holds `needed` plus the copy headroom.
+fn has_copy_space(free: u64, needed: u64) -> bool {
+    free >= needed.saturating_add(COPY_HEADROOM_BYTES)
+}
+
+/// The bytes below `path`, never following a link.
+fn source_tree_bytes(path: &Path) -> u64 {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if metadata.file_type().is_symlink() {
+        return 0;
+    }
+    if metadata.is_file() {
+        return metadata.len();
+    }
+    let Ok(rows) = fs::read_dir(path) else {
+        return 0;
+    };
+    rows.flatten()
+        .map(|entry| source_tree_bytes(&entry.path()))
+        .fold(0, u64::saturating_add)
+}
+
+/// Copies a tree into a temporary name and renames it when complete. A crash midway leaves the
+/// partial copy, which the next run replaces; a half copy is never read as the real thing.
+fn copy_tree_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if destination.is_dir() {
+        return Ok(());
+    }
+    let partial = destination.with_file_name(format!(
+        "{}.partial",
+        destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "copy".to_owned())
+    ));
+    match fs::symlink_metadata(&partial) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            delete_tree_no_links(&partial)?;
+        }
+        Ok(_) => fs::remove_file(&partial)?,
+        Err(_) => {}
+    }
+    if let Err(error) = copy_tree_no_links(source, &partial) {
+        let _ = delete_tree_no_links(&partial);
+        return Err(error);
+    }
+    match fs::rename(&partial, destination) {
+        Ok(()) => Ok(()),
+        Err(_) if destination.is_dir() => {
+            let _ = delete_tree_no_links(&partial);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// B7: this account's own sent DM files and own Space uploads are streamed through the normal
+/// verified import. Downloads and other people's copies are left for the network.
 async fn import_files(
     state: &DesktopState,
     source: &Path,
     work: &Path,
 ) -> Result<SalvageCategoryDone, &'static str> {
-    let Ok(old_store) = hub_store::Store::open(Some(work)) else {
-        return Ok(SalvageCategoryDone {
-            note: Some("The old database could not be read".to_owned()),
-            ..Default::default()
-        });
+    let old_store = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hub_store::Store::open(Some(work))
+    })) {
+        Ok(Ok(store)) => store,
+        Ok(Err(_)) | Err(_) => {
+            return Ok(SalvageCategoryDone {
+                note: Some("The old database could not be read".to_owned()),
+                ..Default::default()
+            });
+        }
     };
     let Ok(custody) = old_store.physical_blobs().custody() else {
         return Ok(SalvageCategoryDone {
@@ -1111,18 +1235,9 @@ async fn import_files(
             ..Default::default()
         });
     };
+    let sent = outgoing_content_ids(&old_store.content_pins().list().unwrap_or_default());
     drop(old_store);
-    let mut blobs: BTreeMap<[u8; 32], (hub_core::ids::ContentId, u64)> = BTreeMap::new();
-    for blob in custody {
-        for owner in blob.owners {
-            if let hub_store::PhysicalBlobOwnerKind::Content(content_id) = owner {
-                blobs.insert(
-                    *blob.record.key.as_bytes(),
-                    (content_id, blob.record.exact_bytes),
-                );
-            }
-        }
-    }
+    let blobs = salvage_blobs(custody, &sent);
     if blobs.is_empty() {
         return Ok(SalvageCategoryDone::default());
     }
@@ -1134,10 +1249,15 @@ async fn import_files(
             ..Default::default()
         });
     }
-    let copy_root = work.join("old-blobs");
-    if !copy_root.is_dir() {
-        copy_tree_no_links(&old_root, &copy_root).map_err(|_| "salvage_files_unreadable")?;
+    tokio::fs::create_dir_all(work)
+        .await
+        .map_err(|_| "salvage_files_unreadable")?;
+    let free = hub_store::salvage::free_space(work).map_err(|_| "salvage_files_unreadable")?;
+    if !has_copy_space(free, source_tree_bytes(&old_root)) {
+        return Err("salvage_disk_full");
     }
+    let copy_root = work.join("old-blobs");
+    copy_tree_atomic(&old_root, &copy_root).map_err(|_| "salvage_files_unreadable")?;
     let old_blobs = hub_net::FilesystemBlobStore::load(&copy_root)
         .await
         .map_err(|_| "salvage_files_unreadable")?;
@@ -1148,7 +1268,7 @@ async fn import_files(
     let mut read = 0;
     let mut skipped = 0;
     let mut bytes: u64 = 0;
-    for (hash, (content_id, exact_bytes)) in blobs {
+    for (hash, blob) in blobs {
         let hash = hub_core::ids::CiphertextBlobHash::from_bytes(hash);
         let temporary = temp_root.join(format!(
             "{}.ciphertext",
@@ -1170,10 +1290,19 @@ async fn import_files(
             let target = new_blobs
                 .as_ref()
                 .ok_or("salvage_content_store_unavailable")?;
-            target
-                .import_pinned_ciphertext(&temporary, content_id)
-                .await
-                .map_err(|_| "salvage_files_import_failed")?;
+            match (blob.content, blob.scoped) {
+                (Some(content_id), _) => target
+                    .import_pinned_ciphertext(&temporary, content_id)
+                    .await
+                    .map_err(|_| "salvage_files_import_failed")?,
+                (None, Some(content_id)) => target
+                    .import_pinned_scoped_attachment_ciphertext(
+                        &temporary, content_id, hash, blob.bytes,
+                    )
+                    .await
+                    .map_err(|_| "salvage_files_import_failed")?,
+                (None, None) => return Ok::<(), &'static str>(()),
+            };
             Ok::<(), &'static str>(())
         }
         .await;
@@ -1183,28 +1312,51 @@ async fn import_files(
             continue;
         }
         let now = now_ms();
-        let reference = hub_store::ContentPinReference {
-            owner_id: hub_store::dm_pin_owner(
-                hub_crypto::LocalMessageDirection::Outgoing,
-                content_id,
-            ),
-            reason: hub_store::ContentPinReason::OutgoingTransfer,
-            created_at_ms: now,
-            expires_at_ms: None,
-            retain_until_ms: now,
-        };
-        if state
-            .app
-            .store()
-            .content_pins()
-            .add_reference(content_id, hash, exact_bytes, reference, now)
-            .is_err()
-        {
-            skipped += 1;
-            continue;
+        let mut referenced = false;
+        if let Some(content_id) = blob.content {
+            let reference = hub_store::ContentPinReference {
+                owner_id: hub_store::dm_pin_owner(
+                    hub_crypto::LocalMessageDirection::Outgoing,
+                    content_id,
+                ),
+                reason: hub_store::ContentPinReason::OutgoingTransfer,
+                created_at_ms: now,
+                expires_at_ms: None,
+                retain_until_ms: now,
+            };
+            if state
+                .app
+                .store()
+                .content_pins()
+                .add_reference(content_id, hash, blob.bytes, reference, now)
+                .is_ok()
+            {
+                referenced = true;
+            }
         }
-        read += 1;
-        bytes = bytes.saturating_add(exact_bytes);
+        if let Some(content_id) = blob.scoped
+            && state
+                .app
+                .store()
+                .physical_blobs()
+                .add_owner(
+                    hub_store::PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+                    blob.bytes,
+                    hub_store::PhysicalBlobOwner {
+                        kind: hub_store::PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+                    },
+                    now,
+                )
+                .is_ok()
+        {
+            referenced = true;
+        }
+        if referenced {
+            read += 1;
+            bytes = bytes.saturating_add(blob.bytes);
+        } else {
+            skipped += 1;
+        }
     }
     Ok(SalvageCategoryDone {
         read,
@@ -1533,6 +1685,134 @@ mod tests {
 
         assert!(!work.exists());
         cleanup_work(&work);
+    }
+
+    fn pin(
+        content: u8,
+        reason: Option<hub_store::ContentPinReason>,
+    ) -> hub_store::ContentPinRecord {
+        hub_store::ContentPinRecord {
+            revision: 1,
+            content_id: hub_core::ids::ContentId::from_bytes([content; 32]),
+            hash: hub_core::ids::CiphertextBlobHash::from_bytes([content; 32]),
+            ciphertext_bytes: 10,
+            references: reason
+                .map(|reason| {
+                    vec![hub_store::ContentPinReference {
+                        owner_id: hub_store::ContentPinOwnerId::from_bytes([1; 16]),
+                        reason,
+                        created_at_ms: 1,
+                        expires_at_ms: None,
+                        retain_until_ms: 1,
+                    }]
+                })
+                .unwrap_or_default(),
+            retained_until_ms: 0,
+            eligible_after_ms: None,
+            last_used_at_ms: 0,
+        }
+    }
+
+    fn custody(
+        hash: u8,
+        owners: Vec<hub_store::PhysicalBlobOwnerKind>,
+    ) -> hub_store::PhysicalBlobCustody {
+        hub_store::PhysicalBlobCustody {
+            record: hub_store::PhysicalBlobRecord {
+                key: hub_store::PhysicalBlobKey::from_bytes([hash; 32]),
+                exact_bytes: 100,
+                serve_class: None,
+                revision: 1,
+                retain_until_ms: 0,
+                eligible_after_ms: None,
+                last_used_at_ms: 0,
+            },
+            owners,
+        }
+    }
+
+    #[test]
+    fn only_sent_content_and_own_space_uploads_are_salvaged() {
+        let sent = outgoing_content_ids(&[
+            pin(1, Some(hub_store::ContentPinReason::OutgoingTransfer)),
+            pin(2, Some(hub_store::ContentPinReason::ReceivedCopy)),
+            pin(3, Some(hub_store::ContentPinReason::User)),
+            pin(4, None),
+        ]);
+        assert_eq!(sent.len(), 1);
+        assert!(sent.contains(&hub_core::ids::ContentId::from_bytes([1; 32])));
+
+        let blobs = salvage_blobs(
+            vec![
+                custody(
+                    10,
+                    vec![hub_store::PhysicalBlobOwnerKind::Content(
+                        hub_core::ids::ContentId::from_bytes([1; 32]),
+                    )],
+                ),
+                custody(
+                    11,
+                    vec![hub_store::PhysicalBlobOwnerKind::Content(
+                        hub_core::ids::ContentId::from_bytes([2; 32]),
+                    )],
+                ),
+                custody(
+                    12,
+                    vec![hub_store::PhysicalBlobOwnerKind::ScopedAttachment(
+                        hub_core::ids::ContentId::from_bytes([3; 32]),
+                    )],
+                ),
+                custody(
+                    13,
+                    vec![
+                        hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy(
+                            hub_core::ids::ContentId::from_bytes([4; 32]),
+                        ),
+                        hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(
+                            hub_core::ids::ContentId::from_bytes([5; 32]),
+                        ),
+                    ],
+                ),
+            ],
+            &sent,
+        );
+        assert_eq!(blobs.len(), 2);
+        assert_eq!(
+            blobs[&[10; 32]].content,
+            Some(hub_core::ids::ContentId::from_bytes([1; 32]))
+        );
+        assert_eq!(
+            blobs[&[12; 32]].scoped,
+            Some(hub_core::ids::ContentId::from_bytes([3; 32]))
+        );
+        assert!(blobs[&[12; 32]].content.is_none());
+    }
+
+    #[test]
+    fn a_partial_blob_copy_is_replaced_and_a_complete_one_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("content-blobs");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("blob"), b"ciphertext").unwrap();
+        let destination = directory.path().join("work").join("old-blobs");
+        let partial = destination.with_file_name("old-blobs.partial");
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(partial.join("half"), b"half").unwrap();
+
+        copy_tree_atomic(&source, &destination).unwrap();
+
+        assert_eq!(fs::read(destination.join("blob")).unwrap(), b"ciphertext");
+        assert!(!partial.exists());
+        fs::write(destination.join("kept"), b"later").unwrap();
+        copy_tree_atomic(&source, &destination).unwrap();
+        assert_eq!(fs::read(destination.join("kept")).unwrap(), b"later");
+    }
+
+    #[test]
+    fn copy_space_is_refused_below_the_source_size_plus_headroom() {
+        assert!(!has_copy_space(100, 100));
+        assert!(!has_copy_space(COPY_HEADROOM_BYTES, 1));
+        assert!(has_copy_space(COPY_HEADROOM_BYTES + 100, 100));
     }
 
     #[test]

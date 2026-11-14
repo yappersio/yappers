@@ -13,7 +13,7 @@ pub mod report;
 pub mod seeds;
 
 pub use keys::{SalvageKeyError, SalvageKeys};
-pub use reader::{SALVAGE_WORK_DIR, SalvageReader, SalvageScan};
+pub use reader::{SALVAGE_WORK_DIR, SalvageReader, SalvageScan, free_space};
 pub use report::{CategoryReport, DatabaseReport, SalvageCategory, SalvageReport, TableReport};
 pub use seeds::{SEED_SCHEMA_VERSIONS, SEED_TABLES, SeedDecoder, SeedTable, SeedTableKind};
 

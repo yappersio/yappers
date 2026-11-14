@@ -516,8 +516,9 @@ fn scan_reverse_u64<T>(
     }
 }
 
+/// Bytes available on the filesystem holding `path`.
 #[cfg(windows)]
-fn free_space(path: &Path) -> StoreResult<u64> {
+pub fn free_space(path: &Path) -> StoreResult<u64> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::PCWSTR};
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
@@ -532,8 +533,9 @@ fn free_space(path: &Path) -> StoreResult<u64> {
     Ok(available)
 }
 
+/// Bytes available on the filesystem holding `path`.
 #[cfg(unix)]
-fn free_space(path: &Path) -> StoreResult<u64> {
+pub fn free_space(path: &Path) -> StoreResult<u64> {
     use std::ffi::CString;
     let path = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| StoreError::Corrupt("salvage work path is not a C string"))?;
@@ -545,8 +547,9 @@ fn free_space(path: &Path) -> StoreResult<u64> {
     Ok(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
 }
 
+/// Bytes available on the filesystem holding `path`.
 #[cfg(not(any(windows, unix)))]
-fn free_space(_path: &Path) -> StoreResult<u64> {
+pub fn free_space(_path: &Path) -> StoreResult<u64> {
     Ok(u64::MAX)
 }
 

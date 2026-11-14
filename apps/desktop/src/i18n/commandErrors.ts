@@ -297,6 +297,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["salvage_account_import_failed", "The old account data could not be merged. Try again.", "Eski hesap verileri birleştirilemedi. Tekrar dene."],
   ["salvage_wrong_account", "This data belongs to a different account. Sign in to that account to recover it.", "Bu veriler başka bir hesaba ait. Kurtarmak için o hesaba giriş yap."],
   ["salvage_content_store_unavailable", "The file store is not ready. Restart Yappers and try again.", "Dosya deposu hazır değil. Yappers'ı yeniden başlatıp tekrar dene."],
+  ["salvage_disk_full", "There is not enough free space to copy the old files. Free some space, then try again.", "Eski dosyaları kopyalamak için yeterli boş alan yok. Biraz yer açıp tekrar dene."],
   ["salvage_files_unreadable", "The old files could not be read. Try again.", "Eski dosyalar okunamadı. Tekrar dene."],
   ["salvage_files_import_failed", "A file could not be imported. Other files were kept.", "Bir dosya içe aktarılamadı. Diğer dosyalar korundu."],
 ];
