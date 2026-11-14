@@ -22,6 +22,7 @@ mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
 pub mod audio;
 mod background_notify;
+mod chat_lock_commands;
 mod commands;
 mod composer_attachment_commands;
 mod connection_privacy_commands;
@@ -58,6 +59,7 @@ mod mailbox_commands;
 mod mobile_audio_commands;
 mod network;
 mod notification_gate_log;
+mod presence;
 mod projection;
 pub mod push_commands;
 mod received_file_safety;
@@ -108,6 +110,8 @@ mod window_bounds;
 mod window_lifecycle;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_lifecycle;
+#[cfg(windows)]
+mod windows_presence;
 mod windows_startup;
 #[cfg(windows)]
 mod windows_update;
@@ -541,6 +545,14 @@ pub fn run() {
             app_lock_commands::app_password_remove,
             app_lock_commands::app_unlock,
             app_lock_commands::app_lock,
+            chat_lock_commands::chat_lock_status,
+            chat_lock_commands::chat_lock_open,
+            chat_lock_commands::chat_lock_open_with_code,
+            chat_lock_commands::chat_lock_close,
+            chat_lock_commands::chat_lock_set,
+            chat_lock_commands::chat_lock_set_code,
+            chat_lock_commands::chat_lock_set_entry_hidden,
+            chat_lock_commands::chat_lock_reset_code,
             deadhand_commands::deadhand_status,
             deadhand_commands::deadhand_set_panic,
             deadhand_commands::deadhand_set_duress,

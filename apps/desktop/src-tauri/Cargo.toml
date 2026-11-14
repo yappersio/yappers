@@ -114,6 +114,7 @@ windows = { workspace = true, features = [
     "Data_Xml_Dom",
     "Foundation",
     "Networking_Connectivity",
+    "Security_Credentials_UI",
     "UI_Notifications",
     "Win32_Security",
     "Win32_System_DataExchange",

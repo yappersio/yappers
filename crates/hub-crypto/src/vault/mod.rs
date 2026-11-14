@@ -54,4 +54,4 @@ pub use types::{
 };
 pub use verifier::{MAX_PASSWORD_VERIFIER_BYTES, PasswordVerifier};
 mod user_presence;
-pub use user_presence::recovery_user_presence;
+pub use user_presence::{UserPresence, user_presence};

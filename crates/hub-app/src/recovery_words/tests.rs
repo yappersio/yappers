@@ -42,7 +42,12 @@ async fn admin_reveals_exact_original_words_in_order_for_both_lengths() {
         let (_directory, app) = account(words);
         assert!(app.recovery_words_available());
         let revealed = app
-            .reveal_recovery_words(secret(PASSWORD), 1_000, unavailable)
+            .reveal_recovery_words(
+                secret(PASSWORD),
+                1_000,
+                "Show your account recovery words.",
+                unavailable,
+            )
             .await
             .unwrap();
         let response: Vec<String> =
@@ -62,19 +67,35 @@ async fn wrong_or_missing_password_is_refused_even_with_an_open_cached_root() {
     let (_directory, app) = account(WORDS);
     assert!(!app.app_password_status().unwrap().keys_sealed());
     assert!(matches!(
-        app.reveal_recovery_words(None, 1_000, unavailable).await,
+        app.reveal_recovery_words(
+            None,
+            1_000,
+            "Show your account recovery words.",
+            unavailable
+        )
+        .await,
         Err(RecoveryWordsError::Password(
             AppPasswordError::CurrentRequired
         ))
     ));
     assert!(matches!(
-        app.reveal_recovery_words(secret("wrong password"), 1_000, unavailable)
-            .await,
+        app.reveal_recovery_words(
+            secret("wrong password"),
+            1_000,
+            "Show your account recovery words.",
+            unavailable
+        )
+        .await,
         Err(RecoveryWordsError::Password(AppPasswordError::Wrong { .. }))
     ));
     assert!(matches!(
-        app.reveal_recovery_words(secret(PASSWORD), 1_001, unavailable)
-            .await,
+        app.reveal_recovery_words(
+            secret(PASSWORD),
+            1_001,
+            "Show your account recovery words.",
+            unavailable
+        )
+        .await,
         Err(RecoveryWordsError::Password(
             AppPasswordError::Throttled { .. }
         ))
@@ -92,8 +113,13 @@ async fn corrupt_root_is_unavailable_and_metadata_query_does_not_unlock_it() {
     std::fs::write(root, b"corrupt root").unwrap();
     assert!(!app.recovery_words_available());
     assert!(matches!(
-        app.reveal_recovery_words(secret(PASSWORD), 1_000, unavailable)
-            .await,
+        app.reveal_recovery_words(
+            secret(PASSWORD),
+            1_000,
+            "Show your account recovery words.",
+            unavailable
+        )
+        .await,
         Err(RecoveryWordsError::RootUnavailable)
     ));
 }
@@ -110,16 +136,26 @@ async fn platform_root_reveals_only_on_the_hosts_own_confirmation() {
         .unwrap();
     assert!(app.recovery_words_available());
     assert!(matches!(
-        app.reveal_recovery_words(None, 1_000, || async { HostConfirmation::Declined })
-            .await,
+        app.reveal_recovery_words(None, 1_000, "Show your account recovery words.", || async {
+            HostConfirmation::Declined
+        })
+        .await,
         Err(RecoveryWordsError::ConfirmationRequired)
     ));
     assert!(matches!(
-        app.reveal_recovery_words(None, 1_000, unavailable).await,
+        app.reveal_recovery_words(
+            None,
+            1_000,
+            "Show your account recovery words.",
+            unavailable
+        )
+        .await,
         Err(RecoveryWordsError::PasswordRequired)
     ));
     let revealed = app
-        .reveal_recovery_words(None, 1_000, || async { HostConfirmation::Confirmed })
+        .reveal_recovery_words(None, 1_000, "Show your account recovery words.", || async {
+            HostConfirmation::Confirmed
+        })
         .await
         .unwrap();
     assert!(revealed.0.as_str() == WORDS);
@@ -127,16 +163,26 @@ async fn platform_root_reveals_only_on_the_hosts_own_confirmation() {
         .await
         .unwrap();
     assert!(matches!(
-        app.reveal_recovery_words(secret("wrong"), 3_000, never)
-            .await,
+        app.reveal_recovery_words(
+            secret("wrong"),
+            3_000,
+            "Show your account recovery words.",
+            never
+        )
+        .await,
         Err(RecoveryWordsError::Password(AppPasswordError::Wrong { .. }))
     ));
     assert!(
-        app.reveal_recovery_words(secret(PASSWORD), 4_000, never)
-            .await
-            .unwrap()
-            .0
-            .as_str()
+        app.reveal_recovery_words(
+            secret(PASSWORD),
+            4_000,
+            "Show your account recovery words.",
+            never
+        )
+        .await
+        .unwrap()
+        .0
+        .as_str()
             == WORDS
     );
 }
@@ -167,12 +213,22 @@ async fn recovery_words_never_appear_in_captured_tracing_even_when_debugged() {
     async {
         let (_directory, app) = account(WORDS);
         let words = app
-            .reveal_recovery_words(secret(PASSWORD), 1_000, unavailable)
+            .reveal_recovery_words(
+                secret(PASSWORD),
+                1_000,
+                "Show your account recovery words.",
+                unavailable,
+            )
             .await
             .unwrap();
         tracing::debug!(?words, "recovery response redaction check");
         let _ = app
-            .reveal_recovery_words(secret("wrong"), 2_000, unavailable)
+            .reveal_recovery_words(
+                secret("wrong"),
+                2_000,
+                "Show your account recovery words.",
+                unavailable,
+            )
             .await;
     }
     .with_subscriber(subscriber)

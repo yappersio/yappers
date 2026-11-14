@@ -103,6 +103,8 @@ pub async fn app_lock(
     state: State<'_, DesktopState>,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_lock()?;
+    // #173 D5: the Locked chats session closes with the app lock.
+    state.chat_lock_close();
     state.screen_share_lock_stop().await;
     emit(&app, status);
     Ok(status)

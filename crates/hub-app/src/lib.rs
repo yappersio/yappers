@@ -27,6 +27,9 @@ mod account_core_recovery;
 mod account_friendship;
 mod action_limits;
 pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};
+pub use chat_lock::{
+    CHAT_LOCK_CODE_MAX_CHARS, CHAT_LOCK_CODE_MIN_CHARS, ChatLockError, normalise_chat_lock_code,
+};
 mod account_initialization;
 mod recovery_words;
 pub use recovery_words::{HostConfirmation, RecoveryWords, RecoveryWordsError};
@@ -60,6 +63,7 @@ mod audio_control_authoring;
 mod audio_runtime;
 mod backoff;
 mod biometric_unlock;
+mod chat_lock;
 mod clean_image;
 mod content_blocking;
 mod content_contact;

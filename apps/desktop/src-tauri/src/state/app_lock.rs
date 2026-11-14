@@ -294,6 +294,8 @@ impl DesktopState {
         }
         self.app.close_app_password_root();
         self.app_lock.set_locked(true);
+        // #173 D5: locking the app closes the Locked chats session too.
+        self.chat_lock.close();
         self.deadhand_wake();
         self.app_lock_status()
     }
@@ -371,6 +373,11 @@ impl DesktopState {
             .remove_app_password(current_password, now_ms()?)
             .await
             .map_err(map_app_password_error)?;
+        // #173 rule 5: a device that loses its only gate must not strand its locked chats. With
+        // no platform prompt left, removing the password unlocks every chat.
+        if !crate::presence::available().await {
+            self.chat_lock.unlock_all(&self.app);
+        }
         self.app_lock.set_locked(false);
         self.deadhand_moved();
         self.app_lock_status()

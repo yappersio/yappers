@@ -1,0 +1,872 @@
+//! #173: the host's chat-lock session and gate. The locked set and the account's settings are
+//! device-local rows (`hub_store::chat_locks`), loaded once per account and updated in place. The
+//! session lives in this process's memory only: it opens after a fresh platform prompt or app
+//! password entry, and closes on the app lock, the view's own Lock, leaving the view, the window
+//! going away, and after five minutes without input.
+//!
+//! No webview input can assert the gate: the platform prompt is raised here and the app password
+//! is checked against the sealed vault under its own throttle. While the session is closed, the
+//! command guard (`chat_lock_guard.rs`) refuses every target that names a locked chat and the
+//! redacting reads remove its content.
+
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use hub_app::{ChatLockError, HubApp};
+use hub_core::ids::{AccountId, RoomId};
+use hub_store::{ChatLockSettings, ChatLockTarget};
+use serde::Serialize;
+
+use super::{DesktopState, now_ms};
+use crate::commands::CommandError;
+use crate::presence::{self, Presence};
+
+/// A session that saw no input for this long closes by itself.
+pub(crate) const CHAT_LOCK_IDLE_MS: u64 = 5 * 60 * 1_000;
+/// How many wrong secret codes in a row make further attempts wait.
+const WRONG_CODE_LIMIT: u32 = 10;
+/// How long those attempts are refused, even a right one.
+const WRONG_CODE_PAUSE_MS: u64 = 30_000;
+/// How long without a wrong code resets the counter.
+const WRONG_CODE_QUIET_MS: u64 = 10 * 60 * 1_000;
+
+/// One gate attempt as the UI asked for it: the printed reason, whether the user chose the app
+/// password, and that password when they did.
+pub(crate) struct ChatLockGate {
+    pub password: Option<String>,
+    pub use_password: bool,
+    pub reason: String,
+}
+
+/// What the UI knows of the chat lock.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLockStatus {
+    /// A way through the gate exists (a platform prompt or an app password).
+    pub can_lock: bool,
+    /// This platform can raise a fresh user-presence prompt.
+    pub device_auth: bool,
+    /// An app password is set.
+    pub app_password: bool,
+    /// At least one chat is locked and the entry is not hidden.
+    pub entry_visible: bool,
+    /// Unread messages in locked chats, or `null` when the entry is hidden.
+    pub entry_unread: Option<u32>,
+    /// A secret code is set: the chat search may try one on Enter.
+    pub code_set: bool,
+    /// The Locked chats session is open in this process.
+    pub session_open: bool,
+    /// Grows with every change in this process.
+    pub seq: u64,
+}
+
+/// An open Locked chats session.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLockSession {
+    pub status: ChatLockStatus,
+    /// Every locked chat, as `dm:<64 hex>` or `group:<64 hex>`.
+    pub chats: Vec<String>,
+    pub entry_hidden: bool,
+}
+
+struct State {
+    account: Option<AccountId>,
+    targets: BTreeSet<ChatLockTarget>,
+    settings: ChatLockSettings,
+    session_open: bool,
+    wrong_codes: u32,
+    last_wrong_ms: u64,
+    blocked_until_ms: u64,
+    last_activity_ms: u64,
+}
+
+impl State {
+    fn empty() -> Self {
+        Self {
+            account: None,
+            targets: BTreeSet::new(),
+            settings: ChatLockSettings::default(),
+            session_open: false,
+            wrong_codes: 0,
+            last_wrong_ms: 0,
+            blocked_until_ms: 0,
+            last_activity_ms: 0,
+        }
+    }
+}
+
+/// The process's chat-lock state.
+pub(super) struct DesktopChatLock {
+    state: Mutex<State>,
+    seq: AtomicU64,
+}
+
+impl DesktopChatLock {
+    /// A process starts with the session closed; the account's locked rows load lazily.
+    pub(super) fn open() -> Self {
+        Self {
+            state: Mutex::new(State::empty()),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn bump(&self) {
+        self.seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn seq(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+
+    /// Loads the current account's rows when the account changed; an uninitialized account has
+    /// nothing locked.
+    fn sync(&self, app: &HubApp) {
+        let current = app.store().local_identity().ok().flatten().map(|identity| {
+            (
+                identity.account_id(),
+                app.store().chat_locks().targets(identity.account_id()),
+            )
+        });
+        let mut state = self.state();
+        match current {
+            Some((account, targets)) if state.account == Some(account) => {
+                state.targets = targets;
+            }
+            Some((account, targets)) => {
+                let settings = app.chat_lock_settings(account);
+                *state = State {
+                    account: Some(account),
+                    targets,
+                    settings,
+                    session_open: false,
+                    wrong_codes: 0,
+                    last_wrong_ms: 0,
+                    blocked_until_ms: 0,
+                    last_activity_ms: 0,
+                };
+            }
+            None => *state = State::empty(),
+        }
+    }
+
+    /// The account whose rows this state holds, after a sync.
+    fn account(&self, app: &HubApp) -> Option<AccountId> {
+        self.sync(app);
+        self.state().account
+    }
+
+    /// Whether `target` is locked for the current account.
+    pub(crate) fn is_locked(&self, app: &HubApp, target: ChatLockTarget) -> bool {
+        self.sync(app);
+        self.state().targets.contains(&target)
+    }
+
+    /// Whether the Locked chats session is open; an idle session closes here.
+    pub(crate) fn is_open(&self, app: &HubApp, now_ms: u64) -> bool {
+        self.sync(app);
+        let mut state = self.state();
+        if state.session_open && now_ms.saturating_sub(state.last_activity_ms) > CHAT_LOCK_IDLE_MS {
+            state.session_open = false;
+            self.bump();
+        }
+        state.session_open
+    }
+
+    /// Records input while the session is open, so the idle limit counts from it.
+    pub(crate) fn note_activity(&self, now_ms: u64) {
+        let mut state = self.state();
+        if state.session_open {
+            state.last_activity_ms = now_ms;
+        }
+    }
+
+    /// The current status, and the locked targets it names.
+    pub(crate) fn status(
+        &self,
+        app: &HubApp,
+        device_auth: bool,
+    ) -> (ChatLockStatus, BTreeSet<ChatLockTarget>) {
+        self.sync(app);
+        let state = self.state();
+        let app_password = app.chat_lock_app_password_set().unwrap_or(false);
+        let entry_visible = !state.targets.is_empty() && !state.settings.entry_hidden;
+        let status = ChatLockStatus {
+            can_lock: device_auth || app_password,
+            device_auth,
+            app_password,
+            entry_visible,
+            entry_unread: None,
+            code_set: state.settings.code.is_some(),
+            session_open: state.session_open,
+            seq: self.seq(),
+        };
+        (status, state.targets.clone())
+    }
+
+    /// The account's settings as loaded.
+    pub(crate) fn settings(&self, app: &HubApp) -> ChatLockSettings {
+        self.sync(app);
+        self.state().settings
+    }
+
+    /// Opens the session through the gate: a fresh platform prompt when this device has one and
+    /// the user did not pick the password, else a fresh app password entry under its throttle.
+    pub(crate) async fn open_session(
+        &self,
+        app: &HubApp,
+        gate: ChatLockGate,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        self.sync(app);
+        if self.is_open(app, now_ms) {
+            self.note_activity(now_ms);
+            return Ok(());
+        }
+        self.authorize_gate(app, gate, now_ms).await?;
+        self.begin_session(now_ms);
+        Ok(())
+    }
+
+    /// The gate alone, always fresh: the app password never counts as "already open", and a
+    /// platform prompt is raised whatever the session's state.
+    async fn authorize_gate(
+        &self,
+        app: &HubApp,
+        gate: ChatLockGate,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        let device_auth = presence::available().await;
+        if !gate.use_password && device_auth {
+            match presence::user_presence(&gate.reason).await {
+                Presence::Verified => return Ok(()),
+                Presence::Cancelled => {
+                    return Err(CommandError::from_code("chat_lock_cancelled"));
+                }
+                Presence::Unavailable => {}
+            }
+        }
+        let app_password = app.chat_lock_app_password_set().map_err(chat_lock_error)?;
+        if !app_password {
+            return Err(CommandError::from_code(if device_auth {
+                "chat_lock_cancelled"
+            } else {
+                "chat_lock_unavailable"
+            }));
+        }
+        let Some(password) = gate.password else {
+            return Err(CommandError::from_code("chat_lock_cancelled"));
+        };
+        app.chat_lock_authorize_password(&password, now_ms)
+            .await
+            .map_err(chat_lock_error)
+    }
+
+    /// Opens the session with the secret code; every miss answers `chat_lock_no_match`.
+    pub(crate) fn open_with_code(
+        &self,
+        app: &HubApp,
+        code: &str,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        self.sync(app);
+        let mut state = self.state();
+        let Some(stored) = state.settings.code else {
+            return Err(CommandError::from_code("chat_lock_no_match"));
+        };
+        if state.wrong_codes > 0
+            && now_ms.saturating_sub(state.last_wrong_ms) >= WRONG_CODE_QUIET_MS
+        {
+            state.wrong_codes = 0;
+        }
+        if now_ms < state.blocked_until_ms {
+            return Err(CommandError::from_code("chat_lock_no_match"));
+        }
+        let matches = HubApp::chat_lock_code_matches(code, stored).map_err(chat_lock_error)?;
+        if matches {
+            state.wrong_codes = 0;
+            state.blocked_until_ms = 0;
+            state.session_open = true;
+            state.last_activity_ms = now_ms;
+            drop(state);
+            self.bump();
+            return Ok(());
+        }
+        state.wrong_codes = state.wrong_codes.saturating_add(1);
+        state.last_wrong_ms = now_ms;
+        if state.wrong_codes >= WRONG_CODE_LIMIT {
+            state.blocked_until_ms = now_ms.saturating_add(WRONG_CODE_PAUSE_MS);
+        }
+        Err(CommandError::from_code("chat_lock_no_match"))
+    }
+
+    fn begin_session(&self, now_ms: u64) {
+        let mut state = self.state();
+        state.session_open = true;
+        state.last_activity_ms = now_ms;
+        drop(state);
+        self.bump();
+    }
+
+    /// Closes the session; the view's Lock, the app lock and leaving the view all use this.
+    pub(crate) fn close(&self) -> bool {
+        let mut state = self.state();
+        if !state.session_open {
+            return false;
+        }
+        state.session_open = false;
+        drop(state);
+        self.bump();
+        true
+    }
+
+    /// Unlocks every chat of the current account; the app password removal uses this when no
+    /// platform prompt is left to open them.
+    pub(crate) fn unlock_all(&self, app: &HubApp) -> usize {
+        self.sync(app);
+        let Some(account) = self.account(app) else {
+            return 0;
+        };
+        let targets: Vec<ChatLockTarget> = self.state().targets.iter().copied().collect();
+        for target in &targets {
+            if app.chat_lock_unlock(account, *target).is_err() {
+                continue;
+            }
+        }
+        let mut state = self.state();
+        state.targets.clear();
+        state.session_open = false;
+        drop(state);
+        self.bump();
+        targets.len()
+    }
+
+    /// Locks or unlocks `target`. A lock asks the gate unless the session is open; an unlock
+    /// needs the open session.
+    pub(crate) async fn set(
+        &self,
+        app: &HubApp,
+        target: ChatLockTarget,
+        locked: bool,
+        gate: ChatLockGate,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        self.sync(app);
+        if locked {
+            if !self.is_open(app, now_ms) {
+                self.open_session(app, gate, now_ms).await?;
+            }
+            let account = self
+                .account(app)
+                .ok_or_else(|| CommandError::from_code("account_not_initialized"))?;
+            app.chat_lock_lock(account, target, now_ms)
+                .map_err(chat_lock_error)?;
+            let mut state = self.state();
+            state.targets.insert(target);
+            state.last_activity_ms = now_ms;
+            drop(state);
+            self.bump();
+            return Ok(());
+        }
+        if !self.is_open(app, now_ms) {
+            return Err(CommandError::from_code("chat_locked"));
+        }
+        let account = self
+            .account(app)
+            .ok_or_else(|| CommandError::from_code("account_not_initialized"))?;
+        app.chat_lock_unlock(account, target)
+            .map_err(chat_lock_error)?;
+        let mut state = self.state();
+        state.targets.remove(&target);
+        state.last_activity_ms = now_ms;
+        drop(state);
+        self.bump();
+        Ok(())
+    }
+
+    /// Sets or removes the secret code; `None` also clears the hidden entry.
+    pub(crate) fn set_code(
+        &self,
+        app: &HubApp,
+        code: Option<&str>,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        self.sync(app);
+        if !self.is_open(app, now_ms) {
+            return Err(CommandError::from_code("chat_locked"));
+        }
+        let account = self
+            .account(app)
+            .ok_or_else(|| CommandError::from_code("account_not_initialized"))?;
+        let mut state = self.state();
+        let mut settings = state.settings;
+        match code {
+            Some(code) => {
+                let (stored, _normalised) =
+                    app.chat_lock_prepare_code(code).map_err(chat_lock_error)?;
+                settings.code = Some(stored);
+            }
+            None => {
+                settings.code = None;
+                settings.entry_hidden = false;
+            }
+        }
+        app.chat_lock_write_settings(account, settings)
+            .map_err(chat_lock_error)?;
+        state.settings = settings;
+        state.last_activity_ms = now_ms;
+        drop(state);
+        self.bump();
+        Ok(())
+    }
+
+    /// Shows or hides the Locked chats entry; hiding needs a set code.
+    pub(crate) fn set_entry_hidden(
+        &self,
+        app: &HubApp,
+        hidden: bool,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        self.sync(app);
+        if !self.is_open(app, now_ms) {
+            return Err(CommandError::from_code("chat_locked"));
+        }
+        let account = self
+            .account(app)
+            .ok_or_else(|| CommandError::from_code("account_not_initialized"))?;
+        let mut state = self.state();
+        if hidden && state.settings.code.is_none() {
+            return Err(CommandError::from_code("chat_lock_code_invalid"));
+        }
+        let mut settings = state.settings;
+        settings.entry_hidden = hidden;
+        app.chat_lock_write_settings(account, settings)
+            .map_err(chat_lock_error)?;
+        state.settings = settings;
+        state.last_activity_ms = now_ms;
+        drop(state);
+        self.bump();
+        Ok(())
+    }
+
+    /// Clears the code and the hidden entry after the gate; the chats stay locked and the entry
+    /// comes back.
+    pub(crate) async fn reset_code(
+        &self,
+        app: &HubApp,
+        gate: ChatLockGate,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        self.sync(app);
+        // A reset always passes the gate, even from an open Locked view: the code is the second
+        // door, and whoever resets it must prove the first one.
+        self.authorize_gate(app, gate, now_ms).await?;
+        let account = self
+            .account(app)
+            .ok_or_else(|| CommandError::from_code("account_not_initialized"))?;
+        let mut state = self.state();
+        let mut settings = state.settings;
+        settings.code = None;
+        settings.entry_hidden = false;
+        app.chat_lock_write_settings(account, settings)
+            .map_err(chat_lock_error)?;
+        state.settings = settings;
+        state.last_activity_ms = now_ms;
+        drop(state);
+        self.bump();
+        Ok(())
+    }
+
+    /// The open session's chat keys, or `None` while it is closed.
+    pub(crate) fn session(
+        &self,
+        app: &HubApp,
+        status: ChatLockStatus,
+        targets: BTreeSet<ChatLockTarget>,
+    ) -> Option<ChatLockSession> {
+        if !status.session_open {
+            return None;
+        }
+        let entry_hidden = self.settings(app).entry_hidden;
+        Some(ChatLockSession {
+            status,
+            chats: targets.into_iter().map(chat_key).collect(),
+            entry_hidden,
+        })
+    }
+}
+
+fn chat_lock_error(error: ChatLockError) -> CommandError {
+    match error {
+        ChatLockError::AccountNotInitialized => CommandError::from_code("account_not_initialized"),
+        ChatLockError::CodeInvalid => CommandError::from_code("chat_lock_code_invalid"),
+        ChatLockError::CodeNoMatch => CommandError::from_code("chat_lock_no_match"),
+        ChatLockError::Entropy | ChatLockError::CodeHash | ChatLockError::Store(_) => {
+            CommandError::from_code("chat_lock_failed")
+        }
+        ChatLockError::AppPassword(error) => {
+            CommandError::from(super::app_lock::map_app_password_error(error))
+        }
+    }
+}
+
+/// The wire-side key of a locked chat: `dm:<64 hex>` or `group:<64 hex>`.
+pub(crate) fn chat_key(target: ChatLockTarget) -> String {
+    let prefix = match target.kind() {
+        hub_store::ChatLockKind::Dm => "dm:",
+        hub_store::ChatLockKind::Room => "group:",
+    };
+    format!("{prefix}{}", super::encode_id(&target.id()))
+}
+
+/// Parses a `ChatKey`; a malformed key names no target.
+pub(crate) fn parse_chat_key(value: &str) -> Option<ChatLockTarget> {
+    let (prefix, id) = value.split_once(':')?;
+    let bytes = data_encoding::HEXLOWER.decode(id.as_bytes()).ok()?;
+    let bytes: [u8; 32] = bytes.try_into().ok()?;
+    if super::encode_id(&bytes) != id {
+        return None;
+    }
+    match prefix {
+        "dm" => Some(ChatLockTarget::dm(AccountId::from_bytes(bytes))),
+        "group" => Some(ChatLockTarget::room(RoomId::from_bytes(bytes))),
+        _ => None,
+    }
+}
+
+impl DesktopState {
+    /// The status, with the unread count of locked chats when the entry is visible.
+    pub async fn chat_lock_status(&self) -> Result<ChatLockStatus, CommandError> {
+        let (status, _) = self.chat_lock_status_with_targets().await?;
+        Ok(status)
+    }
+
+    async fn chat_lock_status_with_targets(
+        &self,
+    ) -> Result<(ChatLockStatus, BTreeSet<ChatLockTarget>), CommandError> {
+        let device_auth = presence::available().await;
+        let (mut status, targets) = self.chat_lock.status(&self.app, device_auth);
+        if status.entry_visible {
+            status.entry_unread = Some(self.chat_lock_unread(&targets).await);
+        }
+        Ok((status, targets))
+    }
+
+    /// The open session, if any.
+    pub async fn chat_lock_session(&self) -> Result<Option<ChatLockSession>, CommandError> {
+        let (status, targets) = self.chat_lock_status_with_targets().await?;
+        Ok(self.chat_lock.session(&self.app, status, targets))
+    }
+
+    /// Opens the Locked chats view through the gate.
+    pub async fn chat_lock_open(
+        &self,
+        gate: ChatLockGate,
+    ) -> Result<ChatLockSession, CommandError> {
+        self.chat_lock
+            .open_session(&self.app, gate, now_ms().map_err(CommandError::from)?)
+            .await?;
+        self.chat_lock_session()
+            .await?
+            .ok_or_else(|| CommandError::from_code("state_unavailable"))
+    }
+
+    /// Opens the Locked chats view with the secret code.
+    pub async fn chat_lock_open_with_code(
+        &self,
+        code: &str,
+    ) -> Result<ChatLockSession, CommandError> {
+        self.chat_lock
+            .open_with_code(&self.app, code, now_ms().map_err(CommandError::from)?)?;
+        self.chat_lock_session()
+            .await?
+            .ok_or_else(|| CommandError::from_code("state_unavailable"))
+    }
+
+    /// Closes the session; the buttons, a route change and the app lock all come here.
+    pub fn chat_lock_close(&self) -> bool {
+        self.chat_lock.close()
+    }
+
+    /// Locks or unlocks one chat.
+    pub async fn chat_lock_set(
+        &self,
+        chat: &str,
+        locked: bool,
+        gate: ChatLockGate,
+    ) -> Result<ChatLockStatus, CommandError> {
+        let target =
+            parse_chat_key(chat).ok_or_else(|| CommandError::from_code("invalid_account_id"))?;
+        self.chat_lock
+            .set(
+                &self.app,
+                target,
+                locked,
+                gate,
+                now_ms().map_err(CommandError::from)?,
+            )
+            .await?;
+        self.chat_lock_status().await
+    }
+
+    /// Sets (`Some`) or removes (`None`) the secret code.
+    pub async fn chat_lock_set_code(
+        &self,
+        code: Option<&str>,
+    ) -> Result<ChatLockSession, CommandError> {
+        self.chat_lock
+            .set_code(&self.app, code, now_ms().map_err(CommandError::from)?)?;
+        self.chat_lock_session()
+            .await?
+            .ok_or_else(|| CommandError::from_code("state_unavailable"))
+    }
+
+    /// Shows or hides the Locked chats entry.
+    pub async fn chat_lock_set_entry_hidden(
+        &self,
+        hidden: bool,
+    ) -> Result<ChatLockSession, CommandError> {
+        self.chat_lock.set_entry_hidden(
+            &self.app,
+            hidden,
+            now_ms().map_err(CommandError::from)?,
+        )?;
+        self.chat_lock_session()
+            .await?
+            .ok_or_else(|| CommandError::from_code("state_unavailable"))
+    }
+
+    /// Clears the secret code and the hidden mode after the gate; the chats stay locked.
+    pub async fn chat_lock_reset_code(
+        &self,
+        gate: ChatLockGate,
+    ) -> Result<ChatLockStatus, CommandError> {
+        self.chat_lock
+            .reset_code(&self.app, gate, now_ms().map_err(CommandError::from)?)
+            .await?;
+        self.chat_lock_status().await
+    }
+
+    /// Records input while the Locked view is open (the host's idle close).
+    #[allow(dead_code)]
+    pub(crate) fn chat_lock_note_activity(&self) {
+        if let Ok(now) = now_ms() {
+            self.chat_lock.note_activity(now);
+        }
+    }
+
+    /// Whether `target` is locked and the session is closed: the guard's question.
+    #[allow(dead_code)]
+    pub(crate) fn chat_lock_blocks(&self, target: ChatLockTarget) -> bool {
+        let Ok(now) = now_ms() else {
+            // A broken clock fails closed: no content leaves while the session's state is unknown.
+            return self.chat_lock.is_locked(&self.app, target);
+        };
+        self.chat_lock.is_locked(&self.app, target) && !self.chat_lock.is_open(&self.app, now)
+    }
+
+    /// Whether the Locked chats entry is hidden, for a notification's click target.
+    #[allow(dead_code)]
+    pub(crate) fn chat_lock_entry_hidden(&self) -> bool {
+        self.chat_lock.settings(&self.app).entry_hidden
+    }
+
+    async fn chat_lock_unread(&self, targets: &BTreeSet<ChatLockTarget>) -> u32 {
+        let mut total = 0_u32;
+        for target in targets {
+            match target.kind() {
+                hub_store::ChatLockKind::Dm => {
+                    let peer = super::encode_id(&target.id());
+                    if let Ok(page) = self.conversation_page(peer, None).await {
+                        let unread = page.unread_incoming_since(0);
+                        total = total.saturating_add(u32::try_from(unread).unwrap_or(u32::MAX));
+                    }
+                }
+                hub_store::ChatLockKind::Room => {
+                    let room = super::encode_id(&target.id());
+                    if let Ok(info) = self.scoped_group_info(room).await {
+                        total = total.saturating_add(info.unread_count.unwrap_or(0));
+                    }
+                }
+            }
+        }
+        total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DesktopState;
+
+    fn code(error: CommandError) -> String {
+        serde_json::to_value(error).unwrap()["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn ready_state(password: Option<&str>) -> (tempfile::TempDir, DesktopState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        match password {
+            Some(password) => {
+                state
+                    .create_account_with_password(Some(password.to_owned()))
+                    .await
+                    .unwrap();
+            }
+            None => {
+                state.create_account().await.unwrap();
+            }
+        }
+        (directory, state)
+    }
+
+    fn gate(password: &str) -> ChatLockGate {
+        ChatLockGate {
+            password: Some(password.to_owned()),
+            use_password: true,
+            reason: "Open".to_owned(),
+        }
+    }
+
+    fn dm() -> ChatLockTarget {
+        ChatLockTarget::dm(AccountId::from_bytes([7; 32]))
+    }
+
+    /// #173 test 7: a process starts with the session closed, and the app lock closes it.
+    #[tokio::test]
+    async fn a_process_starts_with_the_session_closed_and_the_app_lock_closes_it() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        assert!(!state.chat_lock_status().await.unwrap().session_open);
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        assert!(state.chat_lock_status().await.unwrap().session_open);
+        state.app_lock().unwrap();
+        assert!(!state.chat_lock_status().await.unwrap().session_open);
+        assert!(!state.chat_lock_close());
+    }
+
+    /// #173 tests 6, 9: the app password is the gate, a wrong entry keeps its retry wait, and a
+    /// hidden entry reports no unread.
+    #[tokio::test]
+    async fn the_gate_uses_the_app_password_and_a_hidden_entry_reports_no_unread() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        let wrong = state.chat_lock_open(gate("wrong")).await.unwrap_err();
+        assert!(
+            serde_json::to_value(&wrong).unwrap()["retryAtMs"].is_number(),
+            "a wrong entry names its retry wait"
+        );
+        let session = state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        assert!(session.status.session_open);
+        state.chat_lock_set_code(Some("kilit-1234")).await.unwrap();
+        let hidden = state.chat_lock_set_entry_hidden(true).await.unwrap();
+        assert!(hidden.entry_hidden);
+        assert!(!hidden.status.entry_visible);
+        assert_eq!(hidden.status.entry_unread, None);
+        assert!(hidden.status.code_set);
+    }
+
+    /// #173 test 8: a match opens, a miss is `chat_lock_no_match`, and the 11th miss in a row is
+    /// refused even when right until 30 seconds pass; hiding without a code is refused.
+    #[tokio::test]
+    async fn the_secret_code_opens_and_ten_wrong_codes_pause_the_next_attempt() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        state.chat_lock_set_code(Some("kilit-1234")).await.unwrap();
+        state.chat_lock_close();
+
+        assert_eq!(
+            code(
+                state
+                    .chat_lock
+                    .open_with_code(&state.app, "wrong", 1_000)
+                    .unwrap_err()
+            ),
+            "chat_lock_no_match"
+        );
+        for _ in 0..9 {
+            let _ = state.chat_lock.open_with_code(&state.app, "wrong", 1_000);
+        }
+        // Ten misses are now remembered; the right code waits.
+        assert_eq!(
+            code(
+                state
+                    .chat_lock
+                    .open_with_code(&state.app, "kilit-1234", 2_000)
+                    .unwrap_err()
+            ),
+            "chat_lock_no_match"
+        );
+        state
+            .chat_lock
+            .open_with_code(&state.app, "kilit-1234", 32_001)
+            .expect("a right code opens after the 30 s pause");
+        assert!(state.chat_lock_status().await.unwrap().session_open);
+    }
+
+    /// #173 test 8: hiding needs a code, and a reset keeps the chats while bringing the entry back.
+    #[tokio::test]
+    async fn hiding_needs_a_code_and_a_reset_keeps_the_chats() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        assert_eq!(
+            code(state.chat_lock_set_entry_hidden(true).await.unwrap_err()),
+            "chat_lock_code_invalid"
+        );
+        state
+            .chat_lock_set(
+                &chat_key(dm()),
+                true,
+                ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_code(Some("kilit-1234")).await.unwrap();
+        state.chat_lock_set_entry_hidden(true).await.unwrap();
+        let reset = state.chat_lock_reset_code(gate("gate-pass")).await.unwrap();
+        assert!(!reset.code_set);
+        assert!(reset.entry_visible);
+        assert_eq!(
+            state.chat_lock.settings(&state.app).code,
+            None,
+            "the code is cleared, the lock row stays"
+        );
+        assert!(state.chat_lock.is_locked(&state.app, dm()));
+    }
+
+    /// #173 test 10: without a platform prompt left, removing the app password unlocks chats.
+    #[tokio::test]
+    async fn removing_the_app_password_without_a_platform_prompt_unlocks_the_chats() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        assert!(state.chat_lock.is_locked(&state.app, dm()));
+        if crate::presence::available().await {
+            return;
+        }
+        state
+            .app_password_remove("gate-pass".to_owned())
+            .await
+            .unwrap();
+        assert!(!state.chat_lock.is_locked(&state.app, dm()));
+        assert!(!state.chat_lock_status().await.unwrap().entry_visible);
+    }
+}

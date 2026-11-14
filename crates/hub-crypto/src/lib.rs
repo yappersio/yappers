@@ -13,6 +13,7 @@ pub use channel_epoch_key_grant::{open_compact_key_grant, seal_compact_key_grant
 pub mod channel_key_epoch;
 pub mod channel_object;
 pub mod channel_object_grant;
+pub mod chat_lock_code;
 pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_object_key_grant};
 pub use signing::verify_channel_object_key_grant_signature;
 mod canonical;

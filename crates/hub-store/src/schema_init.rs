@@ -144,6 +144,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?;
     write.open_table(schema::DM_FILE_REFERENCES)?;
     write.open_table(schema::CONTENT_PIN_RECONCILIATION)?;
+    write.open_table(schema::CHAT_LOCKS)?;
+    write.open_table(schema::CHAT_LOCK_SETTINGS)?;
     write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;

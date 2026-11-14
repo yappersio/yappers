@@ -1,0 +1,150 @@
+//! #173: the eight chat-lock commands and the `chat-lock-changed` event. Every command forwards
+//! to `state/chat_lock.rs`; the gate's platform prompt and app password check live there, never in
+//! the webview. Each change sends the whole [`ChatLockStatus`], ordered by its `seq`, as
+//! `app-lock-changed` does.
+
+use serde::Deserialize;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::commands::CommandError;
+use crate::state::{ChatLockGate, ChatLockSession, ChatLockStatus, DesktopState};
+
+pub(crate) const CHAT_LOCK_CHANGED_EVENT: &str = "chat-lock-changed";
+
+/// The localized words the host shows in its own prompt, from the catalog. `usePassword` makes
+/// the gate skip the platform prompt and ask for the app password.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLockGateCopy {
+    reason: String,
+    use_password: bool,
+}
+
+impl ChatLockGateCopy {
+    fn reason(&self) -> &str {
+        let reason = self.reason.trim();
+        if reason.is_empty() || reason.chars().count() > 256 {
+            "Open your locked chats"
+        } else {
+            reason
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn chat_lock_status(
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockStatus, CommandError> {
+    state.chat_lock_status().await
+}
+
+#[tauri::command]
+pub async fn chat_lock_open(
+    password: Option<String>,
+    copy: ChatLockGateCopy,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockSession, CommandError> {
+    let session = state
+        .chat_lock_open(ChatLockGate {
+            password,
+            use_password: copy.use_password,
+            reason: copy.reason().to_owned(),
+        })
+        .await?;
+    emit(&app, &session.status);
+    Ok(session)
+}
+
+#[tauri::command]
+pub async fn chat_lock_open_with_code(
+    code: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockSession, CommandError> {
+    if code.chars().count() > 256 {
+        return Err(CommandError::from_code("chat_lock_no_match"));
+    }
+    let session = state.chat_lock_open_with_code(&code).await?;
+    emit(&app, &session.status);
+    Ok(session)
+}
+
+#[tauri::command]
+pub async fn chat_lock_close(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockStatus, CommandError> {
+    state.chat_lock_close();
+    let status = state.chat_lock_status().await?;
+    emit(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn chat_lock_set(
+    chat: String,
+    locked: bool,
+    password: Option<String>,
+    copy: ChatLockGateCopy,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockStatus, CommandError> {
+    let status = state
+        .chat_lock_set(
+            &chat,
+            locked,
+            ChatLockGate {
+                password,
+                use_password: copy.use_password,
+                reason: copy.reason().to_owned(),
+            },
+        )
+        .await?;
+    emit(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn chat_lock_set_code(
+    code: Option<String>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockSession, CommandError> {
+    let session = state.chat_lock_set_code(code.as_deref()).await?;
+    emit(&app, &session.status);
+    Ok(session)
+}
+
+#[tauri::command]
+pub async fn chat_lock_set_entry_hidden(
+    hidden: bool,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockSession, CommandError> {
+    let session = state.chat_lock_set_entry_hidden(hidden).await?;
+    emit(&app, &session.status);
+    Ok(session)
+}
+
+#[tauri::command]
+pub async fn chat_lock_reset_code(
+    password: Option<String>,
+    copy: ChatLockGateCopy,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ChatLockStatus, CommandError> {
+    let status = state
+        .chat_lock_reset_code(ChatLockGate {
+            password,
+            use_password: copy.use_password,
+            reason: copy.reason().to_owned(),
+        })
+        .await?;
+    emit(&app, &status);
+    Ok(status)
+}
+
+fn emit(app: &AppHandle, status: &ChatLockStatus) {
+    let _ = app.emit(CHAT_LOCK_CHANGED_EVENT, status);
+}
