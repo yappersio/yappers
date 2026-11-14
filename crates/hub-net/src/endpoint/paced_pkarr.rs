@@ -99,6 +99,21 @@ impl AddressLookup for PacedPkarrPublisher {
     }
 }
 
+/// The packet an unchanged record goes out as when sharing is off (PRIV-5):
+/// the one already signed, so its timestamp does not move. A changed record
+/// has no cached packet and gets a fresh signature.
+fn unchanged_packet<'a>(
+    coarse: bool,
+    last: Option<&'a (EndpointInfo, iroh_dns::pkarr::SignedPacket)>,
+    info: &EndpointInfo,
+) -> Option<&'a iroh_dns::pkarr::SignedPacket> {
+    coarse
+        .then_some(last)
+        .flatten()
+        .filter(|(held, _)| held == info)
+        .map(|(_, packet)| packet)
+}
+
 /// Publishes each latest record of `records` at the relay's turns until the publisher is
 /// dropped (see the module doc).
 async fn publish_latest(
@@ -119,20 +134,37 @@ async fn publish_latest(
     tokio::time::sleep(Duration::from_millis(jitter)).await;
     let pacer = shared_pacer(relay.as_str());
     let mut failures: u32 = 0;
+    // The last record and its signed packet (PRIV-5): with sharing off an
+    // unchanged record goes out as this exact packet, so its timestamp stays
+    // put; a changed record gets a fresh packet.
+    let mut last: Option<(EndpointInfo, iroh_dns::pkarr::SignedPacket)> = None;
     loop {
         pacer.turn().await;
         // The latest record once the turn came: changes meanwhile are one write.
         let Some(info) = records.borrow_and_update().clone() else {
             return;
         };
-        let attempt = match info.to_pkarr_signed_packet(&secret_key, DEFAULT_PKARR_TTL) {
-            Ok(packet) => {
+        let packet = if let Some(packet) =
+            unchanged_packet(super::coarse_address_timestamps(), last.as_ref(), &info)
+        {
+            Some(packet.clone())
+        } else {
+            match info.to_pkarr_signed_packet(&secret_key, DEFAULT_PKARR_TTL) {
+                Ok(packet) => {
+                    last = Some((info.clone(), packet.clone()));
+                    Some(packet)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "pkarr: the address record does not encode");
+                    None
+                }
+            }
+        };
+        let attempt = match packet {
+            Some(packet) => {
                 tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, client.publish(&packet)).await
             }
-            Err(error) => {
-                tracing::warn!(%error, "pkarr: the address record does not encode");
-                Ok(Ok(()))
-            }
+            None => Ok(Ok(())),
         };
         let retry_after = match attempt {
             Ok(Ok(())) => {
@@ -197,6 +229,35 @@ mod tests {
         local_pkarr::LocalPkarrRelay,
         relays::{CustomRelays, RelayChoice},
     };
+
+    /// PRIV-5: with sharing off, republishing an unchanged record reuses the
+    /// exact signed packet, so its timestamp does not move; a changed record
+    /// has no cached packet.
+    #[test]
+    fn an_unchanged_record_reuses_its_packet_when_sharing_is_off() {
+        let secret = SecretKey::from_bytes(&[0x48; 32]);
+        let relay: RelayUrl = "https://relay.example./".parse().unwrap();
+        let info = EndpointInfo::from_parts(
+            secret.public(),
+            EndpointData::new(vec![iroh::TransportAddr::Relay(relay)]),
+        );
+        let packet = info
+            .to_pkarr_signed_packet(&secret, DEFAULT_PKARR_TTL)
+            .unwrap();
+        let last = (info.clone(), packet.clone());
+        assert_eq!(
+            unchanged_packet(true, Some(&last), &info)
+                .expect("the cached packet")
+                .timestamp(),
+            packet.timestamp()
+        );
+        assert!(unchanged_packet(false, Some(&last), &info).is_none());
+        let mut changed = info.clone();
+        changed.data = EndpointData::new(vec![iroh::TransportAddr::Relay(
+            "https://other.example./".parse().unwrap(),
+        )]);
+        assert!(unchanged_packet(true, Some(&last), &changed).is_none());
+    }
 
     fn config(key: u8, relay: &RelayUrl, pkarr: &Url) -> EndpointConfig {
         EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), EndpointMode::Public)
