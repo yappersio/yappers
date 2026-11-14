@@ -25,9 +25,12 @@ use crate::{
 pub const AUTOMERGE_FORMAT_LEVEL: u16 = 1;
 
 extensions! {
-    /// `SyncOpen`'s capability region. The format level is even and so
-    /// ignorable by a build that does not read it.
+    /// `SyncOpen`'s capability region. Field 2 names the Automerge format
+    /// level; an absent field means [`AUTOMERGE_FORMAT_LEVEL`] (level 1), and
+    /// the author omits it at level 1. The field is even and so ignorable by a
+    /// build that does not read it.
     pub struct SyncOpenExt {
+        /// Automerge sync/change format level; absent means level 1.
         2 => automerge_format_level: u16,
     }
 }
@@ -248,6 +251,32 @@ mod tests {
             budget: SyncBudget::profile_maximum(),
             ext,
         }
+    }
+
+    #[test]
+    fn an_absent_automerge_level_means_level_one() {
+        let absent = open(SyncOpenExt::default());
+        let explicit = open(SyncOpenExt {
+            automerge_format_level: Some(AUTOMERGE_FORMAT_LEVEL),
+            ..Default::default()
+        });
+        assert_eq!(
+            encode_canonical_body(&explicit).unwrap().len(),
+            encode_canonical_body(&absent).unwrap().len() + 4,
+            "the explicit level adds its even extension entry"
+        );
+        let decoded = DeviceSyncRecord::from_sync_open(&absent)
+            .unwrap()
+            .decode_sync_open()
+            .unwrap();
+        assert_eq!(decoded.ext.automerge_format_level, None);
+        assert_eq!(
+            decoded
+                .ext
+                .automerge_format_level
+                .unwrap_or(AUTOMERGE_FORMAT_LEVEL),
+            AUTOMERGE_FORMAT_LEVEL
+        );
     }
 
     #[test]

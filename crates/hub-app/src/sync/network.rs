@@ -1244,11 +1244,11 @@ fn relationship_session_outcome(error: &RelationshipSyncSessionError) -> LocalDi
 }
 
 fn descriptor_from_open(open: &SyncOpen) -> Result<SelectedDocument, DeviceSyncNetworkError> {
-    if open
+    let format_level = open
         .ext
         .automerge_format_level
-        .is_some_and(|level| level != hub_core::device_sync::AUTOMERGE_FORMAT_LEVEL)
-    {
+        .unwrap_or(hub_core::device_sync::AUTOMERGE_FORMAT_LEVEL);
+    if format_level != hub_core::device_sync::AUTOMERGE_FORMAT_LEVEL {
         return Err(DeviceSyncNetworkError::UnsupportedAutomergeFormat);
     }
     if !open.document.descriptor_kind.is_known() {

@@ -132,10 +132,9 @@ impl AccountAuthorityOwner {
         let advertised_heads = BoundedVec::new(advertised_heads)
             .map_err(|_| AuthorizedPeerError::InvalidAdvertisedHeads)?;
         let open = SyncOpen {
-            ext: hub_core::device_sync::SyncOpenExt {
-                automerge_format_level: Some(hub_core::device_sync::AUTOMERGE_FORMAT_LEVEL),
-                ..Default::default()
-            },
+            // Level 1 is the default and is omitted; a later level is sent so
+            // a build that does not know it refuses the open.
+            ext: hub_core::device_sync::SyncOpenExt::default(),
             version: WireVersion::new(),
             account_id,
             document_id,
@@ -442,6 +441,22 @@ mod tests {
             negotiated.max_message_bytes,
             remote.budget.max_message_bytes
         );
+    }
+
+    #[test]
+    fn the_author_omits_the_default_automerge_level() {
+        let owner = owner(manifest(1, true));
+        let open = owner
+            .build_open(
+                DeviceId::from_bytes([3; 32]),
+                4,
+                &descriptor(),
+                Vec::new(),
+                SyncBudget::profile_maximum(),
+            )
+            .unwrap();
+        assert!(open.ext.automerge_format_level.is_none());
+        assert!(open.ext.unknown.is_empty());
     }
 
     #[test]
