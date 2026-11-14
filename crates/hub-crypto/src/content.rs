@@ -240,7 +240,10 @@ pub(crate) fn encrypt_content_container_with_key(
 /// content id, content key and nonce prefix, and writes a complete container
 /// to a plain `Write` with the manifest already known, so an import stream
 /// needs no seek and the caller hashes the plaintext once ahead of it with
-/// [`plaintext_content_hash`]. The ciphertext hash comes from the blob import.
+/// [`plaintext_content_hash`]. The plaintext is hashed again as it is
+/// encrypted; a source that changed since the caller's pass is refused with
+/// [`ContentCryptoError::PlaintextHashMismatch`]. The ciphertext hash comes
+/// from the blob import.
 pub fn encrypt_content_container_stream(
     reader: &mut impl Read,
     plaintext_bytes: u64,
@@ -328,10 +331,12 @@ fn encrypt_content_container_stream_with_material(
     writer.write_all(manifest_tag.as_ref())?;
 
     let mut written = (CONTENT_CONTAINER_HEADER_BYTES + CONTENT_MANIFEST_CIPHERTEXT_BYTES) as u64;
+    let mut plaintext_hash = blake3::Hasher::new();
     for chunk_index in 0..header.chunk_count {
         let chunk_len = header.chunk_plaintext_len(chunk_index)? as usize;
         let mut chunk = Zeroizing::new(vec![0_u8; chunk_len]);
         read_exact_plaintext(reader, &mut chunk[..])?;
+        plaintext_hash.update(&chunk);
         let nonce = header.chunk_nonce(chunk_index)?;
         let aad = header.chunk_aad(chunk_index)?;
         let tag = cipher
@@ -342,6 +347,9 @@ fn encrypt_content_container_stream_with_material(
         written = written.saturating_add(chunk_len as u64 + CONTENT_AEAD_TAG_BYTES as u64);
     }
     ensure_plaintext_end(reader)?;
+    if *plaintext_hash.finalize().as_bytes() != plaintext_blake3 {
+        return Err(ContentCryptoError::PlaintextHashMismatch);
+    }
     if written != header.ciphertext_bytes()? {
         return Err(ContentCryptoError::CiphertextSizeMismatch);
     }

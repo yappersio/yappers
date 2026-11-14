@@ -41,9 +41,9 @@ use hub_core::{
     wire::ContentType,
 };
 use hub_crypto::{
-    ContentKey, DeviceKeyBundle, LocalMessageDirection, OsEntropy, VerifiedContent,
-    decrypt_content_container_to_staging_cancellable, encrypt_content_container_stream,
-    plaintext_content_hash,
+    ContentCryptoError, ContentKey, DeviceKeyBundle, LocalMessageDirection, OsEntropy,
+    VerifiedContent, decrypt_content_container_to_staging_cancellable,
+    encrypt_content_container_stream, plaintext_content_hash,
 };
 use hub_net::{
     BlobStoreError, CiphertextBlobReader, CiphertextSink, ContentPin, EndpointHintError,
@@ -177,6 +177,11 @@ pub enum DirectMessageAttachmentError {
     ContentMismatch,
     #[error("the imported ciphertext does not match its encrypted container")]
     CiphertextSizeMismatch,
+    /// The file changed between the plaintext hash pass and the encrypt pass,
+    /// so the container would never open for the recipient. The send is
+    /// refused before the DM is queued.
+    #[error("the file changed between hashing and encryption")]
+    SourceChanged,
     #[error("the export destination has no parent directory")]
     ExportDestinationInvalid,
     #[error(transparent)]
@@ -388,7 +393,11 @@ fn encrypt_direct_message_attachment_to_stream(
         &mut sink,
         plaintext_blake3,
         &mut entropy,
-    )?;
+    )
+    .map_err(|error| match error {
+        ContentCryptoError::PlaintextHashMismatch => DirectMessageAttachmentError::SourceChanged,
+        error => DirectMessageAttachmentError::ContentCrypto(error),
+    })?;
     Ok(StreamedDirectMessageContent {
         encrypted,
         plaintext_bytes,

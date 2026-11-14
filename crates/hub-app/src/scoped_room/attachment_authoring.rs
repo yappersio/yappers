@@ -99,7 +99,10 @@ use hub_core::{
     },
     wire::{ContentType, WireVersion},
 };
-use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::{
+    ChannelEpochKey, ContentCryptoError, DeviceKeyBundle, EntropySource, OsEntropy,
+    channel_object::ChannelObjectCryptoError,
+};
 use hub_net::{CiphertextSink, FilesystemBlobStore};
 use hub_room::LaneChainId;
 use hub_store::{
@@ -1059,7 +1062,13 @@ fn encrypt_attachment_to_stream(
         source.reader(),
         &mut sink,
         &mut entropy,
-    )?;
+    )
+    .map_err(|error| match error {
+        ChannelObjectCryptoError::Content(ContentCryptoError::PlaintextHashMismatch) => {
+            ScopedRoomError::AttachmentSourceChanged
+        }
+        error => ScopedRoomError::ChannelObjectCrypto(error),
+    })?;
     Ok(StreamedAttachment { object, file_bytes })
 }
 
