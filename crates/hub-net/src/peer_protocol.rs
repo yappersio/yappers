@@ -195,6 +195,13 @@ pub async fn connect_alpn_with_transport(
     transport: Option<QuicTransportConfig>,
 ) -> Result<Connection, AlpnConnectError> {
     let (local, destination) = (endpoint.id(), destination.into());
+    // Owner decision 2026-11-13: a privacy-mode dial offers only private-range
+    // direct addresses; its relays still carry everything else.
+    let destination = if crate::relays::is_privacy(local) {
+        crate::address_policy::for_private_network(destination)
+    } else {
+        destination
+    };
     if crate::relays::names_only_untrusted_relays(local, &destination) {
         tracing::debug!(
             remote = %destination.id.fmt_short(),

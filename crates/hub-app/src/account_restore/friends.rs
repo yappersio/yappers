@@ -71,8 +71,8 @@ pub(crate) fn route_hints(
     hints_from_addr(&endpoint.addr(), mode)
 }
 
-/// [`route_hints`] of the address `addr`: at most one IP address, none in relay-only mode, and
-/// at most one relay.
+/// [`route_hints`] of the address `addr`: at most one IP address, and in relay-only mode only
+/// a private-range one (owner decision 2026-11-13), plus at most one relay.
 fn hints_from_addr(
     addr: &IrohEndpointAddr,
     mode: EndpointMode,
@@ -80,13 +80,13 @@ fn hints_from_addr(
     hub_core::manifest::DirectAddresses,
     hub_core::manifest::RelayUrls,
 ) {
-    let mut ips = if mode == EndpointMode::RelayOnly {
-        Vec::new()
-    } else {
-        addr.ip_addrs()
-            .map(|address| address.to_string())
-            .collect::<Vec<_>>()
-    };
+    let mut ips = addr
+        .ip_addrs()
+        .filter(|address| {
+            mode != EndpointMode::RelayOnly || hub_net::is_private_network_address(address.ip())
+        })
+        .map(|address| address.to_string())
+        .collect::<Vec<_>>();
     ips.sort();
     ips.dedup();
     let mut relays = addr

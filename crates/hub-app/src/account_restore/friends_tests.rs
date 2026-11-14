@@ -223,14 +223,15 @@ fn an_unreadable_torn_or_stretched_wait_file_is_tolerated() {
 
 // -- Routes --
 
-/// Privacy mode (relays only) publishes and sends relay-only hints: no IP address, in a
-/// restore locator or in a holder hint.
+/// Privacy mode (relays only) keeps only a private-range IP hint; a public one is dropped,
+/// in a restore locator or in a holder hint.
 #[test]
-fn privacy_mode_hints_name_no_ip_address() {
+fn privacy_mode_hints_keep_only_private_addresses() {
     let addr = hub_net::endpoint_addr_from_hints(
         endpoint_id(3),
         &DirectAddresses::new(vec![
             hub_core::bounded::BoundedString::new("192.0.2.7:4433".to_owned()).unwrap(),
+            hub_core::bounded::BoundedString::new("192.168.1.7:4433".to_owned()).unwrap(),
         ])
         .unwrap(),
         &RelayUrls::new(vec![
@@ -240,9 +241,10 @@ fn privacy_mode_hints_name_no_ip_address() {
     )
     .unwrap();
     let (direct, relays) = hints_from_addr(&addr, EndpointMode::RelayOnly);
-    assert!(direct.as_slice().is_empty());
+    assert_eq!(direct.as_slice()[0].as_str(), "192.168.1.7:4433");
     assert_eq!(relays.as_slice().len(), 1);
     let (direct, relays) = hints_from_addr(&addr, EndpointMode::Public);
+    assert_eq!(direct.as_slice().len(), 1);
     assert_eq!(direct.as_slice()[0].as_str(), "192.0.2.7:4433");
     assert_eq!(relays.as_slice().len(), 1);
 }

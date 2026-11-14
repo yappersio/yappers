@@ -109,6 +109,27 @@ async fn a_public_endpoint_publishes_its_record_on_our_pkarr_relay_alone() {
     relay_server.shutdown().await.expect("stop the test relay");
 }
 
+/// Owner decision 2026-11-13: a privacy-mode endpoint binds IP sockets for
+/// its local network, yet its published record names the home relay alone
+/// and holds no IP address at all.
+#[tokio::test]
+async fn a_private_endpoint_binds_lan_sockets_but_publishes_no_ip_address() {
+    let (_map, relay, relay_server) = run_relay_server().await.expect("start a local test relay");
+    let pkarr = LocalPkarrRelay::start().await.unwrap();
+    let endpoint = config(EndpointMode::RelayOnly, 0x54, &relay, pkarr.url())
+        .bind()
+        .await
+        .unwrap();
+    assert!(
+        !endpoint.bound_sockets().is_empty(),
+        "privacy mode keeps a socket for the local network"
+    );
+    let record = record_naming(&pkarr, endpoint.id(), &relay).await;
+    assert_eq!(record.ip_addrs().count(), 0);
+    endpoint.close().await;
+    relay_server.shutdown().await.expect("stop the test relay");
+}
+
 /// A peer on other relays than the dialer's: the dialer's own relay, its
 /// first guess, does not lead there, and only the peer's record on our
 /// pkarr relay does. The dialer is a public endpoint: in privacy mode the

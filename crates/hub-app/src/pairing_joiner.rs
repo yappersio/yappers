@@ -176,7 +176,7 @@ impl PendingDevicePairing {
         let prepared = async {
             let address =
                 pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort).await?;
-            let payload = pairing_payload(&address, &device, &mut entropy)?;
+            let payload = pairing_payload(&address, mode, &device, &mut entropy)?;
             let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
             Ok::<_, DevicePairingError>((payload, pairing_code))
         }
@@ -678,14 +678,22 @@ async fn pairing_address(
 }
 
 /// The offer a pairing code carries for the endpoint at `addr`, naming at
-/// most one of its direct addresses and one relay URL. An address with
-/// neither is [`DevicePairingError::NetworkNotReady`], never a code that
-/// fails its own shape check.
+/// most one of its direct addresses and one relay URL. In privacy mode only
+/// a private-range direct address is offered (owner decision 2026-11-13). An
+/// address with neither is [`DevicePairingError::NetworkNotReady`], never a
+/// code that fails its own shape check.
 fn pairing_payload(
     addr: &hub_net::IrohEndpointAddr,
+    mode: EndpointMode,
     device: &DeviceKeyBundle,
     entropy: &mut impl EntropySource,
 ) -> Result<PairingQrPayload, DevicePairingError> {
+    let addr = if mode == EndpointMode::RelayOnly {
+        std::borrow::Cow::Owned(hub_net::for_private_network(addr.clone()))
+    } else {
+        std::borrow::Cow::Borrowed(addr)
+    };
+    let addr = addr.as_ref();
     let mut session_id = [0_u8; 16];
     let mut session_secret = [0_u8; 32];
     let mut nonce = [0_u8; 32];
@@ -887,7 +895,7 @@ mod start_route_tests {
     /// not connect within its wait gets `NetworkNotReady`, not a code that
     /// fails its own shape check as an invalid payload.
     #[tokio::test]
-    async fn a_relay_only_endpoint_without_a_home_relay_is_not_ready_for_a_code() {
+    async fn a_relay_only_endpoint_without_a_home_relay_names_only_a_private_address() {
         let endpoint = EndpointConfig::new(
             IrohSecretKey::from_bytes(&[0x5a; 32]),
             EndpointMode::RelayOnly,
@@ -897,6 +905,10 @@ mod start_route_tests {
         .bind()
         .await
         .unwrap();
+        let has_private = endpoint
+            .addr()
+            .ip_addrs()
+            .any(|address| hub_net::is_private_network_address(address.ip()));
         let address = pairing_address(
             &endpoint,
             EndpointMode::RelayOnly,
@@ -904,13 +916,22 @@ mod start_route_tests {
             &iroh::RelayMap::empty(),
         )
         .await;
-        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
+        assert_eq!(address.is_ok(), has_private);
+        if let Ok(address) = address {
+            assert_eq!(address.relay_urls().count(), 0);
+            assert!(
+                address
+                    .ip_addrs()
+                    .all(|address| hub_net::is_private_network_address(address.ip()))
+            );
+        }
         endpoint.close().await;
     }
 
     /// R7-4 (owner decision 2026-10-30): a privacy-mode pairing endpoint whose relays do not
-    /// answer never takes n0's relays of last resort: it is not ready for a code, and none
-    /// of them joined its map.
+    /// answer never takes n0's relays of last resort: it names a private-range address
+    /// (owner decision 2026-11-13) or is not ready for a code, and none of those relays
+    /// joined its map.
     #[tokio::test]
     async fn a_privacy_pairing_endpoint_never_takes_n0s_relays() {
         let endpoint = EndpointConfig::new(
@@ -923,6 +944,10 @@ mod start_route_tests {
         .await
         .unwrap();
         let last_resort = hub_net::last_resort_relay_map();
+        let has_private = endpoint
+            .addr()
+            .ip_addrs()
+            .any(|address| hub_net::is_private_network_address(address.ip()));
         let address = pairing_address(
             &endpoint,
             EndpointMode::RelayOnly,
@@ -930,7 +955,7 @@ mod start_route_tests {
             &last_resort,
         )
         .await;
-        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
+        assert_eq!(address.is_ok(), has_private);
         for url in last_resort.urls::<Vec<_>>() {
             assert!(endpoint.remove_relay(&url).await.is_none(), "{url}");
         }
@@ -945,15 +970,20 @@ mod start_route_tests {
         let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
         let bare = IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[0x5b; 32]).public());
         assert!(matches!(
-            pairing_payload(&bare, &device, &mut OsEntropy),
+            pairing_payload(&bare, EndpointMode::Public, &device, &mut OsEntropy),
             Err(DevicePairingError::NetworkNotReady)
         ));
 
         let relay = "https://relay.example.org"
             .parse::<iroh::RelayUrl>()
             .unwrap();
-        let payload =
-            pairing_payload(&bare.with_relay_url(relay), &device, &mut OsEntropy).unwrap();
+        let payload = pairing_payload(
+            &bare.with_relay_url(relay),
+            EndpointMode::Public,
+            &device,
+            &mut OsEntropy,
+        )
+        .unwrap();
         let code = encode_pairing_qr(&payload).unwrap();
         assert!(decode_pairing_qr(&code).unwrap() == payload);
     }

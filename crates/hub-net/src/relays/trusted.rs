@@ -304,6 +304,20 @@ pub fn is_chosen_relay(local: EndpointId, relay: &RelayUrl) -> bool {
     })
 }
 
+/// Whether `local` is bound in privacy mode: every running bind of its id keeps a privacy
+/// policy. A dial through it may use a direct path only to a private-range address
+/// (`crate::address_policy::is_private_network_address`).
+#[must_use]
+pub fn is_privacy(local: EndpointId) -> bool {
+    with_table(|table| {
+        table.get(&local).is_some_and(|binds| {
+            binds
+                .values()
+                .all(|policy| matches!(policy, Policy::Trusted(_)))
+        })
+    })
+}
+
 /// Whether `addr` names relays and `local` trusts none of them toward its peer: the
 /// peer's known route leaves this endpoint no relay to reach it by.
 #[must_use]

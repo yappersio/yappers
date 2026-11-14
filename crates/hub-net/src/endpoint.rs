@@ -67,9 +67,13 @@ pub enum EndpointMode {
     /// Direct paths and relay assistance with address lookup, for normal
     /// clients.
     Public,
-    /// Relays only, with address lookup: privacy mode, and transport
-    /// measurement and diagnostics. It sends only through the relays its user
-    /// chose (`crate::relays::trusted`, R7-4).
+    /// Privacy mode (owner decision 2026-11-13): everything outside the local
+    /// network goes through the relays its user chose
+    /// (`crate::relays::trusted`, R7-4), while a device may still connect
+    /// directly to peers on the same network. Only private-range addresses
+    /// are offered or accepted on a direct path
+    /// ([`crate::address_policy::is_private_network_address`]); address
+    /// lookup still publishes the home relay alone.
     RelayOnly,
     /// Loopback-only direct transport with no discovery or relay services.
     LocalOnly,
@@ -133,8 +137,9 @@ impl EndpointConfig {
     /// opens one port in its firewall and its direct addresses survive a
     /// restart. The bind fails while the port is taken; only the IPv6
     /// socket, as in iroh's default, may fail to bind. [`EndpointMode::LocalOnly`]
-    /// takes [`Self::local_port`] instead and [`EndpointMode::RelayOnly`]
-    /// binds no IP socket, so both ignore this.
+    /// takes [`Self::local_port`] instead, and a privacy-mode endpoint
+    /// ([`EndpointMode::RelayOnly`]) binds a random port for its local
+    /// network, so both ignore this.
     #[must_use]
     pub const fn bind_port(mut self, port: NonZeroU16) -> Self {
         self.bind_port = Some(port);
@@ -215,7 +220,7 @@ impl EndpointConfig {
     }
 
     async fn bind_with_discovery(self, discovery: DiscoveryMode) -> Result<Endpoint, BindError> {
-        let observer = crate::connection_observer::ConnectionObserverHook::new();
+        let observer = crate::connection_observer::ConnectionObserverHook::new(self.mode);
         let relay_mode = self.relay_mode();
         #[cfg(any(test, feature = "test-support"))]
         let local_network = local_tests::current();
@@ -260,12 +265,23 @@ impl EndpointConfig {
                     .transport_config(hub_transport_config()),
                 self.bind_port,
             ),
-            EndpointMode::RelayOnly => discovery
-                .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
-                .secret_key(self.secret_key)
-                .transport_config(hub_transport_config())
-                .addr_filter(AddrFilter::relay_only())
-                .clear_ip_transports(),
+            EndpointMode::RelayOnly => {
+                // Owner decision 2026-11-13: privacy mode keeps a direct path
+                // only on the local network. IP sockets stay for it, no
+                // portmapper opens a public one, and address lookup still
+                // publishes the home relay alone (the publishers filter the
+                // same way on their own).
+                let builder = discovery
+                    .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
+                    .secret_key(self.secret_key)
+                    .transport_config(hub_transport_config())
+                    .addr_filter(AddrFilter::relay_only())
+                    .portmapper_config(PortmapperConfig::Disabled);
+                match discovery {
+                    DiscoveryMode::Published => builder,
+                    DiscoveryMode::Unpublished => builder.clear_ip_transports(),
+                }
+            }
             // Loopback only: no gateway port mapping either, whose external address a
             // loopback socket could never use.
             EndpointMode::LocalOnly => Endpoint::builder(presets::Minimal)
@@ -318,8 +334,9 @@ impl EndpointConfig {
 /// read straight after a bind names none. Without one a
 /// [`EndpointMode::Public`] endpoint still has its direct addresses, which a
 /// peer on the same network dials; a [`EndpointMode::LocalOnly`] one uses no
-/// relay and is not waited for; a [`EndpointMode::RelayOnly`] one has
-/// nothing a code could name and gets [`EndpointNotReachable`], as does any
+/// relay and is not waited for; a [`EndpointMode::RelayOnly`] one has only
+/// its private-range direct addresses, which a peer on the same network can
+/// use, and still gets [`EndpointNotReachable`] when it has none. So does any
 /// endpoint without a direct address.
 pub async fn wait_until_reachable(
     endpoint: &Endpoint,
@@ -334,7 +351,10 @@ pub async fn wait_until_reachable(
         }
         EndpointMode::LocalOnly => false,
     };
-    let direct = mode != EndpointMode::RelayOnly && endpoint.addr().ip_addrs().next().is_some();
+    let direct = endpoint.addr().ip_addrs().any(|address| {
+        mode != EndpointMode::RelayOnly
+            || crate::address_policy::is_private_network_address(address.ip())
+    });
     if relay_connected || direct {
         Ok(())
     } else {
@@ -348,7 +368,7 @@ pub async fn wait_until_reachable(
 /// waits once more, so the code it hands out still names a relay. An empty
 /// `last_resort`, or a mode that takes none ([`crate::relays::last_resort_allowed`]:
 /// privacy mode never uses n0's relays), waits as [`wait_until_reachable`] alone, and
-/// without a relay of its own it gets [`EndpointNotReachable`].
+/// without a relay or private-range address of its own it gets [`EndpointNotReachable`].
 pub async fn wait_until_reachable_or_last_resort(
     endpoint: &Endpoint,
     mode: EndpointMode,
@@ -773,13 +793,12 @@ mod tests {
         custom_choice(&format!("https://127.0.0.1:{port}"))
     }
 
-    /// Swarm chaos run 2026-10-14 (`hub_app`'s pairing start): a relay-only
-    /// endpoint has no route until a home relay connects. While its only
-    /// relay is one nothing serves it stays unreachable whatever the wait;
-    /// once a relay it can reach joins its relay map, iroh makes that one
-    /// its home relay and the wait ends as it connects.
+    /// Owner decision 2026-11-13: a privacy-mode endpoint without a home
+    /// relay is still reachable through a private-range direct address; one
+    /// with no such address stays unreachable. Once a relay it can reach
+    /// joins its relay map, iroh makes that one its home relay too.
     #[tokio::test]
-    async fn a_relay_only_endpoint_is_reachable_once_its_home_relay_connects() {
+    async fn a_privacy_endpoint_is_reachable_by_its_private_address_before_its_home_relay() {
         let (map, url, server) = iroh::test_utils::run_relay_server()
             .await
             .expect("start a local test relay");
@@ -791,14 +810,20 @@ mod tests {
                 .bind()
                 .await
                 .unwrap();
+        let has_private = endpoint
+            .addr()
+            .ip_addrs()
+            .any(|address| crate::address_policy::is_private_network_address(address.ip()));
         assert_eq!(
             wait_until_reachable(
                 &endpoint,
                 EndpointMode::RelayOnly,
                 Duration::from_millis(300)
             )
-            .await,
-            Err(EndpointNotReachable)
+            .await
+            .is_ok(),
+            has_private,
+            "a private-range address is a route; no address is not"
         );
         assert_eq!(endpoint.addr().relay_urls().count(), 0);
 
@@ -850,6 +875,13 @@ mod tests {
         };
         let wait = Duration::from_millis(300);
         let private = bind(0x3d, EndpointMode::RelayOnly).await.unwrap();
+        // A private-range direct address is a route of its own (owner
+        // decision 2026-11-13); without one the wait still fails. Either way
+        // the last resort never joins a privacy-mode endpoint.
+        let has_private = private
+            .addr()
+            .ip_addrs()
+            .any(|address| crate::address_policy::is_private_network_address(address.ip()));
         assert_eq!(
             wait_until_reachable_or_last_resort(
                 &private,
@@ -857,8 +889,9 @@ mod tests {
                 wait,
                 &last_resort
             )
-            .await,
-            Err(EndpointNotReachable)
+            .await
+            .is_ok(),
+            has_private
         );
         assert!(private.remove_relay(&stand_in).await.is_none());
         let public = bind(0x3e, EndpointMode::Public).await.unwrap();

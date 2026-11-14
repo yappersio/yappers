@@ -72,6 +72,36 @@ fn is_public_ipv6(address: Ipv6Addr) -> bool {
     !special
 }
 
+/// Whether `address` is one a privacy-mode device may offer or accept on a direct path
+/// (owner decision 2026-11-13): IPv4 10/8, 172.16/12, 192.168/16 and 169.254/16; IPv6
+/// fc00::/7 and fe80::/10. Loopback and every other address stay off a privacy-mode direct
+/// path. An IPv4-mapped IPv6 address is judged as its IPv4 address.
+#[must_use]
+pub fn is_private_network_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_private() || address.is_link_local(),
+        IpAddr::V6(address) => match address.to_ipv4_mapped() {
+            Some(mapped) => is_private_network_address(IpAddr::V4(mapped)),
+            None => {
+                let first = address.segments()[0];
+                (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+            }
+        },
+    }
+}
+
+/// `remote` as a privacy-mode device may use it: its relays stay, and only direct addresses
+/// in [`is_private_network_address`]'s ranges do.
+#[must_use]
+pub fn for_private_network(mut remote: EndpointAddr) -> EndpointAddr {
+    remote.addrs.retain(|address| match address {
+        TransportAddr::Ip(socket) => is_private_network_address(socket.ip()),
+        TransportAddr::Relay(_) => true,
+        _ => false,
+    });
+    remote
+}
+
 /// M-06: whether `remote`, as a stranger named it, may be dialed with nobody asking: it names
 /// some address, every direct address is public ([`is_public_address`]) and every relay passes
 /// `relay_allowed`. A custom transport address never does.
@@ -202,6 +232,46 @@ mod tests {
             .clone()
             .with_relay_url(relay("https://theirs.example.org"));
         assert!(!may_dial_unasked(&stranger, allowed));
+    }
+
+    #[test]
+    fn privacy_mode_keeps_private_range_candidates_and_drops_public_ones() {
+        for private in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.0.1",
+            "169.254.1.1",
+            "[fc00::1]",
+            "[fd12:3456::1]",
+            "[fe80::1]",
+        ] {
+            let address: IpAddr = private.trim_matches(['[', ']']).parse().unwrap();
+            assert!(is_private_network_address(address), "{private}");
+        }
+        for public in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "100.64.0.1",
+            "127.0.0.1",
+            "::1",
+            "[2001:4860:4860::8888]",
+        ] {
+            let address: IpAddr = public.trim_matches(['[', ']']).parse().unwrap();
+            assert!(!is_private_network_address(address), "{public}");
+        }
+
+        let relay = relay("https://ours.example.org");
+        let private = socket("192.168.1.20:4433");
+        let public = socket("1.1.1.1:4433");
+        let named = remote()
+            .with_ip_addr(private)
+            .with_ip_addr(public)
+            .with_relay_url(relay.clone());
+        assert_eq!(
+            for_private_network(named),
+            remote().with_ip_addr(private).with_relay_url(relay)
+        );
     }
 
     #[test]
