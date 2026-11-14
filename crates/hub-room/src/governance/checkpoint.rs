@@ -367,6 +367,28 @@ pub(super) fn precheck(
     }
 }
 
+/// The record and byte coverage a new checkpoint of `author` is due above:
+/// the greatest over the effective checkpoints of `checkpoints` and over the
+/// admitted ones `author` wrote, whatever their verdict. Another member's
+/// checkpoint that had no effect cannot raise it.
+pub(super) fn due_base(
+    graph: &Graph,
+    checkpoints: impl IntoIterator<Item = NodeId>,
+    author: AccountId,
+) -> (u64, u64) {
+    checkpoints
+        .into_iter()
+        .filter(|node| {
+            let record = &graph.nodes[*node];
+            record.verdict.is_admitted()
+                && (record.verdict.is_effective() || record.author() == author)
+        })
+        .map(|node| covered_counts(graph, node))
+        .fold((0, 0), |(records, bytes), (node_records, node_bytes)| {
+            (records.max(node_records), bytes.max(node_bytes))
+        })
+}
+
 /// How many records and bytes `node`'s own causal past covers, from its
 /// judgment, its digest, or measured now without replaying its governance.
 pub(super) fn covered_counts(graph: &Graph, node: NodeId) -> (u64, u64) {
@@ -615,9 +637,10 @@ impl GovernanceEvaluator {
     /// names, when one is due (P-SPACE-CHECKPOINTS section 3, slice SC5):
     /// `Some(None)` for the scope's first, `None` while fewer than
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest effective one,
-    /// or above the author's own last checkpoint when it had no effect.
-    /// O(1) but for the scope's checkpoints, never a scan of its records.
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest effective
+    /// checkpoint and the author's own admitted checkpoints, whatever their
+    /// verdict. O(1) but for the scope's checkpoints, never a scan of its
+    /// records.
     #[must_use]
     pub fn checkpoint_due(
         &self,
@@ -627,51 +650,15 @@ impl GovernanceEvaluator {
         // Seeded originals remain part of the record and byte counts: a stub
         // keeps its original's measured body length.
         let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
-        let newest = self.newest_checkpoint(channel);
-        let (mut base_records, mut base_bytes) = newest
-            .map(|(_, digest)| (digest.covered_records, digest.covered_bytes))
-            .unwrap_or_default();
-        // An author whose own last checkpoint had no effect waits for new
-        // activity above it instead of re-authoring the same one.
-        if let Some((_, (own_records, own_bytes), false)) =
-            self.newest_own_checkpoint(channel, author)
-        {
-            base_records = base_records.max(own_records);
-            base_bytes = base_bytes.max(own_bytes);
-        }
+        let subject = SubjectId::of(&checkpoint_subject(channel));
+        let checkpoints = self.graph.bucket(Watch::Subject(subject)).iter().copied();
+        let (base_records, base_bytes) = due_base(&self.graph, checkpoints, author);
         let due = records.saturating_sub(base_records) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
             || bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
-        due.then(|| newest.map(|(operation_id, _)| operation_id))
-    }
-
-    /// The newest checkpoint of `channel` authored by `author`, its own
-    /// covered counts, and whether it had effect: the latest by coverage,
-    /// then id.
-    fn newest_own_checkpoint(
-        &self,
-        channel: Option<RoomChannelId>,
-        author: AccountId,
-    ) -> Option<(RoomOperationId, (u64, u64), bool)> {
-        let subject = SubjectId::of(&checkpoint_subject(channel));
-        self.graph
-            .bucket(Watch::Subject(subject))
-            .iter()
-            .copied()
-            .filter(|node| {
-                let record = &self.graph.nodes[*node];
-                record.author() == author
-                    && matches!(record.action, Action::GovernanceCheckpoint(_))
-                    && record.verdict.is_admitted()
-            })
-            .map(|node| {
-                let record = &self.graph.nodes[node];
-                (
-                    record.id(),
-                    covered_counts(&self.graph, node),
-                    record.verdict.is_effective(),
-                )
-            })
-            .max_by_key(|(operation_id, counts, _)| (counts.0, counts.1, *operation_id))
+        due.then(|| {
+            self.newest_checkpoint(channel)
+                .map(|(operation_id, _)| operation_id)
+        })
     }
 
     /// The newest effective checkpoint of the Space's scope (`channel`

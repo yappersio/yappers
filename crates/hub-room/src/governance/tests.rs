@@ -6169,6 +6169,137 @@ fn a_checkpoint_flood_without_new_records_is_not_due() {
     assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
 }
 
+/// Another member's due but mismatching checkpoint every 256 records raises
+/// only its own due base: an honest checkpoint of another member, covering
+/// fewer than 256 records above that flood, is still due and takes effect.
+#[test]
+fn another_members_mismatching_checkpoints_do_not_stop_an_honest_checkpoint() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 86, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.genesis;
+    let mut named = Vec::new();
+    let mut floods = Vec::new();
+    let mut previous_flood = None;
+    for _ in 0..2 {
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = 0xc0;
+            last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+        }
+        let mut wrong = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[last, third])
+            .unwrap();
+        wrong.state_root = [0x5a; 32];
+        story.tick();
+        let flood = story.space_record(4, &checkpoint_control(&wrong, previous_flood), vec![last]);
+        floods.push(flood);
+        named.push(flood);
+        previous_flood = Some(flood);
+    }
+    // Both flood checkpoints raised their own author's base, not MEMBER's.
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(evaluator.checkpoint_due(None, MEMBER), Some(None));
+    for index in 1..=200_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc1;
+        last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+    }
+    let drafting = evaluate(&story.inputs());
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, member])
+        .unwrap();
+    let (_, honest) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, None),
+        vec![last],
+    );
+    let evaluator = evaluate(&story.inputs());
+    let first = verdict(&evaluator, floods[0]);
+    assert_eq!(
+        first,
+        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
+    );
+    for flood in &floods {
+        let flood = verdict(&evaluator, *flood);
+        assert!(flood.is_admitted(), "{flood:?}");
+        assert!(!flood.is_effective(), "{flood:?}");
+    }
+    assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+}
+
+/// A checkpoint of another rules version, written every 256 records by
+/// another member, likewise raises only that member's due base: it is stored
+/// without effect and an honest checkpoint of another member is still due.
+#[test]
+fn another_members_other_rules_checkpoints_do_not_stop_an_honest_checkpoint() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 87, member_bits());
+    let (member, _) = join_both(&mut story);
+    let mut last = story.genesis;
+    let mut named = Vec::new();
+    let mut floods = Vec::new();
+    let mut previous_flood = None;
+    for _ in 0..2 {
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = 0xc2;
+            last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+        }
+        let digest = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[last, member])
+            .unwrap();
+        let control = RoomScopedControlAction::governance_checkpoint(
+            &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+                version: WireVersion::new(),
+                rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
+                previous: previous_flood,
+                covered_chains: digest.covered_chains,
+                covered_root: [0x77; 32],
+                state_rows: digest.state_rows,
+                state_root: [0x77; 32],
+                stub_count: digest.stub_count,
+                stub_root: [0x77; 32],
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        story.tick();
+        let flood = story.space_record(4, &control, vec![last]);
+        floods.push(flood);
+        named.push(flood);
+        previous_flood = Some(flood);
+    }
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(evaluator.checkpoint_due(None, MEMBER), Some(None));
+    for index in 1..=200_u8 {
+        let mut target = [index; 32];
+        target[0] = 0xc3;
+        last = story.invite(0, AccountId::from_bytes(target), std::mem::take(&mut named));
+    }
+    let drafting = evaluate(&story.inputs());
+    let digest = drafting
+        .checkpoint_digest_at(story.space(), &[last, member])
+        .unwrap();
+    let (_, honest) = sign_drafted_checkpoint(
+        &mut story,
+        &drafting,
+        2,
+        &checkpoint_control(&digest, None),
+        vec![last],
+    );
+    let evaluator = evaluate(&story.inputs());
+    for flood in floods {
+        assert_eq!(
+            verdict(&evaluator, flood),
+            GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointRulesVersion)
+        );
+    }
+    assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+}
+
 /// A checkpoint due above an ineffective previous still has no effect: the
 /// due check only bounds its cost, it does not make another record's failure
 /// its own.

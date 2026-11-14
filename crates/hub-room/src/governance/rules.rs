@@ -4527,10 +4527,12 @@ impl<'a> Ctx<'a> {
     /// had seen -- `None` while it had seen one -- or repeats another
     /// checkpoint of its author naming the same previous (security review
     /// 2026-11-12, verified-6 H3), and the greatest coverage among the
-    /// checkpoints it had seen. A checkpoint is due above that coverage, so
-    /// one naming an old or no previous can no longer make every device
-    /// digest the same history again. This reads the verdicts of checkpoints
-    /// in its own past only.
+    /// effective checkpoints it had seen and the admitted ones its author
+    /// wrote, whatever their verdict. A checkpoint is due above that
+    /// coverage, so one naming an old or no previous can no longer make every
+    /// device digest the same history again, and another member's checkpoint
+    /// without effect cannot stop an honest one. This reads the verdicts of
+    /// checkpoints in its own past only.
     fn checkpoints_seen(
         &self,
         node: NodeId,
@@ -4541,10 +4543,9 @@ impl<'a> Ctx<'a> {
         let author = self.record(node).author();
         let mut seen = SeenCheckpoints {
             not_latest: false,
-            base: previous.map_or((0, 0), |previous| {
-                checkpoint::covered_counts(self.graph, previous)
-            }),
+            base: (0, 0),
         };
+        let mut admitted = Vec::new();
         for other in self.subject(subject).iter().copied() {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 continue;
@@ -4556,8 +4557,7 @@ impl<'a> Ctx<'a> {
             if !verdict.is_admitted() {
                 continue;
             }
-            let counts = checkpoint::covered_counts(self.graph, other);
-            seen.base = (seen.base.0.max(counts.0), seen.base.1.max(counts.1));
+            admitted.push(other);
             if Some(other) == previous {
                 continue;
             }
@@ -4566,6 +4566,7 @@ impl<'a> Ctx<'a> {
                 && previous.is_none_or(|previous| self.dominates(other, subject, previous));
             seen.not_latest |= repeated || newer;
         }
+        seen.base = checkpoint::due_base(self.graph, admitted, author);
         seen
     }
 
