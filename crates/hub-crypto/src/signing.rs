@@ -72,6 +72,7 @@ use hub_core::{
         CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
         derive_catalog_page_id, derive_catalog_request_id,
     },
+    dm_history_share::{DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant},
     domains::{SignatureDomain, signature_preimage},
     friend_request_control::{
         FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
@@ -484,6 +485,12 @@ signed_body! {
     [] []
 }
 
+signed_body! {
+    SignedDmHistoryShareGrant, DmHistoryShareGrantUnsigned, DmHistoryShareGrant, device_signature;
+    validate_shape, InvalidProtocolBody; pub verify_dm_history_share_grant_signature;
+    [] []
+}
+
 pub(crate) fn verify_profile_card_signature(card: &ProfileCard) -> Result<(), CryptoError> {
     card.validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -685,6 +692,7 @@ mod signed_domain_tests {
     #[test]
     fn every_signed_implementation_has_a_unique_domain() {
         let domains = [
+            <hub_core::dm_history_share::SignedDmHistoryShareGrant as Signed>::DOMAIN,
             <hub_core::pairing_recovery::PairingRecoveryRequest as Signed>::DOMAIN,
             <hub_core::pairing_recovery::PairingRecoveryBootstrap as Signed>::DOMAIN,
             <hub_core::pairing_recovery::PairingRecoveryInstalled as Signed>::DOMAIN,

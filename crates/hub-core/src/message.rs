@@ -49,6 +49,8 @@ pub enum MessageType {
     MailboxFrame = 0x002b,
     /// Root-authorized friend-assisted history; separate from mailbox custody.
     FriendRecoveryFrame = 0x002c,
+    /// #182: one frame of an approved DM-history share transfer.
+    DmHistoryShare = 0x002d,
 }
 
 impl MessageType {
@@ -104,6 +106,7 @@ impl MessageType {
             0x002a => Some(Self::BackupFileChunk),
             0x002b => Some(Self::MailboxFrame),
             0x002c => Some(Self::FriendRecoveryFrame),
+            0x002d => Some(Self::DmHistoryShare),
             _ => None,
         }
     }

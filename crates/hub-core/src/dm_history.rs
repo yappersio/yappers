@@ -35,6 +35,7 @@ use crate::{
         encode_canonical_body, extensions,
     },
     direct_message::{DIRECT_MESSAGE_BODY_BYTES, DIRECT_MESSAGE_TEXT_BYTES, DirectMessageText},
+    dm_history_share::DmHistoryMessageExt,
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
         DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
@@ -235,6 +236,8 @@ impl DmHistoryEntryKind {
     pub const DELETE: Self = Self(3);
     pub const READ: Self = Self(5);
     pub const REACTION: Self = Self(6);
+    /// #182: a friend device's local share decision. Even, so an older sibling skips it.
+    pub const SHARE_DECISION: Self = Self(8);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -392,10 +395,16 @@ pub struct DmHistoryMessage {
     pub created_at_ms: u64,
     pub content_type: ContentType,
     pub body: DmHistoryMessageBody,
-    pub ext: OpaqueExtensions,
+    pub ext: DmHistoryMessageExt,
 }
 
 impl DmHistoryMessage {
+    /// #182: whether this message is a copy a friend shared, not a delivered message.
+    #[must_use]
+    pub fn is_friend_copy(&self) -> bool {
+        self.ext.is_friend_copy()
+    }
+
     pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
         if all_zero(self.delivery_id.as_bytes())
             || all_zero(self.packet_id.as_bytes())

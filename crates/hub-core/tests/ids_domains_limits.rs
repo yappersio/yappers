@@ -789,6 +789,7 @@ fn reserved_domains_are_never_reused() {
     let signature = every_domain!(SignatureDomain:
         SignatureDomain::AccountBackup,
         SignatureDomain::FriendRecoveryRead,
+        SignatureDomain::DmHistoryShareGrant,
         SignatureDomain::BackupTrust,
         SignatureDomain::BackupRetrieve,
         SignatureDomain::RestoreRendezvousGrant,

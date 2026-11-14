@@ -477,7 +477,7 @@ impl ProtocolLimits {
             ),
             HubProtocol::FriendPacket => Self::friend_packet(),
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
-            HubProtocol::DmHistory => Self::dm_history(),
+            HubProtocol::DmHistory | HubProtocol::DmHistoryShare => Self::dm_history(),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
             HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
                 16,

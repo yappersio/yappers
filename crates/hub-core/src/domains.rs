@@ -128,6 +128,8 @@ pub enum SignatureDomain {
     AccountBackup,
     /// Root signature for the independent friend-assisted history frame.
     FriendRecoveryRead,
+    /// #182: a friend device's approval of one DM-history share.
+    DmHistoryShareGrant,
     BackupTrust,
     BackupRetrieve,
     RestoreRendezvousGrant,
@@ -199,6 +201,7 @@ impl SignatureDomain {
         match self {
             Self::AccountBackup => b"hub.account-backup-signature.v1",
             Self::FriendRecoveryRead => b"hub.friend-recovery-read-signature.v1",
+            Self::DmHistoryShareGrant => b"hub.dm-history-share-grant.v1",
             Self::BackupTrust => b"hub.account-backup-trust-signature.v1",
             Self::BackupRetrieve => b"hub.account-backup-retrieve-signature.v1",
             Self::RestoreRendezvousGrant => b"hub.restore-rendezvous-grant-signature.v1",
@@ -277,6 +280,7 @@ impl SignatureDomain {
         match self {
             Self::AccountBackup => MessageType::BackupFileChunk,
             Self::FriendRecoveryRead => MessageType::FriendRecoveryFrame,
+            Self::DmHistoryShareGrant => MessageType::DmHistoryShare,
             Self::BackupTrust => MessageType::BackupBuddyRequest,
             Self::BackupRetrieve => MessageType::BackupBuddyRequest,
             Self::RestoreRendezvousGrant => MessageType::Packet,
