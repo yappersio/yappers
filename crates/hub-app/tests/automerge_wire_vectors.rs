@@ -3,7 +3,7 @@
 
 use automerge::{
     ActorId, AutoCommit, ROOT,
-    sync::{SyncDoc, State},
+    sync::{State, SyncDoc},
     transaction::Transactable,
 };
 

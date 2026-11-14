@@ -1,9 +1,7 @@
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    push::{
-        PushEnvironment, PushPlatform, PushRegistrationPlain, PushRegistrationPlainExt,
-    },
+    push::{PushEnvironment, PushPlatform, PushRegistrationPlain, PushRegistrationPlainExt},
     wire::WireVersion,
 };
 
@@ -27,7 +25,10 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn checked_in_push_registration_plain_is_exact() {
-    assert_eq!(hex(&encode_canonical_body(&plain()).unwrap()), GOLDEN.trim());
+    assert_eq!(
+        hex(&encode_canonical_body(&plain()).unwrap()),
+        GOLDEN.trim()
+    );
 }
 
 #[test]
