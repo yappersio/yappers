@@ -90,6 +90,9 @@ pub struct SalvageJournal {
     pub state: SalvageState,
     pub selected: Vec<String>,
     pub completed: BTreeMap<String, SalvageCategoryDone>,
+    /// This job created the account from the old root keys, so the account body may restore into
+    /// it. An account that already had state merges instead.
+    pub created_account: bool,
     pub report: Option<SalvageReport>,
     pub account_id: Option<String>,
     pub old_device_id: Option<String>,
@@ -404,12 +407,10 @@ fn fail_interrupted_journal(directory: &Path) {
     let _ = save_journal(directory, &journal);
 }
 
-/// Restore writes the body into the empty account this run just carried the old keys into.
+/// Restore writes the body into the empty account this job just carried the old keys into.
 /// Every other run merges into the current state, so a newer account is never replaced.
 fn adoption_restores(journal: &SalvageJournal) -> bool {
-    journal
-        .completed
-        .contains_key(SalvageCategory::Keys.as_str())
+    journal.created_account
 }
 
 /// Releases the one-job flag however the import task ends. A panic leaves the journal importing,
@@ -467,6 +468,7 @@ impl DesktopState {
             state: SalvageState::Scanned,
             selected: Vec::new(),
             completed: BTreeMap::new(),
+            created_account: false,
             report: Some(scan.report),
             account_id: keys.account_id().map(hex_account),
             old_device_id: keys.old_device().map(|(device, _)| hex_device(device)),
@@ -702,12 +704,19 @@ async fn run_import(
         let category = SalvageCategory::parse(&name).ok_or("salvage_category_invalid")?;
         // An unreadable old account cannot prove the rows are this account's: every category
         // that needs the account is refused, while keys and settings still go.
+        let mut created_account = false;
         let outcome = if category_needs_account(category) && old_account.is_none() {
             Err("salvage_wrong_account")
         } else {
             match category {
                 SalvageCategory::Keys => {
-                    import_keys(&state, &source, &work, &keys, password_text).await
+                    match import_keys(&state, &source, &work, &keys, password_text).await {
+                        Ok((done, created)) => {
+                            created_account = created;
+                            Ok(done)
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
                 SalvageCategory::Identity => Ok(SalvageCategoryDone::default()),
                 SalvageCategory::Profile
@@ -754,6 +763,9 @@ async fn run_import(
                 SalvageCategory::SentFiles => import_files(&state, &source, &work).await,
             }
         };
+        if created_account {
+            journal.created_account = true;
+        }
         match outcome {
             Ok(done) => {
                 journal.completed.insert(name, done);
@@ -793,7 +805,7 @@ async fn import_keys(
     work: &Path,
     keys: &SalvageKeys,
     password: Option<&str>,
-) -> Result<SalvageCategoryDone, &'static str> {
+) -> Result<(SalvageCategoryDone, bool), &'static str> {
     if state
         .app
         .store()
@@ -801,10 +813,13 @@ async fn import_keys(
         .map_err(|_| "salvage_store_unreadable")?
         .is_some()
     {
-        return Ok(SalvageCategoryDone {
-            note: Some("The account is already restored".to_owned()),
-            ..Default::default()
-        });
+        return Ok((
+            SalvageCategoryDone {
+                note: Some("The account is already restored".to_owned()),
+                ..Default::default()
+            },
+            false,
+        ));
     }
     if !keys.has_root() {
         return Err("salvage_root_unreadable");
@@ -829,7 +844,7 @@ async fn import_keys(
         .await
         .map_err(|_| "salvage_restore_failed")?;
     wait_for_identity(state).await?;
-    Ok(SalvageCategoryDone::default())
+    Ok((SalvageCategoryDone::default(), true))
 }
 
 async fn wait_for_identity(state: &DesktopState) -> Result<(), &'static str> {
@@ -1594,6 +1609,7 @@ mod tests {
                     ..Default::default()
                 },
             )]),
+            created_account: false,
             report: Some(SalvageReport::default()),
             account_id: None,
             old_device_id: None,
@@ -1636,12 +1652,14 @@ mod tests {
     }
 
     #[test]
-    fn adoption_restores_only_an_account_this_run_just_restored_from_the_old_keys() {
+    fn adoption_restores_only_when_this_job_created_the_account() {
+        let directory = tempfile::tempdir().unwrap();
         let mut journal = SalvageJournal {
             source: "old".to_owned(),
             state: SalvageState::Importing,
             selected: vec!["friends".to_owned()],
             completed: BTreeMap::new(),
+            created_account: false,
             report: Some(SalvageReport::default()),
             account_id: None,
             old_device_id: None,
@@ -1653,18 +1671,46 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
         };
-        // The account already has state: the body merges into it.
-        assert!(!adoption_restores(&journal));
-        journal
-            .completed
-            .insert("profile".to_owned(), SalvageCategoryDone::default());
-        assert!(!adoption_restores(&journal));
-        // Keys imported in this run: the account is fresh, so the body restores.
+        // The account already had state: even a completed Keys category merges.
         journal.completed.insert(
             SalvageCategory::Keys.as_str().to_owned(),
             SalvageCategoryDone::default(),
         );
+        assert!(!adoption_restores(&journal));
+        // This run created the account from the old keys: the body restores.
+        journal.created_account = true;
         assert!(adoption_restores(&journal));
+
+        // A resume reads the same decision back from the journal.
+        save_journal(directory.path(), &journal).unwrap();
+        let resumed = load_journal(directory.path()).expect("journal");
+        assert!(adoption_restores(&resumed));
+        journal.created_account = false;
+        save_journal(directory.path(), &journal).unwrap();
+        let resumed = load_journal(directory.path()).expect("journal");
+        assert!(!adoption_restores(&resumed));
+    }
+
+    #[tokio::test]
+    async fn importing_keys_into_an_existing_account_never_claims_creation() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let keys = SalvageKeys::read(source.path()).unwrap();
+
+        let (done, created) = import_keys(
+            &state,
+            source.path(),
+            &directory.path().join("work"),
+            &keys,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(!created);
+        assert!(done.note.is_some());
     }
 
     #[test]
@@ -1689,6 +1735,7 @@ mod tests {
                     ..Default::default()
                 },
             )]),
+            created_account: false,
             report: Some(SalvageReport::default()),
             account_id: None,
             old_device_id: None,
