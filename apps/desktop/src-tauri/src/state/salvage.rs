@@ -869,9 +869,15 @@ async fn import_account(
             .await
             .map_err(|_| "salvage_keystore_unavailable")?
     };
+    let export_root = root.duplicate().map_err(|_| "salvage_root_unreadable")?;
     let copy_root = work.join("old-account");
-    let body = hub_app::build_account_body(source, &copy_root, &root)
-        .map_err(|_| "salvage_account_unreadable")?;
+    let export_source = source.to_path_buf();
+    let body = tauri::async_runtime::spawn_blocking(move || {
+        hub_app::build_account_body(&export_source, &copy_root, &export_root)
+    })
+    .await
+    .map_err(|_| "salvage_account_unreadable")?
+    .map_err(|_| "salvage_account_unreadable")?;
     let adoption = state
         .app
         .salvage_adopt_account_body(&root, &body.bytes, adoption_restores(journal))
@@ -937,20 +943,29 @@ async fn import_dm(
         .map_err(|_| "salvage_store_unreadable")?
         .ok_or("salvage_account_unreadable")?
         .account_id();
-    let report = state
-        .app
-        .salvage_import_dm_history(
-            database,
+    let app = std::sync::Arc::clone(&state.app);
+    let database = database.to_path_buf();
+    let old_device = old_device
+        .duplicate()
+        .map_err(|_| "salvage_device_unreadable")?;
+    let new_device = new_device.into_shared_signing_device();
+    let now = now_ms();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        app.salvage_import_dm_history(
+            &database,
             account,
             old_device.device(),
-            new_device.signing_device(),
-            now_ms(),
+            &new_device,
+            now,
             |_| {},
         )
-        .map_err(|error| match error {
-            hub_store::salvage::dm::SalvageDmError::WrongAccount => "salvage_wrong_account",
-            _ => "salvage_dm_import_failed",
-        })?;
+    })
+    .await
+    .map_err(|_| "salvage_dm_import_failed")?
+    .map_err(|error| match error {
+        hub_store::salvage::dm::SalvageDmError::WrongAccount => "salvage_wrong_account",
+        _ => "salvage_dm_import_failed",
+    })?;
     Ok(SalvageCategoryDone {
         read: report.messages
             + report.edits
@@ -1262,13 +1277,21 @@ async fn import_files(
     tokio::fs::create_dir_all(work)
         .await
         .map_err(|_| "salvage_files_unreadable")?;
-    let free = hub_store::salvage::free_space(work).map_err(|_| "salvage_files_unreadable")?;
-    if !has_copy_space(free, source_tree_bytes(&old_root)) {
-        return Err("salvage_disk_full");
-    }
-    let copy_root = work.join("old-blobs");
-    copy_tree_atomic(&old_root, &copy_root).map_err(|_| "salvage_files_unreadable")?;
-    let old_blobs = hub_net::FilesystemBlobStore::load(&copy_root)
+    let work = work.to_path_buf();
+    let blobs_root = work.join("old-blobs");
+    let copy_root = blobs_root.clone();
+    let copy_work = work.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let free =
+            hub_store::salvage::free_space(&copy_work).map_err(|_| "salvage_files_unreadable")?;
+        if !has_copy_space(free, source_tree_bytes(&old_root)) {
+            return Err("salvage_disk_full");
+        }
+        copy_tree_atomic(&old_root, &copy_root).map_err(|_| "salvage_files_unreadable")
+    })
+    .await
+    .map_err(|_| "salvage_files_unreadable")??;
+    let old_blobs = hub_net::FilesystemBlobStore::load(&blobs_root)
         .await
         .map_err(|_| "salvage_files_unreadable")?;
     let temp_root = work.join("files");

@@ -943,6 +943,12 @@ fn refresh_packet_id(envelope: &mut PacketEnvelope) {
     envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
 }
 
+#[cfg(test)]
+fn refresh_fixture_packet_id(envelope: &mut PacketEnvelope, index: u32) {
+    envelope.packet_id = derive_packet_id(&envelope.packet_id_body())
+        .unwrap_or_else(|error| panic!("fixture packet {index}: {error:?}"));
+}
+
 struct TestEntropy(u8);
 
 impl EntropySource for TestEntropy {
@@ -999,6 +1005,53 @@ pub(crate) fn salvage_fixture(store: &Store, seed: u8) -> (DeviceKeyBundle, Acco
         1_001,
     )
     .unwrap();
+    (device, account, peer)
+}
+
+/// Test-only bridge for a large salvage import: writes `count` distinct outgoing DMs in one
+/// transaction and answers the device and accounts they use.
+#[cfg(test)]
+pub(crate) fn salvage_messages_fixture(
+    store: &Store,
+    seed: u8,
+    count: u32,
+) -> (DeviceKeyBundle, AccountId, AccountId) {
+    let device = test_device(seed);
+    let account = test_account(seed);
+    let peer = test_account(seed.wrapping_add(1));
+    let write = store.database().begin_write().unwrap();
+    for index in 0..count {
+        let marker = u8::try_from(index % 250 + 1).unwrap();
+        let mut envelope = envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            marker,
+        );
+        let unique = (index + 1).to_be_bytes();
+        let mut delivery = [marker; 16];
+        delivery[..4].copy_from_slice(&unique);
+        envelope.delivery_id = DeliveryId::from_bytes(delivery);
+        envelope.packet_seq = u64::from(index) + 1;
+        let mut nonce = [marker; 24];
+        nonce[..4].copy_from_slice(&unique);
+        envelope.nonce = PacketNonce::from_bytes(nonce);
+        envelope.created_at_ms = 10_000 + u64::from(index);
+        refresh_fixture_packet_id(&mut envelope, index);
+        insert_in_write(
+            &write,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &envelope,
+            &text_body("salvage message"),
+            1_000 + u64::from(index),
+            &mut TestEntropy(90),
+        )
+        .unwrap();
+    }
+    write.commit().unwrap();
     (device, account, peer)
 }
 

@@ -290,6 +290,21 @@ impl MessageArchiveRepository<'_> {
     /// in whichever conversation it lies: one point read of the delivery
     /// index and one of its record. `None` when none is archived -- never
     /// received, or its conversation cleared.
+    /// Whether the archive already holds the record delivered as `delivery_id` for `account`.
+    pub(crate) fn has_message(&self, account: AccountId, delivery_id: DeliveryId) -> bool {
+        let Ok(read) = self.store.database().begin_read() else {
+            return false;
+        };
+        let Ok(table) = read.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES) else {
+            return false;
+        };
+        table
+            .get(delivery_index_key(account, delivery_id).as_slice())
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     pub fn message(
         &self,
         account_id: AccountId,

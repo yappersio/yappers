@@ -38,6 +38,10 @@ use crate::{
 /// still bounding a garbage file.
 const MAX_ROWS: usize = 4_000_000;
 
+/// Rows admitted before one durable commit. A crash loses at most this batch, which the next
+/// run adds again; unchanged rows are found already present and skipped without a write.
+const BATCH_ROWS: usize = 500;
+
 /// What one DM import admitted, by kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SalvageDmReport {
@@ -231,6 +235,8 @@ pub fn import_dm_history(
         .collect();
     let mut entropy = OsEntropy;
 
+    let mut batch: Vec<(AccountId, AccountId, DecodedDmHistoryEntry)> =
+        Vec::with_capacity(BATCH_ROWS);
     for message in &rows.messages {
         let conversation = (rows.account, message.peer_account_id());
         let cleared = clears
@@ -246,24 +252,43 @@ pub fn import_dm_history(
             continue;
         }
         match message_entry(old_device, message) {
-            Ok(entry) => match admit(
-                store,
-                new_device,
-                rows.account,
-                message.peer_account_id(),
-                old_device,
-                &entry,
-                now_ms,
-                &mut entropy,
-            ) {
-                Ok(true) => report.messages += 1,
-                Ok(false) => report.skipped += 1,
-                Err(_) => report.damaged += 1,
-            },
+            Ok(entry) => {
+                // A re-run finds its own admitted rows and never opens a writer for one.
+                if store
+                    .message_archive()
+                    .has_message(rows.account, message.delivery_id())
+                {
+                    report.skipped += 1;
+                    continue;
+                }
+                batch.push((rows.account, message.peer_account_id(), entry));
+                if batch.len() >= BATCH_ROWS {
+                    flush_batch(
+                        store,
+                        new_device,
+                        old_device,
+                        &mut batch,
+                        RowKind::Message,
+                        now_ms,
+                        &mut entropy,
+                        &mut report,
+                    )?;
+                }
+            }
             Err(_) => report.damaged += 1,
         }
         progress(&report);
     }
+    flush_batch(
+        store,
+        new_device,
+        old_device,
+        &mut batch,
+        RowKind::Message,
+        now_ms,
+        &mut entropy,
+        &mut report,
+    )?;
 
     for edit in &rows.edits {
         let entry = match edit_entry(old_device, edit) {
@@ -273,22 +298,31 @@ pub fn import_dm_history(
                 continue;
             }
         };
-        match admit(
-            store,
-            new_device,
-            rows.account,
-            edit.peer_account_id(),
-            old_device,
-            &entry,
-            now_ms,
-            &mut entropy,
-        ) {
-            Ok(true) => report.edits += 1,
-            Ok(false) => report.skipped += 1,
-            Err(_) => report.damaged += 1,
+        batch.push((rows.account, edit.peer_account_id(), entry));
+        if batch.len() >= BATCH_ROWS {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Edit,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
         }
         progress(&report);
     }
+    flush_batch(
+        store,
+        new_device,
+        old_device,
+        &mut batch,
+        RowKind::Edit,
+        now_ms,
+        &mut entropy,
+        &mut report,
+    )?;
 
     for reaction in &rows.reactions {
         let entry = match reaction_entry(old_device, reaction) {
@@ -298,22 +332,31 @@ pub fn import_dm_history(
                 continue;
             }
         };
-        match admit(
-            store,
-            new_device,
-            rows.account,
-            reaction.peer_account_id(),
-            old_device,
-            &entry,
-            now_ms,
-            &mut entropy,
-        ) {
-            Ok(true) => report.reactions += 1,
-            Ok(false) => report.skipped += 1,
-            Err(_) => report.damaged += 1,
+        batch.push((rows.account, reaction.peer_account_id(), entry));
+        if batch.len() >= BATCH_ROWS {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Reaction,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
         }
         progress(&report);
     }
+    flush_batch(
+        store,
+        new_device,
+        old_device,
+        &mut batch,
+        RowKind::Reaction,
+        now_ms,
+        &mut entropy,
+        &mut report,
+    )?;
 
     for (peer, target, deleted_at_ms) in &rows.tombstones {
         let entry = DecodedDmHistoryEntry::Delete(DmHistoryDelete {
@@ -321,22 +364,31 @@ pub fn import_dm_history(
             deleted_at_ms: *deleted_at_ms,
             ext: Default::default(),
         });
-        match admit(
-            store,
-            new_device,
-            rows.account,
-            *peer,
-            old_device,
-            &entry,
-            now_ms,
-            &mut entropy,
-        ) {
-            Ok(true) => report.deletes += 1,
-            Ok(false) => report.skipped += 1,
-            Err(_) => report.skipped += 1,
+        batch.push((rows.account, *peer, entry));
+        if batch.len() >= BATCH_ROWS {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Delete,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
         }
         progress(&report);
     }
+    flush_batch(
+        store,
+        new_device,
+        old_device,
+        &mut batch,
+        RowKind::Delete,
+        now_ms,
+        &mut entropy,
+        &mut report,
+    )?;
 
     for (account, peer, through_created_at_ms) in &rows.read_cursors {
         if *account != rows.account {
@@ -346,52 +398,116 @@ pub fn import_dm_history(
             through_created_at_ms: *through_created_at_ms,
             ext: Default::default(),
         });
-        match admit(
-            store,
-            new_device,
-            rows.account,
-            *peer,
-            old_device,
-            &entry,
-            now_ms,
-            &mut entropy,
-        ) {
-            Ok(true) => report.read_cursors += 1,
-            Ok(false) => report.skipped += 1,
-            Err(_) => report.skipped += 1,
+        batch.push((rows.account, *peer, entry));
+        if batch.len() >= BATCH_ROWS {
+            flush_batch(
+                store,
+                new_device,
+                old_device,
+                &mut batch,
+                RowKind::Read,
+                now_ms,
+                &mut entropy,
+                &mut report,
+            )?;
         }
         progress(&report);
     }
+    flush_batch(
+        store,
+        new_device,
+        old_device,
+        &mut batch,
+        RowKind::Read,
+        now_ms,
+        &mut entropy,
+        &mut report,
+    )?;
     Ok(report)
+}
+
+/// Which counter a batch row's outcome feeds.
+#[derive(Clone, Copy)]
+enum RowKind {
+    Message,
+    Edit,
+    Reaction,
+    Delete,
+    Read,
+}
+
+fn count_row(report: &mut SalvageDmReport, kind: RowKind, outcome: Result<bool, SalvageDmError>) {
+    match outcome {
+        Ok(true) => match kind {
+            RowKind::Message => report.messages += 1,
+            RowKind::Edit => report.edits += 1,
+            RowKind::Reaction => report.reactions += 1,
+            RowKind::Delete => report.deletes += 1,
+            RowKind::Read => report.read_cursors += 1,
+        },
+        Ok(false) => report.skipped += 1,
+        Err(_) => match kind {
+            RowKind::Delete | RowKind::Read => report.skipped += 1,
+            _ => report.damaged += 1,
+        },
+    }
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "one admitted row binds its destination, source, device, clock and entropy"
+    reason = "one batch binds its destination, source, device, clock and entropy"
 )]
-fn admit(
+fn flush_batch(
     store: &Store,
     new_device: &DeviceKeyBundle,
-    account: AccountId,
-    peer: AccountId,
     old_device: &DeviceKeyBundle,
-    entry: &DecodedDmHistoryEntry,
+    batch: &mut Vec<(AccountId, AccountId, DecodedDmHistoryEntry)>,
+    kind: RowKind,
     now_ms: u64,
     entropy: &mut impl hub_crypto::EntropySource,
-) -> Result<bool, SalvageDmError> {
-    let source = copied_history::CopiedHistorySource {
-        account,
-        peer,
-        sibling: old_device.device_id(),
-        generation: old_device.generation(),
-        admitted_at_ms: now_ms,
-    };
-    let prepared =
-        copied_history::prepare_copied_history(store, new_device, source, entry, entropy)?;
+    report: &mut SalvageDmReport,
+) -> Result<(), SalvageDmError> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let outcomes = admit_batch(store, new_device, old_device, batch, now_ms, entropy)?;
+    for outcome in outcomes {
+        count_row(report, kind, outcome);
+    }
+    batch.clear();
+    Ok(())
+}
+
+fn admit_batch(
+    store: &Store,
+    new_device: &DeviceKeyBundle,
+    old_device: &DeviceKeyBundle,
+    rows: &[(AccountId, AccountId, DecodedDmHistoryEntry)],
+    now_ms: u64,
+    entropy: &mut impl hub_crypto::EntropySource,
+) -> Result<Vec<Result<bool, SalvageDmError>>, SalvageDmError> {
     let write = crate::durable_write(&store.database())?;
-    let commit = copied_history::apply_copied_history_in_write(store, &write, &prepared)?;
+    let mut outcomes = Vec::with_capacity(rows.len());
+    for (account, peer, entry) in rows {
+        let source = copied_history::CopiedHistorySource {
+            account: *account,
+            peer: *peer,
+            sibling: old_device.device_id(),
+            generation: old_device.generation(),
+            admitted_at_ms: now_ms,
+        };
+        let outcome = match copied_history::prepare_copied_history_in_write(
+            store, &write, new_device, source, entry, entropy,
+        ) {
+            Ok(prepared) => copied_history::apply_copied_history_in_write(store, &write, &prepared)
+                .map(|commit| commit.changed)
+                .map_err(SalvageDmError::from),
+            Err(error) => Err(SalvageDmError::from(error)),
+        };
+        outcomes.push(outcome);
+    }
     write.commit()?;
-    Ok(commit.changed)
+    Ok(outcomes)
 }
 
 fn message_entry(
@@ -548,5 +664,55 @@ mod tests {
                 .messages
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn five_thousand_rows_commit_once_per_batch_and_a_second_run_writes_nothing() {
+        let source_directory = tempdir().unwrap();
+        let source = Store::open(Some(source_directory.path())).unwrap();
+        let (old_device, account, peer) =
+            crate::message_archive::tests::salvage_messages_fixture(&source, 51, 5_000);
+        drop(source);
+
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let new_device = crate::message_archive::tests::salvage_device(52);
+        let _ = crate::db::take_durable_writes_for_test();
+        let report = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            account,
+            &old_device,
+            &new_device,
+            2_000,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.messages, 5_000);
+        // 5,000 rows at 500 a batch: ten durable commits, not one per row.
+        assert_eq!(crate::db::take_durable_writes_for_test(), 10);
+        assert_eq!(
+            destination
+                .message_archive()
+                .usage(account, peer)
+                .unwrap()
+                .conversation_messages,
+            5_000
+        );
+
+        let _ = crate::db::take_durable_writes_for_test();
+        let again = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            account,
+            &old_device,
+            &new_device,
+            2_001,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(again.messages, 0);
+        assert_eq!(again.skipped, 5_000);
+        assert_eq!(crate::db::take_durable_writes_for_test(), 0);
     }
 }
