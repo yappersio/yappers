@@ -100,6 +100,9 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
 # Linux have no WebView2, and window_lifecycle.rs uses them under the same cfg.
 webview2-com = "=0.38.2"
 windows-core = "=0.61.2"
+# The async-operation type of the Windows Hello interop call. It is already in the lock file and
+# built by the `windows` crate; naming it here fetches nothing new.
+windows-future = { version = "=0.3.2", default-features = false }
 # The system notification toast (system_notification.rs): the workspace's own
 # windows crate, at the version it already pins and tauri-winrt-notification
 # already builds with these features, so nothing new is fetched or compiled.
@@ -125,6 +128,7 @@ windows = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_WinRT",
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_UI_Shell",

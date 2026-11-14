@@ -1074,10 +1074,10 @@ mod tests {
             let mut depth = 0_usize;
             let mut start = 0_usize;
             let mut push = |part: &str| {
-                if let Some(colon) = part.find(':') {
-                    if let Some(name) = part[..colon].split_whitespace().last() {
-                        names.push(name.to_owned());
-                    }
+                if let Some(colon) = part.find(':')
+                    && let Some(name) = part[..colon].split_whitespace().last()
+                {
+                    names.push(name.to_owned());
                 }
             };
             for (index, character) in source.char_indices() {

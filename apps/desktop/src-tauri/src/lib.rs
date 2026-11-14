@@ -428,6 +428,13 @@ pub fn run() {
                 install_ios_deep_links(app);
             }
             window_lifecycle::install(app)?;
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window(window_lifecycle::MAIN_WINDOW_LABEL) {
+                match window.hwnd() {
+                    Ok(hwnd) => windows_presence::set_main_window(hwnd.0 as isize),
+                    Err(error) => tracing::warn!(%error, "the main window handle is unavailable for Windows Hello"),
+                }
+            }
             // Code review L2: endpoints learn of a changed Android network from native code.
             #[cfg(target_os = "android")]
             android_network::install(app.handle());
