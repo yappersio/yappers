@@ -21,8 +21,10 @@
 //! stream, which only lower its slots. An idle fast holder steals a span from a
 //! slow one when the span's measured rate has stayed under a floor for
 //! [`SWARM_STEAL_MIN_SLOW`] and its estimated remainder is over 3 s and over
-//! three times what the fast holder needs; the stolen GET is cancelled and
-//! its remainder planned again, so no byte is fetched twice.
+//! three times what the fast holder needs; an idle holder with no measured
+//! rate yet may steal a span whose measured rate is under the floor, since a
+//! single-span file gives it no span of its own to measure. The stolen GET is
+//! cancelled and its remainder planned again, so no byte is fetched twice.
 //!
 //! The only progress deadline is the store's own 30 s no-progress timeout on
 //! one GET. Three plans in a row that find nothing to hand out end the fetch as
@@ -556,18 +558,21 @@ async fn run_attempt<S: SwarmSource>(
 /// Cancels the slowest running span when an idle fast holder would finish it
 /// far sooner. See the module doc.
 fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<H>>, now: Instant) {
-    let Some(fast_rate) = states
+    let fast_rate = states
         .iter()
-        .filter(|state| {
-            !state.dropped
-                && state.active < state.slots
-                && state.rest_until.is_none_or(|until| until <= now)
-        })
+        .filter(|state| state.has_a_free_slot(now))
         .filter_map(|state| state.rate_bytes_per_second)
-        .max()
-    else {
+        .max();
+    // A single-span file never gives an idle holder a span of its own to
+    // measure, so it has no rate when the only span trickles. Such a holder
+    // may still take a span that is under the absolute floor.
+    let idle_without_rate = fast_rate.is_none()
+        && states
+            .iter()
+            .any(|state| state.has_a_free_slot(now) && state.rate_bytes_per_second.is_none());
+    if fast_rate.is_none() && !idle_without_rate {
         return;
-    };
+    }
     let mut rates: Vec<u64> = states
         .iter()
         .filter_map(|state| state.rate_bytes_per_second)
@@ -588,8 +593,9 @@ fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<
         if slow_for < SWARM_STEAL_MIN_SLOW {
             continue;
         }
-        let under_floor = rate < SWARM_STEAL_FLOOR_BYTES_PER_SECOND
-            || median_rate.is_some_and(|median| rate.saturating_mul(4) < median);
+        let below_floor = rate < SWARM_STEAL_FLOOR_BYTES_PER_SECOND;
+        let under_floor =
+            below_floor || median_rate.is_some_and(|median| rate.saturating_mul(4) < median);
         if !under_floor {
             continue;
         }
@@ -598,11 +604,18 @@ fn steal<H>(states: &mut [HolderState<H>], attempts: &mut BTreeMap<u64, Attempt<
             continue;
         }
         let remaining = duration_for(remaining_bytes, rate);
-        let fast_need = duration_for(remaining_bytes, fast_rate);
-        if remaining > SWARM_STEAL_MIN_REMAINING
-            && remaining > fast_need.saturating_mul(SWARM_STEAL_RATIO)
-            && best.is_none_or(|(_, longest, _)| remaining > longest)
-        {
+        let worth_stealing = match fast_rate {
+            Some(fast_rate) => {
+                remaining > SWARM_STEAL_MIN_REMAINING
+                    && remaining
+                        > duration_for(remaining_bytes, fast_rate).saturating_mul(SWARM_STEAL_RATIO)
+            }
+            // Nothing has a measured rate yet: only a span under the floor
+            // is clearly worth moving, and its own rate must still need over
+            // the minimum time.
+            None => below_floor && remaining > SWARM_STEAL_MIN_REMAINING,
+        };
+        if worth_stealing && best.is_none_or(|(_, longest, _)| remaining > longest) {
             best = Some((*id, remaining, attempt.holder_index));
         }
     }
@@ -1155,6 +1168,47 @@ mod tests {
                 .any(|(holder, span)| *holder == 1 && *span == (0..MIB)),
             "the trickling holder's first span was stolen: {:?}",
             state.cancelled
+        );
+    }
+
+    /// A file under 1 MiB is one span, so an idle holder never gets a span of
+    /// its own to measure. When the only holder trickles under the floor,
+    /// the idle holder with no measured rate steals the span after the stall
+    /// window, and the file finishes with no byte fetched twice.
+    #[tokio::test(start_paused = true)]
+    async fn a_single_span_file_is_stolen_by_an_unmeasured_holder() {
+        let file_bytes = 512 * 1024;
+        let source = TestSource::new(
+            file_bytes,
+            &[
+                (
+                    1,
+                    Behaviour::Trickles {
+                        chunk: 16 * 1024,
+                        every: Duration::from_secs(29),
+                    },
+                ),
+                (2, Behaviour::Delivers(8 * MIB)),
+            ],
+            Duration::from_millis(50),
+        );
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1, 2])
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SwarmOutcome::Whole { .. }));
+        let state = source.state();
+        assert_served_once(&state, file_bytes);
+        assert!(
+            state
+                .cancelled
+                .iter()
+                .any(|(holder, span)| *holder == 1 && *span == (0..file_bytes)),
+            "the trickling holder's only span was stolen: {:?}",
+            state.cancelled
+        );
+        assert!(
+            state.asked.iter().any(|(holder, _, _)| *holder == 2),
+            "the holder with no measured rate took the span over"
         );
     }
 
