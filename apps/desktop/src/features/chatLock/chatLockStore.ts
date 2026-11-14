@@ -14,8 +14,11 @@ export interface ChatLockState {
   status: ChatLockStatus | null;
   /** The open Locked chats session; `null` while it is closed. */
   session: ChatLockSession | null;
+  /** The Chats list shows its Locked view; the route rule reads it. */
+  lockedView: boolean;
   applyStatus(status: ChatLockStatus): void;
   applySession(session: ChatLockSession): void;
+  setLockedView(open: boolean): void;
 }
 
 export type ChatLockStore = StoreApi<ChatLockState>;
@@ -24,6 +27,7 @@ export function createChatLockStore(): ChatLockStore {
   return createStore<ChatLockState>()((set, get) => ({
     status: null,
     session: null,
+    lockedView: false,
     applyStatus: (status) => {
       const current = get().status;
       if (current !== null && status.seq < current.seq) return;
@@ -36,10 +40,14 @@ export function createChatLockStore(): ChatLockStore {
             : status.sessionOpen
               ? session
               : null,
+        lockedView: status.sessionOpen ? get().lockedView : false,
       });
     },
     applySession: (session) => {
       set({ status: session.status, session });
+    },
+    setLockedView: (open) => {
+      set({ lockedView: open });
     },
   }));
 }

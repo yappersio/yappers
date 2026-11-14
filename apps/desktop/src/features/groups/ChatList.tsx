@@ -87,7 +87,8 @@ export function ChatList({ accountId, contacts, active = null }: {
     () => new Set<ChatKey>((chatLock.status?.locked ?? []).map(key => key as ChatKey)),
     [chatLock.status?.locked],
   );
-  const [lockedView, setLockedView] = useState(false);
+  const lockedView = chatLock.lockedView;
+  const setLockedView = chatLockStore.getState().setLockedView;
   const [gate, setGate] = useState<GateRequest | null>(null);
   const [password, setPassword] = useState(""), [gateError, setGateError] = useState<string | null>(null), [gateBusy, setGateBusy] = useState(false);
   const [noMethod, setNoMethod] = useState(false);
@@ -97,11 +98,7 @@ export function ChatList({ accountId, contacts, active = null }: {
   const lockReason = lockCopy.nativeReason;
   useEffect(() => {
     if (chatLock.status !== null && !chatLock.status.sessionOpen) setLockedView(false);
-  }, [chatLock.status]);
-  useEffect(() => {
-    if (!lockedView) return;
-    return () => { void closeChatLock().then((status) => chatLockStore.getState().applyStatus(status), () => undefined); };
-  }, [lockedView]);
+  }, [chatLock.status, setLockedView]);
   const hits = useGroupSearch(accountId, data.groups, query);
   const archivedRows = archivedChats(rows, prefs);
   // Unarchiving or deleting the last archived chat leaves the archive for the main list.

@@ -20,7 +20,7 @@ import { useLocation } from "react-router";
 import { isTauri } from "@tauri-apps/api/core";
 
 import { followAppLock } from "../../bridge/appLockBridge";
-import { startChatLockRuntime } from "../../features/chatLock/chatLockRuntime";
+import { chatLockRouteChanged, startChatLockRuntime } from "../../features/chatLock/chatLockRuntime";
 import { followNotificationClicks } from "../../bridge/notificationBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { parseNoticeTarget } from "./noticeTarget";
@@ -170,6 +170,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   );
 
   useEffect(() => startChatLockRuntime(accountId), [accountId]);
+  useEffect(() => chatLockRouteChanged(pathname), [pathname]);
 
   useEffect(
     () =>
