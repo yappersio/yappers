@@ -19,6 +19,13 @@ impl Store {
         Ok(())
     }
 
+    /// Whether `room_id` has open deletion work, one row read.
+    pub fn room_scoped_deletion_open(&self, room_id: RoomId) -> Result<bool, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_DELETION_ROOMS)?;
+        Ok(table.get(room_id.as_bytes().as_slice())?.is_some())
+    }
+
     /// Clears `room_id` once its deletion work is finished (or no longer can run).
     pub fn clear_room_scoped_deletion_open(&self, room_id: RoomId) -> Result<(), StoreError> {
         let write = crate::durable_write(&self.database())?;

@@ -1188,8 +1188,8 @@ impl Store {
     }
 
     /// Applies `delta` alone in one immediately durable write transaction
-    /// (the index writer's drain and rebuild transactions); an empty delta
-    /// writes nothing.
+    /// (the attachment, due-release and checkpoint-attestation writes, whose
+    /// caller waits for the disk); an empty delta writes nothing.
     pub fn commit_room_scoped_index(
         &self,
         delta: &RoomScopedIndexDelta,
@@ -1251,13 +1251,13 @@ impl Store {
     }
 
     /// [`Self::commit_room_scoped_index`] without waiting for the disk, as
-    /// a relayed admission commits (ADR 0055 plan slice P1): every later
-    /// read sees `delta` at once, and it reaches the disk with the next
-    /// immediately durable commit to this store or the relayed flusher's
-    /// (plan slice PB-B), which counts it as a relayed commit. For rows a
-    /// crash may lose because they are derived again -- the decrypt
-    /// worker's, whose queue rows a lost commit removed come back with it,
-    /// in commit order.
+    /// a relayed admission and the fallout drain commit (ADR 0055 plan slice
+    /// P1): every later read sees `delta` at once, and it reaches the disk
+    /// with the next immediately durable commit to this store or the relayed
+    /// flusher's (plan slice PB-B), which counts it as a relayed commit. For
+    /// rows a crash may lose because they are derived again -- the decrypt
+    /// worker's and the drain's, whose queue rows a lost commit removed come
+    /// back with it, in commit order.
     #[cfg_attr(feature = "swarm-hooks", track_caller)]
     pub fn commit_room_scoped_index_deferred(
         &self,
