@@ -83,7 +83,10 @@ export function ChatList({ accountId, contacts, active = null }: {
   const prefs = useChatPreferences(accountId), data = useGroups(accountId), rows = useChatRows(accountId, contacts);
   const [query, setQuery] = useState(""), [archived, setArchived] = useState(false), [create, setCreate] = useState(false), [codeOpen, setCodeOpen] = useState(false);
   const chatLock = useChatLockState(), lockCopy = messages.chatLock, session = chatLock.session;
-  const lockedKeys = useMemo(() => new Set(session?.chats ?? []), [session]);
+  const lockedKeys = useMemo(
+    () => new Set<ChatKey>((chatLock.status?.locked ?? []).map(key => key as ChatKey)),
+    [chatLock.status?.locked],
+  );
   const [lockedView, setLockedView] = useState(false);
   const [gate, setGate] = useState<GateRequest | null>(null);
   const [password, setPassword] = useState(""), [gateError, setGateError] = useState<string | null>(null), [gateBusy, setGateBusy] = useState(false);
@@ -96,9 +99,6 @@ export function ChatList({ accountId, contacts, active = null }: {
     if (chatLock.status !== null && !chatLock.status.sessionOpen) setLockedView(false);
   }, [chatLock.status]);
   useEffect(() => {
-    for (const row of rows) chatLockStore.getState().noteLocked(row.key, row.locked === true);
-  }, [rows]);
-  useEffect(() => {
     if (!lockedView) return;
     return () => { void closeChatLock().then((status) => chatLockStore.getState().applyStatus(status), () => undefined); };
   }, [lockedView]);
@@ -106,12 +106,14 @@ export function ChatList({ accountId, contacts, active = null }: {
   const archivedRows = archivedChats(rows, prefs);
   // Unarchiving or deleting the last archived chat leaves the archive for the main list.
   if (archived && !lockedView && archivedRows.length === 0) setArchived(false);
-  const shown = useMemo(() => orderedChats(
+  // Before the first status arrives the rows could still flash: draw none of them.
+  const shown = useMemo(() => chatLock.status === null ? [] : orderedChats(
     (lockedView ? rows.filter(row => lockedKeys.has(row.key)) : rows)
       .map(row => row.key.startsWith("group:") && hits[row.key.slice(6)]
         ? { ...row, preview: hits[row.key.slice(6)] } : row),
-    prefs, query, lockedView ? false : archived, lockedView ? { lockedOnly: true, lockedKeys } : {},
-  ), [rows, prefs, query, archived, hits, lockedView, lockedKeys]);
+    prefs, query, lockedView ? false : archived,
+    { lockedOnly: lockedView, lockedKeys },
+  ), [rows, prefs, query, archived, hits, lockedView, lockedKeys, chatLock.status]);
   const root = useRef<HTMLDivElement>(null), body = useRef<HTMLUListElement>(null), scroll = useRef<HTMLElement | null>(null);
   const [origin, setOrigin] = useState(0), [, rebind] = useState(0);
   const virtual = shown.length > 60;
@@ -166,7 +168,6 @@ export function ChatList({ accountId, contacts, active = null }: {
       } else {
         const status = await setChatLock(request.row.key, true, { reason: lockReason, usePassword }, password === "" ? null : password);
         chatLockStore.getState().applyStatus(status);
-        chatLockStore.getState().noteLocked(request.row.key, true);
         purgeChatLockTraces(accountId, new Set([request.row.key]));
         setLockedView(false);
         setGate(null);
@@ -205,11 +206,10 @@ export function ChatList({ accountId, contacts, active = null }: {
     try {
       const status = await setChatLock(row.key, false, { reason: lockReason, usePassword: true });
       chatLockStore.getState().applyStatus(status);
-      chatLockStore.getState().noteLocked(row.key, false);
       const session = chatLockStore.getState().session;
       if (session !== null) {
         chatLockStore.getState().applySession({
-          ...session, status, chats: session.chats.filter((key) => key !== row.key),
+          ...session, status, chats: status.locked,
         });
       }
       toast.show({ tone: "positive", title: lockCopy.toastUnlocked });
@@ -272,9 +272,9 @@ export function ChatList({ accountId, contacts, active = null }: {
     ...(mobile ? [{ id: "code", label: messages.shortCodes.friendCodeTitle, onSelect: () => setCodeOpen(true) }] : [])];
   const time = new Intl.DateTimeFormat(localeTag, { hour: "2-digit", minute: "2-digit" }), count = new Intl.NumberFormat(localeTag);
   // No chat at all is the start of one (0.0.1 mobile m8), never a faint caption.
-  const firstChat = !lockedView && !archived && !data.loading && query === "" && shown.length === 0;
+  const firstChat = chatLock.status !== null && !lockedView && !archived && !data.loading && query === "" && shown.length === 0;
   const iconSize = tabBar ? 24 : 16;
-  const lockUnread = rows.filter(row => row.locked === true).reduce((count, row) => count + (row.unread ?? 0), 0);
+  const lockUnread = rows.filter(row => lockedKeys.has(row.key)).reduce((count, row) => count + (row.unread ?? 0), 0);
   const lockBadgeCount = Math.max(lockUnread, chatLock.status?.entryUnread ?? 0);
   const lockBadge = chatLock.status?.entryVisible === true && lockBadgeCount > 0
     ? <HubBadge kind="count" tone="accent" emphasis="solid" value={lockBadgeCount > 99 ? "99+" : count.format(lockBadgeCount)} />
@@ -305,7 +305,7 @@ export function ChatList({ accountId, contacts, active = null }: {
 
   function entriesOf(row: ChatRow, pinned: boolean): HubMenuEntry[] {
     const peer = row.key.startsWith("dm:") ? row.key.slice(3) : null;
-    const locked = lockedView || row.locked === true;
+    const locked = lockedView || lockedKeys.has(row.key);
     const lockEntry: HubMenuEntry = locked
       ? { id: "unlock", label: lockCopy.menuUnlock, icon: <LockKeyhole size={16} aria-hidden="true" />,
         onSelect: () => unlockChat(row) }
@@ -332,11 +332,11 @@ export function ChatList({ accountId, contacts, active = null }: {
     const avatar = info ? <GroupAvatar info={info} name={row.name} local={local} nameOf={memberName} size={mobile ? "xl" : "lg"} />
       : <HubAvatar seed={id} name={row.name} size={mobile ? "xl" : "lg"} standalone={false} presence={presence?.dot ?? null} />;
     const flags = <>
-      {(lockedView || row.locked === true) && <Lock size={12} aria-label={lockCopy.lockedRow} />}
+      {(lockedView || lockedKeys.has(row.key)) && <Lock size={12} aria-label={lockCopy.lockedRow} />}
       {pinned && <Pin size={12} aria-label={copy.pin} />}
       {mute && <BellOff size={12} aria-label={copy.muted} />}
     </>;
-    const hasFlags = pinned || mute || lockedView || row.locked === true, hasMeta = hasFlags || row.updatedAt !== null;
+    const hasFlags = pinned || mute || lockedView || lockedKeys.has(row.key), hasMeta = hasFlags || row.updatedAt !== null;
     const badge = unread > 0 ? <HubBadge kind="count" tone={mute ? "neutral" : "accent"} emphasis="solid"
       value={unread > 99 ? "99+" : `${count.format(unread)}${row.partial ? "+" : ""}`} />
       : row.partial ? <HubBadge kind="dot" tone="neutral" /> : null;

@@ -32,6 +32,8 @@ export interface ChatLockStatus {
   entryUnread: number | null;
   /** A secret code is set: the chat search may try one on Enter. */
   codeSet: boolean;
+  /** Every locked chat, always filled: surfaces hide these rows from the first status on. */
+  locked: ChatKey[];
   /** The Locked chats session is open in this process. */
   sessionOpen: boolean;
   /** Grows with every change in the backend process. */
@@ -70,6 +72,7 @@ function parseStatus(value: unknown, context = "Chat lock status"): ChatLockStat
       "entryVisible",
       "entryUnread",
       "codeSet",
+      "locked",
       "sessionOpen",
       "seq",
     ],
@@ -79,6 +82,9 @@ function parseStatus(value: unknown, context = "Chat lock status"): ChatLockStat
     assertBoolean(status[key], `${context} ${key}`);
   if (status.entryUnread !== null) assertSafeCount(status.entryUnread, `${context} entryUnread`);
   assertSafeCount(status.seq, `${context} seq`);
+  const locked = array(status.locked, `${context} locked`);
+  if (locked.length > 10_000 || !locked.every(isChatKey))
+    throw new BridgeValidationError(`${context} locked chats are invalid`);
   const canLock = status.canLock === true, deviceAuth = status.deviceAuth === true;
   const appPassword = status.appPassword === true, entryVisible = status.entryVisible === true;
   const codeSet = status.codeSet === true, sessionOpen = status.sessionOpen === true;
@@ -93,6 +99,7 @@ function parseStatus(value: unknown, context = "Chat lock status"): ChatLockStat
     entryVisible,
     entryUnread: status.entryUnread as number | null,
     codeSet,
+    locked: locked as ChatKey[],
     sessionOpen,
     seq: status.seq as number,
   };

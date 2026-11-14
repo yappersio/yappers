@@ -6,7 +6,6 @@ import { getDmSummaryPages } from "../../bridge/dmSummaryBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationKey, conversationStore } from "./conversationStore";
-import { chatLockStore } from "../chatLock/chatLockStore";
 import { acceptDmSummary, type DmSummary } from "./dmSummaryModel";
 import { CatchUpQueue } from "./catchUpQueue";
 import { SummaryCatchUp, SummaryFreshness, recentSummaryPeers } from "./dmSummaryRefresh";
@@ -99,7 +98,6 @@ function load(accountId: string, peerAccountId: string): Promise<void> {
   } } });
   const request = summaryPage(peerAccountId).then(page => {
     if (captured !== epoch) return;
-    chatLockStore.getState().noteLocked(`dm:${peerAccountId}`, page.locked === true);
     accept(accountId, peerAccountId, page);
     if (!dmSummaryStore.getState().entries[peerAccountId]) return;
     freshness.finish(peerAccountId, startedAt);

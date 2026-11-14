@@ -59,6 +59,8 @@ pub struct ChatLockStatus {
     pub entry_unread: Option<u32>,
     /// A secret code is set: the chat search may try one on Enter.
     pub code_set: bool,
+    /// Every locked chat, always filled: a surface hides these rows from the first status on.
+    pub locked: Vec<String>,
     /// The Locked chats session is open in this process.
     pub session_open: bool,
     /// Grows with every change in this process.
@@ -232,6 +234,7 @@ impl DesktopChatLock {
             entry_visible,
             entry_unread: None,
             code_set: state.settings.code.is_some(),
+            locked: state.targets.iter().copied().map(chat_key).collect(),
             session_open: state.session_open,
             seq: self.seq(),
         };

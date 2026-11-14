@@ -29,7 +29,7 @@ export function createBadgeWatcher(context: WatcherContext): Watcher {
       channelLists,
       directUnread: summaries.accountId === context.accountId ? unreadDmSummaries(summaries.entries) : 0,
       lockedUnread: locked.reduce((total, entry) => total + entry.unread, 0),
-      lockedHidden: lock.status !== null && lock.status.entryUnread === null && lock.knownLocked.size > 0,
+      lockedHidden: lock.status !== null && lock.status.entryUnread === null && lock.status.locked.length > 0,
       preferences: context.preferences(),
     });
   }

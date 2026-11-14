@@ -25,7 +25,7 @@ const KEY = `dm:${PEER}` as const;
 function status(overrides: Record<string, unknown> = {}) {
   return {
     canLock: true, deviceAuth: false, appPassword: true, entryVisible: true,
-    entryUnread: 0, codeSet: false, sessionOpen: false, seq: 1, ...overrides,
+    entryUnread: 0, codeSet: false, locked: [], sessionOpen: false, seq: 1, ...overrides,
   };
 }
 
