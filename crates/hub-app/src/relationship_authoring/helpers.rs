@@ -5,20 +5,21 @@ use hub_core::{
     view::TrustedRelationshipLaneHead,
 };
 
-/// The relationship heads of `local_account`'s own lanes, bucketed by the peer they face: one
-/// read of the account view serves every blocked or ignored peer of a pass.
+/// The relationship heads of `local_account`'s account view, bucketed by the peer they face: one
+/// read of the account view serves every blocked or ignored peer of a pass. Both sides' heads are
+/// kept, because a removal the peer authored also ends the friendship.
 pub(crate) fn relationship_heads_by_peer(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     local_account: AccountId,
 ) -> BTreeMap<AccountId, Vec<TrustedRelationshipLaneHead>> {
     let mut heads: BTreeMap<AccountId, Vec<TrustedRelationshipLaneHead>> = BTreeMap::new();
     for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
-        if head.event_account == local_account {
-            heads
-                .entry(head.peer_account)
-                .or_default()
-                .push(head.clone());
-        }
+        let peer_account = if head.event_account == local_account {
+            head.peer_account
+        } else {
+            head.event_account
+        };
+        heads.entry(peer_account).or_default().push(head.clone());
     }
     heads
 }
@@ -114,8 +115,9 @@ pub(crate) fn standing_friendships_for_peers(
     Ok(standing)
 }
 
-/// Whether the local lanes among `heads` hold an acceptance no removal in them ended. Once every
-/// acceptance is removed, a blocked ex-friend costs no evidence load again.
+/// Whether the local account's own lanes among `heads` hold an acceptance no removal in any lane
+/// ended. Once every acceptance is removed -- also by the peer's own removal -- a blocked
+/// ex-friend costs no evidence load again.
 fn has_unremoved_acceptance(
     app: &HubApp,
     local_account: AccountId,
@@ -139,7 +141,7 @@ fn has_unremoved_acceptance(
         };
         for event in &lane.events {
             match event.unsigned.id_body.event_kind {
-                RelationshipEventKind::CONTACT_ACCEPTED => {
+                RelationshipEventKind::CONTACT_ACCEPTED if head.event_account == local_account => {
                     accepted.insert(event.unsigned.event_id);
                 }
                 RelationshipEventKind::CONTACT_REMOVED => {

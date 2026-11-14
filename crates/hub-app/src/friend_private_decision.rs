@@ -742,9 +742,14 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 .map_err(end_friendship_error)?;
         let mut written = 0;
         for (peer, standing) in standing {
-            written += self
-                .end_standing_friendships_standing(device, peer, created_at_ms, standing)?
-                .len();
+            match self.end_standing_friendships_standing(device, peer, created_at_ms, standing) {
+                Ok(ended) => written += ended.len(),
+                Err(error) => tracing::warn!(
+                    ?peer,
+                    %error,
+                    "owed friendship removal for one peer failed; the rest of the pass continues"
+                ),
+            }
         }
         Ok(written)
     }

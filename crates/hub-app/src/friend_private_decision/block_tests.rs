@@ -176,6 +176,45 @@ fn receive_decision(
     to.app.rebuild_account_view(to.account_id).unwrap();
 }
 
+/// Leaves a peer-governance refresh begun and unfinished, so the peer's current manifest is
+/// unavailable until the refresh completes.
+fn begin_peer_refresh(local: &LocalAccount, peer: &LocalAccount) {
+    let request = local
+        .device
+        .sign_peer_governance_request(
+            hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                local_account: local.account_id,
+                peer_account: peer.account_id,
+                target_manifest_id: peer.authority.manifest().manifest_id,
+                target_governance_op_ids: hub_core::bounded::BoundedVec::new(
+                    peer.authority
+                        .manifest()
+                        .id_body
+                        .governance_heads
+                        .as_slice()
+                        .to_vec(),
+                )
+                .unwrap(),
+                requester_device_id: local.device.device_id(),
+                requester_device_generation: local.device.generation(),
+                requester_manifest_id: local.authority.manifest().manifest_id,
+                initiator_endpoint_id: IrohEndpointId::from_bytes([213; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([214; 32]),
+                request_nonce: hub_core::wire::PeerGovernanceRequestNonce::from_bytes([215; 32]),
+                limit: 512,
+            },
+        )
+        .unwrap();
+    local
+        .app
+        .store()
+        .peer_governance_refresh()
+        .begin(request)
+        .unwrap();
+}
+
 /// The state `local`'s account projection shows for its contact `peer`,
 /// `None` when it lists none.
 fn contact_state(local: &LocalAccount, peer: AccountId) -> Option<AccountContactState> {
@@ -2626,6 +2665,119 @@ async fn a_pass_with_three_blocked_ex_friends_authors_three_removals_and_loads_e
         crate::account_view_publication::evidence_loads_for_test(),
         0,
         "a peer whose removal is already accepted costs no evidence load"
+    );
+}
+
+/// REL-3: one failed peer's removal never aborts the rest of the pass; the later peer still gets
+/// its owed removal, and the failed peer keeps its own for the next pass.
+#[tokio::test]
+async fn a_failing_peer_does_not_stop_later_owed_removals() {
+    let alice = local_account(ALICE_WORDS, "rel3-fail-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "rel3-fail-bob", 41).await;
+    let carol = local_account(CAROL_WORDS, "rel3-fail-carol", 61).await;
+    // Both peers ask and Alice accepts, so the acceptances stand on Alice's own lanes.
+    befriend(&bob, &alice, 1_200, 90);
+    befriend(&carol, &alice, 1_300, 100);
+    let decisions = alice.app.friend_private_decisions();
+    for peer in [bob.account_id, carol.account_id] {
+        decisions.block(&alice.device, peer, 3_000).unwrap();
+    }
+    // Bob's manifest is behind an unfinished refresh, so ending his friendship fails; Carol's
+    // must still be authored.
+    begin_peer_refresh(&alice, &bob);
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(
+        view.checkpoint(),
+        alice.account_id,
+    );
+    assert_eq!(
+        decisions
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &[bob.account_id, carol.account_id],
+                3_100,
+            )
+            .unwrap(),
+        1,
+        "the later peer's removal is still authored"
+    );
+    assert!(
+        crate::relationship_authoring::standing_friendships(
+            &alice.app,
+            alice.account_id,
+            carol.account_id
+        )
+        .unwrap()
+        .is_empty(),
+        "Carol's friendship is ended"
+    );
+    assert!(
+        !crate::relationship_authoring::standing_friendships(
+            &alice.app,
+            alice.account_id,
+            bob.account_id
+        )
+        .unwrap()
+        .is_empty(),
+        "Bob's removal waits for the next pass"
+    );
+}
+
+/// REL-3: a removal the peer itself authored clears the local acceptance, so the blocked peer
+/// costs no evidence load on every later pass.
+#[tokio::test]
+async fn a_peer_authored_removal_costs_no_evidence_load_on_the_next_pass() {
+    let alice = local_account(ALICE_WORDS, "rel3-peer-removal-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "rel3-peer-removal-bob", 41).await;
+    // Bob asks and Alice accepts, so the acceptance stands on Alice's own lane.
+    befriend(&bob, &alice, 1_200, 90);
+    let mut ended = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+    deliver_removal(&alice, ended.remove(0));
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    alice
+        .app
+        .friend_private_decisions()
+        .block(&alice.device, bob.account_id, 3_100)
+        .unwrap();
+
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let heads = crate::relationship_authoring::relationship_heads_by_peer(
+        view.checkpoint(),
+        alice.account_id,
+    );
+    crate::account_view_publication::reset_evidence_loads_for_test();
+    assert_eq!(
+        alice
+            .app
+            .friend_private_decisions()
+            .author_owed_friendships_in_view(
+                &alice.device,
+                view.checkpoint(),
+                &heads,
+                &[bob.account_id],
+                3_200,
+            )
+            .unwrap(),
+        0,
+        "the peer's removal already ended the friendship"
+    );
+    assert_eq!(
+        crate::account_view_publication::evidence_loads_for_test(),
+        0,
+        "a peer-authored removal costs no evidence load"
     );
 }
 
