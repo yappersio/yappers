@@ -328,7 +328,7 @@ fn underfilled_public_pages_are_bounded_by_claimed_operation_count() {
         &fixture.pages,
     )
     .unwrap();
-    assert_eq!(assembled.envelopes, fixture.envelopes);
+    assert_eq!(assembled.envelopes.as_slice(), fixture.envelopes.as_slice());
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn public_pages_assemble_and_carriers_round_trip() {
         &fixture.pages,
     )
     .unwrap();
-    assert_eq!(assembled.envelopes, fixture.envelopes);
+    assert_eq!(assembled.envelopes.as_slice(), fixture.envelopes.as_slice());
     assert_eq!(assembled.anchor, fixture.anchor);
 
     let request_body =

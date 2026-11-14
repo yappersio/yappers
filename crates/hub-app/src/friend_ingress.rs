@@ -831,10 +831,11 @@ pub(crate) fn validate_manifest_authority(
 ) -> Result<ValidatedManifestAuthority, FriendIngressError> {
     let assembled = assemble_manifest_authority_pages(carrier, pages)?;
     let commitment = &carrier.binding.unsigned.commitment;
-    for operation in &assembled.envelopes {
+    for operation in assembled.envelopes.as_slice() {
         verify_governance_operation_crypto(commitment.account_id, operation)?;
     }
-    let governance = validate_complete_governance(commitment.account_id, &assembled.envelopes)?;
+    let governance =
+        validate_complete_governance(commitment.account_id, assembled.envelopes.as_slice())?;
     let manifest = governance.authority_snapshot()?.manifest().clone();
     if manifest.id_body.account_id != commitment.account_id
         || manifest.manifest_id != commitment.target_manifest_id
@@ -856,7 +857,7 @@ pub(crate) fn validate_manifest_authority(
         .ok_or(FriendIngressError::SenderDeviceInactive)?;
     verify_manifest_authority_binding_signature(signer.signing_public_key, &carrier.binding)?;
     let mut catalog = ManifestCatalog::new();
-    catalog.validate_and_insert(&manifest, &assembled.envelopes)?;
+    catalog.validate_and_insert(&manifest, assembled.envelopes.as_slice())?;
     Ok(ValidatedManifestAuthority {
         manifest,
         governance,

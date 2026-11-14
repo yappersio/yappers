@@ -52,6 +52,9 @@ pub type AccountGovernancePageEnvelopes =
     BoundedVec<GovernanceEnvelope, MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES>;
 pub type AccountGovernanceEvidenceEntries =
     BoundedVec<AccountGovernanceEvidenceEntry, MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS>;
+/// One assembled closure's envelopes, bounded by its own record evidence cap.
+pub type AccountGovernanceClosureEnvelopes =
+    BoundedVec<GovernanceEnvelope, MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountGovernanceRequestUnsigned {
@@ -137,7 +140,7 @@ pub struct AccountGovernancePage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledAccountGovernanceClosure {
     pub closure: AccountGovernanceClosureBody,
-    pub envelopes: Vec<GovernanceEnvelope>,
+    pub envelopes: AccountGovernanceClosureEnvelopes,
 }
 
 impl AccountGovernanceRequestUnsigned {
@@ -455,6 +458,8 @@ pub fn assemble_account_governance_pages(
         AccountGovernanceEvidenceSetBody::from_envelopes(request.unsigned.account_id, &envelopes)?;
     closure.validate_evidence(&evidence)?;
     validate_exact_ancestor_closure(closure.target_heads.as_slice(), &envelopes)?;
+    let envelopes = AccountGovernanceClosureEnvelopes::new(envelopes)
+        .map_err(|_| AccountGovernanceShapeError::InvalidEvidenceSet)?;
     Ok(AssembledAccountGovernanceClosure { closure, envelopes })
 }
 

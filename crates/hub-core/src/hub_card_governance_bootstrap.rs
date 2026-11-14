@@ -40,6 +40,9 @@ pub const MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES: usize =
 
 pub type HubCardGovernanceBootstrapPageEnvelopes =
     BoundedVec<GovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES>;
+/// One assembled bootstrap closure's envelopes, bounded by its own operation cap.
+pub type HubCardGovernanceBootstrapClosureEnvelopes =
+    BoundedVec<GovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS>;
 pub type HubCardGovernanceBootstrapEvidenceEntries = BoundedVec<
     HubCardGovernanceBootstrapEvidenceEntry,
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS,
@@ -159,7 +162,7 @@ pub struct HubCardGovernanceBootstrapPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledHubCardGovernanceBootstrap {
     pub anchor: HubCardGovernanceBootstrapAnchor,
-    pub envelopes: Vec<GovernanceEnvelope>,
+    pub envelopes: HubCardGovernanceBootstrapClosureEnvelopes,
 }
 
 struct BootstrapBinding<'a> {
@@ -552,6 +555,8 @@ pub fn assemble_hub_card_governance_bootstrap_pages(
     {
         return Err(HubCardGovernanceBootstrapShapeError::InvalidClosure);
     }
+    let envelopes = HubCardGovernanceBootstrapClosureEnvelopes::new(envelopes)
+        .map_err(|_| HubCardGovernanceBootstrapShapeError::InvalidClosure)?;
     Ok(AssembledHubCardGovernanceBootstrap {
         anchor: anchor.clone(),
         envelopes,

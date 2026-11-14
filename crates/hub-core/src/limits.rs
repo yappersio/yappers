@@ -73,8 +73,15 @@ pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 /// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id +
 /// 32-byte key commitment (ADR 0055 plan slice S46a).
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
-/// Bounded audience-root context and channel binding extension region.
-pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize = 8_192;
+/// Bounded audience-root context and channel binding extension region: the
+/// room its control carrier leaves after the announcement's own bytes.
+pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize =
+    ROOM_SCOPED_CONTROL_BODY_BYTES - CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES;
+const _: () = assert!(
+    CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + CHANNEL_KEY_EPOCH_EXTENSION_BYTES
+        <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a channel key epoch announcement must fit its control carrier"
+);
 /// Owner decision: a targeted Space invite lives thirty days.
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;

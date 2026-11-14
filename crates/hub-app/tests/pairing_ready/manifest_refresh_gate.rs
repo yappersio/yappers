@@ -189,7 +189,8 @@ impl Fixture {
                 responder_endpoint_id,
                 closure_id: derive_manifest_refresh_closure_id(&refresh.closure).unwrap(),
                 page_index: 0,
-                envelopes: ManifestRefreshPageEnvelopes::new(refresh.envelopes).unwrap(),
+                envelopes: ManifestRefreshPageEnvelopes::new(refresh.envelopes.into_inner())
+                    .unwrap(),
                 next_cursor: None,
                 complete: true,
                 route_card: Some(refresh.route_card),

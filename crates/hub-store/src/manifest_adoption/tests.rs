@@ -191,7 +191,7 @@ impl Fixture {
                 route_hash: derive_manifest_refresh_route_hash(&route_card).unwrap(),
                 record_count: envelopes.len() as u64,
             },
-            envelopes,
+            envelopes: hub_core::bounded::BoundedVec::new(envelopes).unwrap(),
             route_card,
         };
         let request = self.request(self.initial_manifest.manifest_id);
