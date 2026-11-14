@@ -33,9 +33,10 @@
 //! and `scoped_channel_typers` who types there now, for a view shown after
 //! the channel's last event.
 
+use hub_core::sync::LockExt;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, atomic::Ordering},
+    sync::{Mutex, atomic::Ordering},
 };
 
 use hub_app::{ScopedMemberPresence, ScopedPeerLink, ScopedTypingChange};
@@ -161,7 +162,7 @@ impl DesktopPresenceSettings {
     }
 
     fn stored(&self) -> StoredPresenceSettings {
-        *self.stored.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.stored.lock_unpoisoned()
     }
 
     pub(super) fn current(&self) -> PresenceSettings {
@@ -178,7 +179,7 @@ impl DesktopPresenceSettings {
     /// time. A write that fails still turns off, for this run, whatever
     /// `settings` turn off -- failing closed -- and changes nothing else.
     fn save(&self, settings: PresenceSettings, now_ms: u64) -> Result<(), DesktopStateError> {
-        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.stored.lock_unpoisoned();
         let next = StoredPresenceSettings::of(settings, stored.hidden_since_ms, now_ms);
         if let Err(error) = write_settings_file(&self.path, &next) {
             eprintln!("Hub desktop presence settings were not saved: {error}");
@@ -200,6 +201,9 @@ impl DesktopState {
     /// from the app's.
     pub(super) fn apply_presence_settings(&self) {
         let settings = self.presence_settings.current();
+        // PRIV-5: with sharing off an unchanged pkarr record keeps its signed
+        // timestamp, so its republish does not say "online now" every 15 min.
+        hub_net::set_coarse_address_timestamps(!settings.share_status);
         let scoped = self.app.scoped_rooms();
         let hidden_since_ms = self.presence_settings.hidden_since_ms();
         if let Err(error) = scoped.set_presence_sharing(hidden_since_ms) {
@@ -730,6 +734,25 @@ mod tests {
             "nothing turns on unsaved"
         );
         assert!(!data_dir.join(PRESENCE_SETTINGS_FILE).exists());
+    }
+
+    /// PRIV-5: sharing off makes an unchanged address record keep its signed
+    /// timestamp; turning sharing on publishes fresh ones again.
+    #[tokio::test]
+    async fn share_status_off_coarsens_the_address_record_timestamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let hidden = PresenceSettings {
+            share_status: false,
+            typing_indicators: true,
+        };
+        state.set_presence_settings(hidden).await.unwrap();
+        assert!(hub_net::coarse_address_timestamps());
+        state
+            .set_presence_settings(PresenceSettings::default())
+            .await
+            .unwrap();
+        assert!(!hub_net::coarse_address_timestamps());
     }
 
     #[tokio::test]

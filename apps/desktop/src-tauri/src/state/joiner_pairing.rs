@@ -1,3 +1,4 @@
+use hub_core::sync::LockExt;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -18,7 +19,7 @@ use zeroize::Zeroizing;
 
 #[cfg(test)]
 use super::enter_network_operation_gate;
-use super::{AppSnapshot, DesktopState, DesktopStateError, StartupAccount, lock_unpoisoned};
+use super::{AppSnapshot, DesktopState, DesktopStateError, StartupAccount};
 
 mod completion;
 mod discard;
@@ -1033,7 +1034,7 @@ impl DesktopState {
     }
 
     fn require_uninitialized_account(&self) -> Result<StartupAccount, DesktopStateError> {
-        let account = *lock_unpoisoned(&self.account);
+        let account = *self.account.lock_unpoisoned();
         if matches!(account, StartupAccount::Uninitialized) {
             Ok(account)
         } else {

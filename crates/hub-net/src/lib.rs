@@ -84,8 +84,9 @@ pub use diagnostics::{
 };
 pub use endpoint::{
     ADDRESS_RECORD_REPUBLISH_EVERY, EndpointConfig, EndpointHintError, EndpointMode,
-    EndpointNotReachable, endpoint_addr_from_device_route, endpoint_addr_from_hints,
-    endpoint_addr_from_id, wait_until_reachable, wait_until_reachable_or_last_resort,
+    EndpointNotReachable, coarse_address_timestamps, endpoint_addr_from_device_route,
+    endpoint_addr_from_hints, endpoint_addr_from_id, set_coarse_address_timestamps,
+    wait_until_reachable, wait_until_reachable_or_last_resort,
 };
 pub use frame_io::{
     AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame,

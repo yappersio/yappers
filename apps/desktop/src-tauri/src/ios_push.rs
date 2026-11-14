@@ -5,6 +5,7 @@ use crate::{
 };
 use hub_app::push_registration::{PushAttemptError, PushFuture, PushUnsupported};
 use hub_core::push::PushWakeClass;
+use hub_core::sync::LockExt;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -46,10 +47,7 @@ pub(crate) fn ready() {
 struct Pending(u64);
 impl Drop for Pending {
     fn drop(&mut self) {
-        PENDING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
+        PENDING.lock_unpoisoned().remove(&self.0);
     }
 }
 /// Swift's answer: 0 done, 1 permission refused, 2 provisioning failed, 3 the token was late,
@@ -62,10 +60,7 @@ async fn request(action: i32) -> Result<(), PushAttemptError> {
         .ok_or(PushAttemptError::Unsupported(PushUnsupported::NoNativePush))?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
-    PENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, tx);
+    PENDING.lock_unpoisoned().insert(id, tx);
     let _pending = Pending(id);
     (hooks.request)(action, id);
     match tokio::time::timeout(Duration::from_secs(35), rx).await {
@@ -93,11 +88,7 @@ impl NativePushProvider for Provider {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn hub_ios_push_reply(id: u64, status: i32) {
-    if let Some(tx) = PENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&id)
-    {
+    if let Some(tx) = PENDING.lock_unpoisoned().remove(&id) {
         let _ = tx.send(status);
     }
 }

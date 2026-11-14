@@ -239,6 +239,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "push_settings_set",
     "react_to_direct_message",
     "read_server_link",
+    "recovery_clipboard_copy",
     "remove_devices",
     "remove_dm_attachment_selection_file",
     "remove_download",

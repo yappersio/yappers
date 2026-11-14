@@ -180,6 +180,57 @@ fn a_link_to_our_servers_without_user_info_is_left_alone() {
     unchanged("https://eu-1.relay.yappers.io/a@b");
 }
 
+// -- IP addresses --
+
+#[test]
+fn ipv4_addresses_with_or_without_a_port_go() {
+    assert_eq!(
+        redact_secrets("peer 203.0.113.7:4433 answered"),
+        "peer [redacted ip] answered"
+    );
+    assert_eq!(
+        redact_secrets("peer 192.168.1.23 answered"),
+        "peer [redacted ip] answered"
+    );
+    assert_eq!(
+        redact_secrets("target=10.0.0.1:53 refused"),
+        "target=[redacted ip] refused"
+    );
+    assert_eq!(redact_secrets("at 127.0.0.1"), "at [redacted ip]");
+}
+
+#[test]
+fn ipv6_addresses_bracketed_or_bare_go() {
+    assert_eq!(
+        redact_secrets("peer [2001:db8::1]:4433 answered"),
+        "peer [redacted ip] answered"
+    );
+    assert_eq!(
+        redact_secrets("peer 2001:db8::1 answered"),
+        "peer [redacted ip] answered"
+    );
+    assert_eq!(
+        redact_secrets("peer fe80::1 answered"),
+        "peer [redacted ip] answered"
+    );
+    assert_eq!(redact_secrets("at ::1"), "at [redacted ip]");
+    assert_eq!(
+        redact_secrets("scope fe80::1%eth0 keeps its zone"),
+        "scope [redacted ip]%eth0 keeps its zone"
+    );
+}
+
+#[test]
+fn text_that_is_not_an_ip_address_is_left_alone() {
+    unchanged("version 1.2.3 build 4");
+    unchanged("time 12:34:56");
+    unchanged("count 1.2.3.4.5");
+    unchanged("node dead:beef");
+    unchanged("relay https://eu-1.relay.yappers.io:8443 answered");
+    // A redacted address stays redacted through another pass.
+    unchanged("peer [redacted ip] answered");
+}
+
 // -- Byte arrays --
 
 #[test]
