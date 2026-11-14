@@ -334,3 +334,37 @@ fn policy_payload_accepts_both_parent_vectors_at_boundary() {
         value
     );
 }
+
+/// The deleted lane- and selector-overflow policy kinds keep their codes reserved: no later kind
+/// may take 5 or 6, and a signed payload naming one is refused, never read as a newer kind.
+#[test]
+fn deleted_overflow_policy_codes_stay_reserved() {
+    assert_eq!(PrivateRelationshipPolicyCode::RESERVED, &[5, 6]);
+    for code in [5, 6] {
+        assert!(PrivateRelationshipPolicyCode::is_reserved(code));
+        assert!(PrivateRelationshipPolicyCode::from_code(code).is_none());
+    }
+    for code in [1, 2, 3, 4, 7] {
+        assert!(!PrivateRelationshipPolicyCode::is_reserved(code));
+        assert!(PrivateRelationshipPolicyCode::from_code(code).is_some());
+    }
+
+    let value = payload(
+        PrivateRelationshipPolicyCode::BLOCK,
+        &ContactBlocked {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            peer_account: account(2),
+            request_id: None,
+        },
+        vec![],
+        vec![],
+    );
+    let mut encoded = encode_canonical_body(&value).unwrap();
+    // Version, then the policy kind varint.
+    assert_eq!(encoded[1], 2);
+    encoded[1] = 5;
+    assert!(decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).is_err());
+    encoded[1] = 6;
+    assert!(decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).is_err());
+}

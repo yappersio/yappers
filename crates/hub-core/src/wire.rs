@@ -876,6 +876,7 @@ open_u16_registry!(
         EXPIRE = 4,
         RETIRE = 7,
     }
+    reserved [5, 6]
 );
 
 open_u16_registry!(
