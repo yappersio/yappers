@@ -71,8 +71,6 @@ pub enum CryptoError {
     PayloadDecryptionFailed,
     #[error("packet signed expiry has elapsed")]
     PacketExpired,
-    #[error("stream resume capability or session has expired")]
-    StreamResumeExpired,
     #[error("packet has no key slot for this device")]
     RecipientSlotNotFound,
     #[error("manifest proof contains no signed governance evidence")]

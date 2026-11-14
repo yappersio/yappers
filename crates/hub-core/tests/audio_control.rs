@@ -18,10 +18,7 @@ use hub_core::{
         AUDIO_MAX_BITRATE_BPS, AUDIO_MAX_DURATION_MS, AUDIO_MIN_BITRATE_BPS, AUDIO_SAMPLE_RATE_HZ,
     },
     room_operation::RoomAuthorityReference,
-    wire::{
-        CapabilitySecret, StreamAdmissionSecret, WireVersion, derive_capability_id,
-        derive_stream_admission_capability_id,
-    },
+    wire::{CapabilitySecret, WireVersion, derive_capability_id},
 };
 
 const CREATED_AT_MS: u64 = 1_000;
@@ -80,13 +77,8 @@ fn audio_primitives_and_closed_registries_are_exact() {
 #[test]
 fn admission_capability_is_audio_domain_separated_and_secret_is_redacted() {
     let audio = AudioAdmissionSecret::from_bytes([0x55; 32]);
-    let stream = StreamAdmissionSecret::from_bytes([0x55; 32]);
     let general = CapabilitySecret::from_bytes([0x55; 32]);
 
-    assert_ne!(
-        derive_audio_admission_capability_id(&audio),
-        derive_stream_admission_capability_id(&stream)
-    );
     assert_ne!(
         derive_audio_admission_capability_id(&audio),
         derive_capability_id(&general)

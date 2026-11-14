@@ -57,15 +57,9 @@ use hub_core::{
     room_member_profile_card::{
         MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
     },
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
-    room_scoped_recovery::RoomScopedRecoveryTarget,
     room_scoped_session::*,
-    room_scoped_support_fetch::{
-        RoomScopedSupportFetchRefusal, RoomScopedSupportFetchRequest,
-        RoomScopedSupportFetchRequestKind, RoomScopedSupportFetchResponse,
-        RoomScopedSupportFetchResponseKind,
-    },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
     typing_signal::{SignedTypingSignal, TypingFlags, TypingSignalUnsigned},
@@ -226,46 +220,6 @@ fn proof_unsigned(role: RoomScopedSessionRole) -> RoomScopedProofUnsigned {
     }
 }
 
-fn recovery_target() -> RoomScopedRecoveryTarget {
-    let scope = RoomScopeIdBody {
-        version: WireVersion::new(),
-        kind: RoomScopeKind::SPACE_GOVERNANCE,
-        room_id: RoomId::from_bytes([9; 32]),
-        channel_id: None,
-        subject_account_id: None,
-        authority_grant_id: None,
-    };
-    RoomScopedRecoveryTarget {
-        version: WireVersion::new(),
-        scope,
-        generation: RoomScopeGenerationIdBody {
-            version: WireVersion::new(),
-            scope_id: derive_room_scope_id(&scope).unwrap(),
-            frontier_commitment: [3; 32],
-        },
-        required_operation_id: RoomOperationId::from_bytes([4; 32]),
-    }
-}
-
-fn support_fetch_request() -> RoomScopedSupportFetchRequest {
-    RoomScopedSupportFetchRequest {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        target: recovery_target(),
-        manifest_digest: None,
-        kind: RoomScopedSupportFetchRequestKind::Manifest,
-    }
-}
-
-fn support_fetch_response() -> RoomScopedSupportFetchResponse {
-    RoomScopedSupportFetchResponse {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        target: recovery_target(),
-        kind: RoomScopedSupportFetchResponseKind::Refused(RoomScopedSupportFetchRefusal::BUSY),
-    }
-}
-
 fn frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
     RoomScopedFrame {
         version: WireVersion::new(),
@@ -386,22 +340,6 @@ fn want_ops_kind() -> RoomScopedFrameKind {
             RoomOperationId::from_bytes([2; 32]),
         ])
         .unwrap(),
-    }
-}
-
-fn object_fetch_kind() -> RoomScopedFrameKind {
-    RoomScopedFrameKind::ObjectFetch {
-        object_ids: RoomScopedObjectFetchList::new(vec![
-            ContentId::from_bytes([1; 32]),
-            ContentId::from_bytes([2; 32]),
-        ])
-        .unwrap(),
-    }
-}
-
-fn objects_kind() -> RoomScopedFrameKind {
-    RoomScopedFrameKind::Objects {
-        objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
     }
 }
 
@@ -1377,10 +1315,6 @@ fn frame_round_trips_every_tag() {
         heads_kind(),
         ops_push_kind(),
         want_ops_kind(),
-        RoomScopedFrameKind::SupportFetchRequest(support_fetch_request()),
-        RoomScopedFrameKind::SupportFetchResponse(support_fetch_response()),
-        object_fetch_kind(),
-        objects_kind(),
         join_request_kind(),
         join_accepted_kind(),
         authority_page_kind(),
@@ -1483,21 +1417,6 @@ fn frame_rejects_version_mismatch() {
     let mut encoded = encode_canonical_body(&value).unwrap();
     encoded[0] = 2;
     assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
-}
-
-#[test]
-fn support_fetch_rejects_version_mismatch() {
-    let request = support_fetch_request();
-    request.validate_shape().unwrap();
-    let mut encoded = encode_canonical_body(&request).unwrap();
-    encoded[0] = 2;
-    assert!(decode_canonical_body::<RoomScopedSupportFetchRequest>(&encoded).is_err());
-
-    let response = support_fetch_response();
-    response.validate_shape().unwrap();
-    let mut encoded = encode_canonical_body(&response).unwrap();
-    encoded[0] = 2;
-    assert!(decode_canonical_body::<RoomScopedSupportFetchResponse>(&encoded).is_err());
 }
 
 #[test]
@@ -4014,10 +3933,6 @@ fn every_frame_kind() -> Vec<RoomScopedFrameKind> {
         heads_kind(),
         ops_push_kind(),
         want_ops_kind(),
-        RoomScopedFrameKind::SupportFetchRequest(support_fetch_request()),
-        RoomScopedFrameKind::SupportFetchResponse(support_fetch_response()),
-        object_fetch_kind(),
-        objects_kind(),
         join_request_kind(),
         join_accepted_kind(),
         RoomScopedFrameKind::Close {
@@ -4076,31 +3991,6 @@ fn every_frame_kind() -> Vec<RoomScopedFrameKind> {
             topic: space_topic(),
             attestations: BoundedVec::new(Vec::new()).unwrap(),
         },
-        RoomScopedFrameKind::CheckpointPagesRequest(RoomScopedCheckpointPagesRequest {
-            checkpoint: id([0x33; 32]),
-            list: 2,
-            page: 5,
-            ext: Default::default(),
-        }),
-        RoomScopedFrameKind::CheckpointPages(RoomScopedCheckpointPages {
-            checkpoint: id([0x34; 32]),
-            list: 1,
-            page: 2,
-            page_count: 3,
-            page_bytes: BoundedBytes::new(vec![1, 2, 3, 4]).unwrap(),
-            proof: BoundedVec::new(vec![[0x35; 32]]).unwrap(),
-            stub_details: BoundedVec::new(vec![RoomScopedCheckpointStubDetail {
-                operation: id([0x36; 32]),
-                scope: space_scope(),
-                account: account(13),
-                device: DeviceId::from_bytes([0x37; 32]),
-                generation: 2,
-                depth: 6,
-                body_bytes: 700,
-            }])
-            .unwrap(),
-            ext: Default::default(),
-        }),
         RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
             topic: channel_topic(),
             since_ms: 1_700_000_000_000,
@@ -4139,10 +4029,6 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (1, 104, "609b05eac99718310180004c647fc96b7ba961c326befb27477a61214b021c86"),
     (2, 3267, "a74bf7157888e581f920def44cd2b1340327e8d9f9cbc5fa80b28527eabe4962"),
     (3, 66, "6ca9d69c499f9311a4b0e36a30d5c60e72288152698aa3f40f894cb750189275"),
-    (4, 140, "68c019755b195cbc3345d18c2ae2e6e645b755903d043e5de4b19a6db4e29fbc"),
-    (5, 140, "4d2a8feaeaa60c75b0ef80341f6e476e89c54404cbd0b64c359730fd5158383d"),
-    (6, 66, "bdea2c75572add0db595ece7099102807578433ea0a7167970fa8e1258709e6e"),
-    (7, 2313, "aa0aac26e992600c98ccea0040fe10e0e7fcac0c10e623162ccf3b9459280a9f"),
     (8, 295, "4474d09bcd3e266391e26c4c4e01568159655e03dfa70794551adf4c5cd26e82"),
     (9, 953, "698904bf1f6de31c1f141d294a804931ad56243d7ab1ec44fb037e1c4c3fa644"),
     (10, 5, "aea8ca5890ceee6355c9c820b2a005419b4b686f52445774bc2bb2ba4b896030"),
@@ -4186,8 +4072,6 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (49, 36, "e75449f3ea18030ac344cbdcbf9dc7ccdc5f6c6981f41f0dc7dfade405ef60cb"),
     (50, 38, "9c8cb1f3d8d67dcb8097783b1113745af85a1924a60cb1a9e0fd74052fb67ab8"),
     (51, 34, "dbe69599a619ad5cf55a1c39e435b8864be20b5a4c2233ceead1a038b63ab395"),
-    (52, 36, "37af248229deeeaca80bf7345d7dad1f6992ea5807e2c01eeb91c0a270ab5d1c"),
-    (53, 213, "c5b4e55d00ccffd5e9c90a5655cf0d249c4ae283fcd2f68fc9b0a30f2fdcb1d1"),
     (54, 75, "cb07d4dca9cfacc3c6f87121e2f7e849fe8d88f71dde74e8886f1a2633a3fb5f"),
     (55, 459, "2014a01771054d1a321d71f2d1e457d081e6f03974f7412deaf5e1d0277996ae"),
     (56, 35, "ddddbab807ba77f8bd41feb90c2a3e013a48fa27f1e6c99105bd618f5c10bbb7"),
@@ -4210,10 +4094,12 @@ fn frame_kind_digests() -> Vec<(u16, usize, String)> {
 fn every_frame_kind_keeps_its_pinned_bytes_and_round_trips() {
     let digests = frame_kind_digests();
     let tags: Vec<u16> = digests.iter().map(|(tag, _, _)| *tag).collect();
-    assert_eq!(tags.len(), 57);
+    assert_eq!(tags.len(), 51);
     assert_eq!(
         tags,
-        (1..=58).filter(|tag| *tag != 32).collect::<Vec<u16>>()
+        (1..=58)
+            .filter(|tag| ![4, 5, 6, 7, 32, 52, 53].contains(tag))
+            .collect::<Vec<u16>>()
     );
     let golden: Vec<(u16, usize, String)> = FRAME_KIND_GOLDEN
         .iter()

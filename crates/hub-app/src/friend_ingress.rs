@@ -234,23 +234,6 @@ impl FriendRequestIngress {
         )
     }
 
-    /// Independent relationship fixture clocks use the identical production validation/diagnostic path.
-    #[cfg(test)]
-    pub(crate) fn receive_at_with_finalized_authority_for_test(
-        &self,
-        peer: AuthenticatedTransportPeer,
-        body: FriendControlBody,
-        authority: &FinalizedArtifactAuthorityEvidence,
-        now_ms: u64,
-    ) -> Result<PreparedFriendReceipt, FriendIngressError> {
-        self.receive_recorded(
-            ReceivedControlSource::Direct(peer.endpoint_id()),
-            body,
-            authority,
-            now_ms,
-        )
-    }
-
     /// [`Self::receive_inner`] with its local diagnostic: a request refused at a limit is
     /// recorded as rate-limited and warned of at most once a minute (R-SYNC-2).
     pub(crate) fn receive_recorded(
@@ -731,7 +714,6 @@ impl FriendRequestIngress {
                 outcome,
                 byte_count,
                 provider_detail: None,
-                stream_detail: None,
             },
         );
     }

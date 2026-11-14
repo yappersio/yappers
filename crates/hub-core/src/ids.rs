@@ -195,11 +195,6 @@ fixed_id!(
     16
 );
 fixed_id!(
-    /// Random identity of one reliable byte-stream application session.
-    StreamSessionId,
-    16
-);
-fixed_id!(
     /// Random identity of one live-audio session.
     AudioSessionId,
     16

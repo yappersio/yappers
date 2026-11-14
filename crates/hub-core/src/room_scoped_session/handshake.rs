@@ -16,7 +16,7 @@ pub type RoomScopedWantOpsList = BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION
 /// names.
 pub type RoomScopedAdmittedOpsList =
     BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS>;
-pub type RoomScopedObjectFetchList = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS>;
+
 /// P-KEY-BUNDLE: the part indexes one [`RoomScopedFrameKind::KeyBundleFetch`] asks for.
 pub type RoomScopedKeyBundleParts = BoundedVec<u16, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS>;
 /// P-KEY-BUNDLE: one key bundle part's bytes, as [`RoomScopedFrameKind::KeyBundlePart`] carries

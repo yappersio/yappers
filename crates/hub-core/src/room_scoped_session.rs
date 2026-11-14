@@ -84,16 +84,13 @@ use crate::{
     },
     content::{CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_CIPHERTEXT_BYTES},
     governance::GovernanceEnvelope,
-    governance_checkpoint::{
-        CHECKPOINT_PAGE_BYTES, CheckpointList, MAX_CHECKPOINT_PROOF_DEPTH,
-        SignedCheckpointAttestation, checkpoint_page_entries,
-    },
+    governance_checkpoint::SignedCheckpointAttestation,
     ids::{
         AccountId, ChannelKeyEpochId, CiphertextBlobHash, ContentId, DeviceId, ManifestId,
         RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
-        CHECKPOINT_ATTESTATIONS_KEPT, CHECKPOINT_STUB_DETAILS_PER_PAGE, QR_HUB_CARD_PAYLOAD_BYTES,
+        CHECKPOINT_ATTESTATIONS_KEPT, QR_HUB_CARD_PAYLOAD_BYTES,
         ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
         ROOM_SCOPED_JOIN_LINK_NOTE_CHARS, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
@@ -103,14 +100,13 @@ use crate::{
         ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS,
         ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED,
         ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS,
-        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
-        ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
-        ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
-        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
-        ROOM_SCOPED_SESSION_VIEWERS, ROOM_SCOPED_SESSION_VOICE_STATES,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
+        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -122,9 +118,6 @@ use crate::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
     room_scoped_reaction::{ROOM_SCOPED_REACTION_STATE_BYTES, RoomScopedReactionState},
-    room_scoped_support_fetch::{
-        RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
-    },
     room_target_join::SignedRoomTargetJoinRequest,
     space_blob_get::{SpaceBlobChunkRanges, validate_chunk_ranges},
     typing_signal::SignedTypingSignal,
@@ -749,91 +742,6 @@ pub enum RoomScopedSessionShapeError {
     /// P-FORWARD-COMPAT: an operation the frame carries names a kind this build does not know.
     #[error("room scoped frame carries an operation unknown to this build: {0:?}")]
     UnknownOperation(UnknownPart),
-    #[error(transparent)]
-    SupportFetch(#[from] RoomScopedSupportFetchError),
-}
-
-#[cfg(test)]
-mod checkpoint_page_carrier_tests {
-    use super::*;
-    use crate::codec::{decode_canonical_body, encode_canonical_body};
-
-    fn golden(value: &str) -> Vec<u8> {
-        let value = value.trim();
-        (0..value.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&value[at..at + 2], 16).unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn checkpoint_page_carriers_have_frozen_goldens_and_bounded_shapes() {
-        let request = RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::CheckpointPagesRequest(RoomScopedCheckpointPagesRequest {
-                checkpoint: RoomOperationId::from_bytes([0x44; 32]),
-                list: 1,
-                page: 0,
-                ext: Default::default(),
-            }),
-        };
-        let bytes = encode_canonical_body(&request).unwrap();
-        assert_eq!(
-            bytes,
-            golden(include_str!(
-                "../../../testdata/wire-v1/governance-checkpoint-pages-request.hex"
-            ))
-        );
-        assert_eq!(
-            decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
-            request
-        );
-        let response = RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::CheckpointPages(RoomScopedCheckpointPages {
-                checkpoint: RoomOperationId::from_bytes([0x44; 32]),
-                list: 2,
-                page: 0,
-                page_count: 1,
-                page_bytes: BoundedBytes::new(vec![0, 0, 0, 1, 7]).unwrap(),
-                proof: BoundedVec::new(vec![]).unwrap(),
-                stub_details: BoundedVec::new(vec![]).unwrap(),
-                ext: Default::default(),
-            }),
-        };
-        let bytes = encode_canonical_body(&response).unwrap();
-        assert_eq!(
-            bytes,
-            golden(include_str!(
-                "../../../testdata/wire-v1/governance-checkpoint-pages-response.hex"
-            ))
-        );
-        assert_eq!(
-            decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
-            response
-        );
-        if let RoomScopedFrameKind::CheckpointPages(mut malformed) = response.kind {
-            malformed.page = malformed.page_count;
-            assert!(malformed.validate_shape().is_err());
-            malformed.page = 0;
-            malformed.list = CheckpointList::Stubs.code();
-            assert!(
-                malformed.validate_shape().is_err(),
-                "one stub entry must carry exactly one detail"
-            );
-        }
-        assert!(
-            BoundedBytes::<CHECKPOINT_PAGE_BYTES>::new(vec![0; CHECKPOINT_PAGE_BYTES + 1]).is_err()
-        );
-        assert!(
-            BoundedVec::<[u8; 32], MAX_CHECKPOINT_PROOF_DEPTH>::new(vec![
-                [0; 32];
-                MAX_CHECKPOINT_PROOF_DEPTH
-                    + 1
-            ])
-            .is_err()
-        );
-    }
 }
 
 #[cfg(test)]
@@ -1290,12 +1198,6 @@ impl RoomScopedFrameKind {
                 for nested_0 in (ops).as_slice() {
                     crate::codec::validate_nested_body(nested_0)?;
                 }
-            }
-            Self::SupportFetchRequest(nested_field_0) => {
-                crate::codec::validate_nested_body(nested_field_0)?;
-            }
-            Self::SupportFetchResponse(nested_field_0) => {
-                crate::codec::validate_nested_body(nested_field_0)?;
             }
             Self::JoinRequest(nested_field_0, _) => {
                 crate::codec::validate_nested_body(nested_field_0)?;

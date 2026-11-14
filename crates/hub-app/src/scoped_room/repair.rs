@@ -3517,9 +3517,7 @@ impl RepairSession {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         let carrying = matches!(
             frame.kind,
-            RoomScopedFrameKind::OpsPush { .. }
-                | RoomScopedFrameKind::GossipPush { .. }
-                | RoomScopedFrameKind::Objects { .. }
+            RoomScopedFrameKind::OpsPush { .. } | RoomScopedFrameKind::GossipPush { .. }
         );
         let mut state = self.room.lock();
         if carrying {

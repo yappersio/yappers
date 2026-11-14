@@ -118,7 +118,6 @@ mod tests {
                         outcome: LocalDiagnosticOutcome::Rejected,
                         byte_count: marker,
                         provider_detail: None,
-                        stream_detail: None,
                     },
                 )
                 .unwrap();
@@ -157,7 +156,6 @@ mod tests {
                         endpoint_id_prefix: Some([3; 8]),
                         authorized_peer_account_id: None,
                     }),
-                    stream_detail: None,
                 },
             )
             .unwrap();
@@ -172,7 +170,6 @@ mod tests {
                         outcome: LocalDiagnosticOutcome::Accepted,
                         byte_count: marker,
                         provider_detail: None,
-                        stream_detail: None,
                     },
                 )
                 .unwrap();
@@ -201,7 +198,6 @@ mod tests {
             outcome: LocalDiagnosticOutcome::Rejected,
             byte_count: 1,
             provider_detail: None,
-            stream_detail: None,
         };
         app.activity()
             .record_friend_packet_rejection(

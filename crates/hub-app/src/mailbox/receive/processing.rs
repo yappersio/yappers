@@ -387,10 +387,7 @@ pub(super) fn quarantine(
         }
         MailboxError::Crypto(_)
         | MailboxError::Canonical(_)
-        | MailboxError::Inbox(
-            hub_store::InboxStoreError::AudioControlExpired
-            | hub_store::InboxStoreError::StreamControlExpired,
-        )
+        | MailboxError::Inbox(hub_store::InboxStoreError::AudioControlExpired)
         | MailboxError::ImmutableConflict
         | MailboxError::Archive(_)
         | MailboxError::Authority(_)

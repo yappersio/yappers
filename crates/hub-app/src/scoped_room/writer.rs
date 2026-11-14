@@ -137,7 +137,7 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_session::{
         RoomScopedAdmittedOpsList, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements, RoomScopedObjectBatch,
+        RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements,
         derive_room_scoped_gossip_topic,
     },
     wire::WireVersion,
@@ -367,21 +367,12 @@ impl QueueState {
     /// whether it was taken. `requested` marks a graft's answer. A frame
     /// showing a withheld topic is never taken (module doc "Authority
     /// loss").
-    fn admit(&mut self, mut queued: QueuedFrame, requested: bool) -> bool {
+    fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
         if self.closing {
             return false;
         }
-        if !self.withheld.is_empty() {
-            match retain_unwithheld_objects(&mut queued.frame, &self.withheld) {
-                WithheldFrame::Kept => {}
-                WithheldFrame::Dropped => return false,
-                WithheldFrame::Shrunk => {
-                    let Ok(body) = encode_canonical_body(&queued.frame) else {
-                        return false;
-                    };
-                    queued.encoded_len = body.len();
-                }
-            }
+        if !self.withheld.is_empty() && frame_touches(&queued.frame, &self.withheld) {
+            return false;
         }
         let index = queued.class.index();
         match queued.class {
@@ -590,18 +581,8 @@ impl QueueState {
         let mut dropped = [0_usize; CLASSES];
         for (queue, bytes) in self.queues.iter_mut().zip(&mut dropped) {
             let mut kept = VecDeque::with_capacity(queue.len());
-            while let Some(mut queued) = queue.pop_front() {
-                let drop = match retain_unwithheld_objects(&mut queued.frame, withheld) {
-                    WithheldFrame::Kept => false,
-                    WithheldFrame::Dropped => true,
-                    WithheldFrame::Shrunk => match encode_canonical_body(&queued.frame) {
-                        Ok(body) => {
-                            queued.encoded_len = body.len();
-                            false
-                        }
-                        Err(_) => true,
-                    },
-                };
+            while let Some(queued) = queue.pop_front() {
+                let drop = frame_touches(&queued.frame, withheld);
                 if drop {
                     *bytes += queued.encoded_len;
                 } else {
@@ -611,18 +592,8 @@ impl QueueState {
             *queue = kept;
         }
         let mut kept_held = VecDeque::with_capacity(self.held.len());
-        while let Some(mut held) = self.held.pop_front() {
-            let drop = match retain_unwithheld_objects(&mut held.frame, withheld) {
-                WithheldFrame::Kept => false,
-                WithheldFrame::Dropped => true,
-                WithheldFrame::Shrunk => match encode_canonical_body(&held.frame) {
-                    Ok(body) => {
-                        held.encoded_len = body.len();
-                        false
-                    }
-                    Err(_) => true,
-                },
-            };
+        while let Some(held) = self.held.pop_front() {
+            let drop = frame_touches(&held.frame, withheld);
             if drop {
                 dropped[held.class.index()] += held.encoded_len;
             } else {
@@ -702,52 +673,6 @@ fn on_topics(scope: &RoomScopeIdBody, topics: &BTreeSet<RoomScopeId>) -> bool {
         .is_some_and(|topic| topics.contains(&topic))
 }
 
-/// What withholding did to one frame.
-enum WithheldFrame {
-    /// Nothing of it touched a withheld topic.
-    Kept,
-    /// S10: some of its objects went, the rest stay.
-    Shrunk,
-    /// Nothing of it remains.
-    Dropped,
-}
-
-/// S10: drops from an `Objects` frame only the objects of `withheld` topics,
-/// keeping the rest. Every other frame is withheld whole ([`frame_touches`]).
-fn retain_unwithheld_objects(
-    frame: &mut RoomScopedFrame,
-    withheld: &BTreeSet<RoomScopeId>,
-) -> WithheldFrame {
-    let RoomScopedFrameKind::Objects { objects } = &frame.kind else {
-        return if frame_touches(frame, withheld) {
-            WithheldFrame::Dropped
-        } else {
-            WithheldFrame::Kept
-        };
-    };
-    if !objects
-        .as_slice()
-        .iter()
-        .any(|object| on_topics(&object.commitment.identity.scope, withheld))
-    {
-        return WithheldFrame::Kept;
-    }
-    let kept: Vec<_> = objects
-        .as_slice()
-        .iter()
-        .filter(|object| !on_topics(&object.commitment.identity.scope, withheld))
-        .cloned()
-        .collect();
-    let Ok(objects) = RoomScopedObjectBatch::new(kept) else {
-        return WithheldFrame::Dropped;
-    };
-    if objects.as_slice().is_empty() {
-        return WithheldFrame::Dropped;
-    }
-    frame.kind = RoomScopedFrameKind::Objects { objects };
-    WithheldFrame::Shrunk
-}
-
 /// Whether `frame` shows anything of `topics` (module doc "Authority loss"):
 /// it names one, or a scope on one, or carries an operation of such a scope.
 fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> bool {
@@ -767,11 +692,6 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
                 on_topics(scope, topics)
             })
         }
-        // L5: a channel object shows its channel as an operation does.
-        RoomScopedFrameKind::Objects { objects } => objects
-            .as_slice()
-            .iter()
-            .any(|object| on_topics(&object.commitment.identity.scope, topics)),
         RoomScopedFrameKind::GossipPush { topic, .. }
         | RoomScopedFrameKind::GossipIHave { topic, .. }
         | RoomScopedFrameKind::GossipGraft { topic, .. }

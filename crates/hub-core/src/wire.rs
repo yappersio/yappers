@@ -253,43 +253,8 @@ fixed_wire_bytes!(
     32
 );
 secret_wire_bytes!(
-    /// Short-lived admission secret for one accepted reliable byte session.
-    StreamAdmissionSecret,
-    32
-);
-secret_wire_bytes!(
     /// Short-lived admission secret for one accepted live-audio session.
     AudioAdmissionSecret,
-    32
-);
-fixed_wire_bytes!(
-    /// Opaque feature-owned binding for one reliable byte session.
-    StreamContentBinding,
-    32
-);
-fixed_wire_bytes!(
-    /// Fresh random nonce identifying one reliable-stream resume capability.
-    StreamResumeNonce,
-    16
-);
-fixed_wire_bytes!(
-    /// Fresh public nonce contributed by one reliable byte-session peer.
-    StreamSessionNonce,
-    32
-);
-fixed_wire_bytes!(
-    /// Domain-separated digest of the canonical reliable byte-session hello pair.
-    StreamSessionHelloDigest,
-    32
-);
-fixed_wire_bytes!(
-    /// TLS exporter digest bound into one reliable byte-session transcript.
-    StreamSessionExporterDigest,
-    32
-);
-fixed_wire_bytes!(
-    /// Domain-separated identity of one exporter-bound reliable byte-session transcript.
-    StreamSessionTranscriptId,
     32
 );
 fixed_wire_bytes!(
@@ -408,14 +373,6 @@ pub fn derive_encryption_key_id(public_key: &X25519PublicKey) -> EncryptionKeyId
 pub fn derive_capability_id(secret: &CapabilitySecret) -> CapabilityId {
     CapabilityId::from_bytes(blake3::derive_key(
         IdentifierDomain::Capability.as_str(),
-        secret.as_bytes(),
-    ))
-}
-
-#[must_use]
-pub fn derive_stream_admission_capability_id(secret: &StreamAdmissionSecret) -> CapabilityId {
-    CapabilityId::from_bytes(blake3::derive_key(
-        IdentifierDomain::StreamAdmissionCapability.as_str(),
         secret.as_bytes(),
     ))
 }
@@ -964,33 +921,6 @@ open_u16_registry!(
         INLINE = 1,
         CONTENT_REF = 2,
         SESSION_CONTROL = 3,
-    }
-);
-closed_u16_registry!(
-    /// Reliable byte-session data direction.
-    StreamDirection {
-        OFFERER_TO_ANSWERER = 1,
-        ANSWERER_TO_OFFERER = 2,
-        BIDIRECTIONAL = 3,
-    }
-);
-closed_u16_registry!(
-    /// Durable rejection reason for a reliable byte-session offer.
-    StreamRejectReason {
-        DECLINED = 1,
-        BUSY = 2,
-        UNSUPPORTED = 3,
-        UNAUTHORIZED = 4,
-        EXPIRED = 5,
-    }
-);
-closed_u16_registry!(
-    /// Durable stop reason for a reliable byte session.
-    StreamStopReason {
-        CANCELLED = 1,
-        AUTHORITY_CHANGED = 2,
-        EXPIRED = 3,
-        PROTOCOL_ERROR = 4,
     }
 );
 closed_u16_registry!(

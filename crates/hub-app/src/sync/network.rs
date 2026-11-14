@@ -1128,7 +1128,6 @@ fn record_sync_diagnostic(
             outcome,
             byte_count,
             provider_detail: None,
-            stream_detail: None,
         },
     );
 }

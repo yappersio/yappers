@@ -172,8 +172,6 @@ pub enum SignatureDomain {
     ManifestRefreshPage,
     HubCardGovernanceBootstrapAnchor,
     HubCardGovernanceBootstrapPage,
-    StreamResumeCapability,
-    StreamSessionProof,
     AudioSessionProof,
     ManifestAuthorityBinding,
     CurrentCarriageProof,
@@ -251,8 +249,6 @@ impl SignatureDomain {
                 b"hub.hub-card-governance-bootstrap-anchor.v1"
             }
             Self::HubCardGovernanceBootstrapPage => b"hub.hub-card-governance-bootstrap-page.v1",
-            Self::StreamResumeCapability => b"hub.stream-resume-capability.v1",
-            Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
             Self::CurrentCarriageProof => b"hub.current-carriage-proof.v1",
@@ -322,7 +318,6 @@ impl SignatureDomain {
             | Self::ManifestRefreshPage
             | Self::HubCardGovernanceBootstrapAnchor
             | Self::HubCardGovernanceBootstrapPage => MessageType::ManifestRefresh,
-            Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof
             | Self::VoiceLinkInitiatorProof
             | Self::VoiceLinkResponderProof
@@ -352,15 +347,6 @@ pub enum AadDomain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdentifierDomain {
     RoomScopedWriterSegment,
-    RoomScopedDocumentActor,
-    RoomScopedWriterChangeActor,
-    RoomScopedCheckpointAnchorActor,
-    RoomScopedDocument,
-    RoomScopedAutomergeSnapshot,
-    RoomScopedSnapshotCommitment,
-    RoomScopedSupportPage,
-    RoomScopedSupportPageKey,
-    RoomScopedSupportManifest,
     RoomScopedMessage,
     ChannelObject,
     ChannelObjectCommitment,
@@ -383,11 +369,7 @@ pub enum IdentifierDomain {
     AccountViewCheckpoint,
     Packet,
     Capability,
-    StreamAdmissionCapability,
     AudioAdmissionCapability,
-    StreamResumeCapability,
-    StreamResumeNonce,
-    StreamSessionTranscript,
     AudioSessionTranscript,
     RelationshipEvent,
     /// Exact unsigned RequestPlain identity in the relationship document event key space.
@@ -422,15 +404,6 @@ impl IdentifierDomain {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RoomScopedWriterSegment => "hub.room-scoped-writer-segment-id.v1",
-            Self::RoomScopedDocumentActor => "hub.room-scoped-document-actor.v1",
-            Self::RoomScopedWriterChangeActor => "hub.room-scoped-writer-change-actor.v1",
-            Self::RoomScopedCheckpointAnchorActor => "hub.room-scoped-checkpoint-anchor-actor.v1",
-            Self::RoomScopedDocument => "hub.room-scoped-document-id.v1",
-            Self::RoomScopedAutomergeSnapshot => "hub.room-scoped-automerge-snapshot.v1",
-            Self::RoomScopedSnapshotCommitment => "hub.room-scoped-snapshot-commitment.v1",
-            Self::RoomScopedSupportPage => "hub.room-scoped-support-page.v1",
-            Self::RoomScopedSupportPageKey => "hub.room-scoped-support-page-key.v1",
-            Self::RoomScopedSupportManifest => "hub.room-scoped-support-manifest.v1",
             Self::RoomScopedMessage => "hub.room-scoped-message-id.v1",
             Self::ChannelObject => "hub.channel-object-id.v1",
             Self::ChannelObjectCommitment => "hub.channel-object-commitment.v1",
@@ -450,11 +423,7 @@ impl IdentifierDomain {
             Self::AccountViewCheckpoint => "hub.account-view-checkpoint-id.v1",
             Self::Packet => "hub.packet-id.v1",
             Self::Capability => "hub.capability-id.v1",
-            Self::StreamAdmissionCapability => "hub.stream-admission-capability-id.v1",
             Self::AudioAdmissionCapability => "hub.audio-admission-capability-id.v1",
-            Self::StreamResumeCapability => "hub.stream-resume-capability-id.v1",
-            Self::StreamResumeNonce => "hub.stream-resume-nonce-id.v1",
-            Self::StreamSessionTranscript => "hub.byte-stream-session-transcript-id.v1",
             Self::AudioSessionTranscript => "hub.live-audio-session-transcript-id.v1",
             Self::RelationshipEvent => "hub.relationship-event-id.v1",
             Self::RelationshipMailboxRequest => "hub.relationship-mailbox-request-id.v1",

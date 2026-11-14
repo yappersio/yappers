@@ -351,23 +351,8 @@ impl Store {
     }
 
     #[must_use]
-    pub fn stream_sessions(&self) -> crate::StreamSessionRepository<'_> {
-        crate::StreamSessionRepository::new(self)
-    }
-
-    #[must_use]
     pub fn audio_sessions(&self) -> crate::AudioSessionRepository<'_> {
         crate::AudioSessionRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn stream_resumes(&self) -> crate::StreamResumeRepository<'_> {
-        crate::StreamResumeRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn stream_resume_tickets(&self) -> crate::StreamResumeTicketRepository<'_> {
-        crate::StreamResumeTicketRepository::new(self)
     }
 
     /// The database to use now, never waiting for a reopen (see

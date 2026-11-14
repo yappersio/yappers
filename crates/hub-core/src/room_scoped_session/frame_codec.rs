@@ -105,10 +105,8 @@ frame_kinds! {
     1 => Heads { scope, heads, page },
     2 => OpsPush { ops, objects, ext },
     3 => WantOps { operation_ids },
-    4 => SupportFetchRequest (request),
-    5 => SupportFetchResponse (response),
-    6 => ObjectFetch { object_ids },
-    7 => Objects { objects },
+    // Tags 4, 5, 6 and 7 are retired and never reused: the never-served
+    // support-fetch request/response, object-fetch and objects kinds.
     8 => JoinRequest (request, invite_operation_id),
     9 => JoinAccepted (operation),
     10 => Close { code, retry_after_ms },
@@ -152,8 +150,8 @@ frame_kinds! {
     49 => KeyBundleFetch { hash, parts },
     50 => KeyBundlePart { hash, index, bytes },
     51 => CheckpointAttestations { topic, attestations },
-    52 => CheckpointPagesRequest (request),
-    53 => CheckpointPages (response),
+    // Tags 52 and 53 are retired and never reused: the never-served checkpoint-page
+    // request/response kinds.
     54 => HistoryPull (pull),
     55 => HistoryPage (page),
     56 => JoinRequestRelay { topic, entries, ext },

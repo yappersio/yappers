@@ -116,8 +116,6 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_scoped_session::{RoomScopedProofUnsigned, RoomScopedSessionRole, SignedRoomScopedProof},
     sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
-    stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
-    stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 use zeroize::Zeroizing;
@@ -308,18 +306,6 @@ signed_body! {
 
 // Verifies the supplied device key and scoped transcript, not account, grant,
 // partition membership, generation proof or predecessor closure authority.
-
-signed_body! {
-    StreamResumeCapability, StreamResumeCapabilityUnsigned, StreamResumeCapability, device_signature;
-    validate_shape, InvalidProtocolBody; pub(crate) verify_stream_resume_capability_signature;
-    [] []
-}
-
-signed_body! {
-    StreamSessionProof, StreamSessionProofUnsigned, StreamSessionProof, device_signature;
-    validate_shape, InvalidProtocolBody; pub verify_stream_session_proof_signature;
-    [] []
-}
 
 signed_body! {
     AudioSessionProof, AudioSessionProofUnsigned, AudioSessionProof, device_signature;
@@ -695,8 +681,6 @@ mod signed_domain_tests {
             <hub_core::friend_request_control::SignedFriendCancellation as Signed>::DOMAIN,
             <hub_core::relationship::SignedRelationshipEvent as Signed>::DOMAIN,
             <hub_core::room_scoped_operation::SignedRoomScopedOperation as Signed>::DOMAIN,
-            <hub_core::stream_resume::StreamResumeCapability as Signed>::DOMAIN,
-            <hub_core::stream_session::StreamSessionProof as Signed>::DOMAIN,
             <hub_core::audio_session::AudioSessionProof as Signed>::DOMAIN,
             <hub_core::device_catalog::CatalogRequest as Signed>::DOMAIN,
             <hub_core::device_catalog::CatalogPage as Signed>::DOMAIN,
