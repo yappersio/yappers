@@ -20,7 +20,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager as _};
 use zeroize::Zeroizing;
 
-use super::{DesktopState, settings_file::write_settings_file};
+use super::{
+    DesktopState,
+    settings_file::{read_settings_file, write_settings_file},
+};
 
 const JOURNAL_FILE: &str = "salvage.json";
 const SOURCE_FILE: &str = "salvage-source.json";
@@ -990,8 +993,10 @@ fn tally_setting(path: &Path, imported: bool, read: &mut u64, skipped: &mut u64)
 }
 
 /// Each settings file goes through the module that owns it, so its typed reader refuses a bad
-/// value and its writer updates the in-memory owner. `push-settings.json` is left out: that
-/// owner stores the device's push registration opaquely and has no typed file reader.
+/// value and its writer updates the in-memory owner. Relay, connection privacy and mailbox go
+/// through the same setters the Settings screen calls, so their validation, provider
+/// configuration and network restart happen. `push-settings.json` is left out: that owner
+/// stores the device's push registration opaquely and has no typed file reader.
 async fn import_settings(
     state: &DesktopState,
     source: &Path,
@@ -1001,12 +1006,13 @@ async fn import_settings(
     let mut skipped = 0;
 
     let path = source.join("relay-settings.json");
-    tally_setting(
-        &path,
-        state.relay_settings.import_salvaged(&path),
-        &mut read,
-        &mut skipped,
-    );
+    if path.is_file() {
+        let imported = match read_settings_file::<super::relay_settings::RelaySetting>(&path) {
+            Ok(Some(setting)) => state.set_relay_settings(setting).await.is_ok(),
+            _ => false,
+        };
+        tally_setting(&path, imported, &mut read, &mut skipped);
+    }
 
     let path = source.join("presence-settings.json");
     tally_setting(
@@ -1017,12 +1023,13 @@ async fn import_settings(
     );
 
     let path = source.join("connection-privacy.json");
-    tally_setting(
-        &path,
-        state.connection_privacy.import_salvaged(&path),
-        &mut read,
-        &mut skipped,
-    );
+    if path.is_file() {
+        let imported = match state.connection_privacy.read_salvaged(&path) {
+            Some(choice) => state.connection_privacy_set(choice).await.is_ok(),
+            None => false,
+        };
+        tally_setting(&path, imported, &mut read, &mut skipped);
+    }
 
     let path = source.join("screen-share-settings.json");
     tally_setting(
@@ -1097,12 +1104,13 @@ async fn import_settings(
     );
 
     let path = source.join("mailbox-settings.json");
-    tally_setting(
-        &path,
-        state.mailbox_settings.import_salvaged(&path),
-        &mut read,
-        &mut skipped,
-    );
+    if path.is_file() {
+        let imported = match state.mailbox_settings.read_salvaged(&path) {
+            Some(setting) => state.apply_mailbox_setting(setting, None).await.is_ok(),
+            None => false,
+        };
+        tally_setting(&path, imported, &mut read, &mut skipped);
+    }
 
     state.apply_presence_settings();
     Ok(SalvageCategoryDone {
@@ -1716,6 +1724,96 @@ mod tests {
 
         assert!(!work.exists());
         cleanup_work(&work);
+    }
+
+    #[tokio::test]
+    async fn a_salvaged_connection_privacy_choice_goes_through_the_network_setter() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .network
+            .lock()
+            .await
+            .configure(crate::network::DesktopNetworkConfig::configured(
+                hub_net::EndpointMode::Public,
+                hub_net::RelayChoice::Default,
+                state.relay_status.clone(),
+            ));
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("connection-privacy.json");
+
+        std::fs::write(&path, br#"{"connection_privacy":"private"}"#).unwrap();
+        let done = import_settings(&state, source.path(), &data_dir(&state))
+            .await
+            .unwrap();
+        assert_eq!(done.read, 1);
+        assert_eq!(
+            state.network.lock().await.endpoint_mode(),
+            hub_net::EndpointMode::RelayOnly
+        );
+
+        std::fs::write(&path, br#"{"connection_privacy":"elsewhere"}"#).unwrap();
+        let done = import_settings(&state, source.path(), &data_dir(&state))
+            .await
+            .unwrap();
+        assert_eq!(done.skipped, 1);
+        assert_eq!(
+            state.network.lock().await.endpoint_mode(),
+            hub_net::EndpointMode::RelayOnly
+        );
+    }
+
+    #[tokio::test]
+    async fn a_salvaged_relay_choice_goes_through_the_settings_setter() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.relay_settings.stub_probes(&[]);
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("relay-settings.json");
+
+        std::fs::write(&path, br#"{"choice":"custom","urls":["not a relay url"]}"#).unwrap();
+        let done = import_settings(&state, source.path(), &data_dir(&state))
+            .await
+            .unwrap();
+        assert_eq!(done.skipped, 1);
+        assert_eq!(state.relay_settings.choice(), hub_net::RelayChoice::Default);
+        assert!(!data_dir(&state).join("relay-settings.json").exists());
+
+        std::fs::write(
+            &path,
+            br#"{"choice":"custom","urls":["https://Relay.Example.org"]}"#,
+        )
+        .unwrap();
+        let done = import_settings(&state, source.path(), &data_dir(&state))
+            .await
+            .unwrap();
+        assert_eq!(done.read, 1);
+        assert_ne!(state.relay_settings.choice(), hub_net::RelayChoice::Default);
+        assert!(data_dir(&state).join("relay-settings.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_salvaged_mailbox_choice_goes_through_the_settings_setter() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        write_settings_file(
+            &source.path().join("mailbox-settings.json"),
+            &super::super::mailbox_settings::MailboxSetting::Operator,
+        )
+        .unwrap();
+
+        let done = import_settings(&state, source.path(), &data_dir(&state))
+            .await
+            .unwrap();
+
+        assert_eq!(done.read, 1);
+        assert!(
+            data_dir(&state)
+                .join("mailbox-trusted-catalog.json")
+                .is_file(),
+            "the setter writes the trusted catalogue beside the choice"
+        );
     }
 
     fn pin(

@@ -329,18 +329,32 @@ impl CallLog {
         }
     }
 
-    /// Imports a salvaged log through its typed reader and writer, keeping the newest entries;
-    /// whether it did.
+    /// Imports a salvaged log through its typed reader and writer, merging it into the live log:
+    /// a call id the live log already holds keeps the live entry, and both sides' entries are
+    /// kept newest-last under the log's bound.
     fn import_salvaged(&self, from: &Path) -> bool {
-        let Ok(Some(mut file)) = read_settings_file::<CallLogFile>(from) else {
+        let Ok(Some(file)) = read_settings_file::<CallLogFile>(from) else {
             return false;
         };
-        let excess = file.entries.len().saturating_sub(MAX_CALL_LOG_ENTRIES);
-        file.entries.drain(..excess);
-        if write_settings_file(&self.path, &file).is_err() {
-            return false;
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = entries.clone();
+        for entry in file.entries {
+            if !next.iter().any(|live| live.call_id == entry.call_id) {
+                next.push(entry);
+            }
         }
-        *self.entries.lock().unwrap_or_else(PoisonError::into_inner) = file.entries;
+        next.sort_by_key(|entry| entry.ended_at_ms);
+        let excess = next.len().saturating_sub(MAX_CALL_LOG_ENTRIES);
+        next.drain(..excess);
+        if next.len() != entries.len() {
+            let file = CallLogFile {
+                entries: next.clone(),
+            };
+            if write_settings_file(&self.path, &file).is_err() {
+                return false;
+            }
+        }
+        *entries = next;
         true
     }
 
@@ -1537,6 +1551,44 @@ mod tests {
         assert_eq!(busy.len(), MAX_CALL_LOG_ENTRIES - 1);
         assert_eq!(busy[0].ended_at_ms, 1_001, "the oldest went");
         assert_eq!(kept.with_peer(&"05".repeat(32)).len(), 1);
+    }
+
+    #[test]
+    fn a_salvaged_call_log_is_merged_and_keeps_every_live_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CALL_LOG_FILE);
+        let log = CallLog::open(path.clone());
+        log.append(record(1, DmCallOutcome::Completed, 300));
+
+        let salvaged_path = directory.path().join("salvaged-dm-call-log.json");
+        write_settings_file(
+            &salvaged_path,
+            &CallLogFile {
+                entries: vec![
+                    // The same call id as the live entry: the live outcome stays.
+                    log_entry(record(1, DmCallOutcome::Missed, 300)),
+                    log_entry(record(2, DmCallOutcome::Busy, 100)),
+                ],
+            },
+        )
+        .unwrap();
+
+        assert!(log.import_salvaged(&salvaged_path));
+
+        let peer_one = log.with_peer(&"01".repeat(32));
+        assert_eq!(peer_one.len(), 1);
+        assert_eq!(peer_one[0].outcome, DmCallOutcomeDto::Completed);
+        assert_eq!(log.with_peer(&"02".repeat(32)).len(), 1);
+
+        let reopened = CallLog::open(path);
+        assert_eq!(reopened.with_peer(&"01".repeat(32)).len(), 1);
+        assert_eq!(reopened.with_peer(&"02".repeat(32)).len(), 1);
+        assert_eq!(
+            reopened.with_peer(&"01".repeat(32))[0].outcome,
+            DmCallOutcomeDto::Completed
+        );
+        assert!(log.import_salvaged(&salvaged_path));
+        assert_eq!(log.with_peer(&"02".repeat(32)).len(), 1);
     }
 
     #[test]

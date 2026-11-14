@@ -189,17 +189,6 @@ impl DesktopRelaySettings {
             .clone()
     }
 
-    /// Imports a salvaged file through this owner's typed reader and save path; whether it did.
-    pub(super) fn import_salvaged(&self, from: &Path) -> bool {
-        let Ok(Some(setting)) = read_settings_file::<RelaySetting>(from) else {
-            return false;
-        };
-        let Ok(choice) = setting.resolve() else {
-            return false;
-        };
-        self.save(choice).is_ok()
-    }
-
     /// Persists `choice` and makes it current.
     fn save(&self, choice: RelayChoice) -> Result<(), DesktopStateError> {
         write_settings_file(&self.path, &RelaySetting::of(&choice))
@@ -509,27 +498,6 @@ mod tests {
         let settings = DesktopRelaySettings::open(directory.path());
         assert_eq!(settings.choice(), RelayChoice::Default);
         assert!(!directory.path().join(RELAY_SETTINGS_FILE).exists());
-    }
-
-    #[test]
-    fn a_salvaged_choice_is_refused_when_invalid_and_applied_when_valid() {
-        let source = tempfile::tempdir().unwrap();
-        let destination = tempfile::tempdir().unwrap();
-        let from = source.path().join(RELAY_SETTINGS_FILE);
-        write_settings_file(&from, &custom(&["not a relay url"])).unwrap();
-        let settings = DesktopRelaySettings::open(destination.path());
-        assert!(!settings.import_salvaged(&from));
-        assert_eq!(settings.choice(), RelayChoice::Default);
-        assert!(!destination.path().join(RELAY_SETTINGS_FILE).exists());
-
-        write_settings_file(&from, &custom(&["https://Relay.Example.org"])).unwrap();
-        assert!(settings.import_salvaged(&from));
-        let expected = custom(&["https://Relay.Example.org"]).resolve().unwrap();
-        assert_eq!(settings.choice(), expected);
-        assert_eq!(
-            DesktopRelaySettings::open(destination.path()).choice(),
-            expected
-        );
     }
 
     #[test]
