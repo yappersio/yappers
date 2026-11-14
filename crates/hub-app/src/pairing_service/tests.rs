@@ -373,6 +373,68 @@ async fn joiner_ends_the_session_on_a_second_comparison_commit() {
 
 #[tokio::test]
 #[cfg(windows)]
+async fn joiner_ends_the_session_on_a_wrong_approver_tag() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let _commit = begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    let mut confirm = approver_confirm(&service, &fixture.transcript);
+    confirm.tag = hub_core::wire::PairingComparisonTag::from_bytes([0x99; 32]);
+    assert!(matches!(
+        service.confirm_comparison(peer.peer(), confirm).await,
+        Err(PairingServiceError::ComparisonEnded)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn joiner_ends_the_session_on_a_wrong_tag_after_it_latched_confirmed() {
+    let fixture = Fixture::new();
+    let (service, peer) = authenticated_service(&fixture).await;
+    let mut events = service.subscribe_comparison_events();
+    let _commit = begin_comparison(&service, &fixture.transcript, peer.peer()).await;
+    finish_comparison(&service, &fixture.transcript);
+    service
+        .answer_comparison(
+            fixture.transcript.offer.session_id,
+            crate::PairingComparisonDecision::Match,
+        )
+        .unwrap();
+    let valid = approver_confirm(&service, &fixture.transcript);
+    let mut wrong = valid.clone();
+    wrong.tag = hub_core::wire::PairingComparisonTag::from_bytes([0x9a; 32]);
+    assert!(matches!(
+        service
+            .confirm_comparison(peer.peer(), valid)
+            .await
+            .unwrap(),
+        hub_net::PairingComparisonAnswer::Confirmed(_)
+    ));
+    assert!(matches!(
+        service.confirm_comparison(peer.peer(), wrong).await,
+        Err(PairingServiceError::ComparisonEnded)
+    ));
+    assert_ended(
+        &mut events,
+        crate::pairing_service::PairingComparisonEndReason::InvalidProof,
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+#[cfg(windows)]
 async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
@@ -1129,6 +1191,28 @@ fn approver_confirm(
         transcript.offer.session_id,
         PairingConfirmationRole::APPROVER,
     )
+}
+
+fn assert_ended(
+    events: &mut tokio::sync::broadcast::Receiver<crate::pairing_service::PairingComparisonEvent>,
+    expected: crate::pairing_service::PairingComparisonEndReason,
+) {
+    loop {
+        match events.try_recv() {
+            Ok(crate::pairing_service::PairingComparisonEvent::Ended(reason)) => {
+                assert_eq!(reason, expected);
+                return;
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                panic!("no comparison-ended event was broadcast")
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                panic!("the comparison event channel closed")
+            }
+        }
+    }
 }
 
 fn assert_terminal_replay(

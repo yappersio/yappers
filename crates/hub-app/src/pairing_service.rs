@@ -1013,13 +1013,23 @@ where
             let comparison = std::mem::replace(&mut handoff.comparison, ComparisonState::Awaiting);
             match comparison {
                 ComparisonState::Confirmed { secret } => {
-                    secret
+                    if secret
                         .verify_confirmation(
                             hub_core::wire::PairingConfirmationRole::APPROVER,
                             &transcript,
                             &confirm.tag,
                         )
-                        .map_err(|_| PairingServiceError::ComparisonInvalid)?;
+                        .is_err()
+                    {
+                        self.end_comparison_locked(
+                            &mut state,
+                            confirm.session_id,
+                            PairingComparisonEndReason::InvalidProof,
+                            now.wall_ms(),
+                            now.monotonic_ms(),
+                        );
+                        return Err(PairingServiceError::ComparisonEnded);
+                    }
                     let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
                     handoff.comparison = ComparisonState::Confirmed { secret };
                     state.authenticated.insert(confirm.session_id, handoff);
@@ -1031,18 +1041,23 @@ where
                     local,
                     ..
                 } => {
-                    secret
+                    if secret
                         .verify_confirmation(
                             hub_core::wire::PairingConfirmationRole::APPROVER,
                             &transcript,
                             &confirm.tag,
                         )
-                        .map_err(|_| {
-                            let _ = self.comparison_events.send(PairingComparisonEvent::Ended(
-                                PairingComparisonEndReason::InvalidProof,
-                            ));
-                            PairingServiceError::ComparisonInvalid
-                        })?;
+                        .is_err()
+                    {
+                        self.end_comparison_locked(
+                            &mut state,
+                            confirm.session_id,
+                            PairingComparisonEndReason::InvalidProof,
+                            now.wall_ms(),
+                            now.monotonic_ms(),
+                        );
+                        return Err(PairingServiceError::ComparisonEnded);
+                    }
                     if local == Some(crate::PairingComparisonDecision::Match) {
                         let answer = joiner_confirmation(&secret, &transcript, confirm.session_id)?;
                         handoff.comparison = ComparisonState::Confirmed { secret };
@@ -1064,9 +1079,13 @@ where
                     receiver
                 }
                 _ => {
-                    let _ = self.comparison_events.send(PairingComparisonEvent::Ended(
+                    self.end_comparison_locked(
+                        &mut state,
+                        confirm.session_id,
                         PairingComparisonEndReason::InvalidProof,
-                    ));
+                        now.wall_ms(),
+                        now.monotonic_ms(),
+                    );
                     return Err(PairingServiceError::ComparisonEnded);
                 }
             }
@@ -1741,7 +1760,6 @@ fn peer_ends_for_test() -> &'static Mutex<Vec<[u8; 32]>> {
 /// Test-only: whether `endpoint_id` closed a pairing connection with the comparison-ended
 /// close code and reached [`PairingConfirmationService::comparison_ended_by_peer`].
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) fn peer_comparison_end_recorded_for_test(
     endpoint_id: &hub_core::ids::IrohEndpointId,
 ) -> bool {
